@@ -39,6 +39,11 @@ MAX_NAME_LEN = 60
 #: 万一同 id，自定义那份永远取不到且**零报错**。
 CUSTOM_ID_PREFIX = "tpl_"
 
+#: 🆕 2026-11-01（用户：「希望用户都可以去建一份全新模板」）：从零新建模板的
+#: **空底座** id。它只给 `apply_override` 的内部自检一个合法形状用，⛔ 不可被计划引用
+#: （`get_report(BLANK_BASE_ID)` 返回 None，出厂注册表里没有它）。
+BLANK_BASE_ID = "blank"
+
 _NAME_BAD_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -54,6 +59,9 @@ class CustomTemplate:
     base_id: str = ""
     structure: dict = None  # type: ignore[assignment]
     created_by: str = ""
+    #: 🆕 2026-10-31：`"space"` / `"private"`（见 `models/report_template.py`）。
+    #: 读不到这一列时回落 `"space"` —— 与这一列出现之前的行为逐字节一致。
+    visibility: str = "space"
     created_at: str = ""
     updated_at: str = ""
 
@@ -78,6 +86,9 @@ def _row_to_template(row) -> CustomTemplate:
         base_id=row.base_id or "",
         structure=_load_json(row.structure_json, {}),
         created_by=row.created_by or "",
+        # ⚠️ `getattr` 兜底：老库还没补列时（`ensure_report_templates_table` 之后、
+        # 但直连旧表）不该整条读不出来 —— 回落 `space` = 列出现之前的语义。
+        visibility=(getattr(row, "visibility", "") or "space"),
         created_at=(row.created_at.strftime("%Y-%m-%d %H:%M:%S")
                     if row.created_at else ""),
         updated_at=(row.updated_at.strftime("%Y-%m-%d %H:%M:%S")
@@ -87,11 +98,18 @@ def _row_to_template(row) -> CustomTemplate:
 
 # ── 校验 ──────────────────────────────────────────────────────
 
-def clean_name(raw: str, *, tenant_id: str = "", skip_id: str = "") -> str:
+def clean_name(raw: str, *, tenant_id: str = "", skip_id: str = "",
+               owner: str = "", visibility: str = "space") -> str:
     """模板显示名。🔴 与出厂模板**同名**要拒：
 
     选模板的下拉里两行同名叫「周报」，用户分不出哪一行是会跟着改的那一份 ——
     而选错的后果是"我明明改了模板，报告却没变"（或反过来）。
+
+    🆕 2026-10-31：**重名只在同一可见范围内才算撞车**。
+    · `space` ↔ 空间级互相撞（全空间都看得见，同名分不出）；
+    · `private` ↔ **同一个人的私有**互相撞；
+    · 两个人的私有模板可以同名 —— 彼此看不见，强行全局唯一只会让 B 建不了
+      「周报」，还得先知道 A 已经用掉了这个名字。
     """
     name = str(raw or "").strip()
     if not name:
@@ -107,8 +125,15 @@ def clean_name(raw: str, *, tenant_id: str = "", skip_id: str = "") -> str:
             raise TemplateError(f"「{name}」与出厂模板同名，请换一个名字")
     if tenant_id:
         for other in ReportTemplateStore(tenant_id).list():
-            if other.id != skip_id and other.name == name:
-                raise TemplateError(f"本空间已经有叫「{name}」的自定义模板")
+            if other.id == skip_id or other.name != name:
+                continue
+            if other.visibility != visibility:
+                continue
+            if visibility == "private" and other.created_by != (owner or ""):
+                continue
+            if visibility == "private":
+                raise TemplateError(f"你已经有一份叫「{name}」的模板了，请换一个名字")
+            raise TemplateError(f"本空间已经有叫「{name}」的空间模板")
     return name
 
 
@@ -131,10 +156,41 @@ def check_structure(base, structure) -> dict:
 
 # ── 材料化 + 解析 ─────────────────────────────────────────────
 
+def blank_base():
+    """从零新建模板的**空底座**（`base_id=""` 的那一类）。
+
+    🔴 它必须是一个**形状合法**的 `ReportSpec`：`apply_override` 末尾会跑
+    `validate_registry`，`id` 不合 `^[a-z][a-z0-9_-]{1,63}$` 会直接抛。
+    ⛔ 不要把它注册进出厂表 —— 那不是一份能被人引用的模板。
+    """
+    from .spec import ReportSpec
+
+    return ReportSpec(
+        id=BLANK_BASE_ID, name="", description="", sections=(),
+        format="docx", title_template="", version="1.0.0",
+    )
+
+
+def fill_blank_title(structure: dict, name: str) -> dict:
+    """从零建的模板补上 `title_template`。
+
+    🔴 派生模板（`base_id` 非空）的标题可以继承底座；**从零建的没有可继承的**，
+    结构里不带这一项 ⇒ `apply_override` 直接报「标题模板不能为空」——
+    而用户从没在任何表单上见过这个字段。所以留空就按模板名补一个，
+    与界面「新建空白模板」用的默认值**逐字一致**（`{period}` 会被替换成期次）。
+    """
+    out = dict(structure or {})
+    if not str(out.get("title_template") or "").strip():
+        out["title_template"] = f"{name}（{{period}}）"
+    return out
+
+
 def materialize(tpl: CustomTemplate):
     """自定义模板 → `ReportSpec`。结构坏了 / 出厂模板没了 ⇒ 抛 `TemplateError`。
 
-    ⚠️ `version` **保持出厂那一版**：`spec._VERSION_RE` 只认 `1.0.0` 这种形状，
+    🔴 `base_id` 为空 = **从零建的**（2026-11-01）⇒ 底座是空模板，槽位零继承
+    （没有"同名槽位"可继承，每个槽位都得在结构里写全）。
+    ⚠️ `version` **保持底座那一版**：`spec._VERSION_RE` 只认 `1.0.0` 这种形状，
     往里拼 `+t3` 会在别处（`validate_registry` 的同族校验）炸；修订痕迹由
     `updated_at` 承担。
     """
@@ -142,7 +198,7 @@ def materialize(tpl: CustomTemplate):
 
     from .spec import SpecOverrideError, apply_override, get_report
 
-    base = get_report(tpl.base_id)
+    base = get_report(tpl.base_id) if tpl.base_id else blank_base()
     if base is None:
         raise TemplateError(f"基础出厂模板「{tpl.base_id}」已不存在")
     try:
@@ -191,15 +247,30 @@ class ReportTemplateStore:
 
     # ── 读 ────────────────────────────────────────────────────
 
-    def list(self) -> list[CustomTemplate]:
+    def list(self, *, owner: str = "", is_admin: bool = True) -> list[CustomTemplate]:
+        """本空间的自定义模板。
+
+        🆕 2026-10-31：`is_admin=True`（默认）⇒ **全部**（内部调用：重名检查、
+        agent 工具的"可用模板"清单、计划校验都用它，行为与之前一致）。
+        传 `is_admin=False` + `owner=<用户名>` ⇒ 只返回**空间级 + 自己建的私有**。
+        🔴 过滤只发生在**列表**上；`get()` / `resolve_for_tenant()` **不过滤** ——
+        计划到点由调度器按 tenant 跑，按人过滤会让私有模板的计划下一期找不到模板。
+        """
         from ..models.base import get_meta_session
         from ..models.report_template import ReportTemplate as Model
 
         session = get_meta_session()
         try:
-            rows = (session.query(Model)
-                    .filter(Model.tenant_id == self._tenant_id)
-                    .order_by(Model.created_at.asc(), Model.id.asc()).all())
+            q = session.query(Model).filter(Model.tenant_id == self._tenant_id)
+            if not is_admin:
+                from sqlalchemy import and_, or_
+
+                q = q.filter(or_(
+                    Model.visibility != "private",
+                    and_(Model.visibility == "private",
+                         Model.created_by == (owner or "")),
+                ))
+            rows = q.order_by(Model.created_at.asc(), Model.id.asc()).all()
             return [_row_to_template(r) for r in rows]
         except Exception as e:  # noqa: BLE001 —— 读面失败 = 没有自定义模板，不抛
             logger.warning(f"[report] 自定义模板读取失败: {e}")
@@ -229,18 +300,30 @@ class ReportTemplateStore:
     # ── 写 ────────────────────────────────────────────────────
 
     def create(self, *, base_id: str, name: str, structure: dict,
-               created_by: str = "") -> CustomTemplate:
-        """另存一份。不合法 ⇒ `TemplateError`（调用方转 400）。"""
+               created_by: str = "", visibility: str = "private") -> CustomTemplate:
+        """新建一份自定义模板。不合法 ⇒ `TemplateError`（调用方转 400）。
+
+        🆕 2026-11-01（用户：「希望用户都可以去建一份全新模板」）：
+        `base_id` **留空 = 从零新建**（底座见 `blank_base()`）；
+        非空则必须是**出厂**模板 id（链式继承答不出「这一份到底继承了什么」）。
+        """
         from ..models.base import get_meta_session
         from ..models.report_template import ReportTemplate as Model
         from .spec import get_report
 
-        base = get_report(str(base_id or "").strip())
+        bid = str(base_id or "").strip()
+        base = (get_report(bid) if bid else blank_base())
         if base is None:
-            # 🔴 只许从**出厂**模板另存：链式继承答不出「这一份到底继承了什么」。
+            # 🔴 只许从**出厂**模板派生：链式继承答不出「这一份到底继承了什么」。
             raise TemplateError(
-                f"「{base_id}」不是出厂模板，不能作为另存的基础（请直接改它本身）")
-        clean = clean_name(name, tenant_id=self._tenant_id)
+                f"「{base_id}」不是出厂模板，不能作为另存的基础（请直接改它本身）。"
+                "从零新建请把 base_id 留空。")
+        if visibility not in ("space", "private"):
+            raise TemplateError(f"可见范围只能是 space / private，收到 {visibility!r}")
+        clean = clean_name(name, tenant_id=self._tenant_id,
+                           owner=created_by, visibility=visibility)
+        if not bid:
+            structure = fill_blank_title(structure, clean)
         check_structure(base, structure)
         if len(self.list()) >= MAX_CUSTOM_TEMPLATES:
             raise TemplateError(
@@ -257,9 +340,12 @@ class ReportTemplateStore:
         try:
             session.add(Model(
                 id=tid, tenant_id=self._tenant_id, name=clean,
-                base_id=base.id,
+                # 🔴 从零建存**空串**（不是 "blank"）：解析时"空 ⇒ 空底座"，
+                #    存个假 id 会让 `get_report("blank")` 在别处多出一条不存在的基础模板。
+                base_id=bid and base.id,
                 structure_json=json.dumps(structure, ensure_ascii=False),
-                created_by=created_by or "", created_at=now, updated_at=now))
+                created_by=created_by or "", visibility=visibility,
+                created_at=now, updated_at=now))
             session.commit()
         except Exception:
             session.rollback()
@@ -267,13 +353,14 @@ class ReportTemplateStore:
         finally:
             session.close()
         return CustomTemplate(id=tid, tenant_id=self._tenant_id, name=clean,
-                              base_id=base.id, structure=structure,
-                              created_by=created_by or "",
+                              base_id=(bid and base.id), structure=structure,
+                              created_by=created_by or "", visibility=visibility,
                               created_at=now.strftime("%Y-%m-%d %H:%M:%S"),
                               updated_at=now.strftime("%Y-%m-%d %H:%M:%S"))
 
     def update(self, template_id: str, *, name: str | None = None,
-               structure: dict | None = None) -> CustomTemplate | None:
+               structure: dict | None = None,
+               visibility: str | None = None) -> CustomTemplate | None:
         """改名字 / 改结构。不存在 ⇒ `None`；不合法 ⇒ `TemplateError`。
 
         🔴 改结构**不影响任何已保存的模板字段以外的计划**：跟随态的计划下一期就
@@ -286,15 +373,29 @@ class ReportTemplateStore:
         tpl = self.get(template_id)
         if tpl is None:
             return None
-        base = get_report(tpl.base_id)
+        # 🔴 空 `base_id` = 从零建的（底座是 `blank_base()`），⛔ 别在这里报"已不存在"。
+        base = get_report(tpl.base_id) if tpl.base_id else blank_base()
         if base is None:
             raise TemplateError(
                 f"基础出厂模板「{tpl.base_id}」已不存在，请删掉这份自定义模板后重建")
         data: dict = {"updated_at": datetime.now()}
+        target_vis = visibility or tpl.visibility or "space"
+        if target_vis not in ("space", "private"):
+            raise TemplateError(f"可见范围只能是 space / private，收到 {target_vis!r}")
         if name is not None:
             data["name"] = clean_name(name, tenant_id=self._tenant_id,
-                                      skip_id=tpl.id)
+                                      skip_id=tpl.id, owner=tpl.created_by,
+                                      visibility=target_vis)
+        elif target_vis != tpl.visibility:
+            # 🆕 提升为空间模板（或降回私有）时，名字要在**新的**范围里再查一遍：
+            # 两个人的私有模板可以同名，提升其中一份就成了"空间里两份同名"。
+            clean_name(tpl.name, tenant_id=self._tenant_id, skip_id=tpl.id,
+                       owner=tpl.created_by, visibility=target_vis)
+        if visibility is not None and target_vis != tpl.visibility:
+            data["visibility"] = target_vis
         if structure is not None:
+            if not tpl.base_id:
+                structure = fill_blank_title(structure, data.get("name") or tpl.name)
             check_structure(base, structure)
             data["structure_json"] = json.dumps(structure, ensure_ascii=False)
 

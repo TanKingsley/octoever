@@ -427,6 +427,37 @@ def _render_slot(slot, res: SlotResult, max_rows: int = MAX_DOC_ROWS) -> list[st
     return lines
 
 
+def _parts_chart_dataset(parts) -> tuple[dict | None, str]:
+    """多指标槽位 → 一张「指标对比」结果集。判不了就**说原因**（⛔ 不猜）。
+
+    只接受每个指标都是**单列单行**（一个聚合值）：那是唯一能横向比较的形状。
+    有指标回了多行/多列 ⇒ 各指标的维度/行数互不相干，画在同一张图上就是
+    把两套口径的轴硬叠在一起。数值口径复用 `chart_spec._to_float`（⛔ 另写一个）。
+    """
+    from ..utils.chart_spec import _to_float
+
+    ok = [p for p in (parts or ()) if p.ok]
+    if not ok:
+        return None, "该槽位没有取到数据"
+    rows: list[list] = []
+    bad: list[str] = []
+    for p in ok:
+        if len(p.columns) != 1 or len(p.rows) != 1:
+            return None, ("多指标槽位里有指标回了多行或多列，"
+                          "拼不成一张对比图（一张图只能画一组口径）")
+        raw = p.rows[0]
+        value = raw[0] if isinstance(raw, (list, tuple)) else raw
+        if _to_float(value) is None:
+            bad.append(p.metric or p.label)
+            continue
+        rows.append([p.metric or p.label, value])
+    if bad:
+        return None, "这些指标不是数值，放不进对比图：" + "、".join(bad[:5])
+    if len(rows) < 2:
+        return None, "只有一个指标能取到数，构不成对比图"
+    return {"columns": ["指标", "值"], "rows": rows}, ""
+
+
 def _render_parts(slot, res: SlotResult, max_rows: int = MAX_DOC_ROWS) -> list[str]:
     """多指标槽位的正文。🔴 **只有一种拼法**：能拼成一张「指标一览」就拼，拼不了就一人一块。
 
@@ -529,6 +560,9 @@ def _preview_slot(slot, res: SlotResult, chart_key: str, max_rows: int) -> dict:
         "parts": [_part(p) for p in (res.parts or ())],
         # 空串 = 这个槽位没有图（或图没画出来）。原因在 `chart_failures` 里。
         "chart_key": chart_key,
+        # 🆕 批 3：输出形式。前端据此在**只出图**时不再画那张预览表 ——
+        # 否则预览看着是"表 + 图"，出件却只有图，两边对不上。
+        "output": (getattr(slot, "output", "") or "").strip().lower(),
     }
 
 
@@ -642,6 +676,10 @@ def _compare_slot(key: str, res: SlotResult, previous: dict | None, per) -> dict
         if a is None or b is None:
             continue
         return {"slot": key, "column": str(col), "prev": a, "cur": b,
+                # 🆕 2026-11-04：正文里那一行要印**槽位名**，不是结果列名。
+                # 列名是执行细节（表型口径恒为 `metric_value`、SQL 型口径就是用户
+                # SQL 里的别名），读者看不懂；只有一槽多列时才需要补列名区分。
+                "label": key.split(".", 1)[-1], "n_columns": len(res.columns),
                 # 🔴 上期为 0 时**不给百分比**（除零），文档里写明为什么。
                 "delta": (None if a == 0 else (b - a) / abs(a) * 100.0),
                 "prev_period": label,
@@ -655,13 +693,21 @@ def _fmt_num(value: float) -> str:
 
 
 def _compare_lines(cmp: dict) -> list[str]:
-    """正文里那一行 —— 必须**同时**说清"比的是哪一列、上一期是哪期"。"""
+    """正文里那一行 —— 必须**同时**说清"比的是哪个槽位、上一期是哪期"。
+
+    🔴 名字取**槽位名**（「核心指标」/「分项指标」），⛔ 不取结果列名：
+    表型口径的列名恒为 `metric_value`、SQL 型口径是用户 SQL 里的别名
+    （2026-11-04 用户报「总览印着 metric_value、分项印着 avg_accounts_per_case」）。
+    只有一槽多列时列名才有区分意义，那时补一个括注。
+    """
     when = cmp["prev_period"] or "上一次"
     if cmp["delta"] is None:
         move = "上期为 0，不计算变化率"
     else:
         move = f"变化 {cmp['delta']:+.1f}%"
-    return ["", f"（上期对比 · 「{cmp['column']}」：{when} "
+    name = str(cmp.get("label") or cmp["column"])
+    col_hint = f"（{cmp['column']}）" if int(cmp.get("n_columns") or 1) > 1 else ""
+    return ["", f"（上期对比 · 「{name}」{col_hint}：{when} "
                 f"{_fmt_num(cmp['prev'])} → 本次 {_fmt_num(cmp['cur'])}，{move}）"]
 
 
@@ -673,7 +719,9 @@ async def build_report(spec: ReportSpec, *, bindings: dict | None = None,
                        preview: bool = False, period=None,
                        data_range: bool = True,
                        warnings_in_doc: bool = True,
-                       previous: dict | None = None) -> BuildResult:
+                       previous: dict | None = None,
+                       range_window: tuple[str, str] | None = None,
+                       metric_time_cols: dict | None = None) -> BuildResult:
     """按模板骨架取数并组装 Markdown + 证据链。
 
     `fetch_metric(metric, slot) -> dict`：**注入**的取数口。返回 `ok` / `sql` /
@@ -693,6 +741,11 @@ async def build_report(spec: ReportSpec, *, bindings: dict | None = None,
     `previous`（🆕 BR-6）：上一次**同绑定签名**运行的逐槽位快照
     （`store.previous_run_for_sig()` 的 `values`）。给了就在每个可比槽位下面加一行
     「上期对比」，⛔ 比不了的不写 —— 那行是给读者判断趋势用的，编出来比没有更糟。
+
+    `range_window`（🆕 批 3d）：计划上存死的统计区间 `(start, end)`。只要槽位**没有**
+    自己声明时间口径，就按**这个指标自己的** `time_column`（`metric_time_cols`）
+    下发 `{field, start, end}`。🔴 没声明时间列的指标**保持默认口径**（⛔ 拿别人的列
+    套上去 = 改口径，且报告上看不出来）—— 建计划时已如实回给用户。
 
     `narrative(payload) -> (dict[章节: 段落], 错误原因)`：🆕 B1c 注入的叙述口。
     `payload` 的形状见 `narrative.build_payload`（只含 `narrative=True` 的章）。
@@ -726,6 +779,24 @@ async def build_report(spec: ReportSpec, *, bindings: dict | None = None,
                        or tuple(m.strip() for m in slot.metrics if str(m or "").strip()))
             planned.append((si, mi, slot, key, metrics))
 
+    # 🆕 2026-11-04：计划里配了统计区间、但**有些指标根本没声明时间列** ⇒ 区间对它们
+    # 不生效（`_fetch_one` 只给有 `time_column` 的指标下发窗口）。正文每章都写着
+    # 「数据区间：X ~ Y」，不点名就是**用排版说谎**：读者会以为那个数落在这段区间里。
+    # ⚠️ 与 `routes_reports._range_unapplied` 同一条判据（那边回给保存/生成回执）；
+    #    这里是**文档**那一行，两处都必须说，⛔ 不能只说不做或只做不说。
+    _range_ignored: dict[int, list[str]] = {}
+    _range_total: dict[int, int] = {}
+    if range_window:
+        for _si, _mi, _slot, _key, _metrics in planned:
+            if not _metrics:
+                continue
+            _range_total[_si] = _range_total.get(_si, 0) + len(_metrics)
+            if str(getattr(_slot, "time_range", "") or "").strip() not in ("", "default"):
+                continue        # 槽位自己声明了口径 ⇒ 已有「本章另有指标口径」那一行
+            for _m in _metrics:
+                if not str((metric_time_cols or {}).get(str(_m), "") or "").strip():
+                    _range_ignored.setdefault(_si, []).append(str(_m))
+
     sem = asyncio.Semaphore(SLOT_CONCURRENCY)
     # 单槽位时限：内层回环读超时 + 余量。🔴 到点标缺口，⛔ 不让一个慢槽位拖死整份报告。
     slot_timeout = float(settings.agent_tool_loopback_timeout) + 5.0
@@ -744,11 +815,23 @@ async def build_report(spec: ReportSpec, *, bindings: dict | None = None,
         """
         from .runner import metric_memo_key
 
-        key = metric_memo_key(metric, slot)
+        # 🆕 批 3d：计划存了统计区间 ⇒ 该指标**没声明**时间口径时按它自己的
+        # `time_column` 下发。槽位自己声明过的（含模板/覆写写的）一律不动。
+        eff = slot
+        _own = str(getattr(slot, "time_range", "") or "").strip()
+        if range_window and _own in ("", "default"):
+            _tc = str((metric_time_cols or {}).get(str(metric), "") or "").strip()
+            if _tc:
+                import dataclasses as _dc
+
+                eff = _dc.replace(slot, time_range={
+                    "field": _tc, "start": str(range_window[0]),
+                    "end": str(range_window[1])})
+        key = metric_memo_key(metric, eff)
         task = memo.get(key)
         try:
             if task is None:
-                task = asyncio.ensure_future(fetch_metric(metric, slot))
+                task = asyncio.ensure_future(fetch_metric(metric, eff))
                 memo[key] = task
             # 🔴 `shield`：某个槽位等到超时⛔ 不许把这条**共享**取数取消掉 ——
             # 取消会让后面同键的槽位拿到 `CancelledError`，"一处慢"变成"处处失败"。
@@ -900,33 +983,52 @@ async def build_report(spec: ReportSpec, *, bindings: dict | None = None,
     ok_count = gap_count = 0
     gaps: list[str] = []
 
-    async def _chart_lines(slot, res: SlotResult, key: str) -> list[str]:
+    async def _chart_lines(slot, res: SlotResult, key: str) -> tuple[list[str], bool, str]:
         """槽位自己的那张图。🔴 数据**只**来自这个槽位的结果（判据 J4）。
 
         `key` 同时是正文里的图片地址与 `images` 的键（`doc_export.image_bytes`
         按**地址原样**查），⛔ 不要分别生成两套。
+
+        🆕 批 3：返回 `(正文, 画出来没有, 没画出来的原因)` —— 「只出图」那一档
+        画不出来时要**回落表格**，而回落的原因必须能写出来（⛔ 只留一个空标题）。
         """
-        if render_chart is None or not slot.chart or not res.ok:
-            return []
+        if render_chart is None:
+            return [], False, "平台未启用图表渲染"
+        if not res.ok:
+            return [], False, "该槽位没有取到数据"
         if res.parts:
-            # 🆕 B1i：多指标槽位 ≠ 一个结果集 ⇒ 画不了（一张图只能画一组数）。
-            # ⛔ 静默跳过：模板明明声明了图，用户会以为漏了。
-            chart_failures.append(
-                f"{slot.label} — 多指标槽位不出图（一张图只能画一个结果集）")
-            return []
-        dataset = {"columns": list(res.columns),
-                   "rows": [list(r) for r in res.rows]}
+            # 🆕 批 3b：多指标槽位 ⇒ **按指标名画对比图**（一个指标一根柱）。
+            # 只在每个指标都是"单列单行"时成立：一旦有指标回了多行/多列，
+            # 它们的维度与行数互不相干，硬拼出来的图会把两套口径画在同一根轴上。
+            dataset, why = _parts_chart_dataset(res.parts)
+            if dataset is None:
+                chart_failures.append(f"{slot.label} — {why}")
+                return [], False, why
+            # 🆕 2026-11-04：多指标槽位的数据形状是**确定的**（`指标 / 值` 两列）
+            # ⇒ 不需要模板声明图型也能画。原来「没声明 `chart` 就退出」那一句在
+            # parts 分支**之前**，于是「再绑一个指标会按指标名做对比图」这条屏上
+            # 承诺**一次也没兑现过**：绑多个指标 + 只出图 ⇒
+            # 「图表未能生成：槽位没有声明图型或分组维度，已改用表格」。
+            # 这里只补**默认值**（`auto` ⇒ 单一数值列 + 一个分类列 ⇒ 柱状对比图），
+            # 模板若声明了 `chart` 就一个字节都不改。
+            chart = dict(slot.chart) if slot.chart else {"auto": True}
+        else:
+            if not slot.chart:
+                return [], False, "槽位没有声明图型或分组维度"
+            chart = dict(slot.chart)
+            dataset = {"columns": list(res.columns),
+                       "rows": [list(r) for r in res.rows]}
         try:
-            png, why = await render_chart(dict(slot.chart), dataset)
+            png, why = await render_chart(chart, dataset)
         except Exception as e:              # noqa: BLE001 —— 一张图不该拖垮整份报告
             png, why = None, f"图表渲染出错（{type(e).__name__}）"
         if not png:
             # ⚠️ 只留一行说明：⛔ 不留源码围栏 —— 围栏的数据来自 `ctx.last_query`，
             # 一次 run 只有一份，多槽位必然画成别人的数（§2.4）。
             chart_failures.append(f"{slot.label} — {why or '原因未知'}")
-            return [f"（图表未能生成：{why or '原因未知'}）", ""]
+            return [f"（图表未能生成：{why or '原因未知'}）", ""], False, why or "原因未知"
         images[key] = png
-        return [f"![{slot.label}]({key})", ""]
+        return [f"![{slot.label}]({key})", ""], True, ""
 
     for si, sec in enumerate(spec.sections):
         lines.append(f"## {sec.heading}")
@@ -940,6 +1042,13 @@ async def build_report(spec: ReportSpec, *, bindings: dict | None = None,
             _line = f"> 数据区间：{per.line()}"
             if _own:
                 _line += "；本章另有指标口径：" + "、".join(_own)
+            _miss = _range_ignored.get(si) or []
+            if _miss:
+                _all = len(_miss) >= _range_total.get(si, 0)
+                _who = "本章指标" if _all else f"本章有 {len(_miss)} 个指标"
+                # 点名到 id：读者要能回绑定页找它（与缺口行同一个口径）。
+                _line += (f"；{_who}未声明时间列，未按该区间取数"
+                          f"（{'、'.join(_miss)}）")
             lines.append(_line)
             lines.append("")
         slot_dicts = []
@@ -965,9 +1074,26 @@ async def build_report(spec: ReportSpec, *, bindings: dict | None = None,
             # 🆕 B1b：结果槽位**不取数、不调执行器**，只按 qid 从登记簿里取
             # （上限按槽位自己的 `max_rows`）。
             cap = MAX_DOC_ROWS if kind == "m" else slot.max_rows
-            lines.extend(_render_slot(slot, res, max_rows=cap))
+            # 🆕 批 3：输出形式。`""`/未知值 = 跟随（= 历史行为：表 + 图）。
+            output = (getattr(slot, "output", "") or "").strip().lower()
+            if output not in ("both", "chart", "table"):
+                output = ""
+            want_table = output != "chart"
+            want_chart = output != "table"
             chart_key = f"chart:report:{si}.{kind}{idx}"
-            lines.extend(await _chart_lines(slot, res, chart_key))
+            chart_body, drew, chart_why = ([], False, "")
+            if want_chart:
+                chart_body, drew, chart_why = await _chart_lines(slot, res, chart_key)
+            if want_table:
+                lines.extend(_render_slot(slot, res, max_rows=cap))
+                lines.extend(chart_body)
+            elif drew:
+                lines.extend(chart_body)
+            else:
+                # 「只出图」但没画出来 ⇒ **回落表格** + 如实说明（⛔ 只留一个空标题）。
+                lines.append(f"（图表未能生成：{chart_why}，已改用表格）")
+                lines.append("")
+                lines.extend(_render_slot(slot, res, max_rows=cap))
             # 🆕 BR-6：同一绑定签名的上一次 → 这一行「上期对比」。
             cmp = _compare_slot(slot_key(sec.heading, slot.label), res, prev_map, per)
             if cmp:
@@ -996,8 +1122,15 @@ async def build_report(spec: ReportSpec, *, bindings: dict | None = None,
             lines.append("")
         sections.append({"heading": sec.heading, "slots": slot_dicts})
         if preview:
+            # 🆕 2026-11-04：示意图**单独给一格**（`diagram` = mermaid 源码）。
+            # 🔴 预览屏不能把源码当正文原样显示：那边用 `v-mermaid` 就地画成图，
+            # 画不出来才回落成代码块（`lib/mermaid.js` 的既有行为）。
+            from .narrative import split_diagram
+
+            prose, diagram = split_diagram(para)
             preview_sections.append({"heading": sec.heading,
-                                     "narrative": para,
+                                     "narrative": prose.strip(),
+                                     "diagram": diagram,
                                      "slots": preview_slots})
 
     if gaps:
@@ -1038,6 +1171,7 @@ async def build_report(spec: ReportSpec, *, bindings: dict | None = None,
             "heading": sec.heading,
             "narrative": bool(sec.narrative),
             "narrative_hint": sec.narrative_hint,
+            "diagram": bool(sec.diagram),
             "slots": [m.label for m in sec.metrics],
             "results": [str(getattr(r, "label", "") or "") for r in sec.results],
         } for sec in spec.sections],

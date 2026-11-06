@@ -37,15 +37,31 @@ def _fired_key(now: _time.struct_time) -> str:
     return _time.strftime("%Y%m%d%H%M", now)
 
 
+def _plan_range(plan):
+    """计划上存死的统计区间 `(start, end)`；没配 ⇒ `None`。🆕 批 3d。
+
+    🔴 两列**同进同出**：半截区间一律当"没配"（路由层已 400，这里是读侧兜底）。
+    """
+    start = str(getattr(plan, "range_start", "") or "").strip()
+    end = str(getattr(plan, "range_end", "") or "").strip()
+    return (start, end) if start and end else None
+
+
 def _period_for(plan, now=None):
     """这一期覆盖的时间段（🆕 S1）。
 
     🔴 由 **cron 推**上一完整周期，不是从数据里读的（指标执行器不回传时间窗口）
     ⇒ `source="plan"`，正文带「（按计划周期推导）」。判不了的形状返回空 `Period()`
     ⇒「未识别时间区间」：**不阻断报告**，⛔ 也绝不回落「本期」。
-    """
-    from .period import derive_from_cron
 
+    🆕 批 3d：计划上配了统计区间 ⇒ **直接用那一段**（`source="manual"`，不带推导标注）。
+    它是用户明写的，不是推的。
+    """
+    from .period import Period, derive_from_cron
+
+    window = _plan_range(plan)
+    if window:
+        return Period(start=window[0], end=window[1], source="manual")
     return derive_from_cron(getattr(plan, "cron", ""), now)
 
 
@@ -68,6 +84,23 @@ def resolve_plan_spec(tenant_id: str, plan):
     # 🆕 装帧：三态 —— `None` = 跟随模板（⛔ 不是"关掉"）。
     if getattr(plan, "cover", None) is not None:
         spec = dataclasses.replace(spec, cover=bool(plan.cover))
+    # 🆕 轴 C：文件格式。`""` = 跟随模板。
+    from .spec import REPORT_FORMATS
+
+    fmt = str(getattr(plan, "format", "") or "").strip().lower()
+    if fmt:
+        if fmt not in REPORT_FORMATS:
+            return None, (f"计划里的导出格式「{fmt}」不支持"
+                          f"（可用：{' / '.join(REPORT_FORMATS)}）")
+        # 🔴 在这里拦、⛔ 不等到导出层抛：版式/装帧是**模板**声明的，用户在计划上
+        # 只看到"格式"，看不出这两条会冲突；到导出时才炸等于"每期都失败"。
+        if spec.layout != "plain" and fmt != "docx":
+            return None, (f"模板版式是 {spec.layout}，而 {fmt} 只支持通用版式"
+                          f"（plain）⇒ 请把计划格式改回 docx，或把模板版式改回 plain。")
+        if spec.cover and fmt != "docx":
+            return None, (f"模板开了封面（装帧），而 {fmt} 没有装帧层 ⇒ "
+                          f"请把计划格式改回 docx，或在计划里显式关掉封面。")
+        spec = dataclasses.replace(spec, format=fmt)
     return spec, ""
 
 
@@ -205,6 +238,8 @@ class ReportScheduler:
         if spec is None:
             reason = _spec_failure(plan, spec_err)
             store.finish(plan.id, status="failed", error=reason)
+            await self._notify_creator(plan, status="failed", error=reason,
+                                       result=None, fired_key=fired_key)
             await self._deliver(plan, spec, None, reason, fired_key)
             return
 
@@ -215,6 +250,8 @@ class ReportScheduler:
                       f"计划已自动停用（不会改用系统身份代替执行）。")
             store.disable(plan.id, reason=reason)
             logger.warning(f"📊 定期报告计划 {plan.id} 已停用：{reason}")
+            # ⚠️ 这里**不**调 `_notify_creator`：要通知的那个人（创建者）已经
+            # 不存在了，写进他的铃铛等于写进一个没人登录的桶。
             await self._deliver(plan, spec, None, reason, fired_key)
             return
 
@@ -223,9 +260,11 @@ class ReportScheduler:
             bindings=plan.bindings, trigger="schedule",
             # 🆕 S1：期次 —— 不传时标题恒落「本期」，三份周报并排看不出是哪一周。
             period=_period_for(plan),
+            # 🆕 批 3d：计划存了统计区间 ⇒ 它同时是**取数窗口**（⛔ 只改标题不改取数）。
+            range_window=_plan_range(plan),
             custom=bool(plan.spec_override),
-            # 🆕 批 3：计划钉的文风提示词（运行时取当前版本，漂移在回执里）。
-            prompt_id=plan.prompt_id, prompt_version=plan.prompt_version,
+            # 🆕 批 C③：叙述口味三档（键；`compose_system` 里才翻成话术）。
+            tone=getattr(plan, "tone", ""),
             # 🆕 批 7：保存计划时的口径快照 —— 指标定义被改过就在报告第一屏写明。
             metric_snapshot=plan.metric_snapshot,
             # 🆕 BR-5：把计划 id 钉到运行记录上 —— 下载端点据此认「计划收件人」。
@@ -234,7 +273,58 @@ class ReportScheduler:
         )
         status = result["status"] if result["ok"] else "failed"
         store.finish(plan.id, status=status, error=result["error"])
+        await self._notify_creator(plan, status=status, error=result["error"],
+                                   result=result, fired_key=fired_key)
         await self._deliver(plan, spec, result, result["error"], fired_key)
+
+    async def _notify_creator(self, plan, *, status: str, error: str,
+                              result: dict | None, fired_key: str) -> None:
+        """🆕 批 C②：这次没跑成（失败 / 有槽位缺数据）⇒ 给**创建者**发一条站内提醒。
+
+        ## 三条边界，每条都有代价
+
+        1. **只在定时这条路上调。**「立即跑一次」⛔ 不通知任何人：按钮是人自己点的，
+           结果就在他眼前，再写一条铃铛只是加噪声（那条路本来就"不送任何信"）。
+        2. **创建者已经在收件人里 ⇒ 不重复。** `deliver` 已经给他写过一条，标题里
+           就带着失败原因；再写一条是同一个事实在铃铛里出现两次。
+        3. **只在 `failed` / `partial` 时写。** `ok` 说明文件已经生成且槽位齐全，
+           失败的通知就是"狼来了"。
+
+        🔴 通知**写不进去不许影响计划状态**（状态在上面已经落库了）：这里只记日志。
+        """
+        if status not in ("failed", "partial"):
+            return
+        if not bool(getattr(plan, "notify_on_failure", True)):
+            return
+        creator = str(getattr(plan, "created_by", "") or "").strip()
+        if not creator:
+            return
+        if any(str(w or "").strip() == creator for w in (plan.recipients or [])):
+            return
+        name = plan.name or plan.report_id
+        gaps = list((result or {}).get("gaps") or [])
+        if status == "partial":
+            title = f"定期报告「{name}」有槽位缺数据"
+        else:
+            title = f"定期报告「{name}」这次没跑成"
+        lines: list[str] = []
+        if error:
+            lines.append(str(error))
+        if gaps:
+            lines.append(f"缺数据的槽位 {len(gaps)} 个。")
+        # 🔴 给"下一步"而不是"建议联系管理员"：这一屏就能重跑。
+        lines.append("详情见「报告 › 运行记录」；也可以在计划上点「立即跑一次」重试。")
+        try:
+            from .delivery import _write_inbox
+
+            await asyncio.to_thread(
+                _write_inbox, self._tenant_id, creator, name, title,
+                "\n".join(lines), result,
+                # ⛔ 别用 `report:{plan}:{fired}`：那是发给**收件人**的键，
+                # 同一个键会让创建者那条被当成重复投递吞掉。
+                f"report-fail:{plan.id}:{fired_key}")
+        except Exception as e:  # noqa: BLE001 —— 铃铛写不进去不拖垮计划
+            logger.warning(f"📊 失败通知没写进去（plan={plan.id}）: {e}")
 
     async def _deliver(self, plan, spec, result: dict | None,
                        error: str, fired_key: str) -> None:
@@ -314,8 +404,12 @@ async def run_plan_once(tenant_id: str, plan,
         spec, tenant_id=tenant_id, username=plan.created_by,
         bindings=plan.bindings, trigger="manual",
         period=_period_for(plan),
+        # 🆕 批 3d：与定时那条**同一个**窗口（手工试跑必须与存下来那份取同一段）。
+        range_window=_plan_range(plan),
         custom=bool(plan.spec_override),
-        prompt_id=plan.prompt_id, prompt_version=plan.prompt_version,
+        # 🆕 批 C③：与定时那条**同一条**口味（「先试一次」试出来的腔调
+        # 必须就是存下来那份会用的腔调）。
+        tone=getattr(plan, "tone", ""),
         metric_snapshot=plan.metric_snapshot,
         plan_id=plan.id,
         # ⚠️ HTTP 那条路会传 20s（没有工具门兜着，反代 60s 就断）；

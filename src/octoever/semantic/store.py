@@ -54,6 +54,11 @@ class Metric:
     expr: str = ""           # SQL 表达式
     default_table: str = ""  # 默认关联表
     default_filter: str = "" # 默认过滤条件
+    # 口径类型：`"table"` = 单表 + 表达式（默认，存量行都是这个）；`"sql"` = 一整条只读 SELECT
+    # （可 JOIN / 子查询 / CTE，存 `sql_text`，时间窗口用 `{{start}}` / `{{end}}` 占位符）。
+    # 🔴 NULL / 空串一律读成 `"table"` —— ALTER 补列时不会给旧行填值（见 `models/semantic.py`）。
+    source_kind: str = "table"
+    sql_text: str = ""
     # 时间维度声明（A3）：执行器的 `time_range` **只认这一列**。空 = 没声明 ⇒
     # 带时间的问句一律回落自由 SQL（⛔ 别猜列名：猜错是静默算错）。
     time_column: str = ""
@@ -82,9 +87,13 @@ class Metric:
         # published 缺省保持 True（历史 JSON/导入数据视为已发布），其余缺省空串
         # ⚠️ 列表型字段必须一起列进 `[]` 分支：否则缺键时会拿到空串，
         # 后续 `for c in metric.group_columns` 会逐字符遍历（"district" → d/i/s…）。
-        return cls(**{k: d.get(k, True if k == "published"
-                              else ([] if k in ("visible_roles", "group_columns") else ""))
-                      for k in cls.__dataclass_fields__.keys()})
+        m = cls(**{k: d.get(k, True if k == "published"
+                            else ([] if k in ("visible_roles", "group_columns") else ""))
+                   for k in cls.__dataclass_fields__.keys()})
+        # 存量 JSON / 旧导入没有这两个键（或显式给了 None）⇒ 一律读成"表型"。
+        m.source_kind = (str(m.source_kind or "")).strip().lower() or "table"
+        m.sql_text = m.sql_text or ""
+        return m
 
     def visible_to(self, role: str) -> bool:
         """指标级 ACL：发布 + 角色白名单 双层过滤。
@@ -196,6 +205,8 @@ class SemanticStore:
                 id=r.id, name=r.name or "", aliases=r.aliases or "",
                 expr=r.expr or "", default_table=r.default_table or "",
                 default_filter=r.default_filter or "", format=r.format or "",
+                # 口径类型：NULL（ALTER 补列后的存量行）/ 空串一律读成 `"table"`。
+                source_kind=(r.source_kind or "table"), sql_text=r.sql_text or "",
                 time_column=r.time_column or "",
                 group_columns=list(r.group_columns) if getattr(r, "group_columns", None) else [],
                 target=r.target or "", category=r.category or "",
@@ -449,6 +460,11 @@ class SemanticStore:
                     expr=kwargs.get("expr", ""),
                     default_table=kwargs.get("default_table", ""),
                     default_filter=kwargs.get("default_filter", ""),
+                    # 口径类型：显式写归一后的值（`"table"` / `"sql"`），⛔ 不写 NULL ——
+                    # 免得"新行有值、老行 NULL"两种形态在导出/导入里各走一条分支。
+                    source_kind=("sql" if (kwargs.get("source_kind") or "").strip().lower() == "sql"
+                                 else "table"),
+                    sql_text=kwargs.get("sql_text", "") or "",
                     time_column=kwargs.get("time_column", "") or "",
                     group_columns=kwargs.get("group_columns") or [],
                     format=kwargs.get("format", ""),

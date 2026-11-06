@@ -18,7 +18,8 @@
 | 读模板 / 读运行记录 | 任何登录用户 | 全是**只读**，且运行记录按空间隔离 |
 | **即时生成**（`POST /generate`） | 任何登录用户 | 与对话里 `report_generate` 同权：它只能读**他自己**有权限的数（回环令牌 = 本人） |
 | **计划增删改**（`POST/PUT/DELETE /plans`） | **`admin`+** | 计划会以**创建者身份**在后台反复取数（跨天、无人值守）⇒ 它是"替一个人长期读数据"的授权 |
-| **模板另存 / 改 / 删**（`POST/PUT/DELETE /templates`） | **`admin`+** | 自定义模板是**空间级**的：它决定这个空间每一份报告长什么样。与计划同权，且**出厂模板只读**（`_reject_builtin_template`） |
+| **模板新建 / 另存**（`POST /templates`） | 任何登录用户 | 🆕 2026-10-31 用户拍板「支持自建，所有用户」；🆕 2026-11-01 起 `base_id` 留空即**从零新建**（不只是派生副本）。管理员默认建**空间级**，其他人默认建**私有**（只有自己看得到、选得到）。要建空间级 ⇒ 只有管理员 |
+| **改 / 删模板**（`PUT/DELETE /templates`） | **创建者本人**或 **`admin`+** | 自己的私有模板自己管；**别人**的私有模板只有管理员能动。`visibility` 只有管理员能拨（提升为空间级）。出厂模板一律只读（`_reject_builtin_template`） |
 
 ## 🔴 计划里存的 `created_by` 是**执行身份**
 
@@ -33,7 +34,7 @@ import logging
 import re
 import time as _time
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from ..utils.module_gate import require_module
@@ -64,12 +65,80 @@ _MEDIA_TYPES = {
 #  请求体
 # ═══════════════════════════════════════════════════════════
 
+
+def _range_pair(start, end):
+    """请求里的统计区间 → `(start, end)`；没配/半截 ⇒ `("", "")`。🆕 批 3d。
+
+    🔴 两列**同进同出**：只填一头一律当"没填"（路由层已 400，这里是兜底）。
+    返回值同时用于两处：期次文案（`_period_with_cron`）与**取数窗口**。
+    """
+    a = str(start or "").strip()
+    b = str(end or "").strip()
+    return (a, b) if a and b else ("", "")
+
+
+def _range_error(start, end) -> str:
+    """统计区间的形状校验（`""` = 没问题）。🆕 批 3d。
+
+    ⛔ 别让半截/倒置的区间走到运行期：那会取出一段空数据，而报告上看不出为什么。
+    """
+    from datetime import date
+
+    a, b = str(start or "").strip(), str(end or "").strip()
+    if not a and not b:
+        return ""
+    if not a or not b:
+        return "统计区间要成对填（现在只填了一头）。"
+    try:
+        da = date.fromisoformat(a)
+        db = date.fromisoformat(b)
+    except ValueError:
+        return "统计区间必须是 YYYY-MM-DD。"
+    if da > db:
+        return "统计区间的起始日期晚于结束日期。"
+    return ""
+
+
+def _period_with_cron(period: str, cron: str, range_start: str = "", range_end: str = ""):
+    """统计区间优先；其次人工期次；再其次按计划 cron 推**上一完整周期**。
+
+    🔴 只在**调用方给了 cron** 时才推：没有计划的即时生成没有周期可依，
+    推出来的"上一周"只是猜测（`report/period.py` 明写"错的期次比没有期次糟"）。
+    推不出来返回空串 ⇒ 正文照旧写「未识别时间区间」，⛔ 不回落「本期」。
+
+    🆕 批 3d：计划把区间**存死**了 ⇒ 期次就是那一段（`source="manual"`，不带推导标注），
+    ⛔ 不再按 cron 推 —— 否则标题写着本周、数取的是用户指定的那一段。
+    """
+    a, b = _range_pair(range_start, range_end)
+    if a and b:
+        from ..report.period import Period
+
+        return Period(start=a, end=b, source="manual")
+    text = str(period or "").strip()
+    if text:
+        return text
+    cron = str(cron or "").strip()
+    if not cron:
+        return ""
+    from ..report.period import derive_from_cron
+
+    return derive_from_cron(cron)
+
+
 class ReportGenerateRequest(BaseModel):
     report_id: str
     #: `{章节.槽位: 指标名或 id}`，与工具入参同形
     bindings: dict[str, str] = Field(default_factory=dict)
     #: 进标题的时段（如「2026 年第 41 周」）；空 = 未识别时间区间（⛔ 不是「本期」）
     period: str = ""
+    #: 🆕 计划的跑法（5 段 cron）。`period` 为空时按它推**上一完整周期**
+    #: （与定时链路 `scheduler._period_for` 同一个 `derive_from_cron`）。
+    #: ⛔ 别在前端自己算：两套算法漂了，标题上那一期就会与真正取数的那一段对不上。
+    cron: str = ""
+    #: 🆕 批 3d：计划上存死的统计区间（ISO 日期，**含端点**）。
+    #: 给了 ⇒ 它同时是期次文案与**取数窗口**（按每个指标自己的 `time_column` 下发）。
+    range_start: str = ""
+    range_end: str = ""
     #: 🆕 结果槽位：`{槽位: qid}`（门户/前端自己取好数时用）
     sources: dict[str, str] = Field(default_factory=dict)
     #: 🆕 结果槽位的数据源。每项 `{qid?, columns, rows, metric?, sql?}`；
@@ -79,9 +148,8 @@ class ReportGenerateRequest(BaseModel):
     #: 🆕 B2：这条请求要用的**自定义结构**（章节/标题/槽位 label）。空 = 内置模板原样。
     #: 🔴 形状与校验只有一份实现：`report/spec.py::apply_override`。
     spec_override: dict | None = None
-    #: 🆕 批 3：这次用的叙述文风提示词（`/reports/prompts` 那些 id）。空 = 只用合规红线。
-    prompt_id: str = ""
-    #: 🆕 批 3：③ 一句话口味。**不落库**，只随这一次调用（长度上限见 `report/prompts`）。
+    #: 🆕 批 3：③ 一句话口味，也是**唯一**那层用户措辞。**不落库**，只随这一次调用
+    #: （长度上限见 `report/narrative.MAX_TONE_CHARS`）。2026-10-31 起「文风提示词」已下线。
     tone: str = ""
     #: 🆕 视觉档（`utils/doc_theme.THEMES`）。空 = **跟随模板**。
     visual: str = ""
@@ -130,6 +198,45 @@ class ReportDeliverRequest(BaseModel):
     recipients: list[str] = Field(default_factory=list)
 
 
+def _range_unapplied(bound: dict, time_cols: dict) -> list[str]:
+    """配了统计区间、但**没有声明时间列**的指标（区间对它们不生效）。🆕 批 3d。
+
+    🔴 必须回给调用方：这些指标会按自己的默认口径取数，而标题写着用户指定的那一段
+    —— 不说明就是"用排版说谎"。⛔ 也绝不拿别的列去套：那是改口径。
+    """
+    from ..report.builder import _split_metrics
+
+    out: list[str] = []
+    for value in (bound or {}).values():
+        for metric in _split_metrics(str(value or "")):
+            if not str(time_cols.get(metric, "") or "").strip() and metric not in out:
+                out.append(metric)
+    return out
+
+
+def _effective_bindings(spec, req_bind: dict) -> dict:
+    """请求里的绑定 + **模板槽位自己声明的指标**（与 `build_report` 同一条回落）。
+
+    🔴 `_range_unapplied` 判的是「这一份实际会用哪些指标」——只看请求体里那份
+    绑定会漏掉模板写死的指标（如 `case_trend` 每个槽位都写着 `案件数量`），
+    于是文档那一行点了名、回执却说「都生效」，两边打架。
+    """
+    from ..report.builder import _split_metrics
+
+    out = dict(req_bind)
+    for sec in (getattr(spec, "sections", ()) or ()):
+        for slot in (getattr(sec, "metrics", ()) or ()):
+            key = f"{sec.heading}.{slot.label}"
+            if str(out.get(key, "") or "").strip():
+                continue
+            declared = (_split_metrics(getattr(slot, "metric", "") or "")
+                        or tuple(str(m).strip() for m
+                                 in (getattr(slot, "metrics", ()) or ()) if str(m).strip()))
+            if declared:
+                out[key] = ",".join(declared)
+    return out
+
+
 class ReportPlanRequest(BaseModel):
     report_id: str
     name: str = ""
@@ -139,12 +246,21 @@ class ReportPlanRequest(BaseModel):
     enabled: bool = True
     #: 🆕 B2：这条计划的自定义结构（空 = 按内置模板原样跑）。
     spec_override: dict | None = None
-    #: 🆕 批 3：叙述文风提示词。空 = 只用平台合规红线。
-    prompt_id: str = ""
     #: 🆕 视觉档。空 = 跟随模板（⛔ 不是"不加视觉层"）。
     visual: str = ""
     #: 🆕 装帧：`None` = 跟随模板；`True`/`False` = 显式要/不要。
     cover: bool | None = None
+    #: 🆕 轴 C：文件格式（`report/spec.py::REPORT_FORMATS`）。空 = 跟随模板。
+    format: str = ""
+    #: 🆕 批 C③：叙述口味三档（`""`/`标准`/`简明`/`详实`）。存**键**，话术在
+    #: `report/narrative.py::TONES` 里只有一份。
+    tone: str = ""
+    #: 🆕 批 3d：统计区间（ISO 日期，含端点）。都空 = 每次按 cron 推（历史行为）；
+    #: 都填 = **每次都用这一段**（同时是取数窗口，按每个指标自己的时间列下发）。
+    range_start: str = ""
+    range_end: str = ""
+    #: 🆕 批 C②：失败 / 有缺口时给创建者发站内提醒（默认开）。
+    notify_on_failure: bool = True
 
 
 class ReportPlanPatch(BaseModel):
@@ -159,13 +275,20 @@ class ReportPlanPatch(BaseModel):
     #: 🆕 B2：`null` = **恢复出厂结构**（所以判"有没有带这个字段"必须看
     #: `model_fields_set`，⛔ 不能看 `is not None`）。
     spec_override: dict | None = None
-    #: 🆕 批 3：换文风提示词（`""` = 不用文风）。带了就**重新钉版本**。
-    prompt_id: str | None = None
     #: 🆕 视觉档：`""` = 恢复成"跟随模板"；`null`/没带 = 不动。
     visual: str | None = None
     #: 🆕 装帧：`null` = 恢复成"跟随模板"（**所以判"发没发"必须看
     #: `model_fields_set`**）；`true`/`false` = 显式设置；没带 = 不动。
     cover: bool | None = None
+    #: 🆕 轴 C：`""` = 恢复成"跟随模板"；没带 = 不动（判据 `model_fields_set`）。
+    format: str | None = None
+    #: 🆕 批 C③：`""` = 标准。没带 = 不动（判据同样是 `model_fields_set`）。
+    tone: str | None = None
+    #: 🆕 批 3d：`""` = 改回"按 cron 推"。⚠️ 两列**同进同出**（只带一头 ⇒ 400）。
+    range_start: str | None = None
+    range_end: str | None = None
+    #: 🆕 批 C②：`false` 是有效值 ⇒ 判据必须是 `is not None`（⛔ 不是 truthy）。
+    notify_on_failure: bool | None = None
 
 
 # ═══════════════════════════════════════════════════════════
@@ -236,27 +359,6 @@ def _require_spec(tenant_id: str, report_id: str):
         return resolve_template(tenant_id, report_id)
     except SpecError as e:
         raise HTTPException(status_code=e.status, detail=e.detail) from None
-
-
-def _pin_prompt(tenant_id: str, username: str, prompt_id: str) -> tuple[str, int]:
-    """校验计划要用的文风提示词**现在**可用，并返回它当前的版本（= 钉住的那一版）。
-
-    🔴 保存时就钉版本：不钉的话，用户改完提示词"计划到底用哪版"就没法回答
-    （`docs/report-wizard-design.md` §3.5「计划必须记住当时用的哪一版」）。
-    不存在 / 是别人的个人模板 ⇒ **400**（⛔ 不静默置空：那会变成"计划看着配了文风、
-    跑起来没有"，而回执里只有一句泛泛的"叙述没写成"）。
-    """
-    pid = (prompt_id or "").strip()
-    if not pid:
-        return "", 0
-    from ..report.prompts import resolve_for_run
-
-    _style, info = resolve_for_run(tenant_id, username, pid, 0)
-    if not info.get("found"):
-        raise HTTPException(
-            status_code=400,
-            detail="叙述提示词不存在，或你没有权限使用它（个人提示词只有创建者能用）")
-    return pid, int(info.get("prompt_version") or 0)
 
 
 def _with_override(spec, override: dict | None):
@@ -423,11 +525,63 @@ def _check_visual(visual: str | None) -> str:
     return v
 
 
-def _plan_dict(plan, *, tenant_id: str = "", username: str = "") -> dict:
-    """计划的对外形状。🆕 批 3：带上文风提示词的名字与**漂移**。
+def _check_plan_format(fmt: str | None) -> str:
+    """计划的文件格式校验：`""` = 跟随模板；不认识 ⇒ 400。
 
-    🔴 漂移只走 `report.prompts.resolve_for_run`（**与运行时同一份实现**）：
-    列表说 v3、跑起来用的是 v5 这种"两处各算一遍"的坑，本仓已经踩过。
+    ⛔ 不认识的值不静默当作"跟随模板"：用户以为选了 PDF，每期到手的却是 docx。
+    """
+    v = str(fmt or "").strip().lower()
+    if not v:
+        return ""
+    from ..report.spec import REPORT_FORMATS
+
+    if v not in REPORT_FORMATS:
+        raise HTTPException(
+            status_code=400,
+            detail=(f"不支持的导出格式：{fmt}；可用："
+                    f"{' / '.join(REPORT_FORMATS)}（留空 = 跟随模板）"))
+    return v
+
+
+def _format_conflict(spec, fmt: str, cover: bool) -> str:
+    """计划格式与模板声明的版式/装帧是否冲突。空串 = 没问题。
+
+    🔴 与 `report/scheduler.py::resolve_plan_spec` 同一条规则、同一套话术：
+    保存时先拦，是为了不让人存一条"每期都失败"的计划。
+    """
+    if not fmt or fmt == "docx":
+        return ""
+    if spec.layout != "plain":
+        return (f"模板版式是 {spec.layout}，而 {fmt} 只支持通用版式（plain）"
+                f"⇒ 请把格式改回 docx，或把模板版式改回 plain。")
+    if cover:
+        return (f"模板开了封面（装帧），而 {fmt} 没有装帧层 ⇒ "
+                f"请把格式改回 docx，或在计划里显式关掉封面。")
+    return ""
+
+
+def _check_tone(tone: str | None) -> str:
+    """叙述口味三档校验：`""`/`标准` 都归一成 `""`；不认识 ⇒ 400。
+
+    🔴 归一必须做（`标准`→`""`）：否则库里同时躺着 `""` 与 `"标准"` 两种
+    **一模一样**的东西，日后按列分组统计会凭空多出一档。
+    ⛔ 不认识的值不静默当标准 —— 用户以为设了，跑出来是另一回事。
+    """
+    v = str(tone or "").strip()
+    from ..report.narrative import TONES
+
+    if v not in TONES:
+        raise HTTPException(
+            status_code=400,
+            detail=(f"不认识的叙述口味：{v}；可用：标准 / 简明 / 详实（留空 = 标准）"))
+    return "" if v == "标准" else v
+
+
+def _plan_dict(plan, *, tenant_id: str = "", username: str = "") -> dict:
+    """计划的对外形状。🆕 批 3。
+
+    ⚠️ 2026-10-31：「文风提示词」整层下线 ⇒ 原来的 `prompt_id`/`prompt_name`/
+    `prompt_drift` 不再下发（库里那两列保留不动，只是没人读）。
     """
     from ..report.bindings import display_bindings
 
@@ -455,29 +609,27 @@ def _plan_dict(plan, *, tenant_id: str = "", username: str = "") -> dict:
         # `False` = fork（本条计划钉住了自己的结构，模板怎么改都不影响它）。
         # 🔴 界面必须把这一行**显式**写出来：两种状态下"我改了模板"的后果相反，
         # 而屏幕上本来**看不出任何区别**（`spec_override` 空与非空长得一样）。
-        "follows_template": not bool(plan.spec_override),
+        # 🆕 批 3b：`slot_outputs` 只是**输出形式**，不改章节 ⇒ 结构仍算跟随模板。
+        # 判据必须看 `sections`，⛔ 别用"覆盖非空"：那会把只配了输出的计划
+        # 显示成「自定义结构」，用户会以为模板改章节不再影响它。
+        "follows_template": not bool((plan.spec_override or {}).get("sections")),
         # 🆕 视觉档：`""` = 跟随模板（前端下拉据此显示「跟随模板」）。
         "visual": getattr(plan, "visual", "") or "",
         # 🆕 装帧：`null` = 跟随模板（前端下拉据此显示「跟随模板」）。
         # ⛔ 别把 `None` 折成 `False`：那会把"没表态"显示成"明确不要封面"。
         "cover": getattr(plan, "cover", None),
-        # 🆕 批 3：钉的文风提示词与**当时那一版**；`drift` 是"现在库里已经是哪一版"
-        # —— 计划列表必须能说出这件事，否则用户改完提示词不知道该不该重存计划。
-        "prompt_id": plan.prompt_id,
-        "prompt_version": plan.prompt_version,
-        "prompt_name": "",
-        "prompt_drift": "",
+        # 🆕 轴 C：`""` = 跟随模板（前端下拉据此显示「跟随模板」）。
+        "format": getattr(plan, "format", "") or "",
+        # 🆕 批 3d：统计区间。都空 = 每次按 cron 推（界面显示「按周期推」）。
+        "range_start": getattr(plan, "range_start", "") or "",
+        "range_end": getattr(plan, "range_end", "") or "",
+        # 🆕 批 C③：叙述口味（`""` = 标准）。老库缺列 ⇒ 空串，⛔ 别让列表 500。
+        "tone": getattr(plan, "tone", "") or "",
+        # 🆕 批 C②：失败时是否通知创建者（老库缺列 ⇒ **开**，与列默认值一致）。
+        "notify_on_failure": bool(getattr(plan, "notify_on_failure", True)),
         "created_at": plan.created_at,
         "updated_at": plan.updated_at,
     }
-    if plan.prompt_id and tenant_id:
-        from ..report.prompts import resolve_for_run
-
-        _style, info = resolve_for_run(
-            tenant_id, username or plan.created_by, plan.prompt_id,
-            plan.prompt_version)
-        data["prompt_name"] = info.get("prompt_name") or ""
-        data["prompt_drift"] = info.get("note") or ""
     return data
 
 
@@ -488,20 +640,28 @@ def _plan_dict(plan, *, tenant_id: str = "", username: str = "") -> dict:
 class ReportTemplateCreate(BaseModel):
     """另存为自定义模板（S4）。"""
 
-    #: 必须是**出厂**模板的 id（⛔ 不支持从自定义再另存，见 template_store）。
-    base_id: str
+    #: 🆕 2026-11-01：**留空 = 从零新建一份全新模板**（用户：「希望用户都可以去建
+    #: 一份全新模板」）。非空则必须是**出厂**模板的 id（⛔ 不支持从自定义再另存，
+    #: 见 `template_store.create`）。从零建时 `structure` 必须自带完整章节与槽位。
+    base_id: str = ""
     name: str = ""
     #: 结构差量，与计划的 `spec_override` **同形**
     #: （`{sections, title_template, format, layout}`）—— 界面把结构编辑器里
     #: 那一份原样送来即可。
     structure: dict = Field(default_factory=dict)
+    #: 🆕 2026-10-31：可见范围。`""` = 按角色取默认（管理员 → `space`，其他人 → `private`）。
+    #: ⛔ 非管理员明确要 `space` ⇒ **403**，不静默降级 —— 降级了用户会以为
+    #: 同事也能用，而实际上只有他自己看得见。
+    visibility: str = ""
 
 
 class ReportTemplatePatch(BaseModel):
-    """改自定义模板：两个字段独立，`null`/没带 = 不动。"""
+    """改自定义模板：三个字段独立，`null`/没带 = 不动。"""
 
     name: str | None = None
     structure: dict | None = None
+    #: 🆕 2026-10-31：只有管理员能改；`"space"` = 提升为空间模板。
+    visibility: str | None = None
 
 
 def _unconfirmed_msg(unresolved: list[str]) -> str:
@@ -518,7 +678,9 @@ def _unconfirmed_msg(unresolved: list[str]) -> str:
 
 
 def _template_item(spec, tenant_id: str, *, custom: bool = False,
-                   base_id: str = "", structure: dict | None = None) -> dict:
+                   base_id: str = "", structure: dict | None = None,
+                   visibility: str = "space", owner: str = "",
+                   me: str = "") -> dict:
     """一个模板的对外形状（出厂 / 自定义**同一个**形状，靠 `custom` 区分）。
 
     🔴 `editable` 是给界面看的**判据**，⛔ 别让前端去比对 id 前缀：前缀是内部约定，
@@ -540,6 +702,9 @@ def _template_item(spec, tenant_id: str, *, custom: bool = False,
         # 🆕 视觉档（模板自带的默认值；计划里留空就继承它）。
         "visual": spec.visual,
         "cover": bool(spec.cover),
+        # 🆕 2026-10-31：左栏分组键（闭集，见 `spec.DOMAINS`）。自定义模板由
+        # `materialize` 继承基础模板的域；从零建的为空 ⇒ 界面归「我的模板」。
+        "domain": spec.domain,
         "requires_modules": list(spec.requires_modules),
         # ⚠️ 仍**列出**依赖缺的模板（灰显），⛔ 不静默隐藏：用户看不到它就不知道
         #     "为什么没有我要的那份"，只会以为平台没有这个能力。
@@ -551,6 +716,11 @@ def _template_item(spec, tenant_id: str, *, custom: bool = False,
         # 🆕 S4：出厂模板**只读**（改写入口根本不存在，这里只是把这句话递给界面）。
         "custom": bool(custom),
         "editable": bool(custom),
+        # 🆕 2026-10-31：可见范围与归属。`mine` 由**服务端**算（⛔ 界面拿用户名比）：
+        # 界面用它决定"这份该进「我的模板」组"，而用户名大小写/别名归一只有后端认。
+        "visibility": visibility,
+        "owner": owner,
+        "mine": bool(owner) and owner == (me or ""),
         "base_id": base_id,
         # 🆕 S4：自定义模板的差量原样回传。⛔ 别让结构编辑器从上面那个 `sections`
         # 反推 —— 它只带 label，会丢掉维度 / 图 / 过滤 / 时间口径，一存回去就静默改口径。
@@ -559,12 +729,32 @@ def _template_item(spec, tenant_id: str, *, custom: bool = False,
             {
                 "heading": sec.heading,
                 "metrics": [s.label for s in sec.metrics],
+                # 🆕 2026-10-31（用户：「哪些属于必选的都应该标注出来」）：
+                # **与 `metrics` 同序等长**的平行数组。⛔ 别改成对象数组 —— `metrics`
+                # 是字符串列表这件事被结构编辑器 / 向导 / 用例一起钉着，换形状会静默断线。
+                "required": [bool(s.required) for s in sec.metrics],
+                # 🆕 2026-11-01：每个槽位的分组维度（与 `metrics` 同序等长）。
+                # 🔴 界面要拿它判断"这条指标能不能挂到这个槽位"（`/reports/bindings/check`）；
+                # 不下发 ⇒ 选择面板只能干看着，用户绑上一条跨表/SQL 型指标后才在正文里
+                # 看到「⚠️ 缺数据」。⛔ 别改成对象数组 —— `metrics` 是字符串列表这件事
+                # 被结构编辑器 / 向导 / 用例一起钉着（同 `required` 那条理由）。
+                "dims": [list(s.dimensions) for s in sec.metrics],
+                # 🆕 批 2：每个槽位**最终生效**的图配置（与 `metrics` 同序等长，空对象 =
+                # 不画图）。结构编辑器用它把「跟随模板」那一档显示成真实图型 ——
+                # 光看差量 `structure` 只知道"没改过"，不知道继承下来的是柱还是饼。
+                # ⛔ 别改成对象数组（同 `required` / `dims` 的理由）。
+                "charts": [dict(s.chart) for s in sec.metrics],
+                # 🆕 批 3：每个槽位的输出形式（同序等长；空串 = 跟随/默认「表 + 图」）。
+                "outputs": [str(getattr(s, "output", "") or "") for s in sec.metrics],
                 "results": [s.label for s in sec.results],
                 "has_chart": any(bool(s.chart) for s in (*sec.metrics, *sec.results)),
                 # 🆕 B2：编辑结构时这两项要能原样带回去，否则一改章节就把
                 # 「这章要不要模型写一段」和它的要求默默清掉。
                 "narrative": bool(sec.narrative),
                 "narrative_hint": sec.narrative_hint,
+                # 🆕 2026-11-04：结构编辑器要能原样带回去，否则一改章节就把
+                # 「允许画一张示意图」默默清掉（与上面 narrative 同一条理由）。
+                "diagram": bool(sec.diagram),
             }
             for sec in spec.sections
         ],
@@ -574,14 +764,16 @@ def _template_item(spec, tenant_id: str, *, custom: bool = False,
 @router.get("/templates", dependencies=_GATE)
 async def list_report_templates(request: Request):
     """可用模板（**给配置界面选模板用**）：出厂模板在前，本空间自定义的在后。"""
-    _current_user(request)
-    from ..report.spec import REPORTS
+    me = _current_user(request)
+    is_admin = _is_admin(request)
+    from ..report.spec import DOMAINS, REPORTS
     from ..report.template_store import ReportTemplateStore, TemplateError, materialize
 
     tenant_id = get_tenant(request)
-    items = [_template_item(spec, tenant_id) for spec in REPORTS.values()]
+    items = [_template_item(spec, tenant_id, me=me) for spec in REPORTS.values()]
 
-    for tpl in ReportTemplateStore(tenant_id).list():
+    # 🆕 2026-10-31：普通用户只看到**空间级 + 自己建的私有**；管理员看全部。
+    for tpl in ReportTemplateStore(tenant_id).list(owner=me, is_admin=is_admin):
         try:
             spec = materialize(tpl)
         except TemplateError as e:
@@ -595,17 +787,99 @@ async def list_report_templates(request: Request):
                 "description": f"结构不可用：{e}", "error": str(e),
                 "format": "docx", "title_template": "", "version": "",
                 "layout": "plain", "visual": "", "cover": False,
-                "requires_modules": [], "periodic_default": "",
+                "domain": "", "requires_modules": [], "periodic_default": "",
+                "visibility": tpl.visibility, "owner": tpl.created_by,
+                "mine": bool(tpl.created_by) and tpl.created_by == me,
             })
             continue
         items.append(_template_item(spec, tenant_id, custom=True,
-                                    base_id=tpl.base_id, structure=tpl.structure))
+                                    base_id=tpl.base_id, structure=tpl.structure,
+                                    visibility=tpl.visibility,
+                                    owner=tpl.created_by, me=me))
 
     # 🆕 视觉风格清单：跟着模板列表一起下发（⛔ 不新开端点 —— 用户就在这一屏选）。
     from ..utils.doc_theme import THEMES
 
+    # 🆕 2026-10-31：`domains` 是**分组顺序**的单一真源（`spec.DOMAINS`），
+    # ⛔ 别让界面按"第一次出现的顺序"排 —— 注册表里插一条模板就会悄悄换组序。
     return {"templates": items,
+            "domains": list(DOMAINS),
             "themes": [{"name": t.name, "label": t.label} for t in THEMES.values()]}
+
+
+class BindingCheckItem(BaseModel):
+    """一条「指标 × 槽位维度」的预检。`metric` 收 id 或名字（与 `/metrics/query` 同口径）。"""
+
+    metric: str = ""
+    dimensions: list[str] = []
+
+
+class BindingCheckRequest(BaseModel):
+    items: list[BindingCheckItem] = []
+
+
+@router.post("/bindings/check", dependencies=_GATE)
+async def check_bindings(req: BindingCheckRequest, request: Request):
+    """预检：**这条指标能不能挂到这个槽位**（不执行 SQL，只编译口径）。
+
+    🔴 存在的理由：槽位的分组维度是模板给的，指标是用户挑的，两边**互不相识**。
+    表型指标只能查自己的 `default_table` ⇒ 维度不在那张表里、SQL 型指标还要外挂
+    分组、指标没有默认表 —— 这几种到取数那一刻才 400，用户只会在正文里看到
+    「⚠️ 缺数据」。这里把同一份判定提前到**选择与保存之前**。
+
+    ⛔ 不是第二条执行路径：判定复用 `build_metric_sql`（与真取数同一份），
+    且**不连库、不执行**（表目录来自连接器缓存）。
+
+    🔴 失败原因**逐条原样回**（`reason`），界面要念给用户；⛔ 不吞成一句"不可用"。
+    """
+    from ..utils.permissions import require_permission
+
+    require_permission(request, "query")
+    tenant_id = get_tenant(request)
+    role = request.scope.get("role", "viewer")
+    if len(req.items) > 500:
+        raise HTTPException(status_code=400, detail="一次最多预检 500 条绑定")
+
+    from ..api.routes_metrics import (MetricQueryRequest, _metric_columns_visible,
+                                      _source_kind, build_metric_sql)
+    from ..db.tenant_connector import get_connector
+    from ..semantic.store import SemanticStore
+
+    store = SemanticStore(tenant_id)
+    store.ensure_loaded()
+    by_id = {str(getattr(m, "id", "")): m for m in store.metrics}
+    by_name = {(str(getattr(m, "name", "") or "").strip().lower()): m
+               for m in store.metrics if (str(getattr(m, "name", "") or "").strip())}
+    connector = get_connector(tenant_id)
+    tables = connector.get_all_tables_info()
+
+    results: list[dict] = []
+    for item in req.items:
+        raw = str(item.metric or "").strip()
+        metric = by_id.get(raw) or by_name.get(raw.lower())
+        if metric is None or not metric.visible_to(role) or not _metric_columns_visible(
+                metric, tenant_id=tenant_id, role=role):
+            results.append({"metric": raw, "ok": False,
+                            "reason": "指标不存在或当前角色不可见"})
+            continue
+        try:
+            build_metric_sql(
+                metric,
+                MetricQueryRequest(metric=raw, dimensions=list(item.dimensions or []),
+                                   limit=1),
+                tables,
+                # 方言只影响 SQL 型指标的解析/校验，与 `/metrics/query` 同一口径。
+                dialect=(connector._get_dialect_name()
+                         if _source_kind(metric) == "sql" else ""))
+        except HTTPException as e:
+            results.append({"metric": raw, "ok": False, "reason": str(e.detail)})
+            continue
+        except Exception as e:                  # noqa: BLE001 —— 预检自身不许 500
+            results.append({"metric": raw, "ok": False,
+                            "reason": f"这条口径预检失败：{e}"})
+            continue
+        results.append({"metric": raw, "ok": True, "reason": ""})
+    return {"results": results}
 
 
 def _template_error(e) -> HTTPException:
@@ -630,70 +904,117 @@ def _reject_builtin_template(template_id: str) -> None:
 
 @router.post("/templates", dependencies=_GATE)
 async def create_report_template(req: ReportTemplateCreate, request: Request):
-    """另存为自定义模板（`admin`+）。
+    """新建自定义模板（🆕 2026-10-31 起**所有登录用户**都能建）。
 
-    只要 `base_id` + 结构差量：`requires_modules` / `visual` / `cover` **不复制**，
-    每读一次从出厂模板现继承（出厂日后修了依赖清单，自定义模板跟着走）。
+    🆕 2026-11-01：`base_id=""` ⇒ **从零新建**（空底座，槽位零继承）；
+    非空 ⇒ 从该出厂模板另存一份结构差量。
+    派生时 `requires_modules` / `visual` / `cover` **不复制**，每读一次从出厂模板现继承
+    （出厂日后修了依赖清单，自定义模板跟着走）；从零建时它们就是默认值
+    （无模块依赖 / 无视觉层 / 无封面），`domain` 为空 ⇒ 界面上归「我的模板」。
+
+    🆕 可见范围：不带 `visibility` ⇒ 管理员建的是**空间级**（与之前一致），
+    其他人建的是**私有**（只有自己看得到、选得到）。
     """
-    username = _require_admin(request)
+    username = _current_user(request)
+    is_admin = _is_admin(request)
     tenant_id = get_tenant(request)
     from ..report.template_store import ReportTemplateStore, TemplateError
 
+    wanted = str(req.visibility or "").strip()
+    if wanted and wanted not in ("space", "private"):
+        raise HTTPException(status_code=400,
+                            detail="可见范围只能是 space / private")
+    if wanted == "space" and not is_admin:
+        # 🔴 明确要"全空间可见"却做不到 ⇒ 必须拒绝。静默降成私有，用户会以为
+        # 同事也能用（而实际上只有他自己看得见），直到同事说"我这儿没有"才发现。
+        raise HTTPException(status_code=403,
+                            detail="只有空间管理员能建全空间可见的模板；保存为个人模板不用选范围")
+    visibility = wanted or ("space" if is_admin else "private")
     try:
         tpl = ReportTemplateStore(tenant_id).create(
             base_id=req.base_id, name=req.name,
-            structure=req.structure, created_by=username)
+            structure=req.structure, created_by=username,
+            visibility=visibility)
     except TemplateError as e:
         raise _template_error(e) from None
     from ..utils.audit_log import audit
 
-    audit(username, "另存报告模板", f"template={tpl.id} base={tpl.base_id} name={tpl.name}")
+    audit(username, "另存报告模板",
+          f"template={tpl.id} base={tpl.base_id} name={tpl.name} "
+          f"visibility={tpl.visibility}")
     return {"id": tpl.id, "name": tpl.name, "base_id": tpl.base_id,
-            "structure": tpl.structure, "custom": True, "editable": True}
+            "structure": tpl.structure, "custom": True, "editable": True,
+            "visibility": tpl.visibility, "owner": tpl.created_by, "mine": True}
 
 
 @router.put("/templates/{template_id}", dependencies=_GATE)
 async def update_report_template(template_id: str, req: ReportTemplatePatch,
                                 request: Request):
-    """改自定义模板（`admin`+）。出厂模板 **400**。
+    """改自定义模板。出厂模板 **400**。
 
     🔴 改完**跟随态**的计划下一期就用新结构（模板是活的）；fork 态的计划用自己
     存的结构，不受影响 —— 这正是不把两者混成一个开关的理由。
+
+    🆕 2026-10-31：**创建者本人**可以改自己的私有模板；别人的私有模板只有管理员能改。
+    `visibility` 只有管理员能拨（`"space"` = 提升为空间模板）。
     """
-    username = _require_admin(request)
+    username = _current_user(request)
+    is_admin = _is_admin(request)
     tenant_id = get_tenant(request)
     from ..report.template_store import ReportTemplateStore, TemplateError
 
     _reject_builtin_template(template_id)
-    if req.name is None and req.structure is None:
+    if req.name is None and req.structure is None and req.visibility is None:
         raise HTTPException(status_code=400, detail="没有要改的内容")
+    current = ReportTemplateStore(tenant_id).get(template_id)
+    if current is None:
+        raise HTTPException(status_code=404, detail="没有这份自定义模板")
+    if not is_admin and (current.created_by or "") != username:
+        raise HTTPException(status_code=403,
+                            detail="这是别人建的个人模板，只有他自己或空间管理员能改")
+    if req.visibility is not None and not is_admin:
+        raise HTTPException(status_code=403,
+                            detail="只有空间管理员能改模板的可见范围")
     try:
         tpl = ReportTemplateStore(tenant_id).update(
-            template_id, name=req.name, structure=req.structure)
+            template_id, name=req.name, structure=req.structure,
+            visibility=req.visibility)
     except TemplateError as e:
         raise _template_error(e) from None
     if tpl is None:
         raise HTTPException(status_code=404, detail="没有这份自定义模板")
     from ..utils.audit_log import audit
 
-    audit(username, "修改报告模板", f"template={tpl.id} name={tpl.name}")
+    audit(username, "修改报告模板",
+          f"template={tpl.id} name={tpl.name} visibility={tpl.visibility}")
     return {"id": tpl.id, "name": tpl.name, "base_id": tpl.base_id,
             "structure": tpl.structure, "custom": True, "editable": True,
+            "visibility": tpl.visibility, "owner": tpl.created_by,
+            "mine": bool(tpl.created_by) and tpl.created_by == username,
             "updated_at": tpl.updated_at}
 
 
 @router.delete("/templates/{template_id}", dependencies=_GATE)
 async def delete_report_template(template_id: str, request: Request):
-    """删自定义模板（`admin`+）。出厂模板 **400**；还被计划引用 ⇒ **400 且点名**。
+    """删自定义模板。出厂模板 **400**；还被计划引用 ⇒ **400 且点名**。
 
     🔴 不级联删计划、也不悄悄改计划的 `report_id`：那样用户只是在"清理模板列表"，
     定期报告会从下一期开始静默失败（或换成别的模板出报告）。
+
+    🆕 2026-10-31：创建者本人可删自己的私有模板；别人的只有管理员能删。
     """
-    username = _require_admin(request)
+    username = _current_user(request)
+    is_admin = _is_admin(request)
     tenant_id = get_tenant(request)
     from ..report.template_store import ReportTemplateStore, plans_using
 
     _reject_builtin_template(template_id)
+    current = ReportTemplateStore(tenant_id).get(template_id)
+    if current is None:
+        raise HTTPException(status_code=404, detail="没有这份自定义模板")
+    if not is_admin and (current.created_by or "") != username:
+        raise HTTPException(status_code=403,
+                            detail="这是别人建的个人模板，只有他自己或空间管理员能删")
     users = plans_using(tenant_id, template_id)
     if users:
         raise HTTPException(
@@ -895,6 +1216,11 @@ class ReportPreviewRequest(BaseModel):
     report_id: str
     bindings: dict[str, str] = Field(default_factory=dict)
     period: str = ""
+    #: 🆕 同 `/generate`：`period` 为空时按计划 cron 推上一完整周期。
+    cron: str = ""
+    #: 🆕 批 3d：同 `/generate` —— 统计区间既是期次也是取数窗口。
+    range_start: str = ""
+    range_end: str = ""
     spec_override: dict | None = None
     #: 🆕 批 4（规格 S4-1/S4-2）：连叙述一起预览。
     #: 默认 `False` = 老行为（不调模型、不写文字）；`True` = 真写一遍叙述并做
@@ -903,6 +1229,11 @@ class ReportPreviewRequest(BaseModel):
     #: 🆕 批 5：每章末尾那行「数据区间」。与导出配置里那个开关**同一件事** ——
     #: 预览⛔ 不能不看这个开关：关掉之后预览还写着，发给别人的 docx 里没有。
     include_data_range: bool = True
+    #: 🆕 批 C③：预览叙述也要用**这份计划**的口味。
+    #: 🔴 不带这个键时，勾了「连叙述一起预览」写出来的是标准腔调，
+    #: 而正式生成用的是计划上那一档 —— 两份不一样，人却是在预览上做决定的。
+    #: （2026-10-31：「文风提示词」整层下线，只剩口味。）
+    tone: str = ""
 
 
 @router.post("/preview", dependencies=_GATE)
@@ -925,21 +1256,30 @@ async def preview_report(req: ReportPreviewRequest, request: Request):
     spec = _with_override(_require_spec(tenant_id, req.report_id), req.spec_override)
     _require_modules(tenant_id, spec)
 
+    # 🆕 批 3d：统计区间（非法形状当场 400；两列同进同出）。
+    if err := _range_error(req.range_start, req.range_end):
+        raise HTTPException(status_code=400, detail=err)
+    _rng = _range_pair(req.range_start, req.range_end)
+    _rng_window = _rng if (_rng[0] and _rng[1]) else None
+    _rng_cols: dict = {}
+    if _rng_window:
+        from ..report.bindings import metric_time_columns
+
+        _rng_cols = metric_time_columns(tenant_id)
+
     from ..agent.registry import ToolCtx
     from ..report.builder import build_report
     from ..report.runner import fetch_metric, render_chart_png
 
     write = None
     if req.narrative:
-        from ..report.narrative import NARRATIVE_TIMEOUT_S, write_narrative
-        from ..report.prompts import resolve_for_run
+        from ..report.narrative import narrative_timeout, write_narrative
 
-        style_prompt, _info = resolve_for_run(tenant_id, username, "", 0)
-
+        # 🆕 批 C③：口味用**调用方带来的这一份**（计划 / 表单上的选择）。
         def write(payload):
             return write_narrative(payload, tenant_id=tenant_id, username=username,
-                                   timeout=NARRATIVE_TIMEOUT_S,
-                                   style_prompt=style_prompt)
+                                   timeout=narrative_timeout(),
+                                   tone=str(req.tone or ""))
 
     ctx = ToolCtx(tenant_id=tenant_id, username=username, conversation_id="")
     _bind = {str(k): str(v) for k, v in (req.bindings or {}).items()
@@ -957,7 +1297,13 @@ async def preview_report(req: ReportPreviewRequest, request: Request):
         fetch_metric=lambda metric, slot: fetch_metric(
             ctx, metric, slot, tool="report_preview"),
         # 🆕 S1：期次对象；空串 ⇒ 「未识别时间区间」（⛔ 不再是「本期」）。
-        period=str(req.period or "").strip(),
+        # 🆕 2026-11-04：给了计划 cron 且没填 period ⇒ 推上一完整周期（与定时链路同源）。
+        # 🆕 批 3d：计划存了区间 ⇒ 期次就是那一段（⛔ 不再按 cron 推）。
+        period=_period_with_cron(req.period, req.cron,
+                                 req.range_start, req.range_end),
+        # 🆕 批 3d：区间同时是**取数窗口**（只改标题不改取数 = 用排版说谎）。
+        range_window=_rng_window,
+        metric_time_cols=_rng_cols,
         # 🔴 预览**永远画图**（哪怕模板的导出格式是 md）：画不出来才如实说。
         render_chart=render_chart_png,
         narrative=write,
@@ -971,6 +1317,12 @@ async def preview_report(req: ReportPreviewRequest, request: Request):
         "gap_count": built.gap_count,
         "gaps": list(built.gaps),
         "chart_failures": list(built.chart_failures),
+        # 🆕 2026-11-04：配了统计区间、但这些指标**没声明时间列** ⇒ 区间对它们不生效。
+        # 🔴 以前只有「保存计划」才回这一条；「先试一次」不回 ⇒ 屏上什么都不说，
+        #    而正文照写「数据区间：X ~ Y」，用户只能以为那句 SQL 没跑（实际是跑了、
+        #    跑的却是全量）。空列表 = 都生效（或压根没配区间）。
+        "range_unapplied": (_range_unapplied(_effective_bindings(spec, _bind), _rng_cols)
+                            if _rng_window else []),
         "report_version": spec.version,
         "sections": [dict(s) for s in built.preview],
         "images": {
@@ -1000,6 +1352,17 @@ async def generate_report_now(req: ReportGenerateRequest, request: Request):
     tenant_id = get_tenant(request)
     spec = _with_override(_require_spec(tenant_id, req.report_id), req.spec_override)
     _require_modules(tenant_id, spec)
+    # 🆕 批 3d：统计区间（非法形状当场 400；两列同进同出）。
+    if err := _range_error(req.range_start, req.range_end):
+        raise HTTPException(status_code=400, detail=err)
+    _rng = _range_pair(req.range_start, req.range_end)
+    _rng_window = _rng if (_rng[0] and _rng[1]) else None
+    # 🆕 2026-11-04：与预览同一条判据 —— 哪些指标不吃这个区间，回执里要说。
+    _rng_cols: dict = {}
+    if _rng_window:
+        from ..report.bindings import metric_time_columns
+
+        _rng_cols = metric_time_columns(tenant_id)
     # 🆕 视觉档：请求给了就用请求的，否则**跟随模板**（模板自己声明了 business）。
     import dataclasses as _dc
 
@@ -1033,9 +1396,8 @@ async def generate_report_now(req: ReportGenerateRequest, request: Request):
     if err:
         raise HTTPException(status_code=400, detail=err)
 
-    # 🆕 批 3：文风提示词（不可用 ⇒ 400，⛔ 不静默降级成"没有文风"）与一次口味。
-    prompt_id, prompt_version = _pin_prompt(tenant_id, username, req.prompt_id)
-    from ..report.prompts import MAX_TONE_CHARS
+    # 🆕 批 3：一次口味（`report/narrative.MAX_TONE_CHARS` 是唯一上限来源）。
+    from ..report.narrative import MAX_TONE_CHARS
 
     tone = str(req.tone or "").strip()
     if len(tone) > MAX_TONE_CHARS:
@@ -1054,7 +1416,12 @@ async def generate_report_now(req: ReportGenerateRequest, request: Request):
     out = await generate_report(
         spec, tenant_id=tenant_id, username=username,
         bindings={str(k): str(v) for k, v in (req.bindings or {}).items() if str(v or "").strip()},
-        period=str(req.period or "").strip(),
+        # 🆕 2026-11-04：没填期次就按计划 cron 推（空 cron ⇒ 仍「未识别」，⛔ 不猜）。
+        # 🆕 批 3d：计划存了区间 ⇒ 期次就是那一段。
+        period=_period_with_cron(req.period, req.cron,
+                                 req.range_start, req.range_end),
+        # 🆕 批 3d：区间同时是取数窗口（与预览同一条路）。
+        range_window=_rng_window,
         # 🔴 与工具那条路的 `trigger="chat"` 分开：这里没有对话，
         #    事后要能答"这份是人点的还是定时跑的"。
         trigger="manual",
@@ -1065,13 +1432,206 @@ async def generate_report_now(req: ReportGenerateRequest, request: Request):
         # 🔴 叙述这次模型调用要在**请求时限**内让路：这里没有工具门兜着，
         #    反代通常 60s 就断 ⇒ 宁可少一段叙述，也不要"文件已生成但用户看到 504"。
         narrative_timeout=20.0,
-        prompt_id=prompt_id, prompt_version=prompt_version, tone=tone,
+        tone=tone,
         # 🆕 批 5：导出配置的两个入参（默认值与历史逐字节一致）。
         sign_off_unit=sign_off_unit,
         include_data_range=bool(req.include_data_range),
         warnings_in_doc=bool(req.warnings_in_doc),
     )
+    # 🆕 2026-11-04：与 `/preview` 同形（键缺了前端就只能靠猜）。
+    out["range_unapplied"] = (
+        _range_unapplied(_effective_bindings(
+            spec, {str(k): str(v) for k, v in (req.bindings or {}).items()
+                   if str(v or "").strip()}), _rng_cols) if _rng_window else [])
     return out
+
+
+class ReportFreeRequest(BaseModel):
+    """自由生成的目标卡（`docs/report-free-generation-design.md` §2）。
+
+    🔴 只收**三件事**：给谁看 / 支撑什么决策 / 时间范围（+ 一句可选偏好）。
+    章节与指标由规划器现场决定 —— 界面上多一个字段，就等于把"规划"这件事
+    又搬回用户头上（那还不如用模板）。
+    """
+
+    audience: str = ""
+    decision: str = ""
+    #: `week` / `month` / `last_quarter` / `custom`（见 `report/free_plan.py::RANGES`）
+    range: str = "week"
+    #: 仅 `range="custom"` 时用；`YYYY-MM-DD`（含端点）。
+    date_from: str = ""
+    date_to: str = ""
+    #: 可选偏好（「多放两张表，结论前置」）。**不落库**，只随这一次。
+    prompt: str = ""
+    #: 🆕 2026-11-04 参考报告：`POST /free/reference` 解析出来的**提纲**（≤6k 字）。
+    #: 🔴 只借结构；上传件的原文与数字**不落库、不入知识库**。
+    reference: str = ""
+    #: 参考件的文件名（只用于界面上写「参考：xxx.docx」）。
+    reference_name: str = ""
+    #: `True` = 只回规划（界面「先看规划」那一步）；`False` = 真出件。
+    preview: bool = True
+    #: 🆕 用户在界面上**删过章 / 删过槽位**的那份规划（形状 = `preview` 回来的 `plan`）。
+    #: 给了就**不再调规划器**，并按同一套校验重跑一遍 —— 见下面的注释。
+    plan: dict | None = None
+
+
+@router.post("/free", dependencies=_GATE)
+async def report_free(req: ReportFreeRequest, request: Request):
+    """自由生成：**不选模板**，由模型按目标卡规划章节与取数。🆕 2026-10-31。
+
+    两步走（与界面上的两颗按钮一一对应）：
+
+    * `preview=true` ⇒ 只回规划树（`plan`），⛔ 不取数、⛔ 不落文件、⛔ 不记账**报告**；
+      ⚠️ 但**规划那一次模型调用已经花了钱**（走 agent 模块的成本口径，与叙述同一本账）。
+    * `preview=false` ⇒ 复用 `generate_report()`：数字核对、证据链、归档「文件」屏
+      全走既有那条路，返回体与 `/generate` 同形，另加 `plan` / `time_range`。
+
+    🔴 `unresolved` 是**正常输出**：模型引用了清单里没有的指标 ⇒ 那些槽位被丢掉，
+    界面必须把这条念给用户（⛔ 静默少两行数据，看起来就像"这周没有"）。
+    """
+    username = _current_user(request)
+    tenant_id = get_tenant(request)
+    role = request.scope.get("role", "viewer")
+
+    from ..report.free_plan import (
+        FREE_MAX_DECISION_CHARS, FREE_MAX_PROMPT_CHARS, FREE_MAX_REFERENCE_CHARS,
+        FreePlanError, build_plan, build_spec, metric_dims, period_of, plan_report,
+        render_catalog, visible_metrics,
+    )
+
+    decision = str(req.decision or "").strip()
+    if not decision:
+        raise HTTPException(status_code=400, detail="「支撑什么决策」是必填的")
+    if len(decision) > FREE_MAX_DECISION_CHARS:
+        raise HTTPException(
+            status_code=400, detail=f"「支撑什么决策」太长了（上限 {FREE_MAX_DECISION_CHARS} 字）")
+    extra = str(req.prompt or "").strip()
+    if len(extra) > FREE_MAX_PROMPT_CHARS:
+        raise HTTPException(
+            status_code=400, detail=f"提示词太长了（上限 {FREE_MAX_PROMPT_CHARS} 字）")
+    # 🔴 参考提纲是客户端送回的服务端产物，但它与模型输出同等不可信 ⇒ 这里再截一次。
+    reference = str(req.reference or "").strip()[:FREE_MAX_REFERENCE_CHARS]
+
+    try:
+        period = period_of(req.range, req.date_from, req.date_to)
+    except FreePlanError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
+
+    metrics = visible_metrics(tenant_id, role)
+    if not metrics:
+        raise HTTPException(
+            status_code=400,
+            detail="本空间还没有你能看到的指标 —— 自由生成没有可挑的口径，"
+                   "先在「指标」里建一条，或改用模板")
+    catalog, picked, cut_note = render_catalog(metrics)
+    metrics_by_id = {str(getattr(m, "id", "")): m for m in picked}
+
+    names = {k: str(getattr(v, "name", "") or "") for k, v in metrics_by_id.items()}
+    # 🆕 维度白名单**由服务端从指标自己算**：`group_by` 写错/编造一律丢掉并回报。
+    dims_by_id = {k: metric_dims(v) for k, v in metrics_by_id.items()}
+
+    if req.plan:
+        # 🆕 用户在「先看规划」之后**删过章/删过槽位**：照他改的这份出件，
+        # ⛔ 不再调一次规划（那样会把刚删掉的章又加回来，且多花一次模型钱）。
+        # 🔴 但**逐条重校验照跑**：客户端送来的东西与模型输出同等不可信
+        # （指标 id、长度上限、槽位上限、去重 —— 一条都不省）。
+        try:
+            plan = build_plan(req.plan, allowed_ids=set(metrics_by_id), names=names,
+                              period=period, dims_by_id=dims_by_id)
+        except FreePlanError as e:
+            raise HTTPException(status_code=400, detail=f"这份规划不可用：{e}") from None
+        if not plan.get("sections"):
+            raise HTTPException(status_code=400, detail="这份规划里一章都不剩，没法出件")
+        plan["edited"] = True
+    else:
+        data, err = await plan_report(
+            tenant_id=tenant_id, username=username,
+            audience=str(req.audience or "").strip()[:40], decision=decision,
+            period=period, catalog=catalog, extra=extra, reference=reference)
+        if err:
+            # 🔴 502 而不是 400：这不是用户填错了，是规划这一步没成（超时 / 模型乱回）。
+            raise HTTPException(status_code=502, detail=f"规划没成：{err}")
+
+        try:
+            plan = build_plan(data, allowed_ids=set(metrics_by_id), names=names,
+                              period=period, dims_by_id=dims_by_id)
+        except FreePlanError as e:
+            raise HTTPException(status_code=502, detail=f"规划没成：{e}") from None
+        if cut_note:
+            plan["notes"].append(cut_note)
+
+    if req.reference_name.strip():
+        plan["reference_name"] = req.reference_name.strip()[:80]
+
+    if req.preview:
+        out = {"ok": True, "plan": plan}
+        # 🆕 2026-11-04：参考件里提到、本空间没有的指标会落进 `unresolved`（`metric`
+        # 是那个名字而不是 id）。界面要**允许改绑** ⇒ 只在这种情况下把可选指标带上，
+        # 且只带 id + 名称（⛔ 定义、⛔ 执行细节）。
+        if plan.get("unresolved"):
+            out["metric_options"] = [
+                {"id": str(getattr(m, "id", "")), "name": str(getattr(m, "name", "") or m.id)}
+                for m in picked
+            ]
+        return out
+
+    spec, tr_info = build_spec(plan, metrics_by_id=metrics_by_id, period=period)
+    from ..report.runner import generate_report
+
+    out = await generate_report(
+        spec, tenant_id=tenant_id, username=username, period=period,
+        # 🔴 与 `schedule` / `manual` / `chat` / `board` 分开：事后要能答
+        #    "这份报告是定时出的、人点模板出的、还是自由生成的"。
+        trigger="free",
+        custom=True,
+        # 与 `/generate` 同一个理由：这里也在等一个 HTTP 请求，反代 60s 就断。
+        narrative_timeout=20.0,
+    )
+    if isinstance(out, dict):
+        out["plan"] = plan
+        out["time_range"] = tr_info
+    return out
+
+
+@router.post("/free/reference", dependencies=_GATE)
+async def report_free_reference(request: Request,
+                                file: UploadFile = File(...)):
+    """🆕 2026-11-04 自由生成 · 参考报告：上传一份既有报告 ⇒ **只回提纲**。
+
+    | 做 | 不做 |
+    |---|---|
+    | 解析 PDF/DOCX/XLSX/PPTX 的文字（复用 `utils/doc_parser`） | ⛔ 不落库、⛔ 不进知识库/向量库 |
+    | 抽「章节标题 + 每节开头一句」（≤6k 字） | ⛔ 不把全文回给前端 |
+    | 如实回报识别到几章、有没有截断 | ⛔ 不解析失败就静默给空提纲 |
+
+    🔴 上传件的**原文与数字只在这一次请求的内存里**：数字一律不采信（要按本空间
+    数据重算），所以没有任何理由把它存下来 —— 存了反而要回答"谁能删、谁能看"。
+    """
+    from ..report.free_plan import extract_outline
+    from ..utils.doc_parser import _parse_content
+
+    raw = await file.read()
+    filename = (file.filename or "reference").strip() or "reference"
+    if not raw:
+        raise HTTPException(status_code=400, detail="这个文件是空的")
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="参考报告不能超过 20MB")
+    try:
+        text = _parse_content(filename, raw)
+    except Exception as e:      # noqa: BLE001 —— 解析失败要给人话，不是 500
+        logger.warning("[report] 参考报告解析失败: %s (%s)", filename, e)
+        raise HTTPException(
+            status_code=400,
+            detail=f"这份文件解析不了：{str(e)[:200]}") from None
+    outline, info = extract_outline(text)
+    if not outline:
+        raise HTTPException(
+            status_code=400,
+            detail="文件里没有可读的文字（扫描版 PDF 可能没有文字层）——"
+                   "请换一份，或用 Word/WPS 另存为 .docx 后重试")
+    logger.info("[report] 参考报告已解析: %s（%s 字 → 提纲 %s 字 / %s 章）",
+                filename, info["chars_in"], info["chars_out"], info["headings"])
+    return {"ok": True, "filename": filename, "outline": outline, "info": info}
 
 
 @router.post("/from-board", dependencies=_GATE)
@@ -1156,32 +1716,19 @@ async def report_mail_status(request: Request):
 
 
 # ═══════════════════════════════════════════════════════════
-#  叙述文风提示词（批 3）
+#  叙述层（2026-10-31 起只剩两层：口味 + 平台红线）
 # ═══════════════════════════════════════════════════════════
 #
-# 🔴 **任何登录用户都能建自己的**（用户原话）。建出来默认是 `personal`：
-# 只在**他自己**的计划里可选，列表对别人**不出现**（⛔ 不是"出现但不可点"）。
-# 共享到空间（`personal → tenant`）**要管理员** —— 那一步是把一段文风推给全空间。
-# ⛔ 这里⛔ 不碰问数的提示词库（`/prompts`，`kind=nl2sql`）：两个列表靠 `kind` 分开。
-
-class ReportPromptCreate(BaseModel):
-    name: str = ""
-    system_prompt: str = ""
-    description: str = ""
-
-
-class ReportPromptPatch(BaseModel):
-    name: str | None = None
-    system_prompt: str | None = None
-    description: str | None = None
-
+# 🔴 原来的「文风提示词」（`/reports/prompts`，`kind=report_narrative`）整层下线：
+# 用户原话「这个口味就是文风」⇒ 口味（计划上的三档 / 向导那一句话）是**唯一**
+# 那层用户措辞。库里已有的行保留不动（不删数据、不迁移），只是不再有任何入口生效。
+# ⛔ 这里⛔ 不碰问数的提示词库（`/prompts`，`kind=nl2sql`）：那是另一个列表。
 
 def _is_admin(request: Request) -> bool:
-    """**判断**是不是管理员（不是门）。
+    """**判断**是不是管理员（不是门）。模板的「空间可见」等分支要用它。
 
     🔴 刻意**包住 `_require_admin`** 而不是另写一遍 `role in (...)`：
     角色集合只留一份实现，否则哪天抬门槛，这里会静默少抬一处。
-    这里只回答"这条要不要建成空间公共的"，不拦人。
     """
     try:
         _require_admin(request)
@@ -1190,110 +1737,16 @@ def _is_admin(request: Request) -> bool:
         return False
 
 
-@router.get("/prompts", dependencies=_GATE)
-async def list_report_prompts(request: Request):
-    """可见的文风提示词 + **平台红线原文**（只读）。
+@router.get("/narrative", dependencies=_GATE)
+async def report_narrative_info():
+    """④「平台红线」那个只读折叠块的内容。
 
-    🔴 下发布线不是装饰：用户必须能看见"哪些话不是他能改的"，
-    否则他改完发现不生效，只会以为平台坏了。
+    🔴 必须由服务端给，⛔ 别让前端写死一份：红线在 `report/narrative.py::REDLINE`，
+    写死一份之后改了代码、屏上还是旧的（而屏上正是**用户学习它**的地方）。
     """
-    from ..report.narrative import REDLINE
-    from ..report.prompts import list_prompts
+    from ..report.narrative import MAX_TONE_CHARS, REDLINE
 
-    username = _current_user(request)
-    return {"prompts": list_prompts(get_tenant(request), username,
-                                    _is_admin(request)),
-            "redline": REDLINE}
-
-
-@router.post("/prompts", dependencies=_GATE)
-async def create_report_prompt(req: ReportPromptCreate, request: Request):
-    """建一条文风提示词。**任何登录用户**都能建（自己的/个人的）。"""
-    from ..report.prompts import create_prompt
-
-    username = _current_user(request)
-    try:
-        tpl = create_prompt(
-            get_tenant(request), username=username, name=req.name,
-            system_prompt=req.system_prompt, description=req.description,
-            is_admin=_is_admin(request))
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    from ..utils.audit_log import audit
-
-    audit(username, "新建报告文风提示词", f"prompt={tpl['id']} scope={tpl['scope']}")
-    return tpl
-
-
-@router.get("/prompts/{prompt_id}", dependencies=_GATE)
-async def get_report_prompt(prompt_id: str, request: Request):
-    from ..report.prompts import get_prompt
-
-    tpl = get_prompt(get_tenant(request), _current_user(request), prompt_id,
-                     is_admin=_is_admin(request))
-    if tpl is None:
-        raise HTTPException(status_code=404, detail="没有这条提示词（或它不是你可见的）")
-    return tpl
-
-
-@router.patch("/prompts/{prompt_id}", dependencies=_GATE)
-async def update_report_prompt(prompt_id: str, req: ReportPromptPatch, request: Request):
-    """改自己的；空间公共的只有管理员能改。改内容会**升版本**（可回滚）。"""
-    from ..report.prompts import PromptScopeError, update_prompt
-
-    username = _current_user(request)
-    try:
-        tpl = update_prompt(
-            get_tenant(request), username=username, prompt_id=prompt_id,
-            is_admin=_is_admin(request), name=req.name,
-            system_prompt=req.system_prompt, description=req.description)
-    except PromptScopeError as e:
-        raise HTTPException(status_code=403, detail=str(e)) from None
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from None
-    if tpl is None:
-        raise HTTPException(status_code=404, detail="没有这条提示词（或它不是你可见的）")
-    from ..utils.audit_log import audit
-
-    audit(username, "修改报告文风提示词", f"prompt={prompt_id} v{tpl['version']}")
-    return tpl
-
-
-@router.delete("/prompts/{prompt_id}", dependencies=_GATE)
-async def delete_report_prompt(prompt_id: str, request: Request):
-    from ..report.prompts import PromptScopeError, delete_prompt
-
-    username = _current_user(request)
-    try:
-        ok = delete_prompt(get_tenant(request), username=username,
-                           prompt_id=prompt_id, is_admin=_is_admin(request))
-    except PromptScopeError as e:
-        raise HTTPException(status_code=403, detail=str(e)) from None
-    if not ok:
-        raise HTTPException(status_code=404, detail="没有这条提示词（或它不是你可见的）")
-    from ..utils.audit_log import audit
-
-    audit(username, "删除报告文风提示词", f"prompt={prompt_id}")
-    return {"deleted": prompt_id}
-
-
-@router.post("/prompts/{prompt_id}/share", dependencies=_GATE)
-async def share_report_prompt(prompt_id: str, request: Request):
-    """共享到空间（`personal → tenant`）。🔴 **仅管理员**。"""
-    from ..report.prompts import PromptScopeError, share_prompt
-
-    username = _current_user(request)
-    try:
-        tpl = share_prompt(get_tenant(request), username=username,
-                           prompt_id=prompt_id, is_admin=_is_admin(request))
-    except PromptScopeError as e:
-        raise HTTPException(status_code=403, detail=str(e)) from None
-    if tpl is None:
-        raise HTTPException(status_code=404, detail="没有这条提示词（或它不是你可见的）")
-    from ..utils.audit_log import audit
-
-    audit(username, "共享报告文风提示词到空间", f"prompt={prompt_id}")
-    return tpl
+    return {"redline": REDLINE, "max_tone_chars": MAX_TONE_CHARS}
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1446,9 +1899,10 @@ async def create_report_plan(req: ReportPlanRequest, request: Request):
         recipients = [username]
     if err := _smtp_error(tenant_id, recipients):
         raise HTTPException(status_code=400, detail=err)
-    # 🆕 批 3：文风提示词在这里**钉版本**（运行时用当前版本并回写漂移）。
-    prompt_id, prompt_version = _pin_prompt(tenant_id, username, req.prompt_id)
-
+    # 🆕 批 3d：统计区间（两列同进同出；非法形状当场拦，⛔ 别等到跑出空报告）。
+    if err := _range_error(req.range_start, req.range_end):
+        raise HTTPException(status_code=400, detail=err)
+    range_start, range_end = _range_pair(req.range_start, req.range_end)
     from ..report.plan_store import get_plan_store
 
     # 🆕 批 7：绑定**落 id**（名字会被改、也能被同名顶替），并留一份口径快照。
@@ -1459,11 +1913,24 @@ async def create_report_plan(req: ReportPlanRequest, request: Request):
     raw_bindings = {str(k): str(v) for k, v in (req.bindings or {}).items()
                     if str(v or "").strip()}
     bound, unresolved, snapshot = resolve_bindings(tenant_id, raw_bindings)
+    # 🆕 批 3d：配了区间时，哪些指标没声明时间列（区间对它们不生效）—— 如实回给用户。
+    range_unapplied: list[str] = []
+    if range_start and range_end:
+        from ..report.bindings import metric_time_columns
+
+        range_unapplied = _range_unapplied(bound, metric_time_columns(tenant_id))
     # 🆕 批 A（PRD §10.2 的后端那一半）：**开定时**时不许带未确认的指标。
     # ⚠️ 只在 `enabled` 为真时拦：先存一条草稿计划、后补指标是完全正常的工作流，
     # 把它也拦掉等于逼人一次填完。
     if req.enabled and unresolved:
         raise HTTPException(status_code=400, detail=_unconfirmed_msg(unresolved))
+
+    # 🆕 轴 C：格式与模板声明的版式/装帧在保存时就验（⛔ 等定时跑到导出才炸）。
+    plan_format = _check_plan_format(req.format)
+    if err := _format_conflict(
+            spec, plan_format,
+            spec.cover if req.cover is None else bool(req.cover)):
+        raise HTTPException(status_code=400, detail=err)
 
     plan = get_plan_store(tenant_id).create(
         report_id=spec.id, cron=cron, created_by=username,
@@ -1471,11 +1938,18 @@ async def create_report_plan(req: ReportPlanRequest, request: Request):
         bindings=bound,
         recipients=recipients, enabled=bool(req.enabled),
         spec_override=req.spec_override or None,
-        prompt_id=prompt_id, prompt_version=prompt_version,
         metric_snapshot=snapshot,
         visual=_check_visual(req.visual),
         # 🆕 装帧三态：`None` 原样落 NULL（= 跟随模板），⛔ 别折成 False。
         cover=req.cover,
+        # 🆕 轴 C：文件格式（`""` = 跟随模板）。
+        format=plan_format,
+        # 🆕 批 3d：统计区间（都空 = 按周期推）。
+        range_start=range_start, range_end=range_end,
+        # 🆕 批 C③：叙述口味（键）。
+        tone=_check_tone(req.tone),
+        # 🆕 批 C②：失败时通知创建者。
+        notify_on_failure=bool(req.notify_on_failure),
     )
     if plan is None:
         raise HTTPException(status_code=500, detail="计划保存失败（数据库不可写）")
@@ -1485,7 +1959,8 @@ async def create_report_plan(req: ReportPlanRequest, request: Request):
           f"report={spec.id} cron={cron} recipients={','.join(recipients)}"
           + (f" 未解析的绑定={','.join(unresolved)}" if unresolved else ""))
     return {**_plan_dict(plan, tenant_id=tenant_id, username=username),
-            "unresolved_bindings": unresolved}
+            "unresolved_bindings": unresolved,
+            "range_unapplied": range_unapplied}
 
 
 @router.put("/plans/{plan_id}", dependencies=_GATE)
@@ -1536,11 +2011,6 @@ async def update_report_plan(plan_id: str, req: ReportPlanPatch, request: Reques
     #    与"这条 PATCH 没提结构"必须分开（`is not None` 会把恢复出厂静默吃掉）。
     if "spec_override" in req.model_fields_set:
         data["spec_override"] = req.spec_override or None
-    # 🆕 批 3：换提示词就**重新钉版本**（`""` = 不用文风）。判据同样是
-    # `model_fields_set`：`prompt_id: null` 与"没提这个字段"必须分开。
-    if "prompt_id" in req.model_fields_set:
-        pid, pver = _pin_prompt(tenant_id, username, req.prompt_id or "")
-        data["prompt_id"], data["prompt_version"] = pid, pver
     # 🆕 视觉档：判据同样是 `model_fields_set` —— `""` 是"恢复跟随模板"，
     # "没提这个字段"必须保持原值。
     if "visual" in req.model_fields_set:
@@ -1549,6 +2019,27 @@ async def update_report_plan(plan_id: str, req: ReportPlanPatch, request: Reques
         # 🔴 `model_fields_set`：显式发 `null` = 恢复"跟随模板"（`is not None` 会把
         # 用户点了"跟随模板"当成没改 ⇒ 保存后重开还是旧值）。
         data["cover"] = None if req.cover is None else bool(req.cover)
+    # 🆕 轴 C：`""` = 跟随模板，是**标准**（与 `visual` 同一条判据：`model_fields_set`，
+    # ⛔ 不能看 `is not None` —— 那会把"改回跟随模板"静默吃掉）。
+    if "format" in req.model_fields_set:
+        data["format"] = _check_plan_format(req.format or "")
+    # 🆕 批 C③：`""` = 标准。判据 `model_fields_set` —— `null` 与"没提这个字段"
+    # 必须分开（`null` 按标准处理，指的是"明确改回标准"）。
+    if "tone" in req.model_fields_set:
+        data["tone"] = _check_tone(req.tone)
+    # 🆕 批 3d：统计区间。🔴 两列**同进同出**：只带一头 = 400（半截区间取不出数）。
+    if "range_start" in req.model_fields_set or "range_end" in req.model_fields_set:
+        if ("range_start" not in req.model_fields_set
+                or "range_end" not in req.model_fields_set):
+            raise HTTPException(status_code=400,
+                                detail="统计区间要成对提交（只带了一头）。")
+        if err := _range_error(req.range_start, req.range_end):
+            raise HTTPException(status_code=400, detail=err)
+        _a, _b = _range_pair(req.range_start, req.range_end)
+        data["range_start"], data["range_end"] = _a, _b
+    # 🆕 批 C②：`false` 是有效值 ⇒ 判据 `is not None`（⛔ truthy：那样关不掉）。
+    if req.notify_on_failure is not None:
+        data["notify_on_failure"] = bool(req.notify_on_failure)
 
     # 🆕 批 A：同上，但只在**这一次真的会开定时**时才查（见 `_unconfirmed_msg`）。
     # 🔴 判据刻意不写"只要计划是启用的就查"：那样老计划改个名字都会被 400 挡住，
@@ -1572,6 +2063,24 @@ async def update_report_plan(plan_id: str, req: ReportPlanPatch, request: Reques
          else (plan.spec_override or None)))
     _require_modules(tenant_id, spec)
 
+    # 🆕 轴 C：校验**改完之后**的组合（只改格式 / 只改封面都会改变组合）。
+    _eff_fmt = str(data.get("format", getattr(plan, "format", "")) or "")
+    _eff_cover = data["cover"] if "cover" in data else getattr(plan, "cover", None)
+    _eff_cover = spec.cover if _eff_cover is None else bool(_eff_cover)
+    if err := _format_conflict(spec, _eff_fmt, _eff_cover):
+        raise HTTPException(status_code=400, detail=err)
+
+    # 🆕 批 3d：**改完之后**的区间 + 绑定 ⇒ 哪些指标没声明时间列（区间不生效）。
+    range_unapplied: list[str] = []
+    _eff_start = str(data.get("range_start", getattr(plan, "range_start", "")) or "")
+    _eff_end = str(data.get("range_end", getattr(plan, "range_end", "")) or "")
+    if _eff_start and _eff_end:
+        from ..report.bindings import metric_time_columns
+
+        _bound_eff = (data["bindings"] if "bindings" in data
+                      else (plan.bindings or {}))
+        range_unapplied = _range_unapplied(_bound_eff, metric_time_columns(tenant_id))
+
     if not store.update(plan_id, data):
         raise HTTPException(status_code=500, detail="计划保存失败（数据库不可写）")
     from ..utils.audit_log import audit
@@ -1579,7 +2088,8 @@ async def update_report_plan(plan_id: str, req: ReportPlanPatch, request: Reques
           f"plan={plan_id} fields={','.join(sorted(data))}"
           + (f" 未解析的绑定={','.join(unresolved)}" if unresolved else ""))
     return {**_plan_dict(store.get(plan_id), tenant_id=tenant_id, username=username),
-            "unresolved_bindings": unresolved}
+            "unresolved_bindings": unresolved,
+            "range_unapplied": range_unapplied}
 
 
 @router.post("/plans/{plan_id}/run", dependencies=_GATE)

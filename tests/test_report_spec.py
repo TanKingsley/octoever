@@ -138,12 +138,12 @@ def _scalar(value):
             "row_count": 1}
 
 
-def _one_slot_spec(chart: dict | None = None) -> ReportSpec:
+def _one_slot_spec(chart: dict | None = None, output: str = "") -> ReportSpec:
     """只有一个必需槽位的模板 —— 多指标用例的计数断言不该被别的槽位搅乱。"""
     return ReportSpec(
         id="fixture", name="夹具报告", description="",
         sections=(SectionSpec(heading="总览", metrics=(
-            MetricSlot(label="起数", chart=chart or {}),)),),
+            MetricSlot(label="起数", chart=chart or {}, output=output),)),),
         title_template="夹具报告（{period}）", requires_modules=())
 
 
@@ -187,8 +187,11 @@ def test_multi_metric_slot_never_joins_results_with_different_shapes():
     assert "| 辖区 | 起数 |" in body and "| A区 | 3 |" in body
 
 
-def test_multi_metric_slot_does_not_draw_a_chart():
-    """多指标槽位不画图 —— 一张图只能画一个结果集；⛔ 也不许静默跳过。"""
+def test_multi_metric_slot_draws_a_comparison_by_metric_name():
+    """🆕 批 3b：单值指标并列 ⇒ 画**指标对比图**（⛔ 不是拼表，也⛔ 不是不画）。
+
+    多行/多列的结果仍不画（见 `test_multi_metric_slot_refuses_to_combine_multi_row_results`）。
+    """
     drawn: list = []
 
     def _chart(chart, dataset):
@@ -203,9 +206,41 @@ def test_multi_metric_slot_does_not_draw_a_chart():
         fetch_metric=_per_metric({"a": _scalar(1), "b": _scalar(2)}),
         render_chart=_chart))
 
-    assert drawn == [], "多指标槽位画了图"
-    assert res.images == {}
-    assert any("多指标槽位不出图" in f for f in res.chart_failures), res.chart_failures
+    assert drawn == [{"columns": ["指标", "值"], "rows": [["a", 1], ["b", 2]]}]
+    assert res.images == {"chart:report:0.m0": b"png"}
+    assert res.chart_failures == ()
+    assert "![起数](chart:report:0.m0)" in res.markdown
+
+
+def test_multi_metric_slot_needs_no_declared_chart_to_draw_the_comparison():
+    """🆕 2026-11-04：绑多个指标 ⇒ **不声明图型也能画对比图**（屏上承诺过）。
+
+    用户实测：槽位设了「只出图」+ 绑了两个指标 ⇒ 屏上得到
+    「图表未能生成：槽位没有声明图型或分组维度，已改用表格」。根因是
+    `if not slot.chart` 那句挡在 parts 分支**之前** ⇒ 多指标对比图这条路
+    **一次也没兑现过**。这里钉住：`chart={}` + `output="chart"` 仍出图。
+    """
+    drawn: list = []
+
+    def _chart(chart, dataset):
+        async def _go():
+            drawn.append((chart, dataset))
+            return b"png", ""
+        return _go()
+
+    res = asyncio.run(build_report(
+        _one_slot_spec(output="chart"),
+        bindings={"总览.起数": "a,b"},
+        fetch_metric=_per_metric({"a": _scalar(1), "b": _scalar(2)}),
+        render_chart=_chart))
+
+    assert len(drawn) == 1, "多指标槽位没去画图（又回落成表格了）"
+    chart, dataset = drawn[0]
+    assert chart == {"auto": True}, "没声明的图型必须走 auto 推导"
+    assert dataset == {"columns": ["指标", "值"], "rows": [["a", 1], ["b", 2]]}
+    assert res.images == {"chart:report:0.m0": b"png"}
+    assert res.chart_failures == ()
+    assert "图表未能生成" not in res.markdown
 
 
 def test_multi_metric_separators_accept_fullwidth_and_dedupes():
@@ -296,6 +331,409 @@ def test_binding_decides_which_metric_is_fetched_and_unbound_is_a_gap():
     assert seen == ["accident_count"]
     assert res.sections[0]["slots"][0]["metric"] == "accident_count"
     assert res.sections[1]["slots"][0]["reason"] == "未绑定指标"
+
+
+def _output_spec(output: str) -> ReportSpec:
+    return ReportSpec(
+        id="out", name="输出形式", description="",
+        sections=(SectionSpec(heading="总览", metrics=(
+            MetricSlot(metric="起数", label="起数", dimensions=("辖区",),
+                       chart={"type": "bar", "x": "辖区", "series": ["起数"]},
+                       output=output),)),),
+        requires_modules=())
+
+
+def test_output_chart_only_drops_the_table_and_falls_back_when_the_chart_fails():
+    """🆕 批 3：只出图 ⇒ 不出表；**画不出来时回落表格**并写明原因（⛔ 空章）。"""
+    async def _ok(chart, dataset):
+        return b"png", ""
+
+    async def _bad(chart, dataset):
+        return None, "轴推导失败"
+
+    drawn = _run_charts(_output_spec("chart"), _ok)
+    assert "![起数](chart:report:0.m0)" in drawn.markdown
+    assert "| 辖区 | 起数 |" not in drawn.markdown
+
+    fell_back = _run_charts(_output_spec("chart"), _bad)
+    assert "（图表未能生成：轴推导失败，已改用表格）" in fell_back.markdown
+    assert "| 辖区 | 起数 |" in fell_back.markdown
+    assert any("轴推导失败" in f for f in fell_back.chart_failures)
+
+
+def test_output_table_only_never_calls_the_renderer():
+    calls = []
+
+    async def _render(chart, dataset):
+        calls.append(dict(chart))
+        return b"png", ""
+
+    built = _run_charts(_output_spec("table"), _render)
+    assert calls == []
+    assert "chart:report" not in built.markdown
+    assert "| 辖区 | 起数 |" in built.markdown
+
+
+def test_slot_chart_kind_is_a_closed_set_at_save_time():
+    """🔴 图型写错一个字母：以前保存成功、周日出报告时才发现「图没画出来」。
+    现在结构/计划保存就 400（模板与计划共用 `_slot_extra`）。"""
+    from octoever.report.spec import REPORTS, SpecOverrideError, apply_override
+
+    base = REPORTS["data_overview"]
+    bad = {"sections": [{"heading": "总览", "slots": [
+        {"label": "核心指标", "chart": {"type": "radar", "auto": True}}]}]}
+    with pytest.raises(SpecOverrideError):
+        apply_override(base, bad)
+
+    ok = {"sections": [{"heading": "总览", "slots": [
+        {"label": "核心指标", "chart": {"type": "Pie", "auto": True}}]}]}
+    spec = apply_override(base, ok)
+    assert spec.sections[0].metrics[0].chart["type"] == "Pie"
+
+    # "auto" / 不给 type 都是合法值（按数据形状挑），⛔ 别把它们也拦掉。
+    auto = {"sections": [{"heading": "总览", "slots": [
+        {"label": "核心指标", "chart": {"type": "auto", "auto": True}}]}]}
+    assert apply_override(base, auto).sections[0].metrics[0].chart["type"] == "auto"
+
+
+def test_slot_output_is_a_closed_set_at_save_time():
+    """🆕 批 3：输出形式写错一个词 = 整份报告少一张图或多一张表 ⇒ 保存即拦。"""
+    from octoever.report.spec import REPORTS, SpecOverrideError, apply_override
+
+    base = REPORTS["data_overview"]
+    bad = {"sections": [{"heading": "总览", "slots": [
+        {"label": "核心指标", "output": "picture"}]}]}
+    with pytest.raises(SpecOverrideError):
+        apply_override(base, bad)
+
+    ok = {"sections": [{"heading": "总览", "slots": [
+        {"label": "核心指标", "output": "chart"}]}]}
+    assert apply_override(base, ok).sections[0].metrics[0].output == "chart"
+
+
+def test_plan_slot_outputs_only_override_keeps_following_the_template():
+    """🆕 批 3b：只配输出 ⇒ **不带 `sections`**，结构仍跟随模板（⛔ 不固化）。"""
+    from octoever.report.spec import REPORTS, apply_override
+
+    base = REPORTS["data_overview"]
+    out = apply_override(base, {"slot_outputs": {"总览.核心指标": "chart"}})
+    assert [(s.heading, tuple(m.label for m in s.metrics)) for s in out.sections] == [
+        (s.heading, tuple(m.label for m in s.metrics)) for s in base.sections]
+    assert out.sections[0].metrics[0].output == "chart"
+    # 没点名的槽位一个字节都不变。
+    assert out.sections[1].metrics[0].output == base.sections[1].metrics[0].output
+
+
+def test_plan_slot_outputs_wins_over_the_slot_object():
+    from octoever.report.spec import REPORTS, apply_override
+
+    out = apply_override(REPORTS["data_overview"], {
+        "sections": [{"heading": "总览", "slots": [
+            {"label": "核心指标", "output": "table"}]}],
+        "slot_outputs": {"总览.核心指标": "chart"},
+    })
+    assert out.sections[0].metrics[0].output == "chart"
+
+
+@pytest.mark.parametrize("bad", [
+    {"slot_outputs": {"总览.没有这个槽位": "chart"}},
+    {"slot_outputs": {"总览.核心指标": "picture"}},
+    {"slot_outputs": []},
+])
+def test_plan_slot_outputs_rejects_unknown_slots_and_values(bad):
+    from octoever.report.spec import REPORTS, SpecOverrideError, apply_override
+
+    with pytest.raises(SpecOverrideError):
+        apply_override(REPORTS["data_overview"], bad)
+
+
+def test_plan_slot_charts_only_override_keeps_following_the_template():
+    """🆕 2026-11-04：只配图型 ⇒ **不带 `sections`**，结构仍跟随模板（⛔ 不固化）。"""
+    from octoever.report.spec import REPORTS, apply_override
+
+    base = REPORTS["data_overview"]
+    out = apply_override(base, {"slot_charts": {"总览.核心指标": "pie"}})
+    assert [(s.heading, tuple(m.label for m in s.metrics)) for s in out.sections] == [
+        (s.heading, tuple(m.label for m in s.metrics)) for s in base.sections]
+    chart = out.sections[0].metrics[0].chart
+    assert chart.get("type") == "pie" and chart.get("auto") is True
+    # 没点名的槽位一个字节都不变。
+    assert out.sections[1].metrics[0].chart == base.sections[1].metrics[0].chart
+
+
+def test_plan_slot_charts_wins_over_the_slot_object_and_auto_clears_the_type():
+    from octoever.report.spec import REPORTS, apply_override
+
+    fixed = apply_override(REPORTS["data_overview"], {
+        "sections": [{"heading": "总览", "slots": [
+            {"label": "核心指标", "chart": {"type": "bar"}}]}],
+        "slot_charts": {"总览.核心指标": "line"},
+    })
+    assert fixed.sections[0].metrics[0].chart.get("type") == "line"
+
+    # 「自动」是**删掉** type（由数据形状定），⛔ 不是写一个 `type="auto"`。
+    auto = apply_override(REPORTS["data_overview"], {
+        "sections": [{"heading": "总览", "slots": [
+            {"label": "核心指标", "chart": {"type": "bar"}}]}],
+        "slot_charts": {"总览.核心指标": "auto"},
+    })
+    chart = auto.sections[0].metrics[0].chart
+    assert "type" not in chart and chart.get("auto") is True
+
+
+@pytest.mark.parametrize("bad", [
+    {"slot_charts": {"总览.没有这个槽位": "pie"}},
+    {"slot_charts": {"总览.核心指标": "picture"}},
+    {"slot_charts": {"总览.核心指标": ""}},
+    {"slot_charts": []},
+])
+def test_plan_slot_charts_rejects_unknown_slots_and_values(bad):
+    from octoever.report.spec import REPORTS, SpecOverrideError, apply_override
+
+    with pytest.raises(SpecOverrideError):
+        apply_override(REPORTS["data_overview"], bad)
+
+
+def test_plan_slot_charts_accepts_map_with_a_pack_and_rejects_a_bare_map():
+    """🆕 2026-11-05：地图的包键只能放在**对象**里（字符串放不下）。
+
+    🔴 没有包键**保存时就 400**：运行期画一张空地图看起来像"这些区域没数据"，
+    而事实是"边界包没装/没选" —— 两种都不能静默混过去。
+    """
+    from octoever.report.spec import REPORTS, SpecOverrideError, apply_override
+
+    out = apply_override(REPORTS["data_overview"], {
+        "slot_charts": {"总览.核心指标": {"type": "map", "map": "3301"}}})
+    chart = out.sections[0].metrics[0].chart
+    assert chart["type"] == "map" and chart["map"] == "3301"
+    assert chart["auto"] is True
+
+    for bad in ({"type": "map"}, {"type": "map", "map": ""},
+                {"type": "map", "map": "../demo"},
+                {"type": "map", "map": "3301", "oops": 1}):
+        with pytest.raises(SpecOverrideError):
+            apply_override(REPORTS["data_overview"],
+                           {"slot_charts": {"总览.核心指标": bad}})
+
+
+def test_plan_slot_dims_only_override_keeps_following_the_template():
+    """🆕 2026-11-05（用户：「这个 sql 没有选择着色的列…前端是不是应该让其选择好呢」）：
+
+    只配分组维度 ⇒ **不带 `sections`**，结构仍跟随模板（⛔ 不固化）。
+    没有这条路，想加一列分组只能「改成自定义结构」，计划从此不再跟出厂模板。
+    """
+    from octoever.report.spec import REPORTS, apply_override
+
+    base = REPORTS["data_overview"]
+    out = apply_override(base, {"slot_dims": {"总览.核心指标": ["区域"]}})
+    assert [(s.heading, tuple(m.label for m in s.metrics)) for s in out.sections] == [
+        (s.heading, tuple(m.label for m in s.metrics)) for s in base.sections]
+    assert out.sections[0].metrics[0].dimensions == ("区域",)
+    # 没点名的槽位一个字节都不变。
+    assert out.sections[1].metrics[0].dimensions == base.sections[1].metrics[0].dimensions
+
+
+def test_plan_slot_dims_wins_over_the_slot_object_and_keeps_granularity():
+    """计划级维度盖过结构里的槽位对象（与后端施加顺序一致），且 `列@粒度` 原样保留。"""
+    from octoever.report.spec import REPORTS, apply_override
+
+    out = apply_override(REPORTS["data_overview"], {
+        "sections": [{"heading": "总览", "slots": [
+            {"label": "核心指标", "dimensions": ["旧列"]}]}],
+        "slot_dims": {"总览.核心指标": ["happen_time@month"]},
+    })
+    assert out.sections[0].metrics[0].dimensions == ("happen_time@month",)
+
+
+@pytest.mark.parametrize("bad", [
+    {"slot_dims": {"总览.没有这个槽位": ["区域"]}},
+    {"slot_dims": {"总览.核心指标": []}},
+    {"slot_dims": {"总览.核心指标": ["区域@半月"]}},
+    {"slot_dims": {"总览.核心指标": [""]}},
+    {"slot_dims": {"总览.核心指标": ["a", "b", "c", "d", "e"]}},
+    {"slot_dims": []},
+])
+def test_plan_slot_dims_rejects_unknown_slots_and_bad_values(bad):
+    """写错槽位名 / 粒度 / 形状 ⇒ **保存即 400**。
+
+    🔴 静默忽略最坏：用户以为"加了分组"，报告跑出来还是只有一个数（图照旧画不出来），
+    而屏上、日志里都不报错。
+    """
+    from octoever.report.spec import REPORTS, SpecOverrideError, apply_override
+
+    with pytest.raises(SpecOverrideError):
+        apply_override(REPORTS["data_overview"], bad)
+
+
+def test_switching_away_from_map_drops_the_stale_pack_key():
+    """🔴 从地图换成柱状必须**丢掉** `map`：留着它，下次切回地图会静默复活上一座城市。"""
+    from octoever.report.spec import REPORTS, apply_override
+
+    out = apply_override(REPORTS["data_overview"], {
+        "sections": [{"heading": "总览", "slots": [
+            {"label": "核心指标", "chart": {"type": "map", "map": "3301"}}]}],
+        "slot_charts": {"总览.核心指标": "bar"},
+    })
+    chart = out.sections[0].metrics[0].chart
+    assert chart.get("type") == "bar" and "map" not in chart
+
+
+def test_plan_slot_charts_accepts_explicit_columns_and_disables_auto():
+    """🆕 2026-11-05：用户在预览里看过真实结果集后**指定**画图用哪几列。
+
+    🔴 有显式列 ⇒ `auto` 必须变 `False`：运行到的 `render_chart_png` 只在
+    `auto` 为真时才调 `derive_spec` —— 还留着 True 就是把用户选的列**静默丢掉**、
+    按形状另猜一套，而保存与出件都不报错。
+    """
+    from octoever.report.spec import REPORTS, apply_override
+
+    out = apply_override(REPORTS["data_overview"], {
+        "slot_charts": {"总览.核心指标": {
+            "type": "bar", "x": "地区", "series": ["金额", "数量"]}}})
+    chart = out.sections[0].metrics[0].chart
+    assert chart["type"] == "bar"
+    assert chart["x"] == "地区" and chart["series"] == ["金额", "数量"]
+    assert chart["auto"] is False
+
+
+def test_plan_slot_charts_rejects_impossible_column_mappings_at_save_time():
+    """🔴 列映射在**保存时**校验（用户原话：「不能说是生成报告之后再去暴露问题」）。
+
+    这些形状以前一路存进去、直到出报告才变成一句「图表未能生成」。
+    """
+    from octoever.report.spec import REPORTS, SpecOverrideError, apply_override
+
+    bad_charts = [
+        # 地图只能有 1 根数值列 —— 正是用户这次撞上的那条报错。
+        {"type": "map", "map": "3301", "x": "区县", "series": ["a", "b"]},
+        {"type": "pie", "x": "地区", "series": ["a", "b"]},
+        {"type": "scatter", "x": "地区", "series": ["a"]},
+        {"type": "heatmap", "x": "地区", "series": ["a"]},       # 缺 group
+        # 列映射必须成对：只给 x / 只给 series 都不成立。
+        {"type": "bar", "x": "地区"},
+        {"type": "bar", "series": ["金额"]},
+        # 指定了列却没指定具体图型 ⇒ 运行时无法定轴向。
+        {"type": "auto", "x": "地区", "series": ["金额"]},
+        # 关掉自动选轴又不给列 ⇒ `build_option` 运行期会直接抛。
+        {"type": "bar", "auto": False},
+        # 不认识的键 ⛔ 静默丢弃（丢掉的多半是用户以为生效的那一项）。
+        {"type": "bar", "x": "地区", "series": ["金额"], "oops": 1},
+    ]
+    for bad in bad_charts:
+        with pytest.raises(SpecOverrideError):
+            apply_override(REPORTS["data_overview"],
+                           {"slot_charts": {"总览.核心指标": bad}})
+
+
+def test_explicit_columns_bypass_auto_derivation(monkeypatch):
+    """🔴 显式列映射 ⇒ 运行时**绝不**再推导轴（`auto:false` 这一档的意义）。"""
+    from octoever.report import runner
+    from octoever.utils import chart_render, chart_spec
+
+    def _boom(*a, **k):
+        raise AssertionError("给了显式列映射，就不该再调 derive_spec 猜轴")
+
+    monkeypatch.setattr(chart_spec, "derive_spec", _boom)
+    captured = {}
+
+    def _build(spec, dataset, **kw):
+        captured["spec"] = spec
+        return {"xAxis": {}, "series": []}, ""
+
+    monkeypatch.setattr(chart_spec, "build_option", _build)
+
+    async def _render(option):
+        return b"png", ""
+
+    monkeypatch.setattr(chart_render, "render_option", _render)
+
+    png, why = asyncio.run(runner.render_chart_png(
+        {"type": "bar", "x": "地区", "series": ["金额"], "auto": False},
+        {"columns": ["地区", "金额", "数量"], "rows": [["A", 1, 2]]}))
+    assert png == b"png" and why == ""
+    assert captured["spec"]["x"] == "地区"
+    assert captured["spec"]["series"] == ["金额"]
+
+
+def test_switching_the_kind_drops_the_explicit_columns():
+    """🔴 换图型必须丢掉显式列映射：柱状图的「地区 / 金额」拿去画地图必错。"""
+    from octoever.report.spec import REPORTS, apply_override
+
+    out = apply_override(REPORTS["data_overview"], {
+        "sections": [{"heading": "总览", "slots": [
+            {"label": "核心指标", "chart": {
+                "type": "bar", "x": "地区", "series": ["金额"], "auto": False}}]}],
+        "slot_charts": {"总览.核心指标": "line"},
+    })
+    chart = out.sections[0].metrics[0].chart
+    assert chart["type"] == "line"
+    assert "x" not in chart and "series" not in chart
+    assert chart["auto"] is True
+
+
+# ── 🆕 2026-11-04：章节级示意图（Mermaid），计划级覆盖不固化结构 ──
+
+def test_plan_diagram_sections_only_override_keeps_following_the_template():
+    """只勾示意图 ⇒ **不带 `sections`**，结构仍跟随模板（⛔ 不固化）。"""
+    from octoever.report.spec import REPORTS, apply_override
+
+    base = REPORTS["data_overview"]
+    h0, h1 = base.sections[0].heading, base.sections[1].heading
+    assert not any(s.diagram for s in base.sections), "出厂模板默认不开示意图"
+    out = apply_override(base, {"diagram_sections": [h1]})
+    assert [(s.heading, tuple(m.label for m in s.metrics)) for s in out.sections] == [
+        (s.heading, tuple(m.label for m in s.metrics)) for s in base.sections]
+    assert out.sections[0].diagram is False
+    assert out.sections[1].diagram is True
+
+
+def test_plan_diagram_sections_is_the_complete_set_and_can_turn_one_off():
+    """🔴 给了就是完整集合：模板声明开的章，没列出来也必须关。"""
+    from dataclasses import replace
+
+    from octoever.report.spec import REPORTS, apply_override
+
+    base = REPORTS["data_overview"]
+    with_diagram = replace(base, sections=(
+        replace(base.sections[0], diagram=True), *base.sections[1:]))
+    out = apply_override(with_diagram, {"diagram_sections": []})
+    assert all(s.diagram is False for s in out.sections)
+
+
+def test_section_diagram_inherits_by_heading_and_rejects_non_booleans():
+    """结构里的 `diagram` 与 `narrative` 同一条继承纪律；只认真布尔。"""
+    from octoever.report.spec import REPORTS, SpecOverrideError, apply_override
+
+    base = REPORTS["data_overview"]
+    h0 = base.sections[0].heading
+    lb = base.sections[0].metrics[0].label
+    out = apply_override(base, {"sections": [
+        {"heading": h0, "narrative": True, "diagram": True, "slots": [lb]},
+    ]})
+    assert out.sections[0].diagram is True
+
+    # 没给 ⇒ 按同名章继承（基础模板是 False）。
+    inherited = apply_override(base, {"sections": [
+        {"heading": h0, "narrative": True, "slots": [lb]},
+    ]})
+    assert inherited.sections[0].diagram is False
+
+    with pytest.raises(SpecOverrideError):
+        apply_override(base, {"sections": [
+            {"heading": h0, "narrative": True, "diagram": "false", "slots": [lb]},
+        ]})
+
+
+@pytest.mark.parametrize("bad", [
+    {"diagram_sections": {"总览": True}},
+    {"diagram_sections": ["没有这一章"]},
+    {"diagram_sections": [1]},
+])
+def test_plan_diagram_sections_rejects_bad_shapes_and_unknown_headings(bad):
+    from octoever.report.spec import REPORTS, SpecOverrideError, apply_override
+
+    with pytest.raises(SpecOverrideError):
+        apply_override(REPORTS["data_overview"], bad)
 
 
 def test_auto_bind_only_matches_exact_names():
@@ -472,6 +910,97 @@ def test_tool_records_evidence_before_writing_the_file(monkeypatch):
     assert "FILEOK" in out and "report_runs#run123" in out
 
 
+def test_tool_derives_the_period_from_the_template_schedule(monkeypatch):
+    """没传 `period` ⇒ 按模板 `periodic_default` 推**上一完整周期**（`source="plan"`）。
+
+    🔴 不推的话，每一份没写期次的报告都写「未识别时间区间」—— 模板明明排了周报，
+    读者却不知道这是哪一周。🔴 反过来，模型**给了**期次就必须逐字用它的（⛔ 覆盖掉）。
+    变异：去掉 `if not period:` 那支 ⇒ 红。
+    """
+    import octoever.agent.tools as T
+    import octoever.report.builder as B
+    import octoever.report.store as S
+    from octoever.report.period import Period
+
+    seen: list = []
+
+    async def _fake_build(spec, *, bindings, fetch_metric, title_vars=None,
+                          period=None, results=None, sources=None,
+                          render_chart=None, narrative=None):
+        seen.append(period)
+        return B.BuildResult(markdown="# x\n", title="t", status="ok", ok_count=1,
+                             gap_count=0, sections=())
+
+    async def _fake_export(args, ctx, **kw):
+        return "FILEOK"
+
+    monkeypatch.setattr(B, "build_report", _fake_build)
+    monkeypatch.setattr(S, "record_run", lambda **kw: "run1")
+    monkeypatch.setattr(T, "_file_export", _fake_export)
+    ctx = _wire_tool(monkeypatch, with_store=True)
+
+    asyncio.run(T._report_generate({"report_id": "case_trend"}, ctx))
+    asyncio.run(T._report_generate(
+        {"report_id": "case_trend", "period": "2026年第43周"}, ctx))
+
+    derived = seen[0]
+    assert isinstance(derived, Period), "模板排期推出来的必须是期次对象（带来源与起止）"
+    assert derived.source == "plan"
+    assert derived.start and derived.end and derived.label
+    assert seen[1] == "2026年第43周", "模型明确给了期次时⛔ 不许被模板排期覆盖"
+
+
+def test_a_stored_range_becomes_each_metrics_own_time_window():
+    """计划上的统计区间 ⇒ 按**每个指标自己的** `time_column` 下发 `time_range`。
+
+    🔴 三件事一起钉：
+    ① 声明了时间列的指标拿到 `{field: 它自己的列, start, end}`；
+    ② **没声明**的指标保持 `"default"`（⛔ 拿别的列套上去 = 改口径，报告上看不出来）；
+    ③ 槽位**自己**声明过时间口径的一律不动（模板/覆写比计划更具体）。
+    变异：`build_report` 里丢掉 `range_window` 那支 ⇒ ① 红。
+    """
+    from octoever.report.period import Period
+
+    seen: dict = {}
+
+    def _fetch(metric, slot):
+        async def _f():
+            seen[metric] = slot.time_range
+            return {"ok": True, "sql": "", "columns": ["c"], "rows": [[1]],
+                    "row_count": 1}
+        return _f()
+
+    spec = ReportSpec(
+        id="fixture", name="夹具", description="",
+        sections=(
+            SectionSpec(heading="总览", metrics=(
+                MetricSlot(label="对比"),                 # 一个槽位并列两个指标
+                MetricSlot(label="自定", metric="m3",
+                           time_range={"field": "self_col", "start": "2026-01-01",
+                                       "end": "2026-01-31"}),
+            )),
+        ),
+        title_template="夹具（{period}）", requires_modules=(),
+    )
+    built = asyncio.run(build_report(
+        spec, bindings={"总览.对比": "m1,m2"},
+        fetch_metric=_fetch,
+        period=Period(start="2026-10-01", end="2026-10-31", source="manual"),
+        range_window=("2026-10-01", "2026-10-31"),
+        metric_time_cols={"m1": "stat_date", "m2": "", "m3": "stat_date"},
+    ))
+    assert built.status == "ok"
+    want = {"field": "stat_date", "start": "2026-10-01", "end": "2026-10-31"}
+    assert seen["m1"] == want, "声明了时间列的指标必须按它自己的列收窄"
+    assert seen["m2"] == "default", "没声明时间列 ⇒ 保持默认口径（⛔ 套别的列）"
+    assert seen["m3"] == {"field": "self_col", "start": "2026-01-01",
+                          "end": "2026-01-31"}, "槽位自声明的口径比计划更具体，⛔ 覆盖它"
+    # ④ 🆕 2026-11-04：正文那一行必须点名**没吃到区间**的指标 ——
+    #    标题写着这一段、数却是全量，不说明就是用排版说谎。
+    assert "未按该区间取数" in built.markdown
+    assert "（m2）" in built.markdown, "点名的必须是没声明时间列的那个（⛔ 把 m1/m3 也算进去）"
+
+
 def test_tool_never_claims_a_run_id_when_recording_failed(monkeypatch):
     """证据链写不进去 ⇒ ⛔ 不许说「运行记录 #…」（模型会把它当真引用给用户）。"""
     import octoever.agent.tools as T
@@ -610,16 +1139,23 @@ def test_metric_query_registers_and_hands_the_model_a_qid(monkeypatch):
     assert "结果编号" in out and "q1" in out
 
 
-def test_snapshot_never_carries_the_result_registry():
-    """🔴 登记簿不进恢复快照（10 条 × 200 行会把快照撑大）；恢复后结果槽位如实标缺。"""
+def test_snapshot_carries_last_query_but_never_the_result_registry():
+    """登记簿不进恢复快照（10 条 × 200 行会把快照撑大）；恢复后结果槽位如实标缺。
+
+    🔴 `last_query` **必须进**：`file_export` 要审批 ⇒ 每次导出都先暂停再恢复，
+    ctx 由快照重建。剔掉它 ⇒ 导出侧永远拿到空 dict ⇒ 图表一张也画不出来
+    （2026-11-05 用户实测：连查后立即导出仍然失败）。这条曾经写成"两个都剔"，
+    那句断言本身就是那个 bug 的护栏 —— 现在反过来钉住。
+    """
     from octoever.agent.loop import _snapshot_payload
 
     ctx = ToolCtx(tenant_id="t")
     ctx.query_results.append(_entry("q1"))
     ctx.last_query.update({"rows": [["y"]]})
     snap = _snapshot_payload([], [], [], 1, "q", ctx)
-    assert "query_results" not in snap["ctx"]
-    assert "last_query" not in snap["ctx"]
+    assert "query_results" not in snap["ctx"], "登记簿不该进快照（体积翻倍）"
+    assert snap["ctx"]["last_query"]["rows"] == [["y"]], (
+        "恢复出来的 ctx 必须带着最近一次查询的结果 —— 否则审批过的导出永远画不出图")
 
 
 @pytest.mark.parametrize("registry, needle", [
@@ -684,6 +1220,55 @@ def test_j4_each_slot_charts_its_own_result_set():
     # 图片键**逐字**等于正文里的地址（`doc_export.image_bytes` 按地址原样查）
     assert set(built.images) == {"chart:report:0.m0", "chart:report:0.m1"}
     assert built.chart_failures == ()
+
+
+def test_multi_metric_slot_charts_a_comparison_by_metric_name():
+    """🆕 批 3b：一个槽位绑多个指标 ⇒ 按指标名画对比图（一个指标一根柱）。"""
+    spec = ReportSpec(
+        id="multi", name="多指标", description="",
+        sections=(SectionSpec(heading="分项", metrics=(
+            MetricSlot(label="指标", metrics=("起数", "破案"),
+                       chart={"type": "bar", "auto": True}),)),),
+        title_template="多指标",
+    )
+    calls: list = []
+
+    async def _render(chart, dataset):
+        calls.append(dataset)
+        return b"PNG", ""
+
+    async def _scalar(metric, slot):
+        value = 3 if metric == "起数" else 5
+        return {"ok": True, "sql": f"SELECT {metric}", "columns": [metric],
+                "rows": [[value]], "row_count": 1}
+
+    built = _run_charts(spec, _render, fetch=_scalar)
+
+    assert calls == [{"columns": ["指标", "值"],
+                      "rows": [["起数", 3], ["破案", 5]]}]
+    assert "![指标](chart:report:0.m0)" in built.markdown
+    assert built.chart_failures == ()
+
+
+def test_multi_metric_slot_refuses_to_combine_multi_row_results():
+    spec = ReportSpec(
+        id="multi2", name="多指标", description="",
+        sections=(SectionSpec(heading="分项", metrics=(
+            MetricSlot(label="指标", metrics=("起数", "破案"),
+                       chart={"type": "bar", "auto": True}),)),),
+        title_template="多指标2",
+    )
+
+    async def _render(chart, dataset):          # pragma: no cover —— 不该被调用
+        raise AssertionError("多行结果不该画成对比图")
+
+    async def _multirow(metric, slot):
+        return {"ok": True, "sql": "", "columns": [metric],
+                "rows": [[1], [2]], "row_count": 2}
+
+    built = _run_charts(spec, _render, fetch=_multirow)
+    assert built.images == {}
+    assert any("多行或多列" in f for f in built.chart_failures)
 
 
 def test_chart_failure_is_one_line_and_never_a_source_fence():
@@ -846,6 +1431,88 @@ def test_narrative_cannot_add_headings_and_long_text_is_capped():
     assert sanitize_paragraph("长" * (MAX_PARAGRAPH_CHARS + 50)).endswith("…")
 
 
+# ── 🆕 2026-11-04：示意图（Mermaid）只进「开了这个开关」的章 ──
+
+def test_diagram_is_kept_only_for_sections_that_allow_it():
+    """🔴 没开开关的章即使模型写了围栏也**整段丢掉**（⛔ 只靠提示词）。"""
+    import json
+
+    from octoever.report.narrative import parse_narrative, sanitize_paragraph
+
+    fence = "```mermaid\nflowchart TD\n  A --> B\n```"
+    assert "```mermaid" in sanitize_paragraph("正文\n" + fence, diagram=True)
+    assert "mermaid" not in sanitize_paragraph("正文\n" + fence)
+    assert sanitize_paragraph("正文\n" + fence) == "正文"
+
+    allowed, why = parse_narrative(json.dumps({"总览": "正文\n" + fence}), ["总览"],
+                                  diagram_headings=["总览"])
+    assert why == "" and "```mermaid" in allowed["总览"]
+    denied, _ = parse_narrative(json.dumps({"总览": "正文\n" + fence}), ["总览"])
+    assert "```" not in denied["总览"]
+
+
+def test_diagram_source_gate_drops_bad_kinds_and_oversize_but_keeps_the_prose():
+    import json
+
+    from octoever.report.narrative import (
+        MAX_DIAGRAM_LINES, parse_narrative, sanitize_paragraph, split_diagram,
+    )
+
+    # 时序图这类会把"时间/数字"画进去 ⇒ 整张丢，正文保留。
+    seq = "正文\n```mermaid\nsequenceDiagram\n  A->>B: 12 起\n```"
+    prose, src = split_diagram(seq)
+    assert prose.strip() == "正文" and src == ""
+    assert sanitize_paragraph(seq, diagram=True) == "正文"
+
+    # 行数超限 ⇒ 整张丢（⛔ 不截断源码）。
+    big = "flowchart TD\n" + "\n".join(f"  A{i} --> B{i}"
+                                        for i in range(MAX_DIAGRAM_LINES + 5))
+    out = sanitize_paragraph("正文\n```mermaid\n" + big + "\n```", diagram=True)
+    assert out == "正文"
+
+    # 全局上限：超出的图丢掉、**正文照留**。
+    texts, _ = parse_narrative(json.dumps({
+        "一": "甲\n```mermaid\nflowchart TD\n A-->B\n```",
+        "二": "乙\n```mermaid\nflowchart TD\n C-->D\n```",
+        "三": "丙\n```mermaid\nflowchart TD\n E-->F\n```",
+        "四": "丁\n```mermaid\nflowchart TD\n G-->H\n```",
+    }), ["一", "二", "三", "四"], diagram_headings=["一", "二", "三", "四"])
+    assert list(texts) == ["一", "二", "三", "四"]
+    assert texts["四"] == "丁", "第 4 张图超出整份上限，正文必须留着"
+    assert "```mermaid" in texts["三"]
+
+
+def test_diagram_does_not_eat_the_paragraph_budget_or_change_default_prompts():
+    """图不算字数；且没开示意图时，红线与 payload 的形状**逐字节不变**。"""
+    from dataclasses import replace
+
+    from octoever.report.narrative import (
+        DIAGRAM_RULE, MAX_PARAGRAPH_CHARS, REDLINE, build_section_payload,
+        compose_system, render_prompt, sanitize_paragraph,
+    )
+    from octoever.report.spec import REPORTS
+
+    para = sanitize_paragraph(
+        "长" * (MAX_PARAGRAPH_CHARS + 40)
+        + "\n```mermaid\nflowchart TD\n A-->B\n```", diagram=True)
+    assert para.endswith("```") and "…" in para
+    assert "```mermaid" in para
+
+    base = REPORTS["data_overview"]
+    plain = build_section_payload(base, 0, [])
+    assert "示意图" not in plain
+    assert "mermaid" not in render_prompt([plain])
+    assert compose_system() == REDLINE
+    assert DIAGRAM_RULE.strip() not in compose_system()
+
+    allowed_spec = replace(base, sections=(
+        replace(base.sections[0], diagram=True), *base.sections[1:]))
+    allowed = build_section_payload(allowed_spec, 0, [])
+    assert allowed.get("示意图") is True
+    assert "mermaid" in render_prompt([allowed])
+    assert DIAGRAM_RULE.strip() in compose_system(diagram=True)
+
+
 def test_narrative_failure_keeps_the_report_and_says_so():
     """叙述失败 ⇒ 报告照出（章节/表格全在），**原因如实写**，⛔ 不静默。
 
@@ -911,6 +1578,26 @@ def test_shipped_template_has_the_narrative_conclusion_chapter():
     assert conclusion.narrative is True
     assert spec.sections[1].metrics[0].chart.get("auto") is True, \
         "分项槽位声明期不知道列名 ⇒ 只能由结果集推导轴（见 spec 模块头末段）"
+
+
+def test_factory_template_copy_carries_no_screen_markers():
+    """出厂模板里**会画到屏上**的两类文字，不许带标记。
+
+    - `⛔`：它是本仓注释里的记号，可一旦写进 `description` / `narrative_hint`
+      就变成屏幕上的一枚 emoji（用户原话：「还是有icon啊」）；
+    - `**`：Markdown 加粗符，插值会原样画出来（`descText` 只做兜底，源头该干净）。
+
+    ⚠️ 只判**用户看得见的两处**：docstring / 注释里照旧保留 `⛔`（那是本仓的纪律记号，
+    判进去会让"注释怎么写"也变成判据）。
+    """
+    from octoever.report.spec import REPORTS
+
+    for rid, spec in REPORTS.items():
+        pairs = [("description", spec.description)]
+        pairs += [(f"{s.heading}.narrative_hint", s.narrative_hint) for s in spec.sections]
+        for where, text in pairs:
+            assert "⛔" not in text, f"{rid}.{where} 会显示在屏上，不许带 ⛔"
+            assert "**" not in text, f"{rid}.{where} 会显示在屏上，不许带 Markdown 星号"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1069,11 +1756,11 @@ MUTATIONS = [
      '    qid = ""\n',
      "tests/test_report_spec.py::test_metric_query_registers_and_hands_the_model_a_qid"),
 
-    ("B1b-4 登记簿跟着快照走", "src/octoever/agent/loop.py",
+    ("B1b-4 登记簿不进快照、但导出要用的结果必须进", "src/octoever/agent/loop.py",
+     '        "ctx": {k: v for k, v in asdict(ctx).items() if k != "query_results"},\n',
      '        "ctx": {k: v for k, v in asdict(ctx).items()\n'
      '                if k not in ("last_query", "query_results")},\n',
-     '        "ctx": {k: v for k, v in asdict(ctx).items() if k != "last_query"},\n',
-     "tests/test_report_spec.py::test_snapshot_never_carries_the_result_registry"),
+     "tests/test_report_spec.py::test_snapshot_carries_last_query_but_never_the_result_registry"),
 
     # ── B1c ──
     ("B1c-1 图表拿第一个槽位的数据顶", "src/octoever/report/builder.py",
@@ -1173,4 +1860,169 @@ MUTATIONS = [
      "                if False:\n"
      '                    gap_at += f"（指标：{res.metric}）"\n',
      "tests/test_report_spec.py::test_j2_gap_line_names_the_metric_not_just_the_slot"),
+
+    # ── 屏上文案不带标记（2026-10-31 用户：「还是有icon啊」）──
+    ("C1-1 写作要求又带上 ⛔（屏上多出一枚 emoji）", "src/octoever/report/spec.py",
+     'narrative_hint="先一句话说清本期总体情况（升、降或持平），再引 2 到 3 个关键数支撑；不解释原因，不推算趋势。",',
+     'narrative_hint="先一句话说清本期总体情况（升、降或持平），再引 2 到 3 个关键数支撑；⛔ 不解释原因，不推算趋势。",',
+     "tests/test_report_spec.py::test_factory_template_copy_carries_no_screen_markers"),
+
+    # ── 批 3b：计划级「只出图 / 只出表」+ 多指标对比图 ──
+    ("B3b-1 只改输出也要带章节（出厂模板上根本存不进去）", "src/octoever/report/spec.py",
+     '    if raw_sections is None and ("slot_outputs" in override or "slot_charts" in override\n',
+     '    if raw_sections is None and (False and "slot_outputs" in override or "slot_charts" in override\n',
+     "tests/test_report_spec.py::test_plan_slot_outputs_only_override_keeps_following_the_template"),
+
+    ("B3b-2 槽位输出覆盖被静默丢弃（配置存下去了，报告照旧出表）", "src/octoever/report/spec.py",
+     '            replace(m, output=wanted[slot_key(sec.heading, m.label)])\n'
+     '            if slot_key(sec.heading, m.label) in wanted else m\n',
+     '            replace(m, output=wanted[slot_key(sec.heading, m.label)])\n'
+     '            if False else m\n',
+     "tests/test_report_spec.py::test_plan_slot_outputs_wins_over_the_slot_object"),
+
+    ("B3b-3 `slot_outputs` 里的未知槽位/非法值静默忽略", "src/octoever/report/spec.py",
+     '    if unknown:\n'
+     '        raise SpecOverrideError(\n'
+     '            "slot_outputs 里的槽位不存在：" + "、".join(unknown[:5]))\n',
+     '    if False:\n'
+     '        raise SpecOverrideError(\n'
+     '            "slot_outputs 里的槽位不存在：" + "、".join(unknown[:5]))\n',
+     "tests/test_report_spec.py::test_plan_slot_outputs_rejects_unknown_slots_and_values"),
+
+    # ── 2026-11-05：计划级分组维度（用户：「这个 sql 没有选择着色的列…）──
+    ("SD1 只配分组维度的计划存不进去（恒等结构那一支不认 `slot_dims`）",
+     "src/octoever/report/spec.py",
+     '                                 or "diagram_sections" in override\n'
+     '                                 or "slot_dims" in override):\n',
+     '                                 or "diagram_sections" in override):\n',
+     "tests/test_report_spec.py::test_plan_slot_dims_only_override_keeps_following_the_template"),
+
+    ("SD2 分组维度被静默丢弃（选好的列存下去了，取数照旧只出一个总数）",
+     "src/octoever/report/spec.py",
+     '            replace(m, dimensions=wanted[slot_key(sec.heading, m.label)])\n'
+     '            if slot_key(sec.heading, m.label) in wanted else m\n',
+     '            replace(m, dimensions=wanted[slot_key(sec.heading, m.label)])\n'
+     '            if False else m\n',
+     "tests/test_report_spec.py::test_plan_slot_dims_wins_over_the_slot_object_and_keeps_granularity"),
+
+    ("SD3 `slot_dims` 里的未知槽位静默忽略（槽位改名后存回去 400 变成不报错）",
+     "src/octoever/report/spec.py",
+     '    unknown = sorted(set(wanted) - known)\n'
+     '    if unknown:\n'
+     '        raise SpecOverrideError(\n'
+     '            "slot_dims 里的槽位不存在：" + "、".join(unknown[:5]))\n',
+     '    unknown = sorted(set(wanted) - known)\n'
+     '    if False:\n'
+     '        raise SpecOverrideError(\n'
+     '            "slot_dims 里的槽位不存在：" + "、".join(unknown[:5]))\n',
+     "tests/test_report_spec.py::test_plan_slot_dims_rejects_unknown_slots_and_bad_values"),
+
+    ("B3b-4 多指标也硬拼一张对比图（多行口径叠轴）", "src/octoever/report/builder.py",
+     '        if len(p.columns) != 1 or len(p.rows) != 1:\n',
+     '        if False:\n',
+     "tests/test_report_spec.py::test_multi_metric_slot_refuses_to_combine_multi_row_results"),
+
+    # ── 2026-11-04：多指标槽位不声明图型也要画（屏上承诺过「会按指标名做对比图」）──
+    ("B3b-5 没声明图型就把多指标对比图挡在门外（只出图 ⇒ 回落表格）",
+     "src/octoever/report/builder.py",
+     '        if not res.ok:\n            return [], False, "该槽位没有取到数据"\n        if res.parts:\n',
+     '        if not slot.chart:\n            return [], False, "槽位没有声明图型或分组维度"\n'
+     '        if not res.ok:\n            return [], False, "该槽位没有取到数据"\n        if res.parts:\n',
+     "tests/test_report_spec.py::test_multi_metric_slot_needs_no_declared_chart_to_draw_the_comparison"),
+
+    # ── 2026-11-04：计划级图型覆盖（`slot_charts`，不固化结构）──
+    ("CH1 只改图型的计划被要求先固化结构（出厂模板上永远配不了）",
+     "src/octoever/report/spec.py",
+     '    if raw_sections is None and ("slot_outputs" in override or "slot_charts" in override):\n',
+     '    if raw_sections is None and "slot_outputs" in override:\n',
+     "tests/test_report_spec.py::test_plan_slot_charts_only_override_keeps_following_the_template"),
+
+    ("CH2 计划级图型覆盖被静默丢弃（配了饼图，报告照旧画柱状）",
+     "src/octoever/report/spec.py",
+     '    if "slot_charts" in override:\n        sections = _apply_slot_charts(sections, override["slot_charts"])\n',
+     '    if False:\n        sections = _apply_slot_charts(sections, override["slot_charts"])\n',
+     "tests/test_report_spec.py::test_plan_slot_charts_wins_over_the_slot_object_and_auto_clears_the_type"),
+
+    ("CH3 `slot_charts` 里的未知槽位/非法值静默忽略",
+     "src/octoever/report/spec.py",
+     '    if unknown:\n'
+     '        raise SpecOverrideError(\n'
+     '            "slot_charts 里的槽位不存在：" + "、".join(unknown[:5]))\n',
+     '    if False:\n'
+     '        raise SpecOverrideError(\n'
+     '            "slot_charts 里的槽位不存在：" + "、".join(unknown[:5]))\n',
+     "tests/test_report_spec.py::test_plan_slot_charts_rejects_unknown_slots_and_values"),
+
+    ("CH4 选「自动」时不清掉模板写死的 type（用户以为在按数据形状）",
+     "src/octoever/report/spec.py",
+     '    if kind == "auto":\n        out.pop("type", None)\n',
+     '    if False:\n        out.pop("type", None)\n',
+     "tests/test_report_spec.py::test_plan_slot_charts_wins_over_the_slot_object_and_auto_clears_the_type"),
+
+    # ── 2026-11-04：章节级示意图（Mermaid）──
+    ("DG1 示意图覆盖里写错的章节名静默忽略（用户以为开了，导出件里一张没有）",
+     "src/octoever/report/spec.py",
+     '    unknown = sorted(wanted - known)\n'
+     '    if unknown:\n'
+     '        raise SpecOverrideError(\n'
+     '            "diagram_sections 里的章节不存在：" + "、".join(unknown[:5]))\n',
+     '    unknown = sorted(wanted - known)\n'
+     '    if False:\n'
+     '        raise SpecOverrideError(\n'
+     '            "diagram_sections 里的章节不存在：" + "、".join(unknown[:5]))\n',
+     "tests/test_report_spec.py::test_plan_diagram_sections_rejects_bad_shapes_and_unknown_headings"),
+
+    ("DG2 计划级示意图覆盖被静默丢弃（勾了也不画）",
+     "src/octoever/report/spec.py",
+     '    if "diagram_sections" in override:\n'
+     '        sections = _apply_diagram_sections(sections, override["diagram_sections"])\n',
+     '    if False:\n'
+     '        sections = _apply_diagram_sections(sections, override["diagram_sections"])\n',
+     "tests/test_report_spec.py::test_plan_diagram_sections_only_override_keeps_following_the_template"),
+
+    ("DG3 只勾示意图的计划被要求先固化结构（出厂模板上永远开不了）",
+     "src/octoever/report/spec.py",
+     '    if raw_sections is None and ("slot_outputs" in override or "slot_charts" in override\n'
+     '                                 or "diagram_sections" in override):\n',
+     '    if raw_sections is None and ("slot_outputs" in override or "slot_charts" in override):\n',
+     "tests/test_report_spec.py::test_plan_diagram_sections_only_override_keeps_following_the_template"),
+
+    ("DG4 `diagram` 用 bool() 判（`\"false\"` 变成开，且不报错）",
+     "src/octoever/report/spec.py",
+     '        if not isinstance(diagram, bool):\n'
+     '            raise SpecOverrideError(f"第 {i} 章的「允许画示意图」必须是布尔值")\n',
+     '        diagram = bool(diagram)\n',
+     "tests/test_report_spec.py::test_section_diagram_inherits_by_heading_and_rejects_non_booleans"),
+
+    ("DG5 叙述清洗永远丢掉 mermaid 围栏（开了示意图也画不出来）",
+     "src/octoever/report/narrative.py",
+     '    if diagram:\n        body, src = _split_diagram(text)\n',
+     '    if False:\n        body, src = _split_diagram(text)\n',
+     "tests/test_report_spec.py::test_diagram_is_kept_only_for_sections_that_allow_it"),
+
+    ("DG6 没开示意图的报告也带着「可以画图」的红线例外（提示词不再逐字节不变）",
+     "src/octoever/report/narrative.py",
+     '    redline = REDLINE + ("\\n" + DIAGRAM_RULE if diagram else "")\n',
+     '    redline = REDLINE + "\\n" + DIAGRAM_RULE\n',
+     "tests/test_report_spec.py::test_diagram_does_not_eat_the_paragraph_budget_or_change_default_prompts"),
+
+    # ── 批 6：没传期次时按模板排期推（Agent 工具那条路）──
+    ("B3c-1 模型没给期次就不按模板排期推（每份都写「未识别时间区间」）",
+     "src/octoever/agent/tools.py",
+     '    if not period:\n',
+     '    if False:\n',
+     "tests/test_report_spec.py::test_tool_derives_the_period_from_the_template_schedule"),
+
+    # ── 批 3d：计划存死的统计区间必须**真的**收到取数上 ──
+    ("B3d-1 计划里的统计区间不落到取数（标题写一段、数取另一段）",
+     "src/octoever/report/builder.py",
+     '        if range_window and _own in ("", "default"):\n',
+     '        if False and _own in ("", "default"):\n',
+     "tests/test_report_spec.py::test_a_stored_range_becomes_each_metrics_own_time_window"),
+
+    ("B3d-6 正文不点名「区间对这几个指标不生效」（读者以为数落在那一段里）",
+     "src/octoever/report/builder.py",
+     '            _miss = _range_ignored.get(si) or []\n            if _miss:\n',
+     '            _miss = _range_ignored.get(si) or []\n            if False:\n',
+     "tests/test_report_spec.py::test_a_stored_range_becomes_each_metrics_own_time_window"),
 ]

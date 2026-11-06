@@ -2144,10 +2144,16 @@ async def get_task(task_id: str, request: Request):
     —— 方向是 fail-closed（说"不可撤销"），⛔ 别为了消除这个偏差去加列。
     """
     row = _require_task(request, task_id)
-    decisions = _task_store(request).pending_decisions(task_id)
+    store = _task_store(request)
+    decisions = store.pending_decisions(task_id)
+    # 🆕 2026-11-06：本轮这个工具**已经批准过几次**。审批卡据此说清
+    # 「这次会再生成一份（之前的不覆盖）」—— 与 `replayable` 同属读时现算的派生位，
+    # ⛔ 不入库、⛔ 不混进 `args`（那是模型的提议，见上面那段）。
+    approved = store.approved_tool_counts(task_id)
     row["pending_decisions"] = [
         {**{k: v for k, v in d.items() if k != "grant_id"},
-         "replayable": tool_replayable(str(d.get("tool") or ""))}
+         "replayable": tool_replayable(str(d.get("tool") or "")),
+         "prior_approved": approved.get(str(d.get("tool") or ""), 0)}
         for d in decisions
     ]
     # 🆕 等待期的实时采集进度（见 `_with_await_progress`）。与 `replayable` 同属

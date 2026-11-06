@@ -85,7 +85,11 @@ def collect_refs(tenant_id: str) -> dict[str, list[tuple[str, set[str]]] | None]
         store = get_semantic_store(tenant_id)
         store.ensure_loaded()
         return {
-            "metrics": [(m.name or m.id, sql_identifiers(m.expr) | sql_identifiers(m.default_table))
+            # 🔴 SQL 型指标（`source_kind="sql"`）的口径在 `sql_text` 里，`expr` 恒空 ——
+            # 漏了它，数据地图会把这条指标当成「不引用任何表」（看着像没依赖，其实跨了几张）。
+            "metrics": [(m.name or m.id, sql_identifiers(m.expr)
+                         | sql_identifiers(m.default_table)
+                         | sql_identifiers(m.sql_text))
                         for m in store.metrics],
             "terms": [(t.name or t.id, sql_identifiers(t.sql_fragment)) for t in store.terms],
             "relations": [(_relation_label(r),

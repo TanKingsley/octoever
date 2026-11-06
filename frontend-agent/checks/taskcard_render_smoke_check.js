@@ -78,6 +78,12 @@ const TASK = {
       reason_code: '', reason: '' },
     { id: 'dec00000003', tool: 'builtin__other_thing', args: { y: 2 },
       reason_code: '', reason: TOOL_REASON },
+    /* 🆕 2026-11-06：**真会产出文件**的那一类，且本轮已经批过一份。
+       ⚠️ 前三条都不是导出工具 ⇒ 它们**同时**是这一格的阴性对照
+       （没有文件可产出时那行必须整个不渲染，见 ⑥ 后半段）。 */
+    { id: 'dec00000004', tool: 'file_export',
+      args: { title: '西湖区反诈周报', format: 'docx' },
+      reason_code: '', reason: '', prior_approved: 1 },
   ],
 }
 
@@ -133,8 +139,8 @@ async function main() {
    * `class="tk-hitl"` 逐字切：`class="tk-hitl-head"` **不匹配**它（后面跟的是 `-`）。
    * ⇒ `parts[1]` = 第一条待决那一格、`parts[2]` = 第二条那一格起（到结尾）。 */
   const parts = html.split('class="tk-hitl"')
-  assert(parts.length === 4,
-    '③ 前置：三条待决**各渲染出一个 `.tk-hitl` 格**（切片要能切出 3 格，否则下面几条判的是别处）'
+  assert(parts.length === 5,
+    '③ 前置：四条待决**各渲染出一个 `.tk-hitl` 格**（切片要能切出 4 格，否则下面几条判的是别处）'
     + `（实得 ${parts.length - 1} 格）`)
 
   // ③ 阳性：带理由的那条，前缀与原文**逐字**都在
@@ -168,6 +174,33 @@ async function main() {
     + '不判码就无条件打出去，界面会把「工具自带的确认」也标成政策拦截（**撒谎**），'
     + '而阳性那一格照样绿'
     + `（实得含理由 ${cHead.includes(TOOL_REASON)}、含前缀 ${cHead.includes('政策拦截')}）`)
+
+  /* ⑥ 🆕 2026-11-06：**产出文件的待决卡要说清这一次会新增什么**。
+   * 用户报障「问一次出两份」：模型先导一版、自查后又补一版，而两张卡都只写
+   * `file_export` ⇒ 从卡面看不出第二次会再产生一份（平台刻意不覆盖）。
+   * 🔴 两个判据缺一不可：**目标文件名逐字** + **这是第几份**。
+   *    只说"会生成一份文件"等于没说；只说"第 2 份"又不知道是哪一份。 */
+  const eHead = (parts[4] || '').split('<pre class="tk-args">')[0]
+  assert(eHead.includes('将生成：') && eHead.includes('西湖区反诈周报.docx'),
+    '⑥ 🔴 导出类待决卡**逐字**写出这次要生成的文件名（标题 + 扩展名）—— '
+    + '只写工具名时用户分不清"再导一次"和"同一个文件又弹一次"'
+    + `（实得含「将生成：」${eHead.includes('将生成：')}、`
+    + `含文件名 ${eHead.includes('西湖区反诈周报.docx')}）`)
+  assert(eHead.includes('本轮已生成 1 份') && eHead.includes('第 2 份'),
+    '⑥ 🔴 本轮已经批过一份时，卡片明说「本轮已生成 1 份，这将是第 2 份」—— '
+    + '这句话是用户在**点批准之前**唯一能看出"又要多一份"的地方'
+    + `（实得含份数 ${eHead.includes('本轮已生成 1 份')}、`
+    + `含序号 ${eHead.includes('第 2 份')}）`)
+
+  /* ⑦ 阴性对照：**不产出文件**的三条待决⛔ 不许出现这一行。
+   * 去掉那行的 `v-if`（或让 exportTarget 对认不出的工具编一个名字）⇒ 每张卡都多出
+   * 一句编出来的后果，而 ⑥ 的阳性那格**一模一样绿** ⇒ 这条必须单独判。 */
+  const nonExport = [parts[1] || '', parts[2] || '', parts[3] || '']
+    .map(s => s.split('<pre class="tk-args">')[0])
+  assert(nonExport.every(s => !s.includes('将生成')),
+    '⑦ 🔴 不产出文件的待决里**没有任何一句「将生成」**—— 缺事实时不编后果；'
+    + '⚠️ 阳性那格去掉 `v-if` 照样绿，所以这一条是唯一的反证'
+    + `（实得 ${JSON.stringify(nonExport.map(s => s.includes('将生成')))}）`)
 }
 
 main()
@@ -212,4 +245,17 @@ const MUTATIONS = [
    [['<template v-if="d.reason_code">政策拦截 · </template>',
      '<template>政策拦截 · </template>']],
    '不许挂「政策拦截」这个标签'],
+
+  // 🆕 2026-11-06 · 与 `taskcard_replayable_check.js` 的 M9/M10 是**两条不同的账**：
+  //    那边判的是**源码形状**（有没有闸门 / 认不出时回不回空串），这边判的是
+  //    **渲染出来的 HTML**（非导出工具那张卡上到底出现了没有）。⛔ 别合并。
+  ['M5 🔴「将生成」那行去掉 v-if（不产出文件的三条待决也各多一句编出来的后果 —— '
+   + '⑥ 的阳性那格照绿，只有阴性对照看得见）', 'src/components/TaskCard.vue',
+   [['<div v-if="exportTarget(d)" class="tk-meta">', '<div class="tk-meta">']],
+   '没有任何一句「将生成」'],
+
+  ['M6 🔴「这将是第 N+1 份」写成「第 N 份」（已经导过一份时卡片谎报份数）',
+   'src/components/TaskCard.vue',
+   [['priorFiles(d) + 1', 'priorFiles(d)']],
+   '这将是第 2 份'],
 ]

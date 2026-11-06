@@ -410,8 +410,8 @@ def test_confirm_counts_a_metric_only_once_even_if_selected_twice():
     assert any("只算一次" in n for n in body["notes"])
 
 
-def test_confirm_gives_a_grouped_slot_a_default_chart_when_none_is_sent():
-    """有维度但没给图配置 ⇒ 补一个默认柱图。
+def test_confirm_gives_a_grouped_slot_an_auto_chart_when_none_is_sent():
+    """有维度但没给图配置 ⇒ 补 `{"auto": True}`（图型交给运行时按数据形状挑）。
 
     🔴 新槽位名在基础模板里**没有同名项可继承** ⇒ 不补的话这条永远不出图，
     而保存与生成都不报错（用户只会问"我的报告为什么没有图"）。"""
@@ -421,5 +421,92 @@ def test_confirm_gives_a_grouped_slot_a_default_chart_when_none_is_sent():
          "dimensions": ["police_unit"]},
     ]).json()
     slot = {s["heading"]: s for s in body["spec_override"]["sections"]}["分项"]["slots"][0]
-    assert slot["chart"] == {"auto": True, "type": "bar"}
+    # ⚠️ `additive` 是「按数据形状挑图型」的提示（COUNT/SUM 口径）——它必须一起存，
+    # 否则运行时看到的只有 False/False，永远落柱状（预览与报告会不是同一张）。
+    assert slot["chart"] == {"auto": True, "additive": True}
     assert slot["dimensions"] == ["police_unit"]
+
+
+def test_confirm_stores_time_axis_so_the_runtime_kind_matches_the_preview():
+    """时间列做分组 ⇒ 存 `time_axis`；运行时才会与预览一样挑折线。"""
+    body = _confirm([
+        {"name": "案件数", "expr": "COUNT(*)", "default_table": "case_info"},
+        {"name": "按月案件数", "expr": "COUNT(*)", "default_table": "case_info",
+         "time_column": "happen_time",
+         "dimensions": ["happen_time@month"]},
+    ]).json()
+    slot = {s["heading"]: s for s in body["spec_override"]["sections"]}["分项"]["slots"][0]
+    assert slot["chart"] == {"auto": True, "time_axis": True, "additive": True}
+
+
+def test_confirm_keeps_the_chart_kind_picked_in_the_preview():
+    """🆕 预览里选的图型要随确认落库（否则"看着能选、生成出来还是柱状"）。"""
+    body = _confirm([
+        {"name": "案件数", "expr": "COUNT(*)", "default_table": "case_info"},
+        {"name": "按单位案件数", "expr": "COUNT(*)", "default_table": "case_info",
+         "dimensions": ["police_unit"], "chart": {"auto": True, "type": "pie"}},
+    ]).json()
+    slot = {s["heading"]: s for s in body["spec_override"]["sections"]}["分项"]["slots"][0]
+    assert slot["chart"] == {"auto": True, "type": "pie"}
+
+
+def test_confirm_adds_auto_to_a_bare_type_so_the_axis_can_be_derived():
+    """🔴 只给 `type` 不给 `auto` ⇒ 运行时不会走 `derive_spec`，图静默画不出来。"""
+    body = _confirm([
+        {"name": "案件数", "expr": "COUNT(*)", "default_table": "case_info"},
+        {"name": "按单位案件数", "expr": "COUNT(*)", "default_table": "case_info",
+         "dimensions": ["police_unit"], "chart": {"type": "line"}},
+    ]).json()
+    slot = {s["heading"]: s for s in body["spec_override"]["sections"]}["分项"]["slots"][0]
+    assert slot["chart"] == {"auto": True, "type": "line"}
+
+
+def test_confirm_rejects_an_unknown_chart_kind():
+    """图型写错当场 400 —— ⛔ 别等渲染期静默降级成柱状（保存与生成都不报错）。"""
+    r = _confirm([
+        {"name": "案件数", "expr": "COUNT(*)", "default_table": "case_info"},
+        {"name": "按单位案件数", "expr": "COUNT(*)", "default_table": "case_info",
+         "dimensions": ["police_unit"], "chart": {"auto": True, "type": "radar"}},
+    ])
+    assert r.status_code == 400
+    assert "不支持的图表类型" in r.json()["detail"]
+
+
+def test_confirm_drops_chart_config_without_a_dimension():
+    from octoever.report.wizard import _clean_chart
+
+    assert _clean_chart({"auto": True, "type": "pie"}, []) == {}
+
+
+def test_preview_default_kind_follows_the_data_shape():
+    """预览打开时默认那一档必须与运行时的 `pick_kind` 同一结果（⛔ 写死 bar）。"""
+    from octoever.report.wizard import _chart_preview
+
+    timed = _chart_preview(
+        {"auto": True},
+        {"columns": ["month", "cases"],
+         "rows": [["2026-01", 1], ["2026-02", 2], ["2026-03", 3]]},
+        time_axis=True, additive=True)
+    assert timed["default_kind"] == "line"
+    # 🆕 2026-11-05：推荐标记要有出处与理由 —— 界面只对「按数据形状挑的」说「推荐」。
+    assert timed["default_from"] == "pick"
+    assert "折线" in timed["default_reason"]
+
+    share = _chart_preview(
+        {"auto": True},
+        {"columns": ["unit", "cases"],
+         "rows": [["A", 3], ["B", 2], ["C", 1]]},
+        additive=True)
+    assert share["default_kind"] == "pie"
+    assert share["default_from"] == "pick"
+    assert "饼图" in share["default_reason"]
+
+    # 模板/用户钉住的档是「已指定」，⛔ 不是「推荐」（否则用户以为还有更合适的一档没选）。
+    pinned = _chart_preview(
+        {"type": "bar", "x": "month", "series": ["cases"], "title": "", "unit": ""},
+        {"columns": ["month", "cases"],
+         "rows": [["2026-01", 1], ["2026-02", 2], ["2026-03", 3]]},
+        time_axis=True, additive=True)
+    assert pinned["default_kind"] == "bar"
+    assert pinned["default_from"] == "type"
+    assert "指定" in pinned["default_reason"]

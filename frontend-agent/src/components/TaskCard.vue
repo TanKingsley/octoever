@@ -48,6 +48,19 @@
       <div v-if="d.reason" class="tk-dim">
         <template v-if="d.reason_code">政策拦截 · </template>{{ d.reason }}
       </div>
+      <!-- 🆕 2026-11-06：**说清这一次会产出什么**。用户报障「问一次出两份」——
+           模型先导一版、自查后又补一版，而两张审批卡的标题都只写工具名，
+           从卡面上**看不出第二次会再产生一份新文件**（平台刻意不覆盖）。
+           ⇒ 标题行下面多一行：这一份叫什么 + 这是本轮第几份。
+           ⚠️ `.tk-meta`（与 `.tk-dim` 同一套 11px 弱色），⛔ 不用 `.tk-dim`：
+              待决项里那两处 `.tk-dim` 被结构检查逐个认着（理由段 + 可重放段）。
+           ⚠️ 认不出的工具 `exportTarget` 回空串 ⇒ 整行不渲染（缺事实 ≠ 编一句后果）；
+              只有 `file_export` / `report_generate` 这两类真正"产出文件"的工具才有这一行。 -->
+      <div v-if="exportTarget(d)" class="tk-meta">
+        <span>将生成：<strong>{{ exportTarget(d) }}</strong></span>
+        <span v-if="priorFiles(d)">；本轮已生成 {{ priorFiles(d) }} 份，这将是第 {{ priorFiles(d) + 1 }} 份，之前的不覆盖。</span>
+        <span v-else>；这是本轮第 1 份，批准后会在「文件」里新增，不覆盖已有的。</span>
+      </div>
       <!-- 🔴 入参是**模型的提议**，按不可信文本渲染（与工具结果同一个口径）：
            用插值而不是 `v-html`，绝不把模型给的内容当标记解析。 -->
       <pre class="tk-args">{{ argsText(d) }}</pre>
@@ -455,6 +468,45 @@ function argsText(d) {
  * ⚠️ 判据是**服务端给的这一位**，⛔ 不是前端按工具名猜（另一份名单必然会漂移）。 */
 function canReplay(d) {
   return d && d.replayable === true
+}
+
+/** 这一步**会产出什么文件**（写工具的后果）。答的是"这一次"，⛔ 不是"能导出什么"。
+ *
+ *  `file_export`：`title` 同时是文件名，`format` 是扩展名 ⇒ 拼成 `<title>.<format>`；
+ *    标题空着是合法取值（平台会退回到正文第一个标题）⇒ 那一档只说格式，⛔ 不编文件名。
+ *  `report_generate`：只有模板 id（模板名在平台注册表里，卡片拿不到）⇒ 如实显示 id，
+ *    有 `period` 就一起显示（时段会进报告标题）。
+ *
+ *  ⚠️ 认不出的工具返回空串 ⇒ 那一行**整段不渲染**：缺事实时不编一句后果。
+ *  ⚠️ 不引入工具名单常量：这两个名字就是 `tools.py` 里的 `ToolSpec.name`，改名字
+ *    那边会先红（`test_agent_tools_*` 逐字钉着），这里跟着改。 */
+function exportTarget(d) {
+  const a = (d && d.args) || {}
+  const tool = String((d && d.tool) || '')
+  const fmt = String(a.format || '').trim()
+  const title = String(a.title || '').trim()
+  if (tool === 'file_export') {
+    if (title && fmt) return title + '.' + fmt
+    if (title) return title
+    return fmt ? '新文件（' + fmt + '）' : '新文件'
+  }
+  if (tool === 'report_generate') {
+    const id = String(a.report_id || '').trim()
+    const period = String(a.period || '').trim()
+    if (!id) return '新报告'
+    return period ? '报告 ' + id + ' · ' + period : '报告 ' + id
+  }
+  return ''
+}
+
+/** 本轮**已经生成过几份**（服务端按任务现算的 `prior_approved`）。
+ *
+ *  🔴 缺键 / 非数字 ⇒ `0`（退回"第 1 份"那档文案）：这个数只决定卡片上的一句话，
+ *    读不到时说得**少**一点，⛔ 不猜一个更大的数（那会让用户以为已经重复了）。
+ *  ⚠️ 与后端 `approved_tool_counts` 同一口径：只数**已批准**的调用，被拒的不算。 */
+function priorFiles(d) {
+  const n = d && d.prior_approved
+  return typeof n === 'number' && n > 0 ? n : 0
 }
 
 /** 批准按钮的 tooltip。两档的差别只在**这一次点下去会不会不可逆**。 */

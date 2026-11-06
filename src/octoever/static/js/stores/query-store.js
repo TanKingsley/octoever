@@ -106,6 +106,15 @@ var QueryStore = reactive({
   delArm: null,
   delArmTimer: null,
 
+  /* 「⇪ 存为业务指标」弹窗的草稿（`null` = 关着）。🔴 **必须在 reactive 字面量里声明**：
+     模板读 `Q.metricDraft`，只靠 app.js 里 `Q.metricDraft = null` 赋值不算「声明过」
+     —— `tests/test_portal_templates_compile.py` 的 store 键闸门只看 `js/stores/*.js`，
+     漏了它首帧就是 `undefined`（弹窗静默不开，而一切测试全绿）。 */
+  metricDraft: null,
+  /* 「分组」输入框的候选（本空间已有分组，`Q.loadMetricFolders()` 拉一次）。
+     只是**建议列表** ⇒ 手填新分组照旧可用；拉取失败就留空，⛔ 不许因此挡保存。 */
+  metricFolders: [],
+
   /** 返回 true = 本次是第二击（确认），调用方应执行删除；false = 第一击仅武装 */
   armDelete(key, ttl) {
     if (this.delArm === key) { this.disarmDelete(); return true; }

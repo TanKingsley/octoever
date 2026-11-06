@@ -285,12 +285,148 @@ def test_save_and_delete_over_http(_api):
     assert _store(TENANT).get(tid) is None
 
 
-def test_template_writes_need_admin(_api):
+# ══════════════════════════════════════════════════════════
+#  ③b 个人模板（2026-10-31 用户拍板「支持自建，所有用户」）
+# ══════════════════════════════════════════════════════════
+
+def _new_user(name: str, role: str = "analyst"):
+    from octoever.auth.user_store import UserStore
+
+    store = UserStore()
+    if store.get(name) is None:
+        store.create(name, "Report@12345", TENANT, role=role)
+
+
+def test_analyst_creates_a_private_template_only_they_see(_api):
+    """🔴 普通用户建的是**私有**：他自己看得到，别人（含管理员）要看全部才看得见。
+
+    「别人看不见」是这条用例的判据 —— 静默降级成空间级不会报错，只会让
+    同事某天在列表里多出一份"不知道谁建的"模板。
+    """
     c = _client("rep_analyst", "analyst")
     r = c.post("/api/v1/reports/templates",
-               json={"base_id": _BASE, "name": "普通用户", "structure": _struct()})
-    assert r.status_code in (401, 403), r.text
+               json={"base_id": _BASE, "name": "普通用户的周报", "structure": _struct()})
+    assert r.status_code == 200, r.text
+    tid = r.json()["id"]
+    assert r.json()["visibility"] == "private"
+    assert r.json()["mine"] is True and r.json()["owner"] == "rep_analyst"
+
+    theirs = {t["id"]: t for t in c.get("/api/v1/reports/templates").json()["templates"]}
+    assert tid in theirs and theirs[tid]["mine"] is True
+
+    _new_user("rep_other")
+    other = _client("rep_other", "analyst")
+    others = {t["id"]: t for t in other.get("/api/v1/reports/templates").json()["templates"]}
+    assert tid not in others, "别人的私有模板⛔ 不该出现在我的列表里"
+
+    # 管理员看全部（这样才有"提升为空间模板"这一步）。
+    admin = {t["id"]: t for t in _client().get("/api/v1/reports/templates").json()["templates"]}
+    assert tid in admin and admin[tid]["visibility"] == "private"
+    assert admin[tid]["mine"] is False
+
+
+def test_analyst_asking_for_a_space_template_is_rejected(_api):
+    """🔴 明确要「全空间可见」却做不到 ⇒ **403**，⛔ 静默降成私有。
+
+    静默降级 + 200 会让用户以为同事也能用，直到同事说"我这儿没有"才发现。
+    """
+    c = _client("rep_analyst", "analyst")
+    r = c.post("/api/v1/reports/templates",
+               json={"base_id": _BASE, "name": "想给全空间用", "structure": _struct(),
+                     "visibility": "space"})
+    assert r.status_code == 403, r.text
     assert _store(TENANT).list() == []
+
+
+def test_admin_saves_a_space_template_by_default(_api):
+    r = _client().post("/api/v1/reports/templates",
+                       json={"base_id": _BASE, "name": "空间级那一份", "structure": _struct()})
+    assert r.status_code == 200, r.text
+    assert r.json()["visibility"] == "space"
+
+    _new_user("rep_other")
+    other = _client("rep_other", "analyst")
+    ids = {t["id"] for t in other.get("/api/v1/reports/templates").json()["templates"]}
+    assert r.json()["id"] in ids
+
+
+def test_owner_manages_own_private_template_but_not_someone_elses(_api):
+    """自己的私有模板：改名/删掉都行；**别人的**：403（管理员除外）。"""
+    owner_c = _client("rep_analyst", "analyst")
+    r = owner_c.post("/api/v1/reports/templates",
+                     json={"base_id": _BASE, "name": "我的私有", "structure": _struct()})
+    tid = r.json()["id"]
+
+    r = owner_c.put(f"/api/v1/reports/templates/{tid}", json={"name": "我的私有（改）"})
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == "我的私有（改）"
+
+    _new_user("rep_other")
+    other = _client("rep_other", "analyst")
+    assert other.put(f"/api/v1/reports/templates/{tid}",
+                     json={"name": "我改别人的"}).status_code == 403
+    assert other.delete(f"/api/v1/reports/templates/{tid}").status_code == 403
+    assert _store(TENANT).get(tid) is not None
+
+    # 管理员能改（运维兜底：某人离职/建错了要有人收）。
+    assert _client().put(f"/api/v1/reports/templates/{tid}",
+                         json={"name": "管理员改的"}).status_code == 200
+    assert _client().delete(f"/api/v1/reports/templates/{tid}").status_code == 200
+
+
+def test_only_admin_can_promote_a_private_template_to_space(_api):
+    """「设为空间模板」：只有管理员能拨，拨完别人立刻看得见。"""
+    c = _client("rep_analyst", "analyst")
+    tid = c.post("/api/v1/reports/templates",
+                 json={"base_id": _BASE, "name": "先私有后共享",
+                       "structure": _struct()}).json()["id"]
+    assert c.put(f"/api/v1/reports/templates/{tid}",
+                 json={"visibility": "space"}).status_code == 403
+
+    r = _client().put(f"/api/v1/reports/templates/{tid}", json={"visibility": "space"})
+    assert r.status_code == 200, r.text
+    assert r.json()["visibility"] == "space"
+
+    _new_user("rep_other")
+    ids = {t["id"] for t in _client("rep_other", "analyst")
+           .get("/api/v1/reports/templates").json()["templates"]}
+    assert tid in ids
+
+
+def test_promotion_refuses_a_name_collision_in_the_new_scope(_api):
+    """🔴 两个人的私有模板可以同名；把其中一份提升成空间级前要在**新范围**里重查。
+
+    不查的后果：空间里两份都叫「周报」，选模板的人分不出哪份是哪份 ——
+    而它们的内容可能完全不同。
+    """
+    _new_user("rep_other")
+    a = _client("rep_analyst", "analyst")
+    b = _client("rep_other", "analyst")
+    ta = a.post("/api/v1/reports/templates",
+                json={"base_id": _BASE, "name": "同名的周报",
+                      "structure": _struct()}).json()["id"]
+    tb = b.post("/api/v1/reports/templates",
+                json={"base_id": _BASE, "name": "同名的周报",
+                      "structure": _struct()}).json()["id"]
+
+    assert _client().put(f"/api/v1/reports/templates/{ta}",
+                         json={"visibility": "space"}).status_code == 200
+    r = _client().put(f"/api/v1/reports/templates/{tb}", json={"visibility": "space"})
+    assert r.status_code == 400, r.text
+    assert "空间模板" in r.json()["detail"]
+    assert _store(TENANT).get(tb).visibility == "private"
+
+
+def test_private_names_collide_only_within_the_same_owner(_api):
+    """同名只在**同一个人**的私有范围内算撞车（彼此看不见，全局唯一只会增加猜谜）。"""
+    a = _store(TENANT).create(base_id=_BASE, name="周报", structure=_struct(),
+                              created_by="alice", visibility="private")
+    b = _store(TENANT).create(base_id=_BASE, name="周报", structure=_struct(),
+                              created_by="bob", visibility="private")
+    assert a.name == b.name == "周报"
+    with pytest.raises(TemplateError):
+        _store(TENANT).create(base_id=_BASE, name="周报", structure=_struct(),
+                              created_by="alice", visibility="private")
 
 
 def test_delete_is_refused_while_a_plan_uses_it(_api):
@@ -393,7 +529,56 @@ MUTATIONS = [
 
     ("S4-8 另存不查重名（下拉里两个「我的周报」）",
      "src/octoever/report/template_store.py",
-     "        clean = clean_name(name, tenant_id=self._tenant_id)",
+     '''        clean = clean_name(name, tenant_id=self._tenant_id,
+                           owner=created_by, visibility=visibility)''',
      '        clean = str(name or "").strip() or "未命名"',
      "tests/test_report_templates_s4.py::test_duplicate_names_are_rejected"),
+
+    # ── 个人模板（2026-10-31）────────────────────────────────
+    ("VIS-1 普通用户另存也存成空间级（私有模板塞满同事的列表）",
+     "src/octoever/api/routes_reports.py",
+     '    visibility = wanted or ("space" if is_admin else "private")',
+     '    visibility = wanted or "space"',
+     "tests/test_report_templates_s4.py::test_analyst_creates_a_private_template_only_they_see"),
+
+    ("VIS-2 普通用户要空间级不拒，静默存成空间级",
+     "src/octoever/api/routes_reports.py",
+     "    if wanted == \"space\" and not is_admin:",
+     "    if False:",
+     "tests/test_report_templates_s4.py::test_analyst_asking_for_a_space_template_is_rejected"),
+
+    ("VIS-3 列表不过滤私有（别人的私有模板出现在我的列表里）",
+     "src/octoever/report/template_store.py",
+     "            if not is_admin:",
+     "            if False:",
+     "tests/test_report_templates_s4.py::test_analyst_creates_a_private_template_only_they_see"),
+
+    ("VIS-4 改别人私有模板不拦（谁都能改谁）",
+     "src/octoever/api/routes_reports.py",
+     '''    if not is_admin and (current.created_by or "") != username:
+        raise HTTPException(status_code=403,
+                            detail="这是别人建的个人模板，只有他自己或空间管理员能改")''',
+     "    if False:\n        pass",
+     "tests/test_report_templates_s4.py::test_owner_manages_own_private_template_but_not_someone_elses"),
+
+    ("VIS-5 非管理员也能提升为空间模板",
+     "src/octoever/api/routes_reports.py",
+     '''    if req.visibility is not None and not is_admin:
+        raise HTTPException(status_code=403,
+                            detail="只有空间管理员能改模板的可见范围")''',
+     "    if False:\n        pass",
+     "tests/test_report_templates_s4.py::test_only_admin_can_promote_a_private_template_to_space"),
+
+    ("VIS-6 提升时不按新范围重查重名（空间里两份同名）",
+     "src/octoever/report/template_store.py",
+     "        elif target_vis != tpl.visibility:",
+     "        elif False:",
+     "tests/test_report_templates_s4.py::test_promotion_refuses_a_name_collision_in_the_new_scope"),
+
+    ("VIS-7 私有名全局唯一（bob 建不了 alice 用过的名字）",
+     "src/octoever/report/template_store.py",
+     '''            if visibility == "private" and other.created_by != (owner or ""):
+                continue''',
+     "            if False:\n                continue",
+     "tests/test_report_templates_s4.py::test_private_names_collide_only_within_the_same_owner"),
 ]

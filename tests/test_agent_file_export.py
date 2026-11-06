@@ -258,6 +258,61 @@ def test_sidecar_holds_the_source_text_not_a_reparse(sandbox):
     assert tpath.read_text(encoding="utf-8") == MD
 
 
+CHART_SPEC = '{"type":"bar","x":"month","series":["cases"]}'
+
+CHART_DATA = {
+    "columns": ["month", "cases"],
+    "rows": [{"month": "2026-06", "cases": 120}, {"month": "2026-07", "cases": 150}],
+    "row_count": 2,
+}
+
+
+def test_export_draws_charts_after_the_approval_snapshot_round_trip(sandbox, monkeypatch):
+    """🔴🔴 审批 → 快照 → 恢复之后，`file_export` 仍拿得到数据画图。
+
+    `file_export` 是 `needs_approval=True` ⇒ **每一次导出都先暂停**，恢复时 ctx 由
+    `loop.ctx_from_snapshot` 重建。2026-11-05 用户实测：两次导出（第二次是"先查再导"）
+    都没画出一张图，界面提示「先查询再画图」—— 根因就是快照剔掉了 `last_query`。
+
+    这条走**真实的那条路**：查一次 → 落快照 → 重建 ctx → 调工具，断言交给渲染层的
+    dataset 不是空的。⛔ 别简化成"直接往 ctx 塞 last_query"：那样测不到快照那一跳，
+    而这正是本次事故的那一跳。
+    """
+    import asyncio
+
+    from octoever.agent.loop import _snapshot_payload, ctx_from_snapshot
+    from octoever.agent.registry import ToolCtx
+    from octoever.agent.tools import _file_export, _remember_query
+    from octoever.utils import chart_render
+
+    ctx = _ctx(_cid())
+    _remember_query(ctx, {"executed": True, **CHART_DATA}, "6 月立案数")
+    snap = _snapshot_payload([], [], [], 1, "6 月立案数", ctx)
+    restored = ctx_from_snapshot(
+        snap, ToolCtx(tenant_id=TENANT, username=USER,
+                      conversation_id=ctx.conversation_id))
+    assert restored.last_query.get("rows"), (
+        "恢复出来的 ctx 没有查询结果 —— 导出只可能把图留在源码里")
+
+    seen: dict = {}
+
+    async def _fake_render_all(content, dataset):
+        seen["dataset"] = dataset
+        return {}, []
+
+    # `_file_export` 在**调用时**才 import ⇒ patch 模块属性即可
+    monkeypatch.setattr(chart_render, "render_all", _fake_render_all)
+
+    out = asyncio.run(_file_export(
+        {"content": "## 结论\n\n```chart\n" + CHART_SPEC + "\n```\n",
+         "format": "docx", "title": "月报"}, restored))
+
+    assert seen.get("dataset", {}).get("rows") == CHART_DATA["rows"], (
+        f"渲染层拿到的是 {seen.get('dataset')!r} —— 数据没跟着恢复走")
+    assert "没有画出来" not in out, f"渲染被报成失败：{out}"
+    assert "✅ 已生成文件" in out, out
+
+
 def test_exported_docx_parses_back_with_content(sandbox):
     """导出 → 解析 的回路（附件能力的第二半）。⚠️ 需要 docs extras，CI 里是 skip。"""
     pytest.importorskip("docx")
@@ -375,4 +430,11 @@ MUTATIONS = [
      '    "file_export": "agent_tool_kb_timeout",',
      '    "file_export": "agent_tool_loopback_timeout",',
      "tests/test_agent_file_export.py::test_timeout_registered_under_the_local_work_tier"),
+
+    ('F7 渲染不拿真实结果（`ctx.last_query` 换成空 dict）⇒ 审批恢复后图表永远画不出来：'
+     '2026-11-05 用户实测两次导出都只剩源码，界面却只提示「先查询再画图」',
+     "src/octoever/agent/tools.py",
+     '            chart_images, chart_failures = await render_charts(content, ctx.last_query)',
+     '            chart_images, chart_failures = await render_charts(content, {})',
+     "tests/test_agent_file_export.py::test_export_draws_charts_after_the_approval_snapshot_round_trip"),
 ]

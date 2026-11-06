@@ -205,6 +205,28 @@ def test_闸门4_没有空板块也没有单字段子分组():
                 f"请并入相邻子分组而不是单开一张卡")
 
 
+def test_报告链预算都可写且热生效():
+    """🆕 2026-11-06：报告链那几档预算**读点全在调用时**，所以必须是 hot + 可写。
+
+    漏登记 `_HOT` ⇒ 界面会说「重启后生效」（多一步无效操作）；
+    漏登记 `_WRITABLE` ⇒ 界面给了输入框却写不进去（或反过来只读）。
+    两条都**不报错**，只能靠这条对账。
+    """
+    names = [
+        "agent_chart_render_timeout", "agent_chart_render_total_budget",
+        "agent_report_narrative_timeout",
+        "agent_report_narrative_enrich_seconds",
+        "agent_report_narrative_enrich_rounds",
+        "agent_report_planner_timeout",
+        # 第一类里唯一一条读点在调用时的（`agent/tools.py` 每次生成时读）
+        "agent_tool_report_timeout",
+    ]
+    for name in names:
+        spec = SPECS[name]
+        assert spec.apply == "hot", f"{name} 的读点在调用时，不该标 {spec.apply}"
+        assert spec.writable, f"{name} 是 hot 却没进 `_WRITABLE`（界面改不动）"
+
+
 def test_闸门4_非hot档位必须给出原因():
     """`hot` 就是"界面上不用解释"；其余四档都会改变用户下一步动作（去重启 / 去改 .env），
     所以必须有一句人话解释，⛔ 不能只露一个机器值。"""
@@ -340,3 +362,20 @@ def test_覆盖行的来源报平台库且展示覆盖值(sa_client, _override_r
     f = _field(body, key)
     assert f["source"] == "db"
     assert f["value"] == "42"
+
+
+# ── 变异装置 ──────────────────────────────────────────────
+
+MUTATIONS = [
+    ("SR1 新预算被标成非 hot（界面要求重启，而重启根本没必要）",
+     "src/octoever/settings_registry.py",
+     "    if name in _HOT:",
+     "    if False:",
+     ["tests/test_settings_registry.py::test_报告链预算都可写且热生效"]),
+
+    ("SR2 新预算不可写（界面渲染出输入框，PATCH 却被拒）",
+     "src/octoever/settings_registry.py",
+     "            writable=name in _WRITABLE,",
+     "            writable=False,",
+     ["tests/test_settings_registry.py::test_报告链预算都可写且热生效"]),
+]

@@ -34,7 +34,9 @@ TERM_COLS = {"名称": "name", "别名": "aliases", "定义": "definition",
 METRIC_COLS = {"名称": "name", "别名": "aliases", "表达式": "expr", "默认表": "default_table",
                "默认过滤": "default_filter", "格式": "format", "目标值": "target",
                "分组": "category", "定义": "definition", "发布": "published",
-               "可见角色": "visible_roles"}
+               "可见角色": "visible_roles",
+               # SQL 型指标（表头与导出逐字一致，⛔ 改一处必须改 `routes_semantic` 的导出表头）
+               "口径类型": "source_kind", "SQL": "sql_text"}
 
 
 def _cell(row: tuple, cols: dict[str, int], key: str) -> str:

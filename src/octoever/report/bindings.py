@@ -32,10 +32,18 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-#: 快照里比对的字段。🔴 只比**影响数字**的：`expr`（口径）与 `default_table`（取数表）。
+#: 快照里比对的字段。🔴 只比**影响数字**的：口径（`source_kind` + `expr` / `sql_text`）
+#: 与取数表（`default_table`）。
 #: 别名/分类/描述改了不影响算出来的数，报"口径变更"就是噪音 —— 噪音多了，
 #: 真的那次就没人看了。
-DRIFT_FIELDS = ("expr", "default_table")
+#: ⚠️ SQL 型指标（`source_kind="sql"`）的 `expr` 恒为空 ⇒ 只比 expr+default_table 等于
+#: **这条指标改了 SQL 也永远不报**（两期数字不同、报告看起来完全正常）。
+DRIFT_FIELDS = ("source_kind", "expr", "default_table", "sql_text")
+
+#: 漂移判定用的**取值归一**。`source_kind` 在旧快照里没有这个键 —— 直接比会得到
+#: `"table" != ""` ⇒ 升级后每一份历史计划都被报成"口径已改"（假警报把真警报淹掉）。
+#: 缺键一律读成 `"table"`，与 `semantic/store.py::Metric.from_dict` 同一口径。
+_DRIFT_DEFAULTS = {"source_kind": "table"}
 
 #: 反映到报告正文里的漂移条数上限（再多就给一条汇总）。
 MAX_DRIFT_LINES = 6
@@ -65,9 +73,38 @@ def _metric_snapshot_one(metric) -> dict:
     return {
         "id": getattr(metric, "id", ""),
         "name": getattr(metric, "name", ""),
+        # 口径类型：`"table"`（单表表达式）/ `"sql"`（整条只读 SELECT）
+        "source_kind": ((getattr(metric, "source_kind", "") or "").strip().lower()
+                        or "table"),
         "expr": (getattr(metric, "expr", "") or "").strip(),
         "default_table": (getattr(metric, "default_table", "") or "").strip(),
+        # SQL 型指标的口径正文。表型恒为空串 —— 与 `expr` 对称，互不干扰。
+        "sql_text": (getattr(metric, "sql_text", "") or "").strip(),
     }
+
+
+def _drift_value(field: str, snap: dict) -> str:
+    """比对一个字段时的取值（带缺键归一，见 `_DRIFT_DEFAULTS`）。"""
+    value = (snap.get(field) or "")
+    value = value.strip().lower() if field == "source_kind" else value.strip()
+    return value or _DRIFT_DEFAULTS.get(field, "")
+
+
+def metric_time_columns(tenant_id: str) -> dict[str, str]:
+    """`{指标 id: time_column}`（🆕 批 3d：计划统计区间要落到**每个指标自己的**时间列）。
+
+    🔴 空串 = 这个指标**没声明**时间列 ⇒ 区间对它**不生效**（保持它自己的默认口径）。
+    给它套一个别的列等于改口径，且报告上看不出来（见 `free_plan.build_spec` 同一条纪律）。
+    ⚠️ 与 `resolve_bindings` 共用 `_loaded_store()`：漏 `ensure_loaded()` 时这里会
+    返回**空字典**，于是"区间看起来配了、其实一个指标都没收窄"——静默失效。
+    """
+    store = _loaded_store(tenant_id)
+    out: dict[str, str] = {}
+    for m in list(getattr(store, "metrics", []) or []):
+        mid = str(getattr(m, "id", "") or "")
+        if mid:
+            out[mid] = (getattr(m, "time_column", "") or "").strip()
+    return out
 
 
 def resolve_bindings(tenant_id: str, bindings: dict | None):
@@ -153,9 +190,10 @@ def detect_drift(tenant_id: str, snapshot: dict | None) -> list[str]:
             continue
         now = _metric_snapshot_one(metric)
         changed = [f for f in DRIFT_FIELDS
-                   if (now.get(f) or "") != (saved.get(f) or "")]
+                   if _drift_value(f, now) != _drift_value(f, saved)]
         if changed:
-            word = "、".join({"expr": "口径表达式", "default_table": "取数表"}.get(f, f)
+            word = "、".join({"expr": "口径表达式", "default_table": "取数表",
+                              "source_kind": "口径类型", "sql_text": "SQL 口径"}.get(f, f)
                              for f in changed)
             out.append(f"{slot}（{name}）：{word}已改")
         elif (now.get("name") or "") != (saved.get("name") or ""):

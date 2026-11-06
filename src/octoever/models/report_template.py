@@ -49,6 +49,15 @@ class ReportTemplate(Base):
     base_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     structure_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    #: 🆕 2026-10-31（用户：「支持自建，所有用户」）：可见范围。
+    #: `"space"` = 全空间可见可用（管理员建的/提升的）；
+    #: `"private"` = 只有 `created_by` 本人看得到、选得到（管理员可看全部并可提升）。
+    #: 🔴 **DDL 默认必须是 `'space'`**：这一列出现之前的自定义模板都是全空间在用的，
+    #: 默认成 `private` 会把存量模板从普通用户的列表里**静默藏掉**（计划照跑，只是看不见）。
+    #: ⚠️ 解析（`resolve_for_tenant`）**不看这一列** —— 计划到点由调度器按 tenant 跑，
+    #: 按人过滤会让"某人建的私有模板计划"在下一期找不到模板（见 template_store）。
+    visibility: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="space")
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
@@ -66,6 +75,17 @@ def ensure_report_templates_table(engine) -> list[str]:
     created: list[str] = []
     inspector = sa_inspect(engine)
     if ReportTemplate.__tablename__ in set(inspector.get_table_names()):
+        # 🔴 `create_all` 只建缺失的表，**不会给已有表加列**。这一列的 DDL 默认值
+        # 必须是 `'space'`（= 列出现之前的语义），⛔ 不能沿用模型层的"新行默认"。
+        existing = {c["name"] for c in inspector.get_columns(ReportTemplate.__tablename__)}
+        if "visibility" not in existing:
+            from sqlalchemy import text as sa_text
+
+            with engine.connect() as conn:
+                conn.execute(sa_text(
+                    "ALTER TABLE report_templates "
+                    "ADD COLUMN visibility VARCHAR(16) NOT NULL DEFAULT 'space'"))
+                conn.commit()
         return created
     ReportTemplate.__table__.create(engine)  # type: ignore[attr-defined]
     created.append(ReportTemplate.__tablename__)

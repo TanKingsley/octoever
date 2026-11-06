@@ -64,9 +64,21 @@ assert(!/JSON\.parse\s*\(/.test(lib),
   '🔴🔴 `lib/chart.js` 里**不许出现 `JSON.parse`** —— 围栏里只有列名映射、没有数据，'
   + '在这边解析它只能编数（症状：对话里的图和导出的图不是同一张，两边都不报错）')
 
-assert(lib.includes('inst.setOption({ ...option, backgroundColor: \'transparent\' })'),
+const setOptCalls = lib.split(
+  'inst.setOption({ ...chartOption(option), backgroundColor: \'transparent\' })').length - 1
+assert(setOptCalls === 2,
   '🔴 `setOption` 只允许**展开服务端给的 option**，且唯一被改写的键是 `backgroundColor`'
-  + '（内联渲染时那个给导出用的 `#fff` 会在深色界面上变成一块白板）')
+  + '（内联渲染时那个给导出用的 `#fff` 会在深色界面上变成一块白板）；'
+  + '🔴 对话屏（`draw`）与向导预览（`mountOption`）**两条路径都要**改底色')
+
+/* 🆕 地图：`chartOption()` **只许摘说明块**（`_octo*`），⛔ 不许改数据键。
+   它存在的唯一理由：服务端把 `_octoMap`（包键 / 未匹配清单）挂在 option 上，
+   ECharts 不认识它。摘完仍然**原样展开**其余键 —— 这条断言防的是有人顺手
+   在 `chartOption()` 里"补"一个轴、改一个 series。 */
+assert(/function chartOption\(option\)[\s\S]{0,240}_octo/.test(lib)
+  && /out\[k\] = option\[k\]/.test(lib),
+  '🔴 地图的 `chartOption()` 只允许摘掉 `_octo*` 说明块，其余键**原样展开**'
+  + '（在浏览器里补轴/改序列 ⇒ 对话里的图和导出的图不是同一张）')
 
 assert(lib.includes("api.init(canvas, isDark() ? 'dark' : null"),
   '🔴 深色主题下要用 ECharts 的 `dark` 主题（只改底色不改文字 ⇒ 深色底上黑字）')
@@ -184,8 +196,8 @@ console.log(`\n全部 ${ok.length} 条通过`)
 const MUTATIONS = [
   ['CH1 🔴🔴 内联时照搬导出那个 `#fff` 底色（深色界面上贴一块纯白板）',
    'src/lib/chart.js',
-   [["inst.setOption({ ...option, backgroundColor: 'transparent' })",
-     'inst.setOption({ ...option })']],
+   [["    // 🔴 唯一允许改写的键：见模块头「深色主题」\n    inst.setOption({ ...chartOption(option), backgroundColor: 'transparent' })",
+     "    inst.setOption({ ...chartOption(option) })"]],
    '唯一被改写的键是'],
 
   ['CH2 🔴 深色主题不告诉 ECharts（底色透明了，文字还是黑的 ⇒ 深色底上黑字）',
@@ -232,4 +244,10 @@ const MUTATIONS = [
    'src/lib/chart.js',
    [['const option = bySrc.get(src)', 'const option = bySrc.get(code.textContent)']],
    '两侧都要归一'],
+
+  ['CH10 🔴🔴 `chartOption()` 不再摘 `_octo*`（把渲染说明原样塞给 ECharts；'
+   + '下一版有人"顺手"在这里补轴/改序列，对话图与导出图就分家了）',
+   'src/lib/chart.js',
+   [["    if (!k.startsWith('_octo')) out[k] = option[k]", '    out[k] = option[k]']],
+   '只允许摘掉'],
 ]

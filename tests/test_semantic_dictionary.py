@@ -116,9 +116,13 @@ class TestDictionaryEndpoint:
         # 字典字段白名单（不含 created_at / published 等配置字段）
         # P1a：口径治理的 owner / version 随字典下发（⛔ 不进提示词）
         # A3：time_column / group_columns 一并下发（业务要知道"这个数按哪个时间轴、能按什么分组"）
+        # 🆕 2026-11-05：`source_kind` 只用于"这条指标能不能加分组"这一个判据
+        # （SQL 型指标的分组写在 SQL 里，带维度会 400）。⛔ 仍然**不**下发 `sql_text`。
         assert set(m.keys()) == {"id", "name", "aliases", "definition", "expr",
                                  "default_table", "default_filter", "format", "target", "category",
-                                 "owner", "version", "time_column", "group_columns"}
+                                 "owner", "version", "time_column", "group_columns",
+                                 "source_kind"}
+        assert "sql_text" not in m
 
     def test_categories_grouping_only_nonempty(self, client, seeded_store):
         _seed(seeded_store)

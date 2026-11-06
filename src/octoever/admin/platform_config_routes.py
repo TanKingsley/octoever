@@ -1,6 +1,6 @@
 """平台配置的只读面 + 受限写面（V1 / V2a）。
 
-`GET    /admin/platform-settings`          —— 225 个字段按注册表板块下发
+`GET    /admin/platform-settings`          —— 233 个字段按注册表板块下发
 `PUT    /admin/platform-settings`          —— 批量修改 `writable=True` 的字段
 `DELETE /admin/platform-settings/{name}`    —— 单个字段恢复默认值
 

@@ -1049,10 +1049,20 @@ async def run_pipeline(
             # A3 起「有时间表达」不再是前置排除项：指标声明了 time_column 就能带区间，
             # 具体能不能表达由 `plan_metric_query` 判（它拿得到 time_range）。
             _plan_tables = _visible_tables_info() if len(matched_metrics) == 1 else []
+            # 方言只对 SQL 型指标有意义（它的 AST 校验按真方言解析）；连接器已在
+            # `_tables_info()` 里取过并缓存，这里不额外建连接。
+            _plan_dialect = ""
+            _plan_conn = _tables_info_cache.get("c")
+            if _plan_conn is not None:
+                try:
+                    _plan_dialect = _plan_conn._get_dialect_name() or ""
+                except Exception:  # noqa: BLE001 取不到方言 ⇒ 按默认（mysql）解析
+                    _plan_dialect = ""
             _plan = plan_metric_query(effective_question, matched_metrics,
                                       _plan_tables, has_time=_has_time,
                                       time_range=_time_range,
-                                      original_question=req.question)
+                                      original_question=req.question,
+                                      dialect=_plan_dialect)
             metric_first_sql = _plan.sql
             metric_first_reason = _plan.reason
             metric_id, metric_name = _plan.metric_id, _plan.metric_name

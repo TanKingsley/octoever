@@ -94,9 +94,11 @@ async def metric_dictionary(request: Request):
     # 指标级 ACL：published 且对当前角色可见（visible_roles 白名单 + 草稿拦截）
     metrics = [m for m in store.metrics if m.published and m.visible_to(role)]
     # 口径治理字段（P1a）：随字典一起下发；⛔ 不进提示词（that 是 resolver.to_prompt 的白名单）
+    # 🆕 2026-11-05：`source_kind` 只给"这条指标能不能加分组"这一个判据用
+    # （SQL 型指标的分组写在 SQL 里，请求带维度会 400）。⛔ 仍不下发 `sql_text`。
     fields = ("id", "name", "aliases", "definition", "expr", "default_table",
               "default_filter", "format", "target", "category", "owner", "version",
-              "time_column", "group_columns")
+              "time_column", "group_columns", "source_kind")
     items = [{k: getattr(m, k) for k in fields} for m in metrics]
     # 分类列表：非空分类按首次出现排序，空分类归「未分组」放最后
     categories = []
@@ -332,8 +334,10 @@ async def export_semantic(request: Request):
     for t in store.terms: ws1.append([t.name, t.aliases, t.definition, t.sql_fragment, t.category, t.tags])
     # Metrics sheet（定义/发布 = 指标字典字段，可见角色 = 指标级 ACL；导入同列位回读）
     ws2 = wb.create_sheet("指标")
-    ws2.append(["名称", "别名", "表达式", "默认表", "默认过滤", "格式", "目标值", "分组", "定义", "发布", "可见角色"])
-    for m in store.metrics: ws2.append([m.name, m.aliases, m.expr, m.default_table, m.default_filter, m.format, m.target, m.category, m.definition, "是" if m.published else "否", ",".join(m.visible_roles) if m.visible_roles else ""])
+    ws2.append(["名称", "别名", "表达式", "默认表", "默认过滤", "格式", "目标值", "分组", "定义", "发布", "可见角色",
+                "口径类型", "SQL"])
+    for m in store.metrics: ws2.append([m.name, m.aliases, m.expr, m.default_table, m.default_filter, m.format, m.target, m.category, m.definition, "是" if m.published else "否", ",".join(m.visible_roles) if m.visible_roles else "",
+                                        getattr(m, "source_kind", "") or "table", getattr(m, "sql_text", "") or ""])
     output = _io.BytesIO(); wb.save(output); output.seek(0)
     return Response(content=output.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": "attachment; filename=semantic_export.xlsx"})
@@ -738,6 +742,28 @@ async def delete_term(tid: str, request: Request):
     audit_action(request, "语义层配置", f"删除术语: id={tid}（{rev['status']}）")
     return {"status": "ok", "pending": rev["status"] == "pending", "revision": rev}
 
+def _check_metric_source(payload: dict) -> None:
+    """SQL 型指标在**保存时**做结构校验（形状，不判表是否存在 —— 指标不绑数据源）。
+
+    🔴 保存端点本身从来不做 `expr` 校验（唯一的结构体检是 `GET /semantic/lint` 的
+    非阻断提示），所以这里必须自己拦：一条 `DELETE` 或带注释的 SQL 存进去，
+    要等到某天定时报告跑起来才会炸，而那时没人看见。
+    表是否存在这条要等执行时再判（`build_metric_sql` 有目录可用）。
+
+    ⚠️ **顺手把注释与结尾分号剥掉并写回 payload**（`normalize` 里那份词法级扫描）：
+    用户抱怨的是"每条 SQL 都带注释、每条都要手删"。剥完再去校验，存进去的那份
+    == 执行的那份 == ⇪ 弹窗里显示的那份，三处对得上。
+    """
+    kind = str(payload.get("source_kind") or "").strip().lower() or "table"
+    if kind != "sql":
+        return
+    from ..semantic import sql_metric as SM
+    try:
+        payload["sql_text"] = SM.validate(payload.get("sql_text") or "", None)
+    except SM.SqlMetricError as e:
+        raise HTTPException(status_code=400, detail=f"SQL 不合规：{e}") from e
+
+
 @router.post("/semantic/metrics")
 async def create_metric(req: SemanticMetricCreate, request: Request):
     require_permission(request, "semantic")
@@ -747,6 +773,7 @@ async def create_metric(req: SemanticMetricCreate, request: Request):
     _reject_conflict(_store, req.name, req.aliases)
     eid = R.new_entity_id()
     payload = R.full_payload("metric", req.model_dump())
+    _check_metric_source(payload)
     rev = _submit_change(request, _store, kind="metric", entity_id=eid,
                          action="create", payload=payload, note=req.name)
     audit_action(request, "语义层配置", f"创建指标: {req.name}（{rev['status']}，id={eid}）")
@@ -769,6 +796,7 @@ async def update_metric(mid: str, req: SemanticMetricUpdate, request: Request):
                          _payload.get("aliases", getattr(_old, "aliases", "") if _old else ""),
                          exclude_id=mid)
     payload = R.full_payload("metric", {**_current, **_payload})
+    _check_metric_source(payload)
     rev = _submit_change(request, _store, kind="metric", entity_id=mid,
                          action="update", payload=payload)
     audit_action(request, "语义层配置",

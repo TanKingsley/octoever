@@ -141,6 +141,12 @@ def init_meta_db() -> None:
         ensure_semantic_metric_dimension_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ semantic_metrics 补时间/分组列失败（不影响启动，指标优先只走无时间无分组）：{e}")
+    # semantic_metrics 补 source_kind / sql_text（SQL 型指标；同上，create_all 模式唯一加列路径）
+    try:
+        from .semantic import ensure_semantic_metric_source_columns
+        ensure_semantic_metric_source_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ semantic_metrics 补口径类型列失败（不影响启动，SQL 型指标不可用）：{e}")
     # 三张语义表补 pack_id / pack_version（④ 技能包来源列；缺列会让装载/卸载两处都炸）
     try:
         from .semantic import ensure_semantic_pack_columns

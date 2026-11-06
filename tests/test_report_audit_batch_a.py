@@ -159,6 +159,49 @@ def test_old_rows_say_so_instead_of_looking_clean():
     assert got["alerts_truncated"] is False
 
 
+def test_list_runs_says_how_many_gaps_without_inventing_zero():
+    """🆕 批 C：运行记录列表的「缺口」列 —— **三态**，⛔ 别把"不知道"画成 0。
+
+    `0` = 这次一个缺口都没有；非 0 = 有几个槽位缺数据；`None` = 不知道
+    （旧记录 / 这次没采 / 记录读不出来）。合成一个 0，用户会读成"这条没问题"。
+
+    变异：把 `_gap_count_of` 开头的 `if raw is None: return None, "这一版之前跑的"`
+    改成 `if raw is None: return 0, ""` ⇒ 这条用例当场红。
+    """
+    from octoever.models.base import get_meta_session
+    from octoever.models.report import ReportRun
+    from octoever.report.store import list_runs, record_run
+
+    record_run(
+        tenant_id=TENANT, report_id="t_audit", report_version="1.0.0",
+        trigger="schedule", status="partial", title="批C有缺口", username="tester",
+        sections=[{"label": "总量", "ok": True}], period="第1期",
+        gaps=["结论：未绑定指标", "总览：取数失败"], warnings=[],
+    )
+    record_run(
+        tenant_id=TENANT, report_id="t_audit", report_version="1.0.0",
+        trigger="chat", status="ok", title="批C没缺口", username="tester",
+        sections=[{"label": "总量", "ok": True}], period="第1期",
+        gaps=[], warnings=[],
+    )
+    session = get_meta_session()
+    try:
+        session.add(ReportRun(id="old_run_gap_c", tenant_id=TENANT, report_id="t_audit",
+                              report_version="1.0.0", trigger="chat", status="ok",
+                              title="批C老记录", username="tester"))
+        session.commit()
+    finally:
+        session.close()
+
+    rows = {r["title"]: r for r in list_runs(TENANT, limit=50)}
+    assert rows["批C有缺口"]["gap_count"] == 2
+    assert rows["批C有缺口"]["gap_note"] == ""
+    assert rows["批C没缺口"]["gap_count"] == 0
+    assert rows["批C没缺口"]["gap_note"] == ""
+    assert rows["批C老记录"]["gap_count"] is None, "旧记录的缺口数必须**不知道**，⛔ 不是 0"
+    assert rows["批C老记录"]["gap_note"], "读不出来时必须给一句话原因，⛔ 只留一个空串"
+
+
 def test_a_broken_audit_column_does_not_take_the_others_down():
     from octoever.models.base import get_meta_session
     from octoever.models.report import ReportRun

@@ -36,6 +36,8 @@ from .routes_agent import router as agent_router
 # 🔴 独立前缀 `/api/v1/reports` 但挂在 **agent** 模块闸门下 —— 报告的家是智能调度，
 #    端点面之所以不复用 `/agent/*`：门户 B1e 的结果卡也要打同一套接口。
 from .routes_reports import router as reports_router
+# 离线地图包（图表 `type:"map"` 的边界数据）。**只读**，随 agent 模块关。
+from .routes_maps import router as maps_router
 # 平台级语音输入（2026-10-25）：门户数据问答 / RAG 的麦克风。
 # ⚠️ 与 `/api/v1/agent/asr` 是**两条**路径、同一份实现（`api/asr_proxy.py`）——
 # 那条随「智能调度」模块开关，这条不随任何模块。见 `routes_asr` 抬头。
@@ -71,6 +73,7 @@ router.include_router(crawl_data_source_router)
 # 智能调度（第 4 个模块）—— 自己的 /api/v1/agent 前缀，闸门才挂得上
 router.include_router(agent_router)
 router.include_router(reports_router)
+router.include_router(maps_router)
 router.include_router(asr_router)
 router.include_router(assets_router)
 

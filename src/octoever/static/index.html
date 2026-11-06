@@ -162,6 +162,10 @@
       <pinned-question></pinned-question>
       <scroll-bottom-fab></scroll-bottom-fab>
       <query-controls></query-controls>
+      <!-- 「存为业务指标」弹窗：挂在 `#main` 下（与上面那些浮层同层同源），
+           ⛔ 别挂进 `#chat` —— 那是滚动容器，浮层会跟着消息一起滚走。
+           状态在 `Q.metricDraft`（谁点谁开，弹窗只负责显示）。 -->
+      <to-metric-modal></to-metric-modal>
       <div id="input-area">
         <div v-if="Q._contextTable" class="context-chip-row">
           <span class="context-chip-label" v-html="Icons.pin"></span>

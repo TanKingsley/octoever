@@ -110,14 +110,15 @@ class TestPresetImportIdempotent:
 
     回归：`add_relation` 曾缺去重检查（`add_term` / `add_metric` 早已有，
     见 test_add_term_dedup），重复导入带 relations 的预设包会让关联成倍增长。
-    当前 7 个预设包中只有「反诈」带 relations，所以这条洞长期没暴露。
+    当前 6 个预设包中只有「公安」（2026-11-01 起含原反诈的 6 条关联）带 relations，
+    所以这条洞长期没暴露。
     """
 
     def test_reimport_preset_keeps_relation_count(self):
         from octoever.semantic.presets import INDUSTRY_PRESETS
 
-        relations = INDUSTRY_PRESETS["反诈"].get("relations", [])
-        assert relations, "「反诈」包应含 relations，否则本回归测试失去意义"
+        relations = INDUSTRY_PRESETS["公安"].get("relations", [])
+        assert relations, "「公安」包应含 relations，否则本回归测试失去意义"
 
         s = SemanticStore(tenant_id="test-semantic-preset")
         s._ensure_loaded()

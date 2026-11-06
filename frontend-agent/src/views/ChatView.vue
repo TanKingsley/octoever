@@ -821,7 +821,7 @@ const polls = new Map()
  * **这一轮的 SSE 流当场就断了**。用户点「批准」之后，`begin_after_decision` 在
  * **服务端**把执行体接回去（同一个 `task_id`），工具跑完那一帧 `tool_result`
  * —— **没有任何人在读它**（原流的 reader 早退出了）。
- * ⇒ 只在 `HANDLERS.tool_result` 里判 `p.tool === 'file_export'` 的话，
+ * ⇒ 只在 `HANDLERS.tool_result` 里按工具名判「这一帧是不是导出」的话，
  * 这条路径上「角标」与「附件条」**两个信号一个都不会来**；
  * 而"刷新一下就好了"正是它骗过自查的方式：`onMounted` 那条路一直有 `refreshAtts()`。
  *
@@ -830,10 +830,22 @@ const polls = new Map()
  * 本来就没有新行，重算出来自然是 0（与 `stores/app.js::noteExported` 同一条纪律）。 */
 const exportPending = new Set()
 
+/* 🆕 2026-11-06：**会产出文件的工具是一张表** —— 判据只认这张表，⛔ 不再逐处写字面量。
+   🔴 为什么 `report_generate` 也在里面：`agent/tools.py::_report_generate` 最后就是把
+   成品交给 `_file_export(...)`，落的是**同一个**附件存储（报告屏那条 `report/runner.py`
+   也一样）⇒ 对「文件」屏来说它与 `file_export` 是同一件事。
+   只判 `file_export` 的话，一轮里**只**调 `report_generate` 时角标要等刷新才动
+   —— `filesUnread` 只有 `syncFilesUnread()` 一个写点，而它在对话屏的唯一入口就是下面
+   这两处判据。
+   🔴 两处调用点（`trackExportGate` 的待决行、`tool_result` 的兜底）**必须是同一个
+   函数**：各写一份判据的结果是只改一处，另一处**静默不跟**、也不报错。 */
+const FILE_TOOLS = ['file_export', 'report_generate']
+function isFileTool(name) { return FILE_TOOLS.indexOf(String(name || '')) >= 0 }
+
 /** 见上面 `exportPending` 那段。`row` 可能是 `null`（轮询断了），那时什么也不做。 */
 function trackExportGate(row) {
   if (!row || !row.id) return
-  const pend = (row.pending_decisions || []).some(d => d && d.tool === 'file_export')
+  const pend = (row.pending_decisions || []).some(d => d && isFileTool(d.tool))
   if (pend && row.status === 'waiting_human') { exportPending.add(row.id); return }
   /* 🔴 判**终态**而不是"离开 `waiting_human` 的那一刻"：批准之后那一跳是
      `waiting_human → running`，而工具**还没跑**（接回去才刚开始）⇒ 在那一跳上重算，
@@ -1705,7 +1717,8 @@ const HANDLERS = {
        "将来某个不需要确认的导出"兜底，⛔ 别因为它在这就以为主路径接上了 ——
        本轮用户报障「刷新一下才出现」就是这么来的。
 
-       🔴 判据是 `p.tool === 'file_export'` **且 `evt.ok`**：
+       🔴 判据是 `isFileTool(p.tool)`（那张表见 `FILE_TOOLS`：`file_export` +
+       `report_generate`，两者落的是同一个附件存储）**且 `evt.ok`**：
        · 只判工具名 ⇒ 导出**失败**（格式不认识 / 缺库 / 存盘失败）也白跑一趟；
        · 只判 `evt.ok` ⇒ 任何工具成功都白跑一趟。
        ⚠️ **别把这两个读成正确性边界**：角标不是就地加的，`noteExported()` 每次都拿
@@ -1719,7 +1732,7 @@ const HANDLERS = {
        正是挂在那条 chip 上的 —— 不刷就等于这个功能只对"刷新过页面的人"生效。
        🔴 两个 `await` 都**不阻塞**这一帧的渲染（`tool_result` 之后还有后续帧要处理），
        但也不能 fire-and-forget 到 `void`：读失败在 store 里自己吞掉了，不会外抛。 */
-    if (p && p.tool === 'file_export' && evt.ok) {
+    if (p && isFileTool(p.tool) && evt.ok) {
       app.noteExported()
       refreshAtts(true)
     }

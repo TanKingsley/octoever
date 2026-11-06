@@ -1727,17 +1727,39 @@ async def execute_curated(req: ExecuteCuratedRequest, request: Request):
     )
 
 
+# 自由生成目标卡上那根魔法棒的口径。🔴 缺键 / 未知 `mode` 一律回落到**原来那句** ——
+# 主仓「指标定义」那几处润色按钮发的请求里没有 `mode`，它们必须逐字节同前。
+_POLISH_SYSTEM = {
+    "decision": (
+        "你是业务报告的需求润色助手。把用户的一句话改写成一句更具体、可执行的"
+        "「这份报告要支撑什么决策」：保留原意，不编造数字、单位、时间与结论，"
+        "不加列表和小标题，不超过 120 字。只输出这一句，不要解释，不要加引号。"
+    ),
+    "prompt": (
+        "你是业务报告的写作偏好润色助手。把用户的偏好整理成一段具体、可执行的"
+        "写作要求（例如侧重什么、结论放哪、要不要表格），不编造事实与数字，"
+        "不超过 200 字。只输出整理后的这段，不要解释，不要加引号。"
+    ),
+}
+_POLISH_SYSTEM_DEFAULT = "你是文本润色助手。优化输入文本为更专业、更清晰的业务语言。直接输出优化后的文本，不要解释，不要加引号。"
+
+
 @router.post("/polish-text", dependencies=_GATE)
 async def polish_text(request: Request, req: dict):
-    """用轻量 LLM 润色文本（静默，不记录历史）。"""
+    """用轻量 LLM 润色文本（静默，不记录历史）。
+
+    `mode`（可选）：`decision` / `prompt` = 自由生成抽屉的两根魔法棒。
+    ⚠️ 不传 = 旧行为，⛔ 别把默认那句改成某个 mode 的版本（其它调用点会跟着变）。
+    """
     text = req.get("text", "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="文本不能为空")
+    mode = str(req.get("mode") or "").strip()
     from ..interpreter import _get_light_llm
     from langchain_core.messages import SystemMessage, HumanMessage
     llm = _get_light_llm("explain")
     messages = [
-        SystemMessage(content="你是文本润色助手。优化输入文本为更专业、更清晰的业务语言。直接输出优化后的文本，不要解释，不要加引号。"),
+        SystemMessage(content=_POLISH_SYSTEM.get(mode, _POLISH_SYSTEM_DEFAULT)),
         HumanMessage(content=text),
     ]
     response = await llm.ainvoke(messages)

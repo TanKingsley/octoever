@@ -171,6 +171,32 @@ def update_run_file(*, tenant_id: str, run_id: str, attachment_id: str,
                 pass
 
 
+def _gap_count_of(raw) -> tuple:
+    """列表页那一列「缺口」的**三态**读数 —— ⛔ 别把"不知道"画成 0。
+
+    * `None` ⇒ 这一版代码之前跑的（当初没有这一列）
+    * `""`   ⇒ 跑了但**没采**（预览 / 失败路径）
+    * JSON   ⇒ 真数；解析坏 / 超上限被截断 ⇒ `None`（"知道有记录、但读不出来"）
+
+    返回 `(数 or None, 一句话原因)`；原因只在读不出来时非空 —— 界面据此写灰字，
+    ⛔ 不写 `0`（`0` 是"这次一个缺口都没有"，与"没有记录"是两句话）。
+    """
+    if raw is None:
+        return None, "这一版之前跑的"
+    if not str(raw).strip():
+        return None, "这次没采到"
+    try:
+        data = json.loads(raw)
+    except Exception:  # noqa: BLE001 —— 坏 JSON 如实报"读不出来"，⛔ 不吞成 0
+        return None, "记录无法解析"
+    if not isinstance(data, dict):
+        return None, "记录无法解析"
+    if data.get("truncated"):
+        return None, "明细超上限未保存"
+    gaps = data.get("gaps")
+    return (len(gaps) if isinstance(gaps, list) else 0), ""
+
+
 def list_runs(tenant_id: str, *, report_id: str = "", limit: int = 50) -> list[dict]:
     """最近的运行记录（**按空间隔离**，租户条件写在查询里而不是调用方）。"""
     try:
@@ -185,7 +211,13 @@ def list_runs(tenant_id: str, *, report_id: str = "", limit: int = 50) -> list[d
         if report_id:
             q = q.filter(ReportRun.report_id == report_id)
         rows = q.order_by(ReportRun.created_at.desc()).limit(max(1, int(limit))).all()
-        return [{
+        out = []
+        for r in rows:
+            # 🆕 批 C：这一条有几个缺口。数从 `gaps_json` 现算（⛔ 不为它在列表里
+            # 再查一次库），三态见 `_gap_count_of`。⚠️ 前端**没存耗时**：这张表
+            # 没有"开始/结束"时间，⛔ 别用 `created_at` 反推一段不存在的时长。
+            gap_count, gap_note = _gap_count_of(getattr(r, "gaps_json", None))
+            out.append({
             "id": r.id,
             "report_id": r.report_id,
             "report_version": r.report_version,
@@ -204,7 +236,12 @@ def list_runs(tenant_id: str, *, report_id: str = "", limit: int = 50) -> list[d
             # 🆕 BR-5：这一条有没有可下载的产物（列表页据此决定出不出「下载」）。
             # 🔴 与 `get_run` 同一条口径：只给**布尔**，⛔ 不下发 `attachment_id`。
             "has_file": bool(getattr(r, "attachment_id", "")),
-        } for r in rows]
+            # 🆕 批 C：「缺口」列。`None` = **不知道**（旧记录 / 没采 / 读不出来），
+            # `0` = 这次一个缺口都没有。两者界面上是两句话，⛔ 不许合成一个 0。
+            "gap_count": gap_count,
+            "gap_note": gap_note,
+            })
+        return out
     except Exception as e:  # noqa: BLE001 —— 读面失败 = "没有记录"，不抛
         logger.warning(f"[report] 运行记录读取失败: {e}")
         return []

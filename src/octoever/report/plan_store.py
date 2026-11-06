@@ -37,9 +37,14 @@ class ReportPlan:
     updated_at: str = ""
     #: 🆕 B2：本条计划的自定义结构（空 = 按内置模板原样跑）。
     spec_override: dict = field(default_factory=dict)
-    #: 🆕 批 3：叙述文风提示词（空 = 只用平台合规红线）与**保存时**那一版。
+    #: ⚠️ 已下线（2026-10-31）：叙述文风提示词整层下线。字段**保留**只为读旧行时
+    #: 不炸；⛔ 别再用它们跑任何东西（运行时只走「红线 + 口味」）。
     prompt_id: str = ""
     prompt_version: int = 0
+    #: 🆕 批 C③：叙述口味三档的**键**（`""`=标准 / `简明` / `详实`）。
+    tone: str = ""
+    #: 🆕 批 C②：失败 / 有缺口时给创建者发站内提醒（默认开）。
+    notify_on_failure: bool = True
     #: 🆕 批 7：保存时的**口径快照** `{槽位: {id,name,expr,default_table}}`。
     #: 空 = 本批之前保存的计划（没有基线 ⇒ 不报漂移，⛔ 也不写"无漂移"）。
     metric_snapshot: dict = field(default_factory=dict)
@@ -47,6 +52,12 @@ class ReportPlan:
     visual: str = ""
     #: 🆕 装帧：`None` = 跟随模板；`True`/`False` = 本条计划显式要/不要。
     cover: bool | None = None
+    #: 🆕 轴 C：文件格式。`""` = 跟随模板（`spec.format`）。
+    format: str = ""
+    #: 🆕 批 3d：统计区间（写进计划，**每次都用**）。都空 = 按 cron 推（历史行为）。
+    #: 🔴 它同时是**取数窗口**，不只是标题：运行时按每个指标的 `time_column` 下发。
+    range_start: str = ""
+    range_end: str = ""
 
 
 def _load_json(text, fallback):
@@ -79,6 +90,11 @@ def _row_to_plan(row) -> ReportPlan:
         # 同上一条 `getattr` 纪律：老库还没补列时当"没有文风"，⛔ 别让列表 500。
         prompt_id=getattr(row, "prompt_id", "") or "",
         prompt_version=int(getattr(row, "prompt_version", 0) or 0),
+        # 同一条 `getattr` 纪律：缺列 ⇒ 当"标准"（只走红线），⛔ 别让列表 500。
+        tone=str(getattr(row, "tone", "") or ""),
+        # 同一条纪律：缺列 ⇒ 当**开**（与这一列的默认值一致；⛔ 别回落成 False：
+        # 那会让老库在读不出这一列时变成"永不通知"，而且屏上还显示开着）。
+        notify_on_failure=bool(getattr(row, "notify_on_failure", True)),
         # 同一条 `getattr` 纪律：缺列 ⇒ 当"没有基线"（不报漂移），⛔ 别让列表 500。
         metric_snapshot=_load_json(getattr(row, "metric_snapshot_json", None), {}),
         # 同一条 `getattr` 纪律：缺列 ⇒ 当"跟随模板"（⛔ 别让列表 500）。
@@ -86,6 +102,11 @@ def _row_to_plan(row) -> ReportPlan:
         # 同一条纪律：缺列/NULL ⇒ `None` = 跟随模板（⛔ 别当成 `False`：那会把
         # "没表态"读成"明确不要封面"，模板以后一改就静默不生效）。
         cover=getattr(row, "cover", None),
+        # 同一条纪律：缺列 ⇒ 当"跟随模板"（⛔ 别让列表 500）。
+        format=str(getattr(row, "format", "") or ""),
+        # 同一条纪律：缺列 ⇒ 当"按周期推"（⛔ 别让列表 500）。
+        range_start=str(getattr(row, "range_start", "") or ""),
+        range_end=str(getattr(row, "range_end", "") or ""),
         created_at=(row.created_at.strftime("%Y-%m-%d %H:%M:%S")
                     if row.created_at else ""),
         updated_at=(row.updated_at.strftime("%Y-%m-%d %H:%M:%S")
@@ -138,9 +159,11 @@ class ReportPlanStore:
                name: str = "", bindings: dict | None = None,
                recipients: list | None = None, enabled: bool = True,
                spec_override: dict | None = None,
-               prompt_id: str = "", prompt_version: int = 0,
                metric_snapshot: dict | None = None,
-               visual: str = "", cover: bool | None = None) -> ReportPlan | None:
+               visual: str = "", cover: bool | None = None,
+               format: str = "",
+               range_start: str = "", range_end: str = "",
+               tone: str = "", notify_on_failure: bool = True) -> ReportPlan | None:
         from ..models.base import get_meta_session
         from ..models.report_plan import ReportPlan as Model
 
@@ -158,14 +181,19 @@ class ReportPlanStore:
                 spec_override_json=(json.dumps(spec_override, ensure_ascii=False)
                                     if spec_override else None),
                 created_by=created_by or "", enabled=bool(enabled),
-                prompt_id=(prompt_id or "")[:64],
-                prompt_version=int(prompt_version or 0),
                 # 🔴 空快照存 NULL（与 `spec_override` 同一条纪律）：只有 NULL 能让人
                 # 一眼看出"这条计划没有基线"，`{}` 看起来像"比对过、一个槽位都没有"。
                 metric_snapshot_json=(json.dumps(metric_snapshot, ensure_ascii=False)
                                       if metric_snapshot else None),
                 visual=(visual or "")[:32],
                 cover=(None if cover is None else bool(cover)),
+                format=(format or "")[:16],
+                # 🔴 区间两列**同进同出**：只有一端时一律当"没填"（路由层已 400，
+                # 这里兜底成"按周期推"——半截区间取不出数，静默生效更糟）。
+                range_start=((range_start or "")[:10] if range_start and range_end else ""),
+                range_end=((range_end or "")[:10] if range_start and range_end else ""),
+                tone=(tone or "")[:16],
+                notify_on_failure=bool(notify_on_failure),
                 created_at=now, updated_at=now,
             ))
             session.commit()
@@ -177,8 +205,11 @@ class ReportPlanStore:
             session.close()
         return self.get(plan_id)
 
+    # ⚠️ 2026-10-31：`prompt_id` / `prompt_version` 已从可改字段里摘掉
+    # （文风层下线）；库里那两列保留不动。
     _UPDATABLE = ("report_id", "name", "cron", "created_by", "enabled",
-                  "prompt_id", "prompt_version")
+                  "format", "tone", "notify_on_failure",
+                  "range_start", "range_end")
 
     def update(self, plan_id: str, data: dict) -> bool:
         from ..models.base import get_meta_session
@@ -200,10 +231,21 @@ class ReportPlanStore:
                         value = (str(value) or "")[:64]
                     elif key == "name":
                         value = (str(value) or "")[:128]
-                    elif key == "prompt_id":
-                        value = (str(value) or "")[:64]
-                    elif key == "prompt_version":
-                        value = int(value or 0)
+                    elif key == "notify_on_failure":
+                        # 🔴 `False` 是**有效值** —— 上游用 `is not None` 判"带没带"，
+                        # 走到这里就说明是明确要设的（⛔ 别写成"truthy 才写"）。
+                        value = bool(value)
+                    elif key == "format":
+                        # `""` = 跟随模板，是**标准**（≠"没改"）：PATCH 判"发没发"
+                        # 由路由层用 `model_fields_set` 管。
+                        value = (str(value) or "")[:16].lower()
+                    elif key == "tone":
+                        # `""` 是**标准**（≠"没改"）：PATCH 判"发没发"由路由层
+                        # 用 `model_fields_set` 管，能走到这里就说明是明确要设的。
+                        value = (str(value) or "")[:16]
+                    elif key in ("range_start", "range_end"):
+                        # `""` 是"改回按周期推"，也是标准值 ⇒ 走到这里就写。
+                        value = (str(value) or "")[:10]
                     setattr(row, key, value)
             if "bindings" in data and isinstance(data["bindings"], dict):
                 row.bindings_json = json.dumps(data["bindings"], ensure_ascii=False)

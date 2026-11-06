@@ -1,15 +1,29 @@
 <template>
   <div class="rpt-view">
-    <h2>报告</h2>
-    <!-- 🔴 导语只留**一句**（L2）；「产物落在哪 / 模板只能选不能建」是 L3 ⇒ 收进折叠。
-         判据同 `docs/reports-ui-redesign.md` §3：L3 铺在首屏正是「文字密度太大」的来源。 -->
-    <p class="rpt-lede">
-      模板决定骨架，绑定决定<strong>这份报告在本空间里取哪些数</strong>。
-    </p>
-    <details class="rpt-note">
-      <summary>说明</summary>
-      <p>产物落在「文件」屏与「定期报告」会话里；模板由平台提供，这里只能选、不能建。</p>
-    </details>
+    <!-- 🔴 页头按原型重排（2026-10-31 用户：「完全参照我的来设计」）：
+         左侧 = 标题 + 来源标签 + 一句副标题；右侧 = 动作（自由生成 / 刷新）。
+         ⛔ 页头不再出现「说明」折叠（2026-10-30 用户原话：「没有所谓的说明」）。 -->
+    <div class="rpt-pagebar">
+      <div class="rpt-pagebar-main">
+        <div class="rpt-title-row">
+          <h2>报告</h2>
+          <span class="rpt-tag rpt-tag-solid">模板由平台提供</span>
+        </div>
+        <p class="rpt-lede">
+          模板决定骨架，绑定决定<strong>这份报告在本空间里取哪些数</strong>。产物落在「文件」屏与「计划」页。
+        </p>
+      </div>
+      <div class="rpt-pagebar-actions">
+        <!-- 自由生成**不用模板** ⇒ 放在页头动作区，⛔ 只挂在某张模板卡里。 -->
+        <button class="tk-btn rpt-freebtn" type="button" @click="freeOpen = true">
+          <span v-html="Icons.sparkle"></span> 自由生成
+        </button>
+        <button class="tk-btn rpt-refresh" type="button" :disabled="tplState === 'loading'"
+                aria-label="刷新" title="重新读取模板、计划与运行记录" @click="loadAll">
+          <span v-html="Icons.refresh"></span>
+        </button>
+      </div>
+    </div>
 
     <!-- 页内三 tab。🔴 ⛔ 不加侧栏 tab：`App.vue` 的 `tabs` 被结构检查按 `indexOf` 钉着先后
          （Ⓐ0 那条），而这是**一屏内的视图切换**，不是新模块。 -->
@@ -17,22 +31,36 @@
       <button v-for="tb in TABS" :key="tb.key" type="button"
               class="rpt-tab" :class="{ on: tab === tb.key }" @click="tab = tb.key">
         {{ tb.label }}
-        <span v-if="tb.key === 'plans' && plans.length" class="rpt-tab-n">{{ plans.length }}</span>
-      </button>
-      <button class="tk-btn rpt-refresh" :disabled="tplState === 'loading'" @click="loadAll">
-        <span v-html="Icons.refresh"></span> 刷新
+        <span v-if="tb.key !== 'runs' && tabCount(tb.key) > 0"
+              class="rpt-tab-n">{{ tabCount(tb.key) }}</span>
       </button>
     </div>
 
-    <!-- 提示条放在 tab 外面：三个 tab 共用同一个位置，⛔ 别让同一件事在三个地方各说一遍。 -->
-    <div v-if="note || err" class="tk-bar">
-      <span v-if="note" class="tk-note">{{ note }}</span>
-      <span v-if="err" class="tk-note err">{{ err }}</span>
-      <!-- 「SMTP 未配置」必须**带一条能直达修复点的地址**：真正的写入口在门户的
-           「推送」弹窗里，这一屏自己配不了。⛔ 别只把原因打在屏上就完事。 -->
-      <a v-if="smtpInErr" class="rpt-link" :href="SMTP_CONSOLE_URL"
-         target="_blank" rel="noopener">去配置邮件 ↗</a>
+    <!-- 提示条放在 tab 外面：三个 tab 共用同一个位置，⛔ 别让同一件事在三个地方各说一遍。
+         🆕 2026-11-04（用户：「这个提示怎么在左下角啊，一点都不醒目。提示放在右下角以
+         卡片形式展示，主动滑出 3s 主动淡出」）⇒ **失败**走右下角浮卡 `.rpt-errcard`，
+         成功回执（`note`）仍留在页内。⛔ 别把 `note` 也搬过去（那是"做成了"的回执，
+         会自动消失），也⛔ 别把这条当成全仓口径 —— 本仓默认仍是「就地显示、不弹 toast」。 -->
+    <div v-if="note" class="tk-bar">
+      <span class="tk-note">{{ note }}</span>
     </div>
+
+    <!-- 🆕 2026-11-04：**失败** = 右下角浮卡（滑入 → 3s → 淡出）。
+         🔴 `Teleport` 到 body：`.rpt-view` 是滚动容器，留在里面会被它裁掉
+         （本仓「浮层被裁剪」踩过两回）。`role="alert"` 让读屏也立刻读出来。
+         🔴 「SMTP 未配置」必须**带一条能直达修复点的地址**：真正的写入口在门户的
+         「推送」弹窗里，这一屏自己配不了 ⇒ 这条错误**不参与 3s 自动淡出**
+         （见脚本里那个 `watch`），否则 3 秒后连入口一起没了。
+         ⛔ 别只把原因打在屏上就完事。 -->
+    <Teleport to="body">
+      <Transition name="rpt-errcard">
+        <div v-if="err" class="rpt-errcard" role="alert" aria-live="assertive">
+          <span class="rpt-errcard-t">{{ err }}</span>
+          <a v-if="smtpInErr" class="rpt-link" :href="SMTP_CONSOLE_URL"
+             target="_blank" rel="noopener">去配置邮件 ↗</a>
+        </div>
+      </Transition>
+    </Teleport>
 
     <!-- ══════════════════════════════════════════════════════════════ 模板库 -->
     <template v-if="tab === 'lib'">
@@ -41,21 +69,52 @@
       <div class="rpt-shell">
         <aside class="rpt-rail">
           <div class="rpt-rail-head">
-            <input v-model="tplQuery" class="rpt-in rpt-search" type="search"
-                   placeholder="搜索模板（名称 / 用途）" aria-label="搜索模板" />
-            <!-- 向导入口在左栏顶部：它回答的正是"我该选哪份、要哪些数"，
-                 与下面的模板列表是同一个问题的两半。 -->
-            <button class="tk-btn rpt-wizbtn" @click="openWizard">
-              <span v-html="Icons.database"></span> 向导建报告
+            <!-- 🆕 2026-10-30：放大镜放在框**里面**（左侧），⛔ 不是框外单独一颗 ——
+                 框外那颗要跟着框一起排高度，窄屏/换字号时左右会错开半行。
+                 `pointer-events:none`：它是装饰，点它也算点框（否则点在图标上不聚焦）。 -->
+            <div class="rpt-search-wrap">
+              <span class="rpt-search-ico" aria-hidden="true" v-html="Icons.search"></span>
+              <input v-model="tplQuery" class="rpt-in rpt-search" type="search"
+                     placeholder="搜索模板（名称 / 用途）" aria-label="搜索模板" />
+            </div>
+            <!-- 🆕 2026-10-30（第十一轮，用户提出）：「向导建报告」放回**搜索框正下方**，
+                 与它**同高同宽**（两件 CSS 都是 45px）。⛔ 别退回那一行淡色文字链 ——
+                 用户的原话是「哪个向导建报告也需要一样的高宽度，放在搜索模版下方」：
+                 它是一个**动作**，挤在「6 份模板」右侧时既点不准，也看不出是按钮。
+                 模板数退成下面那行淡字（信息还在，只是不再占按钮的位置）。 -->
+            <!-- 🆕 2026-11-01（用户：「向导建报告…不是已经有了自由生成了嘛」）：
+                 🔴 向导**不建报告、也不建模板** —— 它只把「指标库 + schema 候选」铺成
+                 一份**计划**的结构与绑定（`confirm` 只回给前端，计划仍走 `savePlan`），
+                 而计划只有管理员能存 ⇒ 对普通用户这是一条走不出去的入口。
+                 所以：① 改名为「指标向导 · 配计划」（别再叫"建报告"）；
+                       ② 挂 `canPlan`；③ 位置仍在搜索框正下方（它需要一个模板作结构起点）。
+                 普通用户不受影响：他们仍可手动绑定 +「先试一次」，也能建/改自己的个人模板。 -->
+            <button v-if="canPlan" type="button" class="tk-btn rpt-wizard-btn" @click="openWizard">
+              <span aria-hidden="true" v-html="Icons.sparkle"></span>指标向导 · 配计划
             </button>
-          </div>
-          <div class="rpt-filters" role="group" aria-label="模板筛选">
-            <button v-for="f in TPL_FILTERS" :key="f.key" type="button"
-                    :aria-pressed="tplFilter === f.key"
-                    class="rpt-filter" :class="{ on: tplFilter === f.key }"
-                    @click="tplFilter = f.key">
-              {{ f.label }}<span class="rpt-filter-n">{{ tplCount(f.key) }}</span>
-            </button>
+            <!-- 🆕 2026-11-01（用户：「新建空白模板…只是一个 svg 放在这行右侧；
+                 可用与缺模块可以删掉」）：筛选行只剩「全部」计数，右端放新建图标键。
+                 ⛔ 别把新建键单独占一行（一行文字链比一个 26px 图标更占地方，
+                 也让这一行的高度和图标对不齐）。派生副本仍走模板卡片底部的「另存」。 -->
+            <div class="rpt-filterrow">
+              <span v-if="tplState === 'ok'" class="rpt-filter on">全部<b>{{ visibleTemplates.length }}</b></span>
+              <button type="button" class="rpt-newtpl" :class="{ on: newTplOpen }"
+                      :aria-label="newTplOpen ? '取消新建' : '新建空白模板'"
+                      :title="newTplOpen ? '取消新建' : '新建空白模板'"
+                      @click="newTplOpen ? cancelNewTpl() : openNewTpl()">
+                <span aria-hidden="true" v-html="Icons.plus"></span>
+              </button>
+            </div>
+            <template v-if="newTplOpen">
+              <input v-model="newTplName" class="rpt-in rpt-newtpl-in" maxlength="60"
+                     placeholder="给这份模板起个名字" aria-label="新模板名称" />
+              <div class="rpt-actions">
+                <button class="tk-btn" :disabled="tplBusy" @click="createBlankTemplate">确定新建</button>
+                <!-- 🔴 入口按角色分：管理员走 ②「模板结构」+「存进这份模板」，
+                     普通用户走卡片底部的「编辑模板结构」（他们没有 ②）。 -->
+                <span class="rpt-hint">{{ canPlan ? '建好去右侧「模板结构」改章节，改完点「存进这份模板」' : '建好去右侧「编辑模板结构」改章节' }}</span>
+              </div>
+            </template>
           </div>
 
           <!-- 🔴 三态分开：**别让「还没读到」渲染成「一份模板都没有」**。 -->
@@ -65,26 +124,65 @@
             <button class="tk-btn" @click="loadAll">重试</button>
           </div>
           <div v-else-if="!templates.length" class="rpt-rail-body tk-dim">
-            平台还没有可用的报告模板（模板由平台随版本声明，这一屏只能选、不能建）。
+            平台还没有可用的报告模板；右上「新建空白模板」可以自己建一份。
           </div>
           <div v-else class="rpt-rail-list" role="listbox" aria-label="报告模板">
+            <!-- 🆕 2026-10-31：按业务域分组（用户：「默认模板太少了，只适用于公安行业」）。
+                 🆕 同日晚：组头变成**折叠开关**（用户：「默认需要折叠吧」）—— 模板长到
+                 10 份以上时，一屏全展开会把「我的模板」挤出视野。
+                 🔴 默认**收起**；但**搜索时全部展开**、**选中模板所在的组自动展开**：
+                 否则用户搜到一个名字、却看见组头下面一片空白（以为是"没搜到"）。 -->
+            <template v-for="grp in templateGroups" :key="grp.domain">
+              <button type="button" class="rpt-group-h" :aria-expanded="isGroupOpen(grp.domain)"
+                      @click="toggleRailGroup(grp.domain)">
+                <span class="rpt-group-caret" :class="{ open: isGroupOpen(grp.domain) }"
+                      aria-hidden="true">›</span>
+                <span class="rpt-group-name">{{ grp.domain }}</span>
+                <span class="rpt-group-n">{{ grp.items.length }}</span>
+              </button>
+            <div v-if="isGroupOpen(grp.domain)" class="rpt-group-body">
             <!-- 🔴 依赖模块缺的模板**灰显而不是隐藏**：隐藏 = 用户不知道为什么
                  没有他要的那份。`title` 里给出原因，行尾一个 `!` 角标。 -->
-            <button v-for="t in visibleTemplates" :key="t.id" type="button"
+            <template v-for="t in grp.items" :key="t.id">
+            <!-- 🆕 2026-11-01（用户：「自建模板改名与删除放在模板列表这一侧，删除按键武装删除，
+                 改名双击即可」；再追加「双击之后直接在原名称处修改，不需要下方再加输入框」）：
+                 删：右侧 22px 图标键，第一下武装（变红 + 「再点一次」），第二下才真删。
+                 改：双击行名，**整条行换成编辑态**，输入框就落在名字原来的位置。
+                 🔴 编辑态必须是 `<div>`：`<input>` 是交互内容，HTML 不允许出现在
+                 `<button>` 里（嵌进去轻则聚焦/回车行为错乱，重则内层被丢掉）。 -->
+            <div class="rpt-item-wrap"
+                 :class="{ sel: picked === t.id, off: !tplReady(t), act: canEditRow(t) }">
+            <div v-if="renameId === t.id" class="rpt-item rpt-item-edit"
+                 :class="{ sel: picked === t.id, off: !tplReady(t) }">
+              <span class="rpt-item-dot" aria-hidden="true"></span>
+              <span class="rpt-item-main">
+                <span class="rpt-item-name">
+                  <input :ref="setRenameInput" v-model="renameName" class="rpt-rename-in"
+                         maxlength="60" placeholder="模板新名字" aria-label="模板新名字"
+                         @keydown.enter.prevent="doRename"
+                         @keydown.esc.prevent="cancelRowRename"
+                         @blur="cancelRowRename" />
+                </span>
+                <span class="rpt-item-meta">Enter 保存 · Esc 取消</span>
+              </span>
+            </div>
+            <button v-else type="button"
                     class="rpt-item" :class="{ sel: picked === t.id, off: !tplReady(t) }"
                     role="option" :aria-selected="picked === t.id"
                     :disabled="!tplReady(t)"
                     :title="t.error ? t.error
                       : (tplReady(t) ? t.description
                         : '依赖的模块「' + t.requires_modules.join('、') + '」在本空间没有开通')"
-                    @click="pickTemplate(t)">
+                    @click="pickTemplate(t)"
+                    @dblclick="startRowRename(t)">
               <span class="rpt-item-dot" aria-hidden="true"></span>
               <span class="rpt-item-main">
                 <!-- ⚠️ 名字与角标**分成两个 flex 子项**：`.rpt-item-name` 上一版是
                      `overflow:hidden;text-overflow:ellipsis`，角标塞在里面 ⇒
                      名字一长就被省略号**连角标一起吃掉**（看不出来是自定义那份）。 -->
                 <span class="rpt-item-name"><span class="rpt-item-title">{{ t.name }}</span
-                  ><span v-if="t.custom" class="rpt-item-badge mine">自定义</span></span>
+                  ><span v-if="t.custom" class="rpt-item-badge mine">自定义</span
+                  ><span v-if="t.visibility === 'private'" class="rpt-item-badge priv">个人</span></span>
                 <!-- 第二行**必须能解释"这份为什么不能选"**：`title` 在禁用按钮上常常不弹
                      （禁用元素不派发鼠标事件）⇒ 光有一个 `!` 等于什么都没说。
                      🆕 S4：坏掉的自定义模板也走这条 —— 它躺在库里、界面却"没有它"，
@@ -96,10 +194,35 @@
                 <span v-else class="rpt-item-meta">缺模块：{{ t.requires_modules.join('、') }}</span>
               </span>
               <span v-if="!tplReady(t)" class="rpt-item-warn" aria-hidden="true">!</span>
+              <!-- 🆕 2026-10-30：可点行右侧给一枚**弱化的行进入箭头**。六行长得一样、
+                   又都不带下划线，"这一行能点"原本只能靠悬停变色才知道。
+                   `aria-hidden` —— 语义已经由 `role="option"` 承担，读屏不需要重复。 -->
+              <span v-else class="rpt-item-go" aria-hidden="true">›</span>
             </button>
+            <!-- 编辑态不显示删除键：两枚动作挤在同一行右侧会让人以为"删的是输入的那份草稿"。 -->
+            <button v-if="canEditRow(t) && renameId !== t.id" type="button"
+                    class="rpt-item-del" :class="{ armed: delArmedId === t.id }"
+                    :aria-label="delArmedId === t.id ? '再点一次确认删除' : '删除这份模板'"
+                    :title="delArmedId === t.id ? '再点一次确认删除' : '删除这份模板'"
+                    @click.stop="removeTemplate(t)">
+              <span v-if="delArmedId === t.id" class="rpt-item-del-t">确认删</span>
+              <span v-else v-html="Icons.close" aria-hidden="true"></span>
+            </button>
+            </div>
+            </template>
+            </div>
+            </template>
             <div v-if="!visibleTemplates.length" class="rpt-rail-body tk-dim">
               没有匹配「{{ tplQuery }}」的模板。
             </div>
+          </div>
+          <!-- 列表脚（原型 `list-foot`）：左 = 总数，右 = 可用性一句话。
+               ⛔ 只在读到之后出现：加载中/失败时写"共 0 个"就是拿没读到当没有。 -->
+          <div v-if="tplState === 'ok' && templates.length" class="rpt-rail-sub">
+            <span class="rpt-rail-count">共 {{ templates.length }} 个模板</span>
+            <span class="rpt-rail-note" :class="{ warn: railBlockedCount > 0 }">
+              {{ railBlockedCount > 0 ? railBlockedCount + ' 个缺模块' : '全部可用' }}
+            </span>
           </div>
         </aside>
 
@@ -111,8 +234,8 @@
              左栏仍可见、可点；关掉向导即回到原来的编辑器（`v-else-if="cur"`）。 -->
         <section v-if="wizOpen" class="rpt-sec rpt-wiz">
           <div class="rpt-edhead">
-            <h3 class="rpt-h3">用向导建报告</h3>
-            <span class="rpt-tag">问 5 句 → 给候选 → 每条当场跑一次</span>
+            <h3 class="rpt-h3">用指标向导配计划</h3>
+            <span class="rpt-tag">四步 · 每条候选都会真查一次库</span>
             <button class="tk-btn rpt-x" @click="closeWizard">关闭</button>
           </div>
           <div class="rpt-wiz-body">
@@ -128,7 +251,10 @@
               </button>
             </li>
           </ol>
-          <div v-show="wizStep === 1">
+          <!-- 🆕 2026-11-01：每一步是一张**卡**（`.rpt-wiz-panel`）——
+               原来题与题之间只有一条 1px 分隔线，整屏与右栏编辑器的底色糊在一起，
+               读起来像一张长表单而不是"一步一问"。 -->
+          <div v-show="wizStep === 1" class="rpt-wiz-panel">
           <!-- 选项读不到：如实说，并**保留**"跳过业务对象"这条路
                （服务端 object 可空 ⇒ 只按指标库命中给候选，仍能给出东西）。 -->
           <div v-if="wizOptState === 'loading'" class="tk-dim">正在读取可选的业务对象…</div>
@@ -140,9 +266,9 @@
           <!-- 生成目标**先说清楚**：用户点的每一条最后会落到哪一章哪一格，
                以及"带维度的槽位才有图"这条规则（不然会问"为什么我的报告没图"）。 -->
           <div class="ext-sk-note">
-            结构会按模板「{{ cur ? cur.name : '数据概览报告（默认）' }}」生成：
-            确认的<b>第一条</b>进「总览 · 核心指标」，<b>其余</b>各占「分项」一个槽位；
-            选了分类维度的那几条会配一张图。确认之后你可以继续手改结构。
+            按「{{ cur ? cur.name : '数据概览报告（默认）' }}」生成结构：
+            第一条进「总览 · 核心指标」，其余各占「分项」一个槽位；带分类维度的会配一张图。
+            确认后仍可手改结构。
           </div>
 
           <div class="rpt-wiz-q">
@@ -160,13 +286,12 @@
             <input id="wz-focus" v-model="wiz.focus" class="rpt-in" maxlength="60"
                    placeholder="例：受案数、损失金额、破案率" />
             <span class="tk-dim">
-              按关键词去指标库里找<b>已发布且你可见</b>的口径；一个都没命中时，
-              下面给的是按表结构推的草案（列名逐字来自内省，不是编的）。
+              按关键词找指标库里已发布、你可见的口径。没命中时，给的是按表结构推的草案，列名取自内省。
             </span>
           </div>
 
           </div>
-          <div v-show="wizStep === 2">
+          <div v-show="wizStep === 2" class="rpt-wiz-panel">
           <div class="rpt-wiz-q">
             <label for="wz-time">③ 按什么时间看</label>
             <div class="rpt-wiz-row">
@@ -197,11 +322,10 @@
                       @click="clearWizRange">清空</button>
             </div>
             <span v-if="!wiz.time_column" class="tk-dim">
-              先在上一行选**按哪个时间列** —— 没有时间列，起止时间无从落。
+              先选「按哪个时间列」，否则起止时间无处可落。
             </span>
             <span v-else class="tk-dim">
-              只作用于<b>现在这一次</b>（预览 / 先试一次）：按「{{ wiz.time_column }}」取这一段。
-              <b>保存成定期计划时不写死日期</b> —— 定时跑每次按计划周期取数。
+              只作用于这一次预览 / 试跑，按「{{ wiz.time_column }}」取这一段。保存成定期计划时不写死日期，每次按周期取数。
             </span>
             <span v-if="wizRangeErr" class="rpt-gaps">{{ wizRangeErr }}</span>
           </div>
@@ -213,7 +337,7 @@
               <option v-for="c in wizCols" :key="c.name" :value="c.name">{{ colText(c) }}</option>
             </select>
             <span v-if="wizColState === 'error'" class="tk-dim">
-              这张表的列没读到（{{ wizColErr }}）—— 第 ③④ 题先空着也能生成候选。
+              这张表的列没读到（{{ wizColErr }}）。第 ③④ 题先空着也能生成候选。
             </span>
           </div>
 
@@ -224,13 +348,27 @@
               <option v-for="a in wizOpts.audiences" :key="a" :value="a">{{ a }}</option>
             </select>
             <span class="tk-dim">
-              只影响<b>说话的口吻</b>（叙述那一段），⛔ 不影响口径 —— 同一个数给谁看都是同一个数。
+              只影响叙述的口吻，不影响口径。
             </span>
           </div>
 
           </div>
-          <div v-show="wizStep === 3">
+          <div v-show="wizStep === 3" class="rpt-wiz-panel">
           <div v-if="wizNote" class="ext-sk-note">{{ wizNote }}</div>
+
+          <!-- 🆕 2026-11-01：**空态**。原来走到这一步是一片空白 —— 正文什么都不渲染，
+               唯一的按钮在页脚，人要自己发现"得先点那个"。这里把「这一步要干什么」
+               和那颗按钮直接摆在正文里；页脚那颗只在已生成过候选时出现（叫「重新生成候选」），
+               两个不同时出现。 -->
+          <div v-if="wizState === 'idle' && !wizOut" class="rpt-wiz-empty">
+            <div class="rpt-wiz-emptyh">还没有候选</div>
+            <p class="tk-dim">
+              每条候选都会按你的权限真查一次库（限 20 行），跑不通的不能勾选。
+            </p>
+            <button type="button" class="tk-btn primary rpt-wiz-run" @click="runWizard">
+              生成候选
+            </button>
+          </div>
 
           <!-- 候选结果 -->
           <div v-if="wizState === 'error'" class="rpt-gaps">
@@ -263,19 +401,28 @@
                  🔴 勾选框挂 `@change`、⛔ 不挂 `@click`（本仓踩过：勾选框上挂 click 会
                  与 v-model 的受控值打架，判据还会被写成反向的而焊成绿）。 -->
             <div v-if="wizOut" class="rpt-wiz-picknote">
-              <b>🟡 待确认</b> = 这次向导新生成、<b>还没写进指标库</b>的候选 —— 它只活在这一屏的内存里；
-              <b>🟢 已落库</b> = 指标库里治理过的口径，确认时直接绑定。
+              <b>待确认</b> = 这次向导新生成、<b>还没写进指标库</b>的候选 —— 它只活在这一屏的内存里；
+              <b>已落库</b> = 指标库里治理过的口径，确认时直接绑定。
               勾选<b>只改内存</b>，向导最后那一下「确认」才写入语义资产库。
+              <!-- 🆕 2026-11-01：三句**逐行重复**的说明（跑不通/直接绑定/新建为指标）上提到这里。
+                   原来它们挂在每一行里，20 条候选就重复 20 遍 —— 把表格撑高、把差异淹掉。
+                   🔴 这两句说的都是**行上的状态怎么读**，不是行自己的数据。 -->
+              <span class="rpt-wiz-leg">
+                勾选框<b>灰着</b> = 跑不通（原因看「试跑」列）；<b>待确认</b>的在确认时新建为指标（分组「报告向导」）再绑槽位。
+              </span>
             </div>
+            <!-- 🔴🆕 2026-11-01：候选表 **6 列 → 4 列**。原来「口径 / 维度」各占一列，
+                 整表 `min-width:760px`，而右栏 = 内容宽 − 344px ⇒ 窗口窄于 ~1280 时
+                 表面必须横向滚，「详情」那颗按钮永远在滚动外面。
+                 现在口径/维度降成指标单元格里的第二、三行（本来也不是拿来横比的），
+                 表宽跟着内容走，右侧按钮不再被推出屏外。 -->
             <div v-if="wizOut.candidates.length" class="rpt-wiz-tblwrap">
               <table class="rpt-table rpt-wiz-tbl">
                 <thead>
                   <tr>
                     <th class="rpt-wiz-thpick">选</th>
-                    <th>指标 / 人话</th>
-                    <th>口径</th>
-                    <th>维度</th>
-                    <th>试跑（限 20 行）</th>
+                    <th>指标（含口径 / 维度）</th>
+                    <th class="rpt-wiz-thrun">试跑（限 20 行）</th>
                     <th class="rpt-wiz-thact">详情</th>
                   </tr>
                 </thead>
@@ -298,18 +445,13 @@
                         <span v-if="c.metric_id" class="tk-dim">id：{{ c.metric_id }}</span>
                       </div>
                       <div class="rpt-hint">{{ c.definition }}</div>
-                      <div class="tk-dim">
-                        <template v-if="!c.preview.ok">跑不通的不能加进报告 —— 原因在「试跑」那列。</template>
-                        <template v-else-if="c.metric_id">指标库里已有 ⇒ 确认时<b>直接绑定</b>，不新建。</template>
-                        <template v-else>确认时<b>新建为指标</b>（分组「报告向导」）再绑到槽位 —— 在那之前它只是个待确认的草案。</template>
+                      <div class="rpt-wiz-meta">
+                        <span class="rpt-wiz-metak">口径</span>
+                        <code class="rpt-wiz-expr">{{ c.expr }}</code>
+                        <span v-if="c.default_table" class="tk-dim">表：{{ c.default_table }}</span>
+                        <span class="rpt-wiz-metak">维度</span>
+                        <span class="tk-dim">{{ (c.dimensions || []).length ? c.dimensions.join('、') : '—' }}</span>
                       </div>
-                    </td>
-                    <td>
-                      <code class="rpt-wiz-expr">{{ c.expr }}</code>
-                      <div v-if="c.default_table" class="tk-dim">表：{{ c.default_table }}</div>
-                    </td>
-                    <td class="tk-dim">
-                      {{ (c.dimensions || []).length ? c.dimensions.join('、') : '—' }}
                     </td>
                     <td>
                       <template v-if="!c.preview.ok">
@@ -332,7 +474,7 @@
                       <!-- 🆕 批 B（PRD §5.3）：口径 / SQL / 样例数据 / 图。跑不通的也能点。 -->
                       <button type="button" class="tk-btn" @click="openPreview(c)">预览</button>
                       <div class="tk-dim rpt-wiz-picked">
-                        {{ wizSel.includes(c.id) ? '✓ 已加入' : '' }}
+                        {{ wizSel.includes(c.id) ? '已加入' : '' }}
                       </div>
                     </td>
                   </tr>
@@ -345,7 +487,7 @@
           <!-- 第 4 步：确认 —— 把"要生成什么"在按下去之前摆清楚。
                🔴 数据区间若填了，**必须在这里再说一遍「只作用于这一次」** ——
                否则用户会以为它进了计划，下周看到"本周"的标题就会以为平台算错了。 -->
-          <div v-show="wizStep === 4">
+          <div v-show="wizStep === 4" class="rpt-wiz-panel">
             <div class="rpt-aud-kv rpt-wiz-summary">
               <span class="tk-dim">业务对象</span><span>{{ wiz.object || '（不限 · 只按指标库命中）' }}</span>
               <span class="tk-dim">关心什么数</span><span>{{ wiz.focus || '（没填）' }}</span>
@@ -378,7 +520,7 @@
               定时跑每次按计划周期取数。
             </div>
             <div v-if="!wizSel.length" class="rpt-gaps">
-              还没有选任何指标 —— 回第 3 步勾选（⛔ 一条都没选就确认，等于建一份全缺数据的报告）。
+              还没有选任何指标 —— 回第 3 步勾选（一条都没选就确认，等于建一份全缺数据的报告）。
             </div>
           </div>
           </div>
@@ -390,77 +532,247 @@
           <button v-if="wizStep < 4" type="button" class="tk-btn rpt-wiz-next"
                   :disabled="!canNext" @click="nextStep">下一步</button>
           <span v-if="wizStep < 4 && !canNext" class="tk-dim rpt-wiz-why">{{ nextWhy }}</span>
-          <button v-if="wizStep === 3" class="tk-btn rpt-wiz-run"
+          <!-- 🆕 2026-11-01：这颗只在**已经生成过**（或上一次失败）时出现，叫「重新生成候选」；
+               第一次进来时正文本里那颗「生成候选」才是主入口 —— 两颗不同时出现，
+               免得人在同一屏看到两个一样的按钮、不知道该点哪个。 -->
+          <button v-if="wizStep === 3 && (wizOut || wizState === 'error')"
+                  class="tk-btn rpt-wiz-run"
                   :disabled="wizState === 'loading' || wizConfirming"
                   @click="runWizard">
-            <span v-html="Icons.refresh"></span>
-            {{ wizState === 'loading' ? '正在试跑…' : (wizOut ? '重新生成候选' : '生成候选') }}
+            {{ wizState === 'loading' ? '正在试跑…' : '重新生成候选' }}
           </button>
           <button v-if="wizStep === 4" class="tk-btn rpt-wiz-confirm"
                   :disabled="!wizSel.length || wizConfirming" @click="confirmWizard">
             {{ wizConfirming ? '正在写入…' : ('确认 ' + wizSel.length + ' 条 → 生成结构与绑定') }}
           </button>
           <span class="tk-dim rpt-wiz-foothint">
-            候选按<b>你</b>的权限真查一次库（限 20 行）—— 这里看到的数就是报告里的数。
-            <b>确认</b>只填表单，不建计划。
+            候选按你的权限真查一次库（限 20 行），这里看到的数就是报告里的数。确认只填表单，不建计划。
           </span>
           </div>
         </section>
 
       <section v-else-if="cur" class="rpt-sec rpt-editor">
+        <!-- 🆕 2026-10-30：模板标题单独一档字（20px），标签收到标题**下面**一行。
+             原来标题与七八枚标签挤在同一行，字号 15px 与组标题一样 ——
+             "当前在看哪份模板"看不出层级。 -->
+        <!-- 🆕 2026-10-31（用户提出）：「右侧的标题弄成一张**独立的卡片**」——
+             标题 / 标签 / 一句说明 / 底部那排信息（结构·版式·周期·计划·最近使用）收进
+             同一张白卡；⛔ 原来它们散在 `.rpt-editor`（`--c-surface-alt` 底）上，
+             与下面的表单没有边界，"当前在看哪份模板"和"要改什么"糊成一团。 -->
+        <div class="rpt-tplcard">
         <div class="rpt-edhead">
-          <h3 class="rpt-h3">{{ cur.name }}</h3>
-          <span class="rpt-tag">{{ cur.format }}</span>
-          <span class="rpt-tag">v{{ cur.version }}</span>
-          <span class="rpt-tag">{{ cur.sections.length }} 章</span>
-          <span v-if="visualLabel" class="rpt-tag">{{ visualLabel }}</span>
-          <span v-if="cur.cover" class="rpt-tag">有封面</span>
-          <!-- 🆕 S4：这件事**必须写在屏幕上**。出厂模板改了会随发版消失；
-               自定义模板改了所有「跟随模板」的计划下一期就跟着变。⛔ 不能长得一样。 -->
-          <span class="rpt-tag" :class="{ warn: !cur.editable }">{{ cur.editable ? '自定义模板' : '出厂模板（只读）' }}</span>
-          <span v-if="editing" class="rpt-tag warn">正在编辑计划</span>
-          <!-- 草稿恢复必须**说出来**：否则用户会以为自己上次真的保存了。 -->
-          <span v-if="draftRestored" class="rpt-tag">已恢复上次没保存的填写</span>
-          <button class="tk-btn rpt-x" @click="closeEditor">收起</button>
+          <div class="rpt-edhead-main">
+            <!-- 原型 `config.jsx` 的 crumb：编号 · 版本 · 来源，一行小字压在标题上面。
+                 ⚠️ 版本只在这里出现一次（下面标签排里不再重复）。 -->
+            <p class="rpt-crumb">
+              <span class="rpt-crumb-code">{{ cur.id }}</span>
+              <span class="rpt-crumb-sep">·</span>
+              <span>V{{ cur.version }}</span>
+              <span class="rpt-crumb-sep">·</span>
+              <span>{{ cur.editable ? '自定义模板' : '平台模板' }}</span>
+            </p>
+            <h3 class="rpt-tpl-title">{{ cur.name }}</h3>
+            <div class="rpt-tags">
+              <span class="rpt-tag">{{ cur.format }}</span>
+              <span class="rpt-tag">{{ cur.sections.length }} 章</span>
+              <span v-if="visualLabel" class="rpt-tag">{{ visualLabel }}</span>
+              <span v-if="cur.cover" class="rpt-tag">有封面</span>
+              <!-- 🆕 S4：这件事**必须写在屏幕上**。出厂模板改了会随发版消失；
+                   自定义模板改了所有「跟随模板」的计划下一期就跟着变。⛔ 不能长得一样。 -->
+              <span class="rpt-tag" :class="{ warn: !cur.editable }">{{ cur.editable ? '自定义模板' : '出厂模板（只读）' }}</span>
+              <span v-if="editing" class="rpt-tag warn">正在编辑计划</span>
+              <!-- 草稿恢复必须**说出来**：否则用户会以为自己上次真的保存了。 -->
+              <span v-if="draftRestored" class="rpt-tag">已恢复上次没保存的填写</span>
+            </div>
+          </div>
+          <!-- 🆕 2026-10-31（用户：「数据概览报告右侧的自由生成」）：卡片右端一枚弱化按钮。
+               🔴 它与左上角那个入口**同一个抽屉**（`freeOpen`）—— 只是位置不同：
+               在卡片里看模板时，人想到的是"这份模板不合适，那我干脆不按模板来"。 -->
+          <button type="button" class="rpt-tplfree" @click="freeOpen = true">
+            <span aria-hidden="true" v-html="Icons.sparkle"></span> 自由生成
+          </button>
         </div>
-        <p class="rpt-hint">{{ cur.description }}</p>
+        <!-- 🔴 描述里带 Markdown 的 `**加粗**`（出厂模板就是这么写的）：直接插值会把星号
+             原样画到屏上（「按一到两个**指标口径**」）。这里只做**去标记**，不解析成 HTML
+             —— 那段文字来自服务端，插 `v-html` 等于给自己开一条注入面。 -->
+        <p class="rpt-tpl-desc">{{ descText }}</p>
+        <!-- 🆕 2026-10-31（用户第二次改口）：「下方的一些信息…参考我的代码」⇒
+             这排规格从**卡片右下角**挪到**说明下面**，按原型 `config.jsx` 的 `meta-chips`
+             做成一到两行小字（`·` 分隔、⛔ 不用 dt/dd 那种双色对照表）。
+             🔴 它必须在 `v-if="canPlan"` **之外**：普通用户也要看得到这份模板的规格
+             —— 之前它挂在底栏里正是为了这条，这次挪位置**不能把它挪进管理员分支**。
+             ⚠️ 每一项都必须是**服务端真有的**：`最近使用` 取这一份模板
+             名下计划的 `last_run_at` 最大值，一条计划都没有就如实说「还没有计划用过」——
+             ⛔ 别用"今天/刚刚"凑一个好看的时间（编出来的时间会让"这份到底跑过没有"永远查不清）。 -->
+        <!-- 🆕 2026-11-01（用户：「结构 … 是不是都有必要留着」）：
+             「结构」那项删掉 —— 上面两枚标签（`自定义模板` / `出厂模板（只读）`）已经说过
+             同一件事，两处并排只会显得卡里塞了两份状态。空值项也不再占位：
+             没有任何计划时不显示「近期使用」（`计划 0 条` 已经答了）；没有建议周期时
+             不显示「未建议」。⛔ 别为了凑满五项把空话写回屏上。 -->
+        <dl class="rpt-tplmeta">
+          <div class="rpt-tplmeta-i"><dt>版式</dt><dd>{{ layoutLabelOf(cur.layout) }}</dd></div>
+          <div v-if="cur.periodic_default" class="rpt-tplmeta-i">
+            <dt>默认周期</dt><dd>{{ cur.periodic_default }}</dd>
+          </div>
+          <div class="rpt-tplmeta-i"><dt>计划</dt><dd>{{ tplPlanCount }} 条</dd></div>
+          <div v-if="tplPlanCount" class="rpt-tplmeta-i">
+            <dt>最近使用</dt><dd>{{ tplLastUsedText }}</dd>
+          </div>
+        </dl>
+        <!-- 🔴 出厂模板的「派生一份可改的副本」入口**必须存在**：向导是从指标反推新建，
+             不是从这份模板派生 —— 删掉它就等于这份模板永远不能改章节。用户口头要删的是
+             **那一整行按钮**，所以这里收成卡片底部一枚弱化文字动作。
+             ⚠️ 这一行现在只装这一个动作（规格已挪到上面），所以整行跟着它一起 `v-if`。 -->
+        <!-- 🆕 2026-10-31（用户：「支持自建，所有用户」）：另存**不再只给管理员**——
+             普通用户存下来的是**个人模板**（只有自己看得到、选得到）。 -->
+        <div v-if="!cur.editable" class="rpt-tplcard-foot">
+          <div class="rpt-tplfoot">
+            <button type="button" class="rpt-linkbtn"
+                    @click="saveAsOpen ? cancelSaveAs() : openSaveAs()">
+              {{ saveAsOpen ? '取消另存' : '另存一份可改的副本' }}
+            </button>
+            <template v-if="saveAsOpen">
+              <input v-model="saveAsName" class="rpt-in" maxlength="60"
+                     style="max-width:260px" aria-label="自定义模板名称"
+                     placeholder="给这份模板起个名字" />
+              <button class="tk-btn" :disabled="tplBusy" @click="saveAsTemplate">确定另存</button>
+            </template>
+            <!-- 🆕 2026-10-31（用户问「另存一份可改的副本有用吗」）：这句话是**必要**的 ——
+                 另存完屏幕上几乎什么都不变（只有模板头一个角标），而真正改结构要跑到下面
+                 第三组、再回来点一次「存进这份模板」。不说清楚"什么时候才需要它"，
+                 用户就会觉得这个按钮没用。
+                 🆕 2026-11-01（用户：「只有自己复制一份出来，才能看到模板结构」）：
+                 出厂模板的结构已锁成只读 ⇒ 这里不再说"只改一份计划就不必另存"
+                 （那句话现在会把人引到一条**不存在**的路上）。 -->
+            <span class="rpt-tplwhy">出厂模板的章节<b>只读</b>；另存后在副本上改，改完给新计划用</span>
+          </div>
+        </div>
+        <!-- 🆕 2026-11-01（用户：「这个『编辑模板结构』是否可以去掉呢」）：
+             管理员能看见 ②「模板结构」（`canPlan` 是 level>=100），在那边改完点
+             「存进这份模板」就能写回模板本体 ⇒ 卡片底部这颗只剩**看不见 ③ 的普通用户**需要。
+             🔴 同时收进 `canEditTpl`：别人的空间模板上这颗键点了什么都不会发生
+             （编辑器容器在 `.rpt-tplacts` 里，本来就挂在 `canEditTpl` 上）。 -->
+        <div v-else-if="!canPlan && canEditTpl" class="rpt-tplcard-foot">
+          <div class="rpt-tplfoot">
+            <button type="button" class="rpt-linkbtn"
+                    title="保存后，跟随这份模板的计划下一期开始用新结构"
+                    @click="tplStructOpen ? closeTplStruct() : openTplStruct()">
+              {{ tplStructOpen ? '收起结构编辑' : '编辑模板结构' }}
+            </button>
+          </div>
+        </div>
+        </div><!-- /.rpt-tplcard -->
         <p v-if="pickedNotInList" class="rpt-hint warn">
           当前模板不在左栏的筛选结果里（选中项保留，清空搜索即可看到它）。
         </p>
-        <details v-if="activeSectionsText" class="rpt-note">
-          <summary>章节</summary>
-          <p>{{ activeSectionsText }}</p>
-        </details>
 
-        <!-- 🆕 S4：模板写入口。🔴 只给 `canPlan`（= 空间管理员）看 ——
-             后端同样收 `admin`+；给普通用户看见按钮、点了 403 比不放按钮更糟。 -->
-        <div v-if="canPlan" class="rpt-tplacts">
-          <template v-if="!cur.editable">
-            <div class="rpt-actions" style="margin:0 0 8px;">
-              <button class="tk-btn" @click="saveAsOpen ? cancelSaveAs() : openSaveAs()">
-                {{ saveAsOpen ? '取消' : '另存为自定义模板' }}
-              </button>
-              <span class="rpt-hint">出厂模板只读：要改就先另存一份。</span>
-            </div>
-            <!-- 内联表单，⛔ 不做浮层（`.rpt-view` 是滚动容器，浮层会被裁）。 -->
-            <div v-if="saveAsOpen" class="rpt-actions" style="margin:0 0 8px;">
-              <input v-model="saveAsName" class="rpt-in" maxlength="60"
-                     style="max-width:300px" aria-label="自定义模板名称"
-                     placeholder="给这份模板起个名字" />
-              <button class="tk-btn" :disabled="tplBusy" @click="saveAsTemplate">确定另存</button>
-            </div>
-          </template>
-          <div v-else class="rpt-actions" style="margin:0 0 8px;">
+        <!-- 🆕 S4：模板写入口。🆕 2026-10-31：**自己的私有模板自己管** ——
+             `canEditTpl` = 管理员，或这份是我建的（服务端同样只认"创建者本人或管理员"）。
+             ⛔ 别让普通用户看见改不了的那份的按钮：点了 403 比不放按钮更糟。 -->
+        <div v-if="canEditTpl" class="rpt-tplacts">
+          <!-- 🆕 2026-10-31：出厂模板的「另存」已收进卡片底部（`.rpt-tplfoot`），
+               这里只剩自定义模板的写操作。
+               🆕 2026-11-01（用户：「为啥自定义的模板要单独弄一块文字，显示 把「模板结构」
+               的结构存进这份模板 / 一句说明「还没改过结构」/ 编辑模板结构 / …」）：
+               「把计划级结构存进这份模板」只在**真的有计划级改动**（`struct` 非空）时出现，
+               ⛔ 不再常驻一颗灰按钮 + 一句「还没改过结构」去解释它 —— 对刚建好模板的人是纯噪声。
+               改名/删除已在左栏（双击 / 行右端武装键），⛔ 别再搬回来。 -->
+          <div v-if="cur.editable && (struct || (canPlan && cur.visibility === 'private'))"
+               class="rpt-actions" style="margin:0 0 8px;">
             <!-- 🔴 存进模板 = **所有跟随它的计划**下一期都跟着变。
                  所以按钮上写明是"存进模板"，⛔ 别只写"保存"。 -->
-            <button class="tk-btn" :disabled="tplBusy || !struct" @click="saveStructToTemplate"
-                    :title="struct ? '把③里改过的结构存进这份模板' : '先到③里改结构'">
-              把③的结构存进这份模板
+            <button v-if="struct" class="tk-btn" :disabled="tplBusy" @click="saveStructToTemplate"
+                    title="把「模板结构」里改过的结构存进这份模板">
+              把「模板结构」的结构存进这份模板
             </button>
-            <button class="tk-btn" :disabled="tplBusy" @click="removeCustomTemplate">
-              {{ delArmed ? '再点一次确认删除' : '删除这份模板' }}
+            <!-- 🆕 2026-10-31：个人模板 → 空间模板（**只有管理员能拨**，服务端同权）。
+                 不写明"拨完同事都能用"的话，管理员会把它当成一次普通的重命名。 -->
+            <button v-if="canPlan && cur.visibility === 'private'" class="tk-btn"
+                    :disabled="tplBusy" @click="promoteTemplate"
+                    title="拨完之后全空间的人都能看到、都能用这份模板">
+              设为空间模板
             </button>
-            <span v-if="!struct" class="rpt-hint">③里还没改过结构。</span>
+          </div>
+          <!-- 🆕 2026-11-01（用户：「希望用户都可以去建一份全新模板」）：
+               自定义模板**自己那份**章节/槽位编辑器。
+               🔴 为什么必须有它：上面那组「模板结构」只在 `canPlan` 时出现
+               （它改的是**计划**的结构），普通用户建的个人模板在那里**根本改不到** ——
+               从零新建的模板没有出厂结构可继承，没有这一块就等于"建出来不能再改"。
+               ⚠️ 保存的是**模板本身**（`PUT /templates/{id}`），跟随它的计划下一期生效。 -->
+          <!-- 🔴 `v-if` 必须带上 `tplStructOpen`：`.rpt-tplstruct` 自带一条分隔线与
+               上边距，收起时若还渲染，卡片下面会平白多出一条线和一段空白。 -->
+          <div v-if="cur.editable && tplStructOpen" class="rpt-tplstruct">
+            <template v-if="tplStructOpen">
+              <div class="rpt-struct">
+                <div v-for="(sec, si) in tplStruct" :key="'ts' + si" class="rpt-struct-sec">
+                  <div class="rpt-struct-head">
+                    <span class="tk-dim">第 {{ si + 1 }} 章</span>
+                    <input v-model="sec.heading" class="rpt-in" maxlength="40"
+                           :aria-label="'模板第 ' + (si + 1) + ' 章标题'" />
+                    <label class="rpt-struct-check">
+                      <input type="checkbox" v-model="sec.narrative" /> 让模型写一段
+                    </label>
+                    <!-- 🆕 2026-11-04：示意图只能在「写一段」的章里画 —— 没勾那一项
+                         就没有正文可挂，勾了也静默不生效 ⇒ 这里跟着隐藏。 -->
+                    <label v-if="sec.narrative" class="rpt-struct-check">
+                      <input type="checkbox" v-model="sec.diagram" /> 可画一张示意图
+                    </label>
+                    <button class="tk-btn rpt-x" :disabled="tplStruct.length <= 1"
+                            @click="removeTplSection(si)">删掉这章</button>
+                  </div>
+                  <div v-if="sec.narrative" class="rpt-struct-hint">
+                    <label :for="'rpt-th' + si">写作要求</label>
+                    <input :id="'rpt-th' + si" v-model="sec.narrative_hint" class="rpt-in"
+                           maxlength="200"
+                           :aria-label="'模板第 ' + (si + 1) + ' 章的写作要求'"
+                           placeholder="可留空 —— 例：先给结论，再列两条原因，最后一句提示风险" />
+                    <span class="rpt-hint">{{ String(sec.narrative_hint || '').length }}/200</span>
+                  </div>
+                  <div v-for="(sl, li) in sec.slots" :key="'ts' + si + '-' + li"
+                       class="rpt-struct-slot">
+                    <input v-model="sl.label" class="rpt-in" maxlength="40"
+                           :aria-label="'模板第 ' + (si + 1) + ' 章的槽位 ' + (li + 1) + ' 名称'" />
+                    <select class="rpt-kindsel" :value="tplSlotKind(sl)"
+                            @change="setTplSlotKind(sl, $event.target.value)"
+                            :aria-label="'模板第 ' + (si + 1) + ' 章的槽位 ' + (li + 1) + ' 图型'">
+                      <option value="__inherit">跟随模板（{{ inheritKindHint(sl.label) }}）</option>
+                      <option value="auto">自动（按数据形状）</option>
+                      <option v-for="o in SLOT_KIND_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                    </select>
+                    <!-- 🆕 2026-11-05：地图包与图型**同一处选**。⛔ 不让人猜城市代码。 -->
+                    <select v-if="tplSlotKind(sl) === 'map' && mapOptions.length"
+                            class="rpt-mapsel" :value="tplSlotMap(sl)"
+                            @change="setTplSlotMap(sl, $event.target.value)"
+                            :aria-label="'模板第 ' + (si + 1) + ' 章的槽位 ' + (li + 1) + ' 地图包'">
+                      <option v-if="!tplSlotMap(sl)" value="">请选择地图包</option>
+                      <option v-for="m in mapOptions" :key="m.key" :value="m.key">{{ m.city }}（{{ m.key }}）</option>
+                    </select>
+                    <span v-else-if="tplSlotKind(sl) === 'map'" class="rpt-kindhint">
+                      {{ mapStateHint || '正在读取地图包…' }}
+                    </span>
+                    <select class="rpt-outsel" :value="tplSlotOutput(sl)"
+                            @change="setTplSlotOutput(sl, $event.target.value)"
+                            :aria-label="'模板第 ' + (si + 1) + ' 章的槽位 ' + (li + 1) + ' 输出形式'">
+                      <option value="__inherit">跟随模板（{{ inheritOutputHint(sl.label) }}）</option>
+                      <option v-for="o in SLOT_OUTPUT_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                    </select>
+                    <button class="tk-btn rpt-x" @click="removeTplSlot(sec, li)">删掉</button>
+                    <!-- 🆕 2026-11-05：选图型时就说清**要什么字段**（⛔ 等试跑失败才说）。 -->
+                    <p v-if="slotKindHint(tplSlotKind(sl))" class="rpt-kindhint">{{ slotKindHint(tplSlotKind(sl)) }}</p>
+                  </div>
+                  <button class="tk-btn" @click="addTplSlot(sec)">+ 加一个槽位</button>
+                </div>
+              </div>
+              <div class="rpt-actions" style="margin:0 0 8px;">
+                <button class="tk-btn" :disabled="tplStruct.length >= 20" @click="addTplSection">
+                  + 加一章
+                </button>
+                <button class="tk-btn" :disabled="tplBusy || !!tplStructErr"
+                        @click="saveTplStruct">保存结构</button>
+              </div>
+              <!-- 🔴 不合法当场说：服务端会 400，但等到点保存才知道等于白填一遍。 -->
+              <p v-if="tplStructErr" class="rpt-hint warn">结构还有问题：{{ tplStructErr }}</p>
+            </template>
           </div>
           <div v-if="tplMsg" class="ext-sk-note">{{ tplMsg }}</div>
         </div>
@@ -470,26 +782,59 @@
         <div v-if="!canPlan" class="chat-banner warn rpt-banner">
           <span v-html="Icons.lock" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
           <div>定期计划的<b>新建 / 修改 / 删除</b>需要<b>空间管理员</b>。
-            你仍然可以填好绑定后点「先试一次」立刻生成一份（按你自己的权限取数）。</div>
+            你仍然可以填好绑定后点「先试一次」立刻生成一份（按你自己的权限取数）；
+            「另存一份可改的副本」存下来的是<b>个人模板</b>，只有你自己看得到、用得上。</div>
         </div>
 
-        <!-- 🆕 三组折叠：默认只展开 ① —— ② 是管理员偶尔改的，③ 是"要改结构才点"。
+        <!-- 🆕 四组折叠（2026-10-31 顺序：① 绑定 → ② 结构 → ③ 文风 → ④ 运行设置）：
+             默认只展开 ① —— ② 是"要改结构才点"，③ 是措辞、④ 是管理员偶尔改的。
              ⛔ 折叠≠隐藏信息：每组标题行都带一句摘要（几项已绑 / 什么周期），
              不展开也知道现在是什么状态（见 `docs/reports-ui-redesign.md` §3）。 -->
+        <!-- 🆕 批 B：右辅栏（只读摘要）。⚠️ ② 结构编辑与 ③ 文风**仍然在表单里可编辑** ——
+             辅栏只是"一眼看全现在是什么状态"，⛔ 不在两处都能改（两个真值迟早漂）。
+             窄屏（≤1280）自动落到表单**下面**（不是藏掉：信息本身仍然有用）。 -->
+        <!-- 🔴 2026-10-31（用户提出，第二次）：「哪怕卡片展开，也不能和底部按钮紧挨着，
+             必须要有空白，让人视觉上看出这是不同的操作区域」。
+             上一版只给了"流里的 20px"，可操作条是 `sticky` **盖在**滚动内容上 ——
+             滚动过程中卡片仍然从它底下穿过，视觉上就是紧挨着。⇒ 改成**两个真区域**：
+             这里这一层才是滚动容器（`.rpt-editor-scroll`），操作条留在它**外面**，
+             于是任何滚动位置下两者之间都恒有一段空白（滚动区的内边距 12 + 操作条的上边距 16）。 -->
+        <div class="rpt-editor-scroll">
+        <div class="rpt-editor-cols">
+        <div class="rpt-editor-main">
         <div class="rpt-groups">
           <!-- ① 绑定指标槽位 —— 🔴 **所有人都能填**（不是只有管理员）。
+               🆕 2026-10-31（用户：「『绑定指标槽位』和『编辑模版』的 svg 换一下，现在不好看」，
+               随即订正：「不是让你对调，是让你替换成不一样的」）：
+               ① 与「模板结构」换成**两枚新字形**（① `crosshair` 准星 = 把指标对准槽位 / 结构 `list`
+               章节清单），⛔ **不是**把两颗原有字形互相交换（`nodes` 在侧栏是「外部工具」、
+               `database` 是库表，换过来两个意思都会串）。四组图标各走一档身份色（`gi-*`）。
                试跑是按「你自己」的权限取数，非管理员也有这份权力；把输入框藏起来
                等于让他只能跑一份**全槽位缺数据**的报告（原先就是这个毛病）。 -->
-          <section class="rpt-group">
+          <section data-g="binds" class="rpt-group" :class="{ flash: flashKey === 'binds' }">
             <button type="button" class="rpt-ghead" :aria-expanded="openGroups.binds"
                     @click="toggleGroup('binds')">
-              <span class="rpt-gnum">①</span>
+              <span class="rpt-gicon gi-binds" :class="bindsState" aria-hidden="true" v-html="Icons.crosshair"></span>
               <span class="rpt-gtitle">绑定指标槽位</span>
-              <span class="rpt-gsum">{{ boundCount }}/{{ slotRows.length }} 已绑定</span>
+              <span class="rpt-gsum" :class="bindsState">{{ boundCount }}/{{ slotRows.length }} 已绑定</span>
               <span class="rpt-gchev" aria-hidden="true">▾</span>
             </button>
             <div v-show="openGroups.binds" class="rpt-gbody">
-              <p class="rpt-hint">留空 = 报告里写<b>「⚠️ 缺数据」</b>，⛔ 不写 0</p>
+              <!-- 🆕 2026-11-01（用户：「这是啥意思」）：原来这段说明尾句和下面那句
+                   「「写 0」不提供 —— …」说的是同一件事，且段选本身已经把两档摆在屏幕上
+                   ⇒ 压成一句：说明句里带上「不会当成 0」，被禁用的那一档的原因只留
+                   `title`（悬停时给，不占版面）。⛔ 别再往这一行后面加解释性长句。 -->
+              <!-- 🆕 2026-10-30（第五轮）：空槽位在报告里写什么，是**策略**不是说明
+                   （用户原话：「别埋在说明文字里，做成单选 segmented」）。
+                   🆕 2026-11-01（用户：「上面一句话已经描述了，这是不是可以删掉了」）：
+                   那组单选框已删 —— 它只有一档真能选、另一档是永久禁用的，摆在屏上
+                   不是控件而是又一块状态牌，而说明句已经交代了后果。
+                   唯一剩下的那个口径仍然成立：槽位空 ⇒ 标「缺数据」，**绝不写成 0**
+                   （`report/builder.py` 的 `GAP_PREFIX`）。⛔ 别再加回任何"写 0"的档。 -->
+              <p class="rpt-gdesc">槽位决定这份报告在本空间里取哪些数。没绑上的槽位会标「缺数据」，不会当成 0。</p>
+              <!-- 🆕 2026-11-05：三颗动作按钮的闸门提示（只提示、不阻断，见 `bindGuard`）。
+                   ⛔ 别做成常驻红：空槽位是**合法结果**，常驻红会把「选择」说成「故障」。 -->
+              <p v-if="gapNotice" class="rpt-hint rpt-bind-miss" role="status">{{ gapNotice }}</p>
               <p v-if="dictState === 'error'" class="rpt-hint warn">
                 指标候选没读到（{{ dictErr }}）—— 仍可手打指标名。
               </p>
@@ -504,14 +849,78 @@
                      ⇒ 药丸承载**已绑定**，草稿框**永远是空的**（候选永远全量），
                      逗号 / 分号 / 回车 / 失焦即落一颗；`form.bindings` 仍是逗号串（后端
                      `_split_metrics` 逐字认它），药丸只是这份串的**显示**。 -->
-                <div v-for="r in slotRows" :key="r.key" class="rpt-bind">
-                  <label :for="'rb-' + r.key">{{ r.heading }} · {{ r.label }}</label>
+                <div v-for="r in slotRows" :key="r.key" class="rpt-bind"
+                     :class="{ filled: _bindingNames(r.key).length,
+                               need: gapWarn.includes(r.key) && !_bindingNames(r.key).length }">
+                  <!-- 🆕 2026-10-30（第五轮）：一行 = 清单项，⛔ 不是「标签 + 输入框」那种表单行。
+                       先扫**状态点**（认得出 / 半认 / 认不出），再读槽位名，右边是这一行唯一的主动作。
+                       ⛔ 别退回 `<label for>` 那一版：那会把"选指标"说成"填字段"。 -->
+                  <div class="rpt-bind-head">
+                    <span class="rpt-bind-dot" :class="bindingState(r.key)" aria-hidden="true"></span>
+                    <span class="rpt-bind-title">{{ r.heading }} · {{ r.label }}</span>
+                    <!-- 🆕 2026-10-31：「必选 / 可选」跟名字走。🔴 服务端没给 `required`
+                         的槽位**不渲染**（⛔ 别默认成"可选"：不知道 ≠ 不是必选）。 -->
+                    <span v-if="typeof r.required === 'boolean'" class="rpt-bind-req"
+                          :class="{ opt: !r.required }">{{ r.required ? '必选' : '可选' }}</span>
+                    <span v-if="bindingText(r.key)" class="rpt-bind-tag"
+                          :class="bindingState(r.key)">{{ bindingText(r.key) }}</span>
+                    <!-- 🆕 批 3b：**计划级**输出形式。🔴 放在 ① 每一行里、不锁结构：
+                         出厂模板的「模板结构」是只读的，没有这一行就永远配不出
+                         「只出图」；而它只进覆盖的 `slot_outputs`，⛔ 不固化结构。 -->
+                    <label class="rpt-bind-out" :for="'rb-out-' + r.key">
+                      <span class="rpt-bind-outk">输出</span>
+                      <select :id="'rb-out-' + r.key" class="rpt-outsel"
+                              :value="planSlotOutput(r.key)"
+                              @change="setPlanSlotOutput(r.key, $event.target.value)"
+                              :aria-label="r.heading + ' · ' + r.label + ' 输出形式'">
+                        <option value="__inherit">跟随模板（{{ inheritOutputHint(r.label) }}）</option>
+                        <option v-for="o in SLOT_OUTPUT_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                      </select>
+                    </label>
+                    <!-- 🆕 2026-11-04：**计划级**图型。🔴 与「输出」同样只进覆盖的
+                         `slot_charts`、**不带 `sections`** ⇒ 不固化结构。
+                         没有它，换图型只能「改成自定义结构」⇒ 计划从此不跟出厂模板。 -->
+                    <label class="rpt-bind-out" :for="'rb-kind-' + r.key">
+                      <span class="rpt-bind-outk">图型</span>
+                      <select :id="'rb-kind-' + r.key" class="rpt-kindsel"
+                              :value="planSlotKindOf(r.key)"
+                              @change="setPlanSlotKindOf(r.key, $event.target.value)"
+                              :aria-label="r.heading + ' · ' + r.label + ' 图型'">
+                        <option value="__inherit">跟随模板（{{ inheritKindHintRow(r) }}）</option>
+                        <option value="auto">自动（按数据形状）</option>
+                        <option v-for="o in SLOT_KIND_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                      </select>
+                    </label>
+                    <!-- 🆕 2026-11-05：地图包（计划级图型是对象 `{type,map}`）。
+                         ⚠️ 必须**在 label 外**：label 的 `for` 已指向图型下拉，
+                         再塞一个控件进去，点地图包会先被标签转发到图型上。 -->
+                    <label v-if="planSlotKindOf(r.key) === 'map' && mapOptions.length"
+                           class="rpt-bind-out" :for="'rb-map-' + r.key">
+                      <span class="rpt-bind-outk">地图包</span>
+                      <select :id="'rb-map-' + r.key" class="rpt-mapsel"
+                              :value="planSlotMapOf(r.key)"
+                              @change="setPlanSlotMapOf(r.key, $event.target.value)"
+                              :aria-label="r.heading + ' · ' + r.label + ' 地图包'">
+                        <option v-if="!planSlotMapOf(r.key)" value="">请选择地图包</option>
+                        <option v-for="m in mapOptions" :key="m.key" :value="m.key">{{ m.city }}（{{ m.key }}）</option>
+                      </select>
+                    </label>
+                    <span v-else-if="planSlotKindOf(r.key) === 'map'" class="rpt-kindhint">
+                      {{ mapStateHint || '正在读取地图包…' }}
+                    </span>
+                    <button type="button" class="rpt-link rpt-bind-pick"
+                            @click="focusDraft(r.key)">选择指标</button>
+                  </div>
+                  <!-- 🆕 2026-11-05：图型的数据前提（选中具体档时才出现；跟随 / 自动另有说明）。 -->
+                  <p v-if="slotKindHint(planSlotKindOf(r.key))" class="rpt-kindhint">{{ slotKindHint(planSlotKindOf(r.key)) }}</p>
                   <div class="rpt-bind-box">
                     <!-- 只在**字典读到了**（`dictState === 'ok'`）且查无此名时才标红：
                          字典没读到时是「未核对」，⛔ 不是「字典里没有」（拿没做的检查当结论）。 -->
+                    <!-- 🆕 批 A：药丸带上「版本 / 责任人」小字（字典列表本来就下发这两个字段）。
+                         🔴 查不到 / 字典没读到 ⇒ 一个字都不加，⛔ 不写「—」冒充"没有版本"。 -->
                     <span v-for="(n, i) in _bindingNames(r.key)" :key="n + '#' + i" class="rpt-chip"
                           :class="{ bad: dictState === 'ok' && !metricLookup(n) }">
-                      {{ n }}<button type="button" class="rpt-chip-x" :title="'移除 ' + n"
+                      <span class="rpt-chip-name">{{ n }}</span><span v-if="metricMeta(n)" class="rpt-chip-meta">{{ metricMeta(n) }}</span><button type="button" class="rpt-chip-x" :title="'移除 ' + n"
                               @click="dropBinding(r.key, i)">×</button>
                     </span>
                     <!-- 🔴 有了药丸就**不再显示提示语**（用户 2026-10-28：「选中一个之后就不要
@@ -519,23 +928,112 @@
                          ⚠️ 但草稿框**仍要占满剩下的那一行**（`flex:1`，⛔ 别按"有药丸就收窄"）：
                          原生 `<datalist>` 那个向下的小箭头画在**输入框的右端**，框一收窄，
                          箭头就跑到整格的中间去了（用户当天第二句就是这么发现的）。 -->
+                    <!-- 🆕 批 B2：卡式候选面板（Teleport 到 body + 视口定位）。
+                         🔴 不再用原生 `datalist`：弹层交给浏览器 ⇒ 样式/深色不受控、也带不出
+                         「版本 · 责任人 · 口径」。面板挂在 body 上 ⇒ 不会被滚动容器裁掉。 -->
+                    <!-- 🔴 输入框必须**单独**有 `@click`：按 Esc / 选完 / 点面板外关掉之后，
+                         焦点仍留在输入框里 ⇒ `@focus` 不会重放，用户再点一下毫无反应
+                         （用户 2026-10-31：「不顺手的地方也需要修」）。 -->
                     <input :id="'rb-' + r.key" v-model="drafts[r.key]" class="rpt-in rpt-bind-draft"
-                           list="rpt-metric-list"
+                           role="combobox" aria-autocomplete="list"
+                           :aria-expanded="pickKey === r.key"
                            :placeholder="_bindingNames(r.key).length
-                             ? ''
-                             : '指标名或 id；多个用逗号分隔'"
+                             ? '再加一个'
+                             : '未绑定 —— 点击选择指标'"
+                           @focus="openPicker(r.key, $event.target)"
+                           @click="openPicker(r.key, $event.target)"
+                           @input="openPicker(r.key, $event.target)"
                            @keydown="onBindKey($event, r.key)"
                            @change="commitDraft(r.key)"
-                           @blur="commitDraft(r.key)" />
+                           @blur="onBindBlur(r.key)" />
                   </div>
-                  <span class="rpt-bstate" :class="bindingState(r.key)">{{ bindingText(r.key) }}</span>
+                  <!-- 🆕 批 3b：没有分组维度时**当场说**为什么出不了图，⛔ 别等生成后
+                       在报告正文里看到「没有可作横轴的分类列」。两个指标以上会走
+                       指标对比图（`builder._parts_chart_dataset`），所以只在 1 个时提示。
+                       🆕 2026-11-05：输出是「只出表」⇒ 这条提示不出现（用户没要图）；
+                       文案也不再劝"再绑一个指标做对比图"。 -->
+                  <!-- 🔴 画不出图是**问题**，不是提示 ⇒ 用警示色（用户 2026-11-05：
+                       「这两段提示文字是不是可以用红色显示」）。 -->
+                  <p v-if="chartHint(r.key)" class="rpt-hint rpt-hint-bad">{{ chartHint(r.key) }}</p>
+                  <!-- 🆕 2026-11-05：**按这条指标真实返回的列**补图（不动业务 SQL）。
+                       🔴 只有用户点了按钮才真跑一次 SQL —— 不点不花钱。 -->
+                  <div v-if="colPickEligible(r.key)" class="rpt-colpick">
+                    <button v-if="!sampleOf(r.key)" type="button" class="rpt-colpick-btn"
+                            @click="fetchSlotSample(r.key)">
+                      取一次数据，看看能按哪一列画
+                    </button>
+                    <span v-else-if="sampleOf(r.key).state === 'loading'" class="rpt-colpick-note">
+                      正在取数…
+                    </span>
+                    <template v-else-if="sampleOf(r.key).state === 'error'">
+                      <span class="rpt-colpick-note rpt-colpick-bad">
+                        取不到数：{{ sampleOf(r.key).error }}
+                      </span>
+                      <!-- 🔴 失败必须留一条**再试**的路：错误态里那颗按钮被 `v-if` 挡掉了，
+                           不补这颗就只剩一句红字，用户得刷新整页才能重来。 -->
+                      <button type="button" class="rpt-colpick-btn"
+                              @click="fetchSlotSample(r.key)">再试一次</button>
+                    </template>
+                    <template v-else>
+                      <label class="rpt-dimpick-one" :for="'rb-cx-' + r.key">
+                        <span class="rpt-dimpick-k">分类列</span>
+                        <select :id="'rb-cx-' + r.key" class="rpt-dimsel"
+                                :value="slotColPickOf(r.key, 'x')"
+                                @change="setSlotColPick(r.key, 'x', $event.target.value)"
+                                :aria-label="r.heading + ' · ' + r.label + ' 分类列'">
+                          <option value="">不选</option>
+                          <option v-for="c in sampleColsOf(r.key)" :key="c.name" :value="c.name">
+                            {{ c.name }}{{ c.numeric ? '（数值）' : '' }}
+                          </option>
+                        </select>
+                      </label>
+                      <label class="rpt-dimpick-one" :for="'rb-cy-' + r.key">
+                        <span class="rpt-dimpick-k">数值列</span>
+                        <select :id="'rb-cy-' + r.key" class="rpt-dimsel"
+                                :value="slotColPickOf(r.key, 'y')"
+                                @change="setSlotColPick(r.key, 'y', $event.target.value)"
+                                :aria-label="r.heading + ' · ' + r.label + ' 数值列'">
+                          <option value="">不选</option>
+                          <option v-for="c in sampleColsOf(r.key)" :key="c.name" :value="c.name">
+                            {{ c.name }}{{ c.numeric ? '' : '（分类）' }}
+                          </option>
+                        </select>
+                      </label>
+                      <span v-if="sampleOf(r.key).note" class="rpt-colpick-note">
+                        {{ sampleOf(r.key).note }}
+                      </span>
+                      <span class="rpt-colpick-note">取到 {{ sampleOf(r.key).rows.length }} 行 · 只读这一次，生成报告时按计划重新取数</span>
+                    </template>
+                  </div>
+                  <!-- 🆕 2026-11-05：把缺的那一列**当场选好**（用户：「这个 sql 没有选择
+                       着色的列…前端是不是应该让其选择好呢」）。
+                       🔴 选项只取指标自己声明的可分组列（`group_columns`）：维度会进
+                       GROUP BY，⛔ 不能让人随便挑一列 —— 那就成了"按身份证号分组"。
+                       🔴 选完立刻走 `/reports/bindings/check` 复验（`setPlanDimOf`）。 -->
+                  <div v-if="dimPickEligible(r.key)" class="rpt-dimpick">
+                    <label v-for="i in dimSlots(r.key)" :key="'d' + i"
+                           class="rpt-dimpick-one" :for="'rb-dim-' + r.key + '-' + i">
+                      <span class="rpt-dimpick-k">分组列{{ dimSlots(r.key) > 1 ? ' ' + i : '' }}</span>
+                      <select :id="'rb-dim-' + r.key + '-' + i" class="rpt-dimsel"
+                              :value="planDimOf(r.key, i - 1)"
+                              @change="setPlanDimOf(r.key, i - 1, $event.target.value)"
+                              :aria-label="r.heading + ' · ' + r.label + ' 分组列'">
+                        <option value="">不分组（只出一个总数）</option>
+                        <option v-for="c in dimOptionsOf(r.key)" :key="c" :value="c">{{ c }}</option>
+                      </select>
+                    </label>
+                  </div>
+                  <!-- 🆕 批 A：口径摊在行下（字典 `definition`）。🔴 一个都查不到 ⇒ 整行不出，
+                       ⛔ 不写「口径：—」（"没填口径"和"口径是空的"不是一回事）。 -->
+                  <p v-if="_bindingDefs(r.key).length" class="rpt-bind-def">
+                    口径：{{ _bindingDefs(r.key).join('；') }}
+                  </p>
+                  <!-- 🆕 2026-11-01：已绑上的指标**跑不通这个槽位**时当场说清。
+                       原因就是取数时会报的那句（服务端同一份判定），⛔ 别在这里改写。 -->
+                  <p v-if="slotIssue(r.key)" class="rpt-hint warn rpt-bind-warn">
+                    这格取不到数：{{ slotIssue(r.key) }}
+                  </p>
                 </div>
-                <!-- 原生 `datalist`：可搜索、可自由输入，且**弹层由浏览器画在 DOM 之外**
-                     ⇒ 不会被 `.rpt-view` 的滚动容器裁掉（本仓踩过那一类）。 -->
-                <datalist id="rpt-metric-list">
-                  <option v-for="m in metricOptions" :key="m.id" :value="m.name"
-                          :label="(m.category ? m.category + ' · ' : '') + (m.definition || '')" />
-                </datalist>
               </div>
               <p v-else class="rpt-hint">这份模板没有指标槽位。</p>
 
@@ -549,89 +1047,65 @@
             </div>
           </section>
 
-          <!-- ② 周期与收件人 —— 只有管理员填：计划会在后台以**创建者身份**长期反复取数。 -->
-          <section v-if="canPlan" class="rpt-group">
-            <button type="button" class="rpt-ghead" :aria-expanded="openGroups.sched"
-                    @click="toggleGroup('sched')">
-              <span class="rpt-gnum">②</span>
-              <span class="rpt-gtitle">周期与收件人</span>
-              <span class="rpt-gsum">{{ form.cron || '未设周期' }} · {{ recipientCount }} 位收件人</span>
-              <span class="rpt-gchev" aria-hidden="true">▾</span>
-            </button>
-            <div v-show="openGroups.sched" class="rpt-gbody">
-              <div class="rpt-form">
-                <label for="rpt-name">名称</label>
-                <input id="rpt-name" v-model="form.name" class="rpt-in" placeholder="这份计划在列表里叫什么" />
-
-                <label for="rpt-cron">执行周期</label>
-                <input id="rpt-cron" v-model="form.cron" class="rpt-in"
-                       placeholder="5 段 cron，例如 0 8 * * 1（每周一 08:00）" />
-                <span></span>
-                <span class="rpt-hint">分 时 日 月 周 · 建议 {{ cur.periodic_default || '—' }}</span>
-
-                <label for="rpt-visual">视觉风格</label>
-                <select id="rpt-visual" v-model="form.visual" class="rpt-in">
-                  <option value="">跟随模板（默认）</option>
-                  <option v-for="t in themes" :key="t.name" :value="t.name">{{ t.label }}</option>
-                </select>
-                <span></span>
-                <span class="rpt-hint">留空 = 跟随模板（只改颜色，不改版式）</span>
-
-                <label for="rpt-cover">封面与页码</label>
-                <select id="rpt-cover" v-model="form.cover" class="rpt-in">
-                  <option value="">跟随模板（默认）</option>
-                  <option value="1">加封面页 + 页眉页脚页码</option>
-                  <option value="0">不加封面</option>
-                </select>
-                <span></span>
-                <span class="rpt-hint">只对 <b>docx</b> 生效</span>
-
-                <label for="rpt-rcpt">收件人</label>
-                <!-- 🆕 7c「多选 chip」：填过的每个人一颗，点 × 摘掉。
-                     🔴 真值仍然只有一份 —— `form.recipients` 那个逗号串（保存路径不变）；
-                     `rcptDraft` 只是"正在打的这一段"。⛔ 别新开一个数组当真值，
-                     那会让"保存时到底发了什么"多出一个来源。 -->
-                <div class="rpt-chips" id="rpt-rcpt">
-                  <span v-for="who in recipientsParsed()" :key="who" class="rpt-chip">
-                    {{ who }}<button type="button" class="rpt-chip-x"
-                                    :title="'移除 ' + who" :aria-label="'移除 ' + who"
-                                    @click="removeRecipient(who)">×</button>
-                  </span>
-                  <input v-model="rcptDraft" class="rpt-chip-in"
-                         placeholder="用户名或邮箱，回车添加；留空 = 只发给自己"
-                         aria-label="添加收件人"
-                         @keydown="onRecipientKey" @blur="addRecipients()" />
-                </div>
-                <span></span>
-                <span class="rpt-hint">本空间用户名或邮箱；留空 = 只发给自己</span>
-              </div>
-              <details class="rpt-note">
-                <summary>说明</summary>
-                <p>保存时会校验「接下来 7 天里至少触发一次」—— 写得出语法但永不触发的组合会被拦下。
-                   填错了不会立刻发信，保存计划后才会。邮箱收件人只发邮件，没有站内通知。</p>
-              </details>
-            </div>
-          </section>
-
           <!-- 🆕 B2 模板结构（可选）—— 只有**能存计划**的人才改：
                结构存在计划行上，⛔ 不改平台模板、⛔ 不影响别的计划。
-               放在①②之后：先填数、后改骨架，改骨架是少数情况。 -->
-          <section v-if="canPlan" class="rpt-group">
+               放在①之后：先填数、后改骨架，改骨架是少数情况。 -->
+          <section v-if="canPlan" data-g="struct" class="rpt-group" :class="{ flash: flashKey === 'struct' }">
             <button type="button" class="rpt-ghead" :aria-expanded="openGroups.struct"
                     @click="toggleGroup('struct')">
-              <span class="rpt-gnum">③</span>
+              <span class="rpt-gicon gi-struct" :class="structState" aria-hidden="true" v-html="Icons.list"></span>
               <span class="rpt-gtitle">模板结构</span>
-              <span class="rpt-gsum">{{ struct ? '已改 ' + struct.length + ' 章' : '出厂结构' }}</span>
+              <span class="rpt-gsum" :class="structState">{{ struct ? '已改 ' + struct.length + ' 章' : (cur.editable ? '模板自带结构' : '出厂结构（只读）') }}</span>
               <span class="rpt-gchev" aria-hidden="true">▾</span>
             </button>
             <div v-show="openGroups.struct" class="rpt-gbody">
-              <!-- 组标题的摘要已经是「出厂结构 / 已改 N 章」⇒ 这里⛔ 不再重复一遍 -->
-              <details class="rpt-note">
-                <summary>说明</summary>
-                <p>改章节名、增删章节与槽位；⛔ 不动平台模板，也⛔ 不影响别的计划。
-                   <b>槽位名改了以后，原来的绑定会跟着搬到新名字下。</b></p>
-              </details>
+              <!-- 🆕 2026-10-31（按原型 `docs/报告模块配置页优化原型/config.jsx` 的 `secdesc`）：
+                   这句话原来是折在 `<details>说明</details>` 里的 —— 只有一句、还要点开才看得到，
+                   等于没有。原型把每组的一句话说明**直接铺在组头下面**。 -->
+              <!-- 🆕 2026-11-01（用户：「这个默认的模板，里面的模板结构应该不允许修改吧；
+                   只有说自己复制一份出来，才能看到模板结构，是不是更加合理呢」）：
+                   出厂模板这一组**只读** —— 章节由平台维护，改章节的唯一出口是
+                   「另存一份可改的副本」（存下来的是**可编辑的**模板）。
+                   🔴 别把计划级的那颗改结构键放回这一支（`editStructure`）：它会把出厂
+                   结构固化到计划上（`spec_override`），屏上看起来却像"在改平台模板"。 -->
+              <p class="rpt-gdesc">
+                <template v-if="cur.editable">改章节名、增删章节与槽位；不动平台模板，也不影响别的计划。<b>槽位名改了以后，原来的绑定会跟着搬到新名字下。</b></template>
+                <template v-else>出厂模板的章节由平台维护，这里只读。要改章节，先另存一份可改的副本 —— 改的是副本，不影响这份模板和其他计划。</template>
+              </p>
+              <template v-if="!cur.editable">
+                <ol class="rpt-outline">
+                  <li v-for="(s, i) in activeSections" :key="'sv' + i" class="rpt-oitem">
+                    <span class="rpt-ono">{{ String(i + 1).padStart(2, '0') }}</span>
+                    <div class="rpt-obody">
+                      <div class="rpt-otitle">{{ s.heading }}</div>
+                      <div class="rpt-ochips">
+                        <span v-for="label in s.slots" :key="label" class="rpt-oslot"
+                              :title="label"><span class="d" aria-hidden="true"></span>{{ label }}</span>
+                        <span v-if="!s.slots.length" class="rpt-oslot none">无需指标 · 文字章节</span>
+                      </div>
+                      <!-- 🆕 2026-10-31（用户：「相关的提示词需要显示出来啊，只读没问题，但是可以学习看看」）：
+                           只读也要把**每章的写作要求**摆出来 —— 它就是喂给模型写这一章的提示词片段
+                           （`narrative_hint`，随结构走）。⛔ 别改成输入框：这一支刻意零输入控件。 -->
+                      <div v-if="s.narrative" class="rpt-ohint">
+                        <span class="rpt-ohint-k">写作要求</span>
+                        <span class="rpt-ohint-v" :class="{ none: !s.narrative_hint }">{{ s.narrative_hint || '（没写 —— 模型只按文风与本报告的数据自己组织）' }}</span>
+                      </div>
+                      <div v-else class="rpt-ohint plain">
+                        <span class="rpt-ohint-k">不写叙述</span>
+                        <span class="rpt-ohint-v none">这章只出指标，没有模型写的文字</span>
+                      </div>
+                    </div>
+                  </li>
+                </ol>
+                <div class="rpt-actions" style="margin:10px 0 0;">
+                  <button type="button" class="tk-btn" :disabled="tplBusy" @click="openSaveAs()">
+                    另存一份可改的副本
+                  </button>
+                  <span class="rpt-hint">另存后要新建计划才会用上副本；跟随这份出厂模板的计划不会自动换过去。</span>
+                </div>
+              </template>
 
+              <template v-else>
               <div v-if="!struct" class="rpt-actions" style="margin:0 0 10px;">
                 <button class="tk-btn" @click="editStructure">改成自定义结构</button>
               </div>
@@ -646,6 +1120,11 @@
                              @focus="onHeadingFocus(sec)" @change="onHeadingChange(sec)" />
                       <label class="rpt-struct-check">
                         <input type="checkbox" v-model="sec.narrative" /> 让模型写一段
+                      </label>
+                      <!-- 🆕 2026-11-04：计划自己的结构 ⇒ `diagram` 写在章节对象上
+                           （走 `sections`，不发顶层 `diagram_sections`）。 -->
+                      <label v-if="sec.narrative" class="rpt-struct-check">
+                        <input type="checkbox" v-model="sec.diagram" /> 可画一张示意图
                       </label>
                       <button class="tk-btn rpt-x" :disabled="struct.length <= 1"
                               @click="removeSection(si)">删掉这章</button>
@@ -666,7 +1145,33 @@
                       <input v-model="sec.slots[li]" class="rpt-in" maxlength="40"
                              :aria-label="'第 ' + (si + 1) + ' 章的槽位 ' + (li + 1) + ' 名称'"
                              @focus="onLabelFocus(sec, li)" @change="onLabelChange(sec, li)" />
+                      <select class="rpt-kindsel" :value="planSlotKind(sec.slots[li])"
+                              @change="setPlanSlotKind(sec.slots[li], $event.target.value)"
+                              :aria-label="'第 ' + (si + 1) + ' 章的槽位 ' + (li + 1) + ' 图型'">
+                        <option value="__inherit">跟随模板（{{ inheritKindHint(sec.slots[li]) }}）</option>
+                        <option value="auto">自动（按数据形状）</option>
+                        <option v-for="o in SLOT_KIND_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                      </select>
+                      <!-- 🆕 2026-11-05：地图包与图型同一处选。 -->
+                      <select v-if="planSlotKind(sec.slots[li]) === 'map' && mapOptions.length"
+                              class="rpt-mapsel" :value="planSlotMap(sec.slots[li])"
+                              @change="setPlanSlotMap(sec.slots[li], $event.target.value)"
+                              :aria-label="'第 ' + (si + 1) + ' 章的槽位 ' + (li + 1) + ' 地图包'">
+                        <option v-if="!planSlotMap(sec.slots[li])" value="">请选择地图包</option>
+                        <option v-for="m in mapOptions" :key="m.key" :value="m.key">{{ m.city }}（{{ m.key }}）</option>
+                      </select>
+                      <span v-else-if="planSlotKind(sec.slots[li]) === 'map'" class="rpt-kindhint">
+                        {{ mapStateHint || '正在读取地图包…' }}
+                      </span>
+                      <select class="rpt-outsel" :value="planSlotOutput(sec.heading + '.' + sec.slots[li])"
+                              @change="setPlanSlotOutput(sec.heading + '.' + sec.slots[li], $event.target.value)"
+                              :aria-label="'第 ' + (si + 1) + ' 章的槽位 ' + (li + 1) + ' 输出形式'">
+                        <option value="__inherit">跟随模板（{{ inheritOutputHint(sec.slots[li]) }}）</option>
+                        <option v-for="o in SLOT_OUTPUT_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                      </select>
                       <button class="tk-btn rpt-x" @click="removeSlot(sec, li)">删掉</button>
+                      <!-- 🆕 2026-11-05：同上 —— 选图型的地方就要说清字段前提。 -->
+                      <p v-if="slotKindHint(planSlotKind(sec.slots[li]))" class="rpt-kindhint">{{ slotKindHint(planSlotKind(sec.slots[li])) }}</p>
                     </div>
                     <button class="tk-btn" @click="addSlot(sec)">+ 加一个槽位</button>
                   </div>
@@ -681,127 +1186,276 @@
                      但让人等到点保存才知道，等于白填一遍。 -->
                 <p v-if="structErr" class="rpt-hint warn">结构还有问题：{{ structErr }}</p>
               </template>
+              </template>
+
+              <!-- 🆕 2026-11-04：**跟随模板**时也能开示意图（出厂模板只读）。
+                   🔴 这一块必须在「只读出厂结构」与「可编辑结构」**两支之外** ——
+                   第一版误放进可编辑那支，结果只有自建模板能看到勾选，出厂模板屏上
+                   一个勾都没有（用户：「默认模版里面都没有吗」）。
+                   🔴 放在 `v-if` 与 `v-else` 之间也不行：Vue 会判 `v-else` 没有相邻的 `v-if`。
+                   🔴 不进 `sections` ⇒ 计划不固化结构：模板以后改章节仍然跟着变。
+                   没勾「让模型写一段」的章节没有正文可挂，勾了也不生效 ⇒ 置灰。 -->
+              <div v-if="!struct && activeSections.length" class="rpt-diagpick">
+                <div class="rpt-hint">
+                  示意图：勾选的章节允许模型在叙述里画一张结构图 / 流程图 / 思维导图。
+                  只画结构与流程，不画数字；没有值得画的结构时它不会硬画。
+                </div>
+                <div class="rpt-diagpick-list">
+                  <label v-for="s in activeSections" :key="'dg-' + s.heading" class="rpt-struct-check">
+                    <input type="checkbox" :checked="planDiagrams.includes(s.heading)"
+                           :disabled="!s.narrative"
+                           @change="togglePlanDiagram(s.heading, $event.target.checked)" />
+                    {{ s.heading }}<span v-if="!s.narrative" class="tk-dim">（不写叙述）</span>
+                  </label>
+                </div>
+              </div>
             </div>
           </section>
 
-          <!-- ④ 叙述文风 —— 🔴 **所有人都能用**（后端：任何登录用户都能建自己的文风）。
+          <!-- ③ 叙述文风 —— 🔴 2026-10-31（用户：「这个口味就是文风」）：
+               原来的「文风提示词」整层下线 ⇒ 这一段只剩 文风三档 + 撰写方式 + 平台红线。
+               🆕 2026-10-31 第二轮（用户：「叙述口味不好听，叙述文风好点」「下方口味改为文风、
+               『两遍式叙述』不好听」「现在这个无法选择有问题」）⇒ 组名与标签都叫「文风」，
+               下拉改名「撰写方式」并**不再禁用**（出厂模板也能拨，固化的是计划自己的快照）。
                它只决定**每章那一段叙述怎么写**（一次模型调用），⛔ 不改取数、不改图表。
-               放在最后：大多数人不用改它，但"看不到提示词"曾经是用户的原话问题。 -->
+               放在结构之后、运行设置之前：大多数人不用改它，但"看不到提示词"曾经是用户的原话问题。 -->
           <section class="rpt-group">
             <button type="button" class="rpt-ghead" :aria-expanded="openGroups.prompt"
                     @click="toggleGroup('prompt')">
-              <span class="rpt-gnum">④</span>
+              <span class="rpt-gicon gi-prompt" :class="promptState" aria-hidden="true" v-html="Icons.report"></span>
               <span class="rpt-gtitle">叙述文风</span>
-              <span class="rpt-gsum">{{ promptSummary }}</span>
+              <span class="rpt-gsum" :class="promptState">{{ toneLabel }}</span>
               <span class="rpt-gchev" aria-hidden="true">▾</span>
             </button>
             <div v-show="openGroups.prompt" class="rpt-gbody">
+              <p class="rpt-gdesc">三档文风，只决定措辞的粗细，不改数字与结论；
+                平台红线每次自动附加在最后（见下方只读块）。</p>
+              <!-- 🆕 批 C③：三档粗调，也是**唯一**那层用户措辞。 -->
               <div class="rpt-form">
-                <label for="rpt-prompt">文风</label>
-                <select id="rpt-prompt" v-model="form.prompt_id" class="rpt-in">
-                  <option value="">不用文风（只用平台红线）</option>
-                  <option v-for="p in reportPrompts" :key="p.id" :value="p.id">
-                    {{ p.name }}（{{ p.mine ? '我建的' : (p.scope === 'tenant' ? '空间公共' : '他人个人') }}）
-                  </option>
-                </select>
+                <label id="rpt-tone-label">文风</label>
+                <div class="rpt-tones" role="radiogroup" aria-labelledby="rpt-tone-label">
+                  <button v-for="t in TONE_TIERS" :key="t.key" type="button"
+                          class="rpt-tone" :class="{ on: (form.tone || '') === t.key }"
+                          role="radio" :aria-checked="(form.tone || '') === t.key"
+                          @click="form.tone = t.key">
+                    <b>{{ t.label }}</b><span>{{ t.desc }}</span>
+                  </button>
+                </div>
                 <span></span>
-                <span class="rpt-hint">只影响每章的叙述那段，不改取数与图表。</span>
+                <span class="rpt-hint">只改措辞的粗细，不改数字与结论。</span>
               </div>
 
-              <!-- 🆕 批 B（PRD §5.4）：两遍式叙述开关。三态 —— 留空 = **跟随模板**。
+              <!-- 🆕 批 B（PRD §5.4）：「撰写方式」开关。三态 —— 留空 = **跟随模板**。
                    🔴 拨它会把结构**固化**成这份计划自己的：服务端的覆盖格式里「只钉开关」
                    不存在（`apply_override` 要求带 `sections`）⇒ 拨一下就不再跟随模板章节。
-                   这件事必须**当场**说出来，⛔ 让人以为只是换了个写法。 -->
+                   这件事必须**当场**说出来，⛔ 让人以为只是换了个写法。
+                   🆕 2026-10-31 第二轮（用户：「现在这个无法选择有问题」）：出厂模板上**也允许拨**
+                   —— 固化的是**这份计划自己的快照**，⛔ 不动平台模板；下面那行当场说明后果。 -->
               <div class="rpt-form">
-                <label for="rpt-2pass">两遍式叙述</label>
+                <label for="rpt-2pass">撰写方式</label>
                 <select id="rpt-2pass" v-model="form.two_pass" class="rpt-in"
                         @change="onTwoPass">
-                  <option value="">跟随模板（现在是{{ templateTwoPass ? '开' : '关' }}）</option>
-                  <option value="1">开 —— 先逐章写，再写总述</option>
-                  <option value="0">关 —— 一次写全篇</option>
+                  <option value="">跟随模板（现在是{{ templateTwoPass ? '逐章写' : '整篇一次' }}）</option>
+                  <option value="1">逐章写，再写总述</option>
+                  <option value="0">整篇一次写完</option>
                 </select>
                 <span></span>
                 <span class="rpt-hint">
-                  开 = 每章各调一次模型（更贴数据、更贵）；关 = 一次写全篇。
-                  <b v-if="struct && form.two_pass !== ''">拨过它 ⇒ 结构固化，模板改章节不再跟随。</b>
+                  逐章写 = 每章各调一次模型（更贴数据、更贵）；整篇一次 = 一次写全篇。
+                  <b v-if="struct && form.two_pass !== ''">拨过它 ⇒ 这份计划的结构固化成自己的，模板以后改章节不再跟随它。</b>
                 </span>
               </div>
 
-              <!-- 🔴 读不到列表 ≠ 平台没有文风：两句话必须分开说，
-                   并且**仍然可用**「不用文风」生成（⛔ 别把整屏弄成不可用）。 -->
+              <!-- 红线是**平台写的**，只读。不摆出来的话，用户改完没生效只会以为平台坏了。
+                   🔴 读不到就**如实说**（⛔ 别拿前端写死的一份顶上），并且说明不影响生成。 -->
               <p v-if="promptsErr" class="rpt-hint warn">
-                文风列表没读到（{{ promptsErr }}）—— 仍可用「不用文风」生成。
-                <button class="tk-btn" style="margin-left:6px;" @click="loadReportPrompts">重试</button>
+                平台红线没读到（{{ promptsErr }}）—— 不影响生成：红线在服务端每次都会附加。
+                <button class="tk-btn" style="margin-left:6px;" @click="loadReportNarrative">重试</button>
               </p>
-              <!-- 计划钉的文风不在可见范围（被删 / 是别人的个人文风）⇒ 保存会被服务端 400 挡下，
-                   在这里**先**说清楚，⛔ 让人点保存才发现。 -->
-              <p v-else-if="form.prompt_id && !promptPicked" class="rpt-hint warn">
-                这份计划选的文风已不在你的可见范围里（可能被删了，或是别人的个人文风）。
-                请重新选一条，或选「不用文风」。
-              </p>
-              <p v-else-if="promptPicked" class="rpt-hint">
-                {{ promptPicked.description || '（这条文风没有写说明）' }}
-                <span class="tk-dim">· v{{ promptPicked.version }}</span>
-                <button v-if="canEditPrompt(promptPicked)" class="tk-btn"
-                        style="margin-left:6px;" :disabled="promptBusy" @click="editPrompt">编辑</button>
-              </p>
-
-              <!-- 新建 / 编辑同一份内联表单（⛔ 不弹窗：`.rpt-view` 是滚动容器）。 -->
-              <div v-if="promptDraft" class="rpt-promptform">
-                <div class="rpt-form">
-                  <label for="rpt-p-name">名称</label>
-                  <input id="rpt-p-name" v-model="promptDraft.name" class="rpt-in" maxlength="64"
-                         placeholder="叫得出来就行，例：对外报送口吻" />
-                  <label for="rpt-p-desc">说明</label>
-                  <input id="rpt-p-desc" v-model="promptDraft.description" class="rpt-in"
-                         maxlength="200" placeholder="一句话：这份文风适合什么场合（可留空）" />
-                  <label for="rpt-p-body">文风正文</label>
-                  <textarea id="rpt-p-body" v-model="promptDraft.system_prompt"
-                            class="rpt-in rpt-textarea" maxlength="2000" rows="8"
-                            placeholder="例：面向领导，先给结论；数字后面补一句为什么；不写推测。"></textarea>
-                  <span></span>
-                  <span class="rpt-hint">≤2000 字 · 平台合规红线会自动追加，⛔ 不用重复写。</span>
-                </div>
-                <div class="rpt-actions" style="margin:0 0 8px;">
-                  <button class="tk-btn primary" :disabled="promptBusy" @click="savePrompt">
-                    {{ promptBusy ? '正在保存…' : (promptDraft.id ? '保存修改' : '建这条文风') }}
-                  </button>
-                  <button class="tk-btn" :disabled="promptBusy" @click="promptDraft = null">取消</button>
-                  <span v-if="promptErr" class="rpt-hint warn" style="margin:0;">{{ promptErr }}</span>
-                </div>
-              </div>
-              <div v-else class="rpt-actions" style="margin:0 0 8px;">
-                <button class="tk-btn" @click="newPrompt">＋ 新建我的文风</button>
-                <span v-if="promptErr" class="rpt-hint warn" style="margin:0;">{{ promptErr }}</span>
-              </div>
-
-              <!-- 红线是**平台写的**，只读。不摆出来的话，用户改完没生效只会以为平台坏了。 -->
-              <details v-if="promptsRedline" class="rpt-note">
+              <details v-else-if="promptsRedline" class="rpt-note">
                 <summary>平台红线（只读，每次都会自动附加）</summary>
                 <pre class="rpt-redline">{{ promptsRedline }}</pre>
               </details>
             </div>
           </section>
+          <!-- ④ 周期与收件人（2026-10-31 用户：「运行设置放在这四块的最下方比较好」）——
+               只有管理员填：计划会在后台以**创建者身份**长期反复取数。 -->
+          <section v-if="canPlan" data-g="sched" class="rpt-group" :class="{ flash: flashKey === 'sched' }">
+            <button type="button" class="rpt-ghead" :aria-expanded="openGroups.sched"
+                    @click="toggleGroup('sched')">
+              <span class="rpt-gicon gi-sched" :class="schedState" aria-hidden="true" v-html="Icons.history"></span>
+              <span class="rpt-gtitle">运行设置</span>
+              <span class="rpt-gsum" :class="schedState">{{ schedFreqText }} · {{ recipientCount }} 位收件人</span>
+              <span class="rpt-gchev" aria-hidden="true">▾</span>
+            </button>
+            <div v-show="openGroups.sched" class="rpt-gbody">
+              <p class="rpt-gdesc">周期决定它什么时候自动出；收件人收到一张会话卡片，产物同时归档到「文件」屏。</p>
+              <!-- 🆕 第十轮（2026-10-31，用户按原型 `docs/报告模块配置页优化原型/config.jsx` 点单）：
+                   从「四行汇总卡」改成**一张名称行 + 三张平铺小卡**（周期 / 收件人 / 呈现与提醒）。
+                   原型里「周期与收件人」本来就是一段连续的内容；四行折叠在这块是反的 ——
+                   整组只有 6 个字段、每项一眼能看完，折起来等于"点两下才看到同一个数"。
+                   🔴 真值仍然只有一份：周期与时刻都写 `form.cron` 那个 5 段串，芯片与下拉
+                   只是它的两种**视图**（点芯片 = 改写 cron，⛔ 别另存一份 period/time 当真值，
+                   那会让"保存时到底发了什么"多出一个来源）。
+                   ⚠️ 控件 id（`rpt-name/cron/rcpt/visual/cover/notify`）原样保留：
+                   校验、右栏定位、结构断言认的都是它们，换 id = 静默断线。 -->
+              <div class="rpt-form rpt-sname">
+                <label for="rpt-name">计划名称</label>
+                <input id="rpt-name" v-model="form.name" class="rpt-in"
+                       placeholder="这份计划在列表里叫什么；留空 = 用模板名" />
+              </div>
+
+              <!-- ① 周期：芯片 + 时刻 + 下次运行（原型 `.period-row` / `.nextrun`） -->
+              <div class="rpt-scard" :class="{ flash: jumpRow === 'cron' }">
+                <div class="rpt-sechead">
+                  <span class="rpt-secicon" aria-hidden="true" v-html="Icons.history"></span>
+                  <span class="rpt-sectitle">周期</span>
+                  <span class="rpt-secmeta">{{ schedFreqText }}</span>
+                </div>
+                <div class="rpt-period-row">
+                  <button v-for="p in SCHED_PERIODS" :key="p.key" type="button"
+                          class="rpt-pchip" :class="{ on: schedPeriod === p.key }"
+                          :aria-pressed="schedPeriod === p.key" @click="pickPeriod(p.key)">{{ p.label }}</button>
+                  <!-- 🔴 自定义周期时时刻不由这个下拉决定（cron 是手写的）⇒ 必须禁用，
+                       ⛔ 留着可点会让人以为改它能生效。 -->
+                  <select class="rpt-timepick" :value="schedTime" :disabled="schedPeriod === 'custom'"
+                          aria-label="运行时刻" @change="pickTime($event.target.value)">
+                    <option v-if="!schedTime" value="">时刻写在 cron 里</option>
+                    <option v-for="t in schedTimeOptions" :key="t" :value="t">{{ t }}</option>
+                  </select>
+                </div>
+                <div class="rpt-nextrun">
+                  <span class="rpt-nextrun-lbl">下次运行</span>
+                  <b>{{ schedNextText }}</b>
+                  <span class="rpt-nextrun-note">产物落入「文件」屏</span>
+                </div>
+                <div class="rpt-form">
+                  <label for="rpt-cron">执行周期</label>
+                  <input id="rpt-cron" ref="cronEl" v-model="form.cron" class="rpt-in"
+                         placeholder="5 段 cron，例如 0 8 * * 1（每周一 08:00）" />
+                  <span></span>
+                  <span class="rpt-hint">{{ schedCronHint }}</span>
+                </div>
+              </div>
+
+              <!-- 🆕 批 3d（用户 2026-11-04）：「一个是运行的时间周期，一个是统计数据的周期，
+                   还是需要区分开吧」⇒ 统计区间**单独一张卡**。
+                   周期回答「什么时候跑」，这张回答「取哪一段数」；塞在同一张卡里最容易被
+                   读成一个设置的两个字段 —— 配成"每周跑、却取上月数据"而屏上完全正常。 -->
+              <div class="rpt-scard">
+                <div class="rpt-sechead">
+                  <span class="rpt-secicon" aria-hidden="true" v-html="Icons.calendar"></span>
+                  <span class="rpt-sectitle">统计区间</span>
+                  <span class="rpt-secmeta">{{ planRangeText }}</span>
+                </div>
+                <div class="rpt-form">
+                  <label for="rpt-rstart">起止日期</label>
+                  <div class="rpt-wiz-row">
+                    <input id="rpt-rstart" v-model="form.range_start" type="date" class="rpt-in"
+                           aria-label="统计起点" />
+                    <span class="tk-dim">~</span>
+                    <input id="rpt-rend" v-model="form.range_end" type="date" class="rpt-in"
+                           aria-label="统计终点" />
+                    <button type="button" class="tk-btn"
+                            :disabled="!form.range_start && !form.range_end"
+                            @click="clearPlanRange">清空</button>
+                  </div>
+                  <span></span>
+                  <span class="rpt-hint">留空 = 每次按上面的运行周期自动推（如每周取上一整周）；
+                    填了就每期都取这一段，文档里的期次也写这一段。只有声明了时间列的指标会按它取数。</span>
+                  <span v-if="planRangeErr" class="rpt-gaps">{{ planRangeErr }}</span>
+                </div>
+              </div>
+
+              <!-- ② 收件人（原型 `.recips` + `.channel-note`） -->
+              <div class="rpt-scard" :class="{ flash: jumpRow === 'rcpt' }">
+                <div class="rpt-sechead">
+                  <span class="rpt-secicon" aria-hidden="true" v-html="Icons.user"></span>
+                  <span class="rpt-sectitle">收件人</span>
+                  <span class="rpt-secmeta">{{ recipientCount ? recipientCount + ' 位' : '只发给自己' }}</span>
+                </div>
+                <!-- 🆕 7c「多选 chip」：填过的每个人一颗，点 × 摘掉。
+                     🔴 真值仍然只有一份 —— `form.recipients` 那个逗号串（保存路径不变）；
+                     `rcptDraft` 只是"正在打的这一段"。⛔ 别新开一个数组当真值，
+                     那会让"保存时到底发了什么"多出一个来源。 -->
+                <div class="rpt-chips" id="rpt-rcpt">
+                  <span v-for="who in recipientsParsed()" :key="who" class="rpt-chip">
+                    {{ who }}<button type="button" class="rpt-chip-x"
+                                    :title="'移除 ' + who" :aria-label="'移除 ' + who"
+                                    @click="removeRecipient(who)">×</button>
+                  </span>
+                  <input v-model="rcptDraft" class="rpt-chip-in"
+                         placeholder="用户名或邮箱，回车添加；留空 = 只发给自己"
+                         aria-label="添加收件人"
+                         @keydown="onRecipientKey" @blur="addRecipients()" />
+                </div>
+                <div class="rpt-channel-note">
+                  <span class="rpt-channel-lbl">渠道</span>
+                  <span class="rpt-ch">会话卡片</span>
+                  <span class="rpt-ch">文件屏</span>
+                  <span class="rpt-hint">本空间用户名或邮箱</span>
+                </div>
+              </div>
+
+              <!-- ③ 呈现与提醒 -->
+              <div class="rpt-scard">
+                <div class="rpt-sechead">
+                  <span class="rpt-secicon" aria-hidden="true" v-html="Icons.report"></span>
+                  <span class="rpt-sectitle">呈现与提醒</span>
+                  <span class="rpt-secmeta">{{ schedLook }}</span>
+                </div>
+                <div class="rpt-form">
+                  <label for="rpt-visual">视觉风格</label>
+                  <select id="rpt-visual" v-model="form.visual" class="rpt-in">
+                    <option value="">跟随模板（默认）</option>
+                    <option v-for="t in themes" :key="t.name" :value="t.name">{{ t.label }}</option>
+                  </select>
+                  <span></span>
+                  <span class="rpt-hint">留空 = 跟随模板（只改颜色，不改版式）</span>
+
+                  <label for="rpt-cover">封面与页码</label>
+                  <select id="rpt-cover" v-model="form.cover" class="rpt-in">
+                    <option value="">跟随模板（默认）</option>
+                    <option value="1">加封面页 + 页眉页脚页码</option>
+                    <option value="0">不加封面</option>
+                  </select>
+                  <span></span>
+                  <span class="rpt-hint">只对 <b>docx</b> 生效</span>
+
+                  <label for="rpt-format">导出格式</label>
+                  <select id="rpt-format" v-model="form.format" class="rpt-in">
+                    <option value="">跟随模板（默认）</option>
+                    <option v-for="f in EXP_FORMATS" :key="f.key" :value="f.key">
+                      {{ f.label }}
+                    </option>
+                  </select>
+                  <span></span>
+                  <span class="rpt-hint">每期送达的文件格式 · 非 Word 只走通用版式、没有封面</span>
+
+                  <label for="rpt-notify">失败时通知</label>
+                  <!-- 🆕 批 C②：收件人常常不是创建者 ⇒ 计划悄悄失败时只有创建者该知道
+                       却永远收不到。这条只写**站内铃铛**（不发信、不花钱）。 -->
+                  <label class="rpt-check">
+                    <input id="rpt-notify" type="checkbox" v-model="form.notify_on_failure" />
+                    <span>取数失败或有槽位缺数据时，给<b>创建者</b>发一条站内提醒</span>
+                  </label>
+                  <span></span>
+                  <span class="rpt-hint">默认开 · 只发站内、不额外发信 · 创建者已在收件人里时不重复发</span>
+                </div>
+              </div>
+              <details class="rpt-note">
+                <summary>说明</summary>
+                <p>保存时会校验「接下来 7 天里至少触发一次」—— 写得出语法但永不触发的组合会被拦下。
+                   填错了不会立刻发信，保存计划后才会。邮箱收件人只发邮件，没有站内通知。</p>
+              </details>
+            </div>
+          </section>
+
         </div>
 
-        <div class="rpt-actions">
-          <button class="tk-btn go" :disabled="running" @click="runNow">
-            <span v-html="Icons.play"></span> {{ running ? '正在生成…' : '先试一次' }}
-          </button>
-          <button v-if="canPlan" class="tk-btn primary" :disabled="saving || !!structErr"
-                  @click="save">
-            {{ saving ? '正在保存…' : (editing ? '保存修改' : '保存为定期计划') }}
-          </button>
-          <button v-if="canPlan && editing" class="tk-btn" @click="cancelEdit">取消编辑</button>
-          <!-- 🆕 预览：只取数 + 画图，不落运行记录、不导出、不发信。
-               用户之前的原话是「我到现在没有看到任何的图表」—— 生成后只有一行回执，
-               内容要去「文件」屏下载才看得见 ⇒ 这一屏必须能直接看数与图。 -->
-          <!-- 🔴 必须**显式传 `false`**：`@click="previewNow"` 会把 MouseEvent 当参数，
-               于是每次预览都去调一次模型（20~45s），而用户以为只是看看数。 -->
-          <button class="tk-btn" :disabled="running || previewing" @click="previewNow(false)">
-            {{ previewing ? '正在预览…' : '预览（不发信）' }}
-          </button>
-        </div>
+        <!-- （操作条已移到 `.rpt-editor-cols` 之后 —— 它要横跨整个右栏、钉在屏幕底部，
+             ⛔ 住在表单列里就只能占半屏宽，右边的辅栏下沿是一片空白。） -->
+
 
         <!-- 预览面板：章节 → 槽位表格 + 图。⛔ 不写叙述（那是一次模型调用）。 -->
         <div v-if="previewOut" class="rpt-prev">
@@ -816,7 +1470,7 @@
                ③ 没跑 ⇒ 明说"核对没执行"，并给一个当场跑一次的入口。 -->
           <div v-if="previewOut.narrative_ran && (previewOut.narrative_warnings || []).length"
                class="rpt-gaps">
-            <b>⚠️ 数值校验：{{ previewOut.narrative_warnings.length }} 章有可疑数字</b>
+            <b>数值校验：{{ previewOut.narrative_warnings.length }} 章有可疑数字</b>
             <div>{{ previewOut.narrative_warnings.join('；') }}</div>
             <div class="tk-dim">只是提示：正文照原样保留、导出不被拦 —— 以表格里的数为准。</div>
           </div>
@@ -832,23 +1486,34 @@
                     @click="previewNow(true)">连叙述一起预览（调一次模型，约 20~45s）</button>
           </div>
           <div v-if="previewOut.gaps && previewOut.gaps.length" class="rpt-gaps">
-            <b>⚠️ 缺数据（{{ previewOut.gaps.length }} 处）</b>：{{ previewOut.gaps.join('；') }}
+            <b>缺数据（{{ previewOut.gaps.length }} 处）</b>：{{ previewOut.gaps.join('；') }}
           </div>
           <div v-if="previewOut.chart_failures && previewOut.chart_failures.length" class="rpt-gaps">
             <b>图表没画出来</b>：{{ previewOut.chart_failures.join('；') }}
+            <br /><span class="tk-dim">可在下面那个槽位点「指定画图用哪几列」自己点名，不必等生成完再看。</span>
+          </div>
+          <!-- 🆕 2026-11-04：填了统计区间、但这些指标没声明时间列 ⇒ 区间对它们不生效。
+               🔴 不说就是"我配了区间，报告还是全量"，而两处都不报错。 -->
+          <div v-if="previewOut.range_unapplied && previewOut.range_unapplied.length" class="rpt-gaps">
+            <b>统计区间对这些指标不生效</b>（没有声明时间列，仍按各自的默认口径取数）：{{ previewOut.range_unapplied.join('、') }}
           </div>
           <div v-for="(sec, si) in previewBlocks" :key="'pv' + si" class="rpt-prev-sec">
             <div class="rpt-prev-h">{{ sec.heading }}</div>
             <!-- 🆕 批 4（规格 S4-2）：告警**行内**贴在那一章下面，⛔ 不删原文、⛔ 不整块抹掉。 -->
             <div v-if="previewWarnOf(sec.heading)" class="rpt-prev-warn">
-              ⚠️ 本章叙述里有数字在数据里找不到出处：{{ previewWarnOf(sec.heading) }}
+              本章叙述里有数字在数据里找不到出处：{{ previewWarnOf(sec.heading) }}
             </div>
             <div v-if="sec.narrative" class="rpt-prev-narr">{{ sec.narrative }}</div>
+            <!-- 🆕 2026-11-04：示意图就地画出来（与对话屏同一份 `v-mermaid`）。
+                 🔴 渲染失败时它**保留代码块**，不换成红色报错图 —— 那份指令的
+                 既有降级行为，这里⛔ 别自己另写一套。 -->
+            <div v-if="sec.diagram" class="rpt-prev-narr rpt-prev-mmd"
+                 v-html="mmdHtml(sec.diagram)" v-mermaid></div>
             <div v-for="(b, bi) in sec.blocks" :key="'pvb' + si + '-' + bi" class="rpt-prev-slot">
               <div class="rpt-prev-label">
                 {{ b.label }}<span v-if="b.metric" class="tk-dim"> · {{ b.metric }}</span>
               </div>
-              <div v-if="!b.ok" class="rpt-prev-gap">⚠️ 缺数据：{{ b.reason }}</div>
+              <div v-if="!b.ok" class="rpt-prev-gap">缺数据：{{ b.reason }}</div>
               <template v-else>
                 <!-- 🆕 BR-6：上期对比。🔴 只在**真比得了**时后端才给这个键
                      （签名不同 / 上期是文本 / 同一期跑两遍 ⇒ 没有这行），
@@ -859,7 +1524,10 @@
                   <span v-if="b.compare.delta === null">上期为 0，不计算变化率</span>
                   <span v-else>变化 {{ (b.compare.delta > 0 ? '+' : '') + Number(b.compare.delta).toFixed(1) }}%</span>
                 </div>
-                <table v-if="b.columns && b.columns.length" class="rpt-prev-tbl">
+                <!-- 🆕 批 3：**只出图**且图画出来了 ⇒ 预览不画这张表（与出件同口径）。
+                     图没画出来时 `chart_key` 是空串，仍显示表 —— 服务端也是这么回落的。 -->
+                <table v-if="b.columns && b.columns.length && !(b.output === 'chart' && b.chart_key)"
+                       class="rpt-prev-tbl">
                   <thead><tr><th v-for="(c, ci) in b.columns" :key="ci">{{ c }}</th></tr></thead>
                   <tbody>
                     <tr v-for="(row, ri) in b.rows" :key="ri">
@@ -877,6 +1545,63 @@
                      :alt="b.label + ' 图表'" />
                 <!-- 🔴 没图就说"没有图"：⛔ 沉默会让用户以为是没加载完。 -->
                 <div v-else class="tk-dim rpt-prev-nochart">这个槽位没有图（没声明维度或推不出轴）。</div>
+                <!-- 🆕 2026-11-05：**先查数、再指定列**。用户原话：「能不能先去查询，
+                     然后让用户先去指定好对应的列……不能说是生成报告之后再去暴露问题」。
+                     🔴 只对单指标槽位开放：多指标槽位的数据集固定是「指标 / 值」两列。 -->
+                <div v-if="!b.parts && b.ok && b.columns && b.columns.length" class="rpt-colmap">
+                  <button type="button" class="tk-btn" @click.stop="openColEdit(b)">
+                    {{ colEditKey === colKeyOf(b) ? '收起列映射' : '指定画图用哪几列' }}
+                  </button>
+                  <span v-if="colMapHintOf(b)" class="tk-dim rpt-colmap-cur">{{ colMapHintOf(b) }}</span>
+                  <div v-if="colEditKey === colKeyOf(b)" class="rpt-colmap-box">
+                    <label>图型
+                      <select :value="colDraft.kind" @change="onColKind($event.target.value)">
+                        <option v-for="o in SLOT_KIND_OPTIONS" :key="o.value" :value="o.value">
+                          {{ o.label }}
+                        </option>
+                      </select>
+                    </label>
+                    <label>横轴 / 分类列
+                      <select v-model="colDraft.x">
+                        <option value="">（请选择）</option>
+                        <option v-for="c in b.columns" :key="'x' + c" :value="c">{{ c }}</option>
+                      </select>
+                    </label>
+                    <label v-if="colDraft.kind === 'heatmap'">纵轴分类列
+                      <select v-model="colDraft.group">
+                        <option value="">（请选择）</option>
+                        <option v-for="c in b.columns" :key="'g' + c" :value="c">{{ c }}</option>
+                      </select>
+                    </label>
+                    <label v-if="colDraft.kind === 'map'">地图包
+                      <select v-model="colDraft.map">
+                        <option value="">（请选择）</option>
+                        <option v-for="m in mapOptions" :key="m.key" :value="m.key">
+                          {{ m.city }}（{{ m.key }}）
+                        </option>
+                      </select>
+                    </label>
+                    <div class="rpt-colmap-series">
+                      <span class="tk-dim">数值列（最多 {{ maxSeriesOf(colDraft.kind) }} 个）</span>
+                      <label v-for="c in numColsOf(b)" :key="'s' + c" class="rpt-colmap-chk">
+                        <input type="checkbox"
+                               :checked="(colDraft.series || []).indexOf(c) >= 0"
+                               :disabled="(colDraft.series || []).indexOf(c) < 0
+                                 && (colDraft.series || []).length >= maxSeriesOf(colDraft.kind)"
+                               @change="toggleColSeries(c)" /> {{ c }}
+                      </label>
+                      <span v-if="!numColsOf(b).length" class="tk-dim">
+                        结果集里没有识别到数值列，先确认指标口径。
+                      </span>
+                    </div>
+                    <div class="rpt-colmap-act">
+                      <button type="button" class="tk-btn primary" @click="applyColEdit(b)">
+                        用这些列重画
+                      </button>
+                      <span class="tk-dim">改完会立刻重新取一次数并预览。</span>
+                    </div>
+                  </div>
+                </div>
               </template>
             </div>
           </div>
@@ -917,14 +1642,22 @@
             <!-- 槽位缺数据是**合法**结果，不是失败 —— 但必须让用户看见"哪几个没取到数"，
                  否则他会以为报告是完整的。 -->
             <div v-if="genOut.gaps && genOut.gaps.length" class="rpt-gaps">
-              <b>⚠️ 缺数据（{{ genOut.gaps.length }} 处）</b>：{{ genOut.gaps.join('；') }}
+              <b>缺数据（{{ genOut.gaps.length }} 处）</b>：{{ genOut.gaps.join('；') }}
             </div>
             <div v-if="genOut.chart_failures && genOut.chart_failures.length" class="rpt-gaps">
               <b>图表没画出来的槽位</b>：{{ genOut.chart_failures.join('；') }}
             </div>
+            <!-- 🆕 2026-11-04：同 `/preview` —— 区间没作用到的指标必须点名。 -->
+            <div v-if="genOut.range_unapplied && genOut.range_unapplied.length" class="rpt-gaps">
+              <b>统计区间对这些指标不生效</b>（没有声明时间列，仍按各自的默认口径取数）：{{ genOut.range_unapplied.join('、') }}
+            </div>
             <!-- 叙述是"锦上添花"：失败不影响数据，但用户有权知道这份为什么没有那段文字。 -->
             <div v-if="genOut.narrative_error" class="rpt-gaps">
               <b>叙述没生成</b>：{{ genOut.narrative_error }}
+            </div>
+            <!-- 🆕 2026-11-04：示意图没渲染出来时**如实说**（文档里是源码块）。 -->
+            <div v-if="genOut.diagram_note" class="rpt-gaps">
+              <b>示意图</b>：{{ genOut.diagram_note }}
             </div>
 
             <!-- 🔴 「先试一次」**不发邮件**（送达只在计划到点触发时发生）。填了收件人
@@ -964,14 +1697,14 @@
               <template v-if="sendTally.inbox">
                 <div>
                   <b>仅站内通知 {{ sendTally.inbox }} 位</b>
-                  <span class="tk-dim">（这些人没填邮箱，只会出现在铃铛里 —— ⛔ 没有邮件）</span>
+                  <span class="tk-dim">（这些人没填邮箱，只会出现在铃铛里 —— 没有邮件）</span>
                 </div>
                 <div v-for="r in sendOut.results.filter(x => x.ok && channelOf(x) === 'inbox')"
                      :key="'i' + r.who" class="tk-dim">· {{ r.who }}</div>
               </template>
               <template v-if="sendTally.failed">
                 <div>
-                  <b>⚠️ {{ sendTally.failed }} 位没发出去</b>：
+                  <b>{{ sendTally.failed }} 位没发出去</b>：
                   <span v-for="r in sendOut.results.filter(x => !x.ok)" :key="'f' + r.who">
                     {{ r.who }}（{{ r.reason }}）
                   </span>
@@ -989,6 +1722,120 @@
             </div>
           </template>
           <div v-else><b>没有生成成功</b>：{{ genOut.error || '服务端没有给出原因' }}</div>
+        </div>
+        </div><!-- /.rpt-editor-main -->
+
+        <!-- 🆕 2026-10-31（用户提出，按 `docs/报告模块配置页优化原型/config.jsx` 对齐）：
+             右栏两张只读卡 ——「模板结构」（逐章 × 槽位芯片）与「配置摘要」
+             （五行摘要 + 下次运行 + 一句警示）。
+             🔴 仍然**只读**：⛔ 这里不出现任何输入控件（结构与文风都去 ②/③ 改）。 -->
+        <aside class="rpt-aside" aria-label="模板结构与配置摘要">
+          <!-- ① 模板结构：逐章 · 每章消费的槽位做成芯片（绑上了变绿） -->
+          <div class="rpt-aside-card">
+            <div class="rpt-aside-head">
+              <span class="rpt-aside-title">模板结构</span>
+              <span class="rpt-aside-meta">{{ structMetaText }}</span>
+            </div>
+            <p class="rpt-aside-sub">每章消费的槽位，绑定后才会填数</p>
+            <ol class="rpt-outline">
+              <li v-for="(s, i) in activeSections" :key="'ch' + i" class="rpt-oitem">
+                <span class="rpt-ono">{{ String(i + 1).padStart(2, '0') }}</span>
+                <div class="rpt-obody">
+                  <div class="rpt-otitle">{{ s.heading }}</div>
+                  <div class="rpt-ochips">
+                    <span v-for="label in s.slots" :key="label"
+                          class="rpt-oslot" :class="{ bound: isSlotBound(s.heading, label) }"
+                          :title="label"><span class="d" aria-hidden="true"></span>{{ label }}</span>
+                    <span v-if="!s.slots.length" class="rpt-oslot none">无需指标 · 文字章节</span>
+                  </div>
+                </div>
+              </li>
+            </ol>
+            <p v-if="structErr" class="rpt-aside-bad">{{ structErr }}</p>
+          </div>
+
+          <!-- ② 配置摘要：五行 + 下次运行 + 警示条 -->
+          <div class="rpt-aside-card">
+            <div class="rpt-aside-head">
+              <span class="rpt-aside-title">配置摘要</span>
+            </div>
+            <dl class="rpt-sum">
+              <div class="rpt-sumrow"><dt>模板</dt>
+                <dd><b>{{ cur.name }}</b> · {{ cur.version }}</dd></div>
+              <!-- 🆕 第六轮（PRD §6.8A）：没配好的行**整行可点** → 中栏对应组展开、滚过去、亮 1.6s。
+                   🔴 配好的行不可点（`role`/`tabindex` 都不给）：可点的行里一半没反应更像坏了。 -->
+              <div class="rpt-sumrow" :class="{ jump: !allBound }"
+                   :role="allBound ? null : 'button'" :tabindex="allBound ? null : 0"
+                   @click="onSumRow('binds', allBound)"
+                   @keydown.enter.prevent="onSumRow('binds', allBound)">
+                <dt>指标</dt><dd>{{ boundNamesText }}</dd>
+              </div>
+              <div class="rpt-sumrow" :class="{ jump: canPlan && !cronSet }"
+                   :role="!canPlan || cronSet ? null : 'button'"
+                   :tabindex="!canPlan || cronSet ? null : 0"
+                   @click="onSumRow('sched', !canPlan || cronSet)"
+                   @keydown.enter.prevent="onSumRow('sched', !canPlan || cronSet)">
+                <dt>周期</dt><dd>{{ cronText }} · {{ recipientCount }} 位收件人</dd>
+              </div>
+              <div class="rpt-sumrow"><dt>产物</dt>
+                <dd>{{ cur.format || 'docx' }} · 归档至「文件」屏</dd></div>
+              <div class="rpt-sumrow"><dt>文风</dt><dd>{{ toneLabel }}</dd></div>
+            </dl>
+            <div class="rpt-railnext">
+              <div class="rpt-railnext-lab">下次运行</div>
+              <div class="rpt-railnext-val">{{ asideNext }}</div>
+            </div>
+          </div>
+        </aside>
+        </div><!-- /.rpt-editor-cols -->
+        </div><!-- /.rpt-editor-scroll -->
+
+        <!-- 🆕 2026-10-30：操作条**横跨整个右栏**、落在右栏底部（不滚）。
+             左边一眼校验（批 A 的 `precheck`），右边三颗主操作；⛔ 住在表单列里
+             就只能占半屏宽，右边的辅栏下沿是一片空白。
+             🔴 底必须**不透明**（`--c-surface`）：没底时下面的输入框会透上来。
+             🔴 2026-10-31：它在 `.rpt-editor-scroll` **外面** —— 这不是排版口味：
+             放进滚动区里就只能靠 `sticky` 盖在卡片上，而"压着"和"有间隙"在视觉上
+             是两件事（用户两次提出同一个问题）。 -->
+        <div class="rpt-actions rpt-actions-bar">
+          <!-- 校验摘要只对"真会挡住保存"的事亮红：槽位留空是**合法结果**。
+               🆕 2026-11-01（用户：「后下角三个操作按钮是不是也需要参考下我发的代码」，
+               指原型 `config.jsx` 的 `.actionbar`）：左侧从"一行灰字"改成**带底的状态药丸**，
+               图标与配色都由 `precheck.tone` 驱动 —— 纯文字时它和按钮组同高，看不出是
+               "一个结论"还是"又一段说明"。 -->
+          <div class="rpt-precheck" :class="precheck.tone">
+            <!-- 🆕 2026-11-06：图标跟着**档**走（绿=勾 / 黄=警示 / 红=警示）——
+                 ⛔ 只换底色不换图标：屏上会出现"绿底 + 信息圈"，两处各说各的。 -->
+            <span class="rpt-precheck-i" aria-hidden="true"
+                  v-html="precheck.tone === 'ok' ? Icons.check : Icons.alert"></span>
+            <span class="rpt-precheck-t">{{ precheck.text }}</span>
+            <span v-if="precheck.warn" class="rpt-precheck-w">{{ precheck.warn }}</span>
+          </div>
+          <div class="rpt-footacts">
+            <button class="tk-btn" :disabled="running" @click="runNow">
+              <span v-html="Icons.play"></span> {{ running ? '正在生成…' : '先试一次' }}
+            </button>
+            <!-- 🆕 预览：只取数 + 画图，不落运行记录、不导出、不发信。
+                 用户之前的原话是「我到现在没有看到任何的图表」—— 生成后只有一行回执，
+                 内容要去「文件」屏下载才看得见 ⇒ 这一屏必须能直接看数与图。 -->
+            <!-- 🔴 必须**显式传 `false`**：`@click="previewNow"` 会把 MouseEvent 当参数，
+                 于是每次预览都去调一次模型（20~45s），而用户以为只是看看数。 -->
+            <!-- 🆕 2026-11-01（原型 `.ab-right`）：三颗都是**有框的按钮**、各带一枚图标，
+                 主次由"保存实心"表达。上一版把预览做成纯文字来拉开三档 ——
+                 结果是它在按钮组里像一句标签，用户会以为**点不动**（原型里它不是这样）。 -->
+            <button class="tk-btn" :disabled="running || previewing"
+                    @click="previewNow(false)">
+              <span v-html="Icons.doc"></span> {{ previewing ? '正在预览…' : '预览（不发信）' }}
+            </button>
+            <button v-if="canPlan && editing" class="tk-btn" @click="cancelEdit">取消编辑</button>
+            <!-- 🔴 阻断时**直接禁用**（结构不合法 / 周期没填）：让用户点了、等 400、
+                 再从红字里反推，比按钮灰着更慢 —— 原因就写在旁边那行红字里。 -->
+            <button v-if="canPlan" class="tk-btn primary" :disabled="saving || checkBlocked"
+                    @click="save">
+              <span v-html="Icons.save"></span>
+              {{ saving ? '正在保存…' : (editing ? '保存修改' : '保存为定期计划') }}
+            </button>
+          </div>
         </div>
       </section>
 
@@ -1025,6 +1872,17 @@
            展开行才放收件人逐个 / 创建者 / 失败原因 / 绑定与视觉 —— 这些是"要处理时"才看的，
            ⛔ 不在默认视野里铺四行字。 -->
       <div v-else class="rpt-tablewrap">
+        <!-- 🆕 批 A：四张统计卡。数全部从 `GET /plans` 现算 ⇒ ⛔ 别把"通过率 / 耗时"
+             这种没有落库的指标画上来（运行记录与计划表都没有这两个字段）。 -->
+        <div class="rpt-stats">
+          <div class="rpt-stat"><b>{{ planStats.total }}</b><span>计划总数</span></div>
+          <div class="rpt-stat"><b>{{ planStats.on }}</b><span>运行中</span></div>
+          <div class="rpt-stat"><b>{{ planStats.off }}</b><span>已停用</span></div>
+          <div class="rpt-stat" :class="{ bad: planStats.failed > 0 }">
+            <b>{{ planStats.failed }}</b><span>上次失败</span>
+          </div>
+        </div>
+        <div class="rpt-tablecard">
         <table class="rpt-table rpt-plans">
           <thead>
             <tr>
@@ -1113,21 +1971,20 @@
                   <div class="rpt-row-head">
                     <span class="tk-dim">视觉：{{ p.visual || '跟随模板' }}</span>
                     <span class="tk-dim">· 封面：{{ coverText(p.cover) }}</span>
+                    <span class="tk-dim">· 格式：{{ p.format || '跟随模板' }}</span>
                     <!-- 🆕 S4：二态用**服务端**判据 `follows_template`（后端按
                          `spec_override` 空不空算）。⛔ 别在前端自己数键：两处各算一遍，
                          迟早一处改了一处没改 —— 那时屏幕上写"跟随"，跑的却是 fork。 -->
                     <span class="tk-dim">· 结构：{{ p.follows_template === false
                       ? '自定义（fork，不随模板变）' : '跟随模板' }}</span>
-                    <span class="tk-dim">· 文风：{{ p.prompt_name || '不用' }}</span>
-                  </div>
-                  <div v-if="p.prompt_drift" class="rpt-gaps">
-                    <b>文风提示词</b>：{{ p.prompt_drift }}
+                    <span class="tk-dim">· 文风：{{ p.tone || '标准' }}</span>
                   </div>
                 </td>
               </tr>
             </template>
           </tbody>
         </table>
+        </div><!-- /.rpt-tablecard -->
       </div>
     </section>
 
@@ -1143,16 +2000,19 @@
         <button class="tk-btn" @click="loadRuns">重试</button>
       </div>
       <div v-else-if="!runs.length" class="tk-dim">还没有运行记录。</div>
-      <!-- 🆕 R3：运行记录 = 表格（时间 / 触发 / 模板 / 状态 / 谁），点行展开逐槽位证据。
+      <!-- 🆕 R3：运行记录 = 表格（时间 / 触发 / 模板 / 状态 / 缺口 / 谁），点行展开逐槽位证据。
            🔴 失败也在表里，⛔ 不筛掉 —— 证据链的价值就在于"坏的那次也留痕"。
-           ⚠️ 没有「缺口」「耗时」两列：运行记录行**根本没存这两个数**
-           （`report/store.py::list_runs` 只回 id/report_id/trigger/status/title/username/
-           error/created_at）。要加列得先加字段 + 迁移，⛔ 别在前端用别的数凑一列。 -->
+           🆕 批 C：「缺口」列的数由服务端从 `gaps_json` **现算**下发（`gap_count` + `gap_note`）。
+           🔴 三态：`0` = 这次一个缺口都没有 · 非 0 = 有几个槽位缺数据 ·
+           **不是数字** = 不知道（旧记录 / 这次没采 / 记录读不出来），此时照 `gap_note` 写一句，
+           ⛔ 别画成 0 —— "没有记录"与"没有缺口"是两件相反的事。
+           ⚠️ 仍然**没有「耗时」列**：这张表压根没存开始/结束时间，⛔ 别用 `created_at` 反推。 -->
       <div v-else class="rpt-tablewrap">
+        <div class="rpt-tablecard">
         <table class="rpt-table rpt-runs">
           <thead>
             <tr>
-              <th>时间</th><th>触发</th><th>模板 / 标题</th><th>状态</th><th>谁</th>
+              <th>时间</th><th>触发</th><th>模板 / 标题</th><th>状态</th><th>缺口</th><th>谁</th>
               <th class="rpt-th-act">明细</th>
             </tr>
           </thead>
@@ -1169,6 +2029,14 @@
                 <!-- 🔴 三档不是两档：`partial` = 有槽位缺数据但整份出来了，
                      把它写成「成功」是谎报「一份都没有缺」。 -->
                 <td><span class="rpt-st" :class="runStatusCls(r.status)">{{ runStatusText(r.status) }}</span></td>
+                <!-- 🆕 批 C：缺口数。判据是 `typeof === 'number'`（⛔ 不是 `=== null`）：
+                     老后端根本没有这个字段，`undefined` 会被"非 null"放行 ⇒ **整列谎报「无」。**
+                     不知道就照实写「不知道」，⛔ 不写 0（见 `_gap_count_of` 的三态）。 -->
+                <td>
+                  <span v-if="typeof r.gap_count !== 'number'" class="tk-dim">{{ r.gap_note || '未记录' }}</span>
+                  <span v-else-if="r.gap_count" class="rpt-gap-n">{{ r.gap_count }}</span>
+                  <span v-else class="tk-dim">无</span>
+                </td>
                 <td>{{ r.username }}</td>
                 <td class="rpt-td-act">
                   <!-- 🆕 BR-5：产物下载。`has_file` 由服务端给（`''` = 没有归档文件，
@@ -1187,6 +2055,7 @@
             </template>
           </tbody>
         </table>
+        </div><!-- /.rpt-tablecard -->
       </div>
     </section>
 
@@ -1207,7 +2076,7 @@
           </span>
           <b class="rpt-pv-name">指标预览｜{{ pvCand.name }}</b>
           <button type="button" class="tk-btn rpt-pv-x" aria-label="关闭预览"
-                  @click="closePreview">✕</button>
+                  @click="closePreview">×</button>
         </div>
 
         <div class="rpt-pv-tabs" role="tablist">
@@ -1221,7 +2090,7 @@
              本来没有数也没有图 —— 少了这条横幅，"跑不通"会被读成"这条没问题"。 -->
         <div v-if="!pvCand.preview.ok" class="rpt-pv-alert">
           <b>这条口径跑不通</b>：{{ pvCand.preview.reason || '服务端没有给出原因' }}
-          —— 先解决它，⛔ 别在跑不通的口径上建报告。
+          —— 先解决它，别在跑不通的口径上建报告。
         </div>
 
         <!-- ① 口径说明 -->
@@ -1314,8 +2183,19 @@
           <div class="rpt-pv-chartbar">
             <label class="tk-dim" for="rpt-pv-kind">图表类型</label>
             <select id="rpt-pv-kind" :value="pvKind" @change="setPvKind($event.target.value)">
-              <option v-for="k in PV_KINDS" :key="k.key" :value="k.key">{{ k.label }}</option>
+              <!-- 🆕 2026-11-05：原生 `<option>` 只画文本（塞不进 SVG）⇒ 推荐在这里用**文字**标，
+                   小图标放在下拉外面那颗标记上。 -->
+              <option v-for="k in PV_KINDS" :key="k.key" :value="k.key">{{ k.label }}{{ (k.key === pvRecKind && pvRecFrom === 'pick') ? ' · 推荐' : '' }}</option>
             </select>
+            <!-- 🆕 2026-11-05：这份数据更像哪一档 —— 取服务端 `default_kind`（同 `pick_kind`，
+                 ⛔ 前端另算一套）。`type` 是模板/用户钉的 ⇒ 只说「已指定」不冒充推荐。 -->
+            <span v-if="pvRecKind" class="rpt-pv-rec">
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path d="M8 1.4l1.7 4.3 4.3 1.7-4.3 1.7L8 13.4 6.3 9.1 2 7.4l4.3-1.7z" fill="currentColor"/>
+              </svg>
+              {{ pvRecFrom === 'pick' ? '推荐' : '已指定' }}：{{ pvRecLabel }}
+            </span>
+            <span v-if="pvRecReason" class="rpt-pv-recreason">{{ pvRecReason }}</span>
             <span class="tk-dim">导出 docx 时图会转成图片嵌进去 —— Word 里点不动，但数是对的。</span>
           </div>
           <template v-if="pvCand.preview.ok">
@@ -1346,7 +2226,7 @@
           <button type="button" class="tk-btn" :disabled="!pvSelected"
                   @click="pvUnpick">取消选用</button>
           <button type="button" class="tk-btn rpt-pv-pick" :disabled="!pvCanPick"
-                  @click="pvPick">✅ 确认选用该指标</button>
+                  @click="pvPick">确认选用该指标</button>
           <span class="tk-dim">{{ pvFootHint }}</span>
         </div>
       </div>
@@ -1366,9 +2246,9 @@
       <div class="rpt-exp">
         <div class="rpt-exp-head">
           <b>导出配置</b>
-          <span class="tk-dim">这次导出用；⛔ 不改模板</span>
+          <span class="tk-dim">这次导出用；不改模板</span>
           <button type="button" class="tk-btn rpt-pv-x" aria-label="关闭导出配置"
-                  @click="expOpen = false">✕</button>
+                  @click="expOpen = false">×</button>
         </div>
 
         <div class="rpt-exp-body">
@@ -1418,7 +2298,7 @@
             <div class="rpt-exp-row">
               <input class="rpt-in" v-model="expUnit" maxlength="40"
                      placeholder="出具单位（留空 = 空间名）" aria-label="出具单位" />
-              <span class="tk-dim">报告日期：运行时刻自动写，⛔ 不可改</span>
+              <span class="tk-dim">报告日期：运行时刻自动写，不可改</span>
             </div>
           </div>
 
@@ -1453,216 +2333,45 @@
             预览生成
           </button>
           <button type="button" class="tk-btn rpt-pv-pick" :disabled="expBusy"
-                  @click="expConfirm">✅ 确认导出</button>
+                  @click="expConfirm">确认导出</button>
         </div>
       </div>
     </div>
   </Teleport>
 
-  <!-- ══════════════════════════════════════ 审计详情（🆕 批 D / PRD §5.7）
-       🔴 **五 Tab 全部只读**：这里看到的是"这次运行真实用了什么"—— 结构与调用都是既成事实，
-       不在这里改口径/改结构（要改去计划与模板）。
-       🔴 同样 `Teleport` 到 body（`.rpt-view` 是滚动容器）；**点遮罩不关闭**（PRD §6）。
-       🔴 每一块都有三态：读出来了 / 采了但是空 / **当初就没采**（`*_error` 有话说）
-       —— ⛔ 把第三态渲染成"0 条"，那是在替一次没做的检查背书。 -->
+  <!-- 审计详情（🆕 2026-10-30 拆成组件 `components/ReportAuditDialog.vue`）：
+       取数仍在本文件（`openAudit` 要把新行补进运行记录），组件只负责画。 -->
+  <ReportAuditDialog :audit-row="auditRow" :audit="audit" :templates="templates"
+                     @close="closeAudit" />
+
+  <!-- 🆕 2026-10-31 自由生成抽屉（用户：「右上角的自由生成以及数据概览报告右侧的自由生成」）。
+       两个入口共用**同一个** `freeOpen`：⛔ 别做成两套表单 —— 那样一处改了另一处会忘。 -->
+  <ReportFreeDrawer :open="freeOpen" :can-plan="canPlan" @close="freeOpen = false"
+                      @generated="onFreeGenerated" />
+
+  <!-- 🆕 批 B2：指标候选面板。🔴 必须 Teleport 到 body（`.rpt-view` 是滚动容器，
+       面板若挂在表单里会被裁）+ `position:fixed` 视口定位（`absolute` 一样会被裁）。 -->
   <Teleport to="body">
-    <div v-if="auditRow" class="rpt-aud-mask" role="dialog" aria-modal="true"
-         :aria-label="'审计详情：#' + (audHead.id || '')">
-      <div class="rpt-aud">
-        <div class="rpt-aud-head">
-          <span v-if="audHead.status" class="rpt-st" :class="runStatusCls(audHead.status)">
-            {{ runStatusText(audHead.status) }}
-          </span>
-          <b class="rpt-aud-name">审计详情</b>
-          <span class="tk-dim">#{{ audHead.id }}</span>
-          <!-- 🆕 批 6（A1）：来自哪条计划。⛔ 不显示计划名 —— 名字改过，
-               审计要回答的是"当时是哪一个"，id 才不会漂。 -->
-          <span v-if="audHead.plan_id" class="rpt-chip">计划 #{{ audHead.plan_id }}</span>
-          <span class="tk-dim">{{ audHead.created_at }}</span>
-          <button type="button" class="tk-btn rpt-pv-x" aria-label="关闭审计详情"
-                  @click="closeAudit">✕</button>
-        </div>
-
-        <div class="rpt-aud-tabs" role="tablist">
-          <button v-for="t in AUD_TABS" :key="t.key" type="button" role="tab"
-                  class="rpt-pv-tab" :class="{ on: audTab === t.key }"
-                  :aria-selected="audTab === t.key ? 'true' : 'false'"
-                  @click="setAudTab(t.key)">{{ t.label }}</button>
-        </div>
-
-        <div class="rpt-aud-body">
-          <div v-if="audit.state === 'loading'" class="tk-dim">正在读取这次运行的审计内容…</div>
-          <div v-else-if="audit.state === 'error'" class="rpt-gaps">
-            <b>审计内容读取失败</b>：{{ audit.err || '服务端没有给出原因' }}
-          </div>
-          <template v-else-if="audit.data">
-            <!-- ① 概要：这次是谁、什么时候、因何触发、跑成什么样 -->
-            <div v-if="audTab === 'base'" class="rpt-aud-kv">
-              <span class="tk-dim">标题</span>
-              <span>{{ audit.data.title || '（没有标题）' }}</span>
-              <span class="tk-dim">模板</span>
-              <span>{{ templateName(audit.data.report_id) }}
-                <span class="tk-dim">（v{{ audit.data.report_version || '—' }}）</span></span>
-              <span class="tk-dim">触发</span><span>{{ triggerText(audit.data.trigger) }}</span>
-              <span class="tk-dim">发起人</span><span>{{ audit.data.username || '（系统）' }}</span>
-              <span class="tk-dim">期次</span>
-              <span>{{ audit.data.period_text || '未识别时间区间' }}</span>
-              <span class="tk-dim">运行时间</span><span>{{ audit.data.created_at }}</span>
-              <span class="tk-dim">状态</span>
-              <span>{{ runStatusText(audit.data.status) }}</span>
-              <template v-if="audit.data.error">
-                <span class="tk-dim">失败原因</span>
-                <!-- 🔴 原样显示，⛔ 折叠进"详情"里 —— 定时报告最坏的形态是"每周静默不出"。 -->
-                <span class="rpt-aud-err">{{ audit.data.error }}</span>
-              </template>
-            </div>
-
-            <!-- 🆕 批 6（A2）：统计汇总 —— 每个数都是**已采集的那份证据**算出来的 -->
-            <div v-if="audTab === 'base'" class="rpt-aud-sec">
-              <div class="rpt-blockhead">统计汇总</div>
-              <div v-if="audit.data.sections_error" class="rpt-gaps">
-                逐槽位证据没读出来（{{ audit.data.sections_error }}）⇒ 这四项**没有分母**，
-                ⛔ 不显示成 0。
-              </div>
-              <div v-else class="rpt-aud-kv">
-                <span class="tk-dim">取到数</span><span>{{ audStats.okSlots }} 个槽位</span>
-                <span class="tk-dim">缺数据</span><span>{{ audStats.gapSlots }} 个槽位</span>
-                <span class="tk-dim">缺口 / 告警</span>
-                <span>{{ audStats.gaps }} / {{ audStats.warnings }} 条</span>
-                <span class="tk-dim">叙述调用</span><span>{{ audStats.calls }} 次</span>
-              </div>
-            </div>
-
-            <!-- 🆕 批 6（A2）：合规清单。三态：✅ 有据可查 / ⚠️ 这次没做 / 未知 -->
-            <div v-if="audTab === 'base'" class="rpt-aud-sec">
-              <div class="rpt-blockhead">合规清单</div>
-              <div v-for="(c, i) in audCompliance" :key="i" class="rpt-aud-check">
-                <span class="rpt-st" :class="c.s">{{ c.t }}</span>
-                <span class="tk-dim">{{ c.note }}</span>
-              </div>
-            </div>
-
-            <!-- 🆕 批 6（A2）：产物。下载走 run_id（⛔ 不把 attachment_id 交给界面） -->
-            <div v-if="audTab === 'base'" class="rpt-aud-sec">
-              <div class="rpt-blockhead">产物</div>
-              <a v-if="audit.data.has_file" class="tk-btn"
-                 :href="app.reportRunFileUrl(audHead.id)" download>下载本次 docx</a>
-              <span v-else class="tk-dim">
-                这次没有留下文件（失败或被中断的跑次不会产出文档）
-              </span>
-            </div>
-
-            <!-- ② 章节与槽位：逐章逐槽取到数 / 缺数据 + 行数 + 数据权限 + SQL -->
-            <div v-else-if="audTab === 'sections'">
-              <!-- 证据不完整要单独说：⛔ 别让"读不出来"长成"每个槽位都成功"。 -->
-              <div v-if="audit.data.sections_error" class="rpt-gaps">
-                <b>这次没有逐槽位证据</b>：{{ audit.data.sections_error }}
-              </div>
-              <div v-if="!audit.data.sections.length && !audit.data.sections_error"
-                   class="tk-dim">这次没有留下槽位结果。</div>
-              <!-- 🆕 批 6（A3）：规格要「逐槽位耗时」，而**运行记录里没有存**这项。
-                   ⛔ 不按整次总耗时均摊（那是编的），如实说没有。 -->
-              <p v-if="audit.data.sections.length" class="rpt-hint">
-                ⓘ 逐槽位耗时不记录（只有行数与状态），⛔ 不按整次耗时均摊 —— 那是编的。
-              </p>
-              <div v-for="(sec, i) in audit.data.sections" :key="i" class="rpt-block">
-                <div class="rpt-blockhead">{{ sec.heading || '（无标题章节）' }}</div>
-                <div v-if="!(sec.slots || []).length" class="tk-dim">这一章没有槽位（纯叙述）。</div>
-                <div v-for="(s, j) in (sec.slots || [])" :key="j" class="rpt-slot">
-                  <div class="rpt-row-head">
-                    <span class="tk-dim">{{ j + 1 }}</span>
-                    <span class="rpt-st" :class="s.ok ? 'ok' : 'warn'">{{ s.ok ? '取到数' : '缺数据' }}</span>
-                    <span class="rpt-name">{{ s.label }}</span>
-                    <span v-if="s.metric" class="tk-dim">指标：{{ s.metric }}</span>
-                    <span v-if="s.ok" class="tk-dim">{{ s.row_count }} 行</span>
-                    <span v-if="s.kind" class="rpt-chip">{{ slotKindText(s.kind) }}</span>
-                  </div>
-                  <div v-if="!s.ok && s.reason" class="rpt-gaps">{{ s.reason }}</div>
-                  <div v-if="s.rls_applied || (s.masked_columns || []).length" class="rpt-row-head">
-                    <span v-if="s.rls_applied" class="rpt-chip">已按数据权限过滤</span>
-                    <span v-if="(s.masked_columns || []).length" class="rpt-chip">
-                      已脱敏：{{ s.masked_columns.join('、') }}
-                    </span>
-                  </div>
-                  <details v-if="s.sql" class="rpt-sqlbox">
-                    <summary>看这个槽位的 SQL</summary>
-                    <code class="rpt-sql">{{ s.sql }}</code>
-                  </details>
-                </div>
-              </div>
-            </div>
-
-            <!-- ③ 缺口与告警 -->
-            <div v-else-if="audTab === 'gaps'">
-              <div v-if="audit.data.alerts_error" class="rpt-gaps">
-                <b>缺口与告警没读出来</b>：{{ audit.data.alerts_error }}
-              </div>
-              <template v-else>
-                <div v-if="!audit.data.gaps.length && !audit.data.warnings.length" class="tk-dim">
-                  这次没有记录到缺口或告警。
-                </div>
-                <div v-for="(g, i) in audit.data.gaps" :key="'g' + i" class="rpt-gaps">⚠️ {{ g }}</div>
-                <div v-for="(w, i) in audit.data.warnings" :key="'w' + i" class="rpt-aud-warn">· {{ w }}</div>
-              </template>
-            </div>
-
-            <!-- ④ 叙述调用：每次 LLM 调用一条（单遍 / 两遍式各章） -->
-            <div v-else-if="audTab === 'llm'">
-              <div v-if="audit.data.llm_calls_error" class="rpt-gaps">
-                <b>LLM 调用记录没读出来</b>：{{ audit.data.llm_calls_error }}
-              </div>
-              <div v-else-if="!audit.data.llm_calls.length" class="tk-dim">
-                这次没有记录到叙述调用。
-              </div>
-              <table v-else class="rpt-table rpt-aud-llm">
-                <thead>
-                  <tr><th>#</th><th>模式</th><th>覆盖章节</th><th>提示字数</th><th>输出字数</th><th>耗时</th><th>结果</th></tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(c, i) in audit.data.llm_calls" :key="i">
-                    <td>{{ i + 1 }}</td>
-                    <td>{{ c.mode === 'two_pass' ? '两遍式' : '单遍' }}</td>
-                    <td>{{ (c.sections || []).length ? c.sections.join('、') : '—' }}</td>
-                    <td>{{ c.prompt_chars }}</td>
-                    <td>{{ c.out_chars }}</td>
-                    <td>{{ c.elapsed_ms }} ms</td>
-                    <td>
-                      <span class="rpt-st" :class="c.ok ? 'ok' : 'warn'">{{ c.ok ? '成功' : '失败' }}</span>
-                      <div v-if="!c.ok && c.error" class="rpt-gaps">{{ c.error }}</div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <!-- ⑤ 生效结构：这次真正用的那份 spec（不是模板、不是计划表单） -->
-            <div v-else-if="audTab === 'spec'">
-              <div v-if="audit.data.spec_snapshot_error" class="rpt-gaps">
-                <b>生效结构没读出来</b>：{{ audit.data.spec_snapshot_error }}
-              </div>
-              <div v-else-if="!specText" class="tk-dim">这次没有留下生效结构快照。</div>
-              <template v-else>
-                <p class="rpt-hint">
-                  这次运行<b>真正用到</b>的结构（三层叠完）；⛔ 不是模板库那份，也不是表单上填的。
-                </p>
-                <div class="rpt-row-head">
-                  <button type="button" class="tk-btn" @click="copySpecJson">复制 JSON</button>
-                  <span class="tk-dim" role="status">
-                    {{ audCopied === 'ok' ? '已复制到剪贴板'
-                      : (audCopied === 'fail' ? '复制失败 —— 手动选中下面那段文字' : '') }}
-                  </span>
-                </div>
-                <pre class="rpt-aud-json">{{ specText }}</pre>
-              </template>
-            </div>
-          </template>
-        </div>
-
-        <div class="rpt-aud-foot">
-          <button type="button" class="tk-btn" @click="closeAudit">关闭</button>
-          <span class="tk-dim">全只读 —— 这里的内容是一次运行的既成事实；要改口径或结构请回计划与模板。</span>
-        </div>
+    <div v-if="pickKey" class="rpt-pick" role="listbox" aria-label="指标候选"
+         :style="{ top: pickPos.top + 'px', left: pickPos.left + 'px',
+                   width: pickPos.width + 'px', maxHeight: pickPos.maxH + 'px' }">
+      <div v-if="!pickOptions.length" class="rpt-pick-empty">
+        {{ metricOptions.length
+          ? '没有匹配的候选 —— 直接敲名字后回车也能绑（字典里没有的会被标红）'
+          : '指标字典没读到 —— 直接敲名字后回车' }}
       </div>
+      <!-- 🆕 2026-11-01：挂不上这个槽位的候选**标红并禁点**，原因原样写在行里。
+           🔴 只标不拦是不够的：用户选完照样生成，只在正文里看到「⚠️ 缺数据」。 -->
+      <button v-for="(m, i) in pickOptions" :key="m.id" type="button" class="rpt-pick-row"
+              :class="{ on: i === pickIndex, bad: pickBad(m) }" role="option"
+              :aria-selected="i === pickIndex" :disabled="pickBad(m)"
+              @mousedown.prevent="choosePick(m)" @mouseenter="pickIndex = i">
+        <span class="rpt-pick-name">{{ m.name }}</span>
+        <span v-if="metricMeta(m.name)" class="rpt-pick-meta">{{ metricMeta(m.name) }}</span>
+        <!-- 🔴 口径原样显示；没有就**不占行**（⛔ 写「—」） -->
+        <span v-if="m.definition" class="rpt-pick-def">{{ m.definition }}</span>
+        <span v-if="pickBad(m)" class="rpt-pick-bad">{{ pickChecks[m.name].reason }}</span>
+      </button>
     </div>
   </Teleport>
 
@@ -1674,10 +2383,21 @@
 import { ref, reactive, computed, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
+import ReportAuditDialog from '../components/ReportAuditDialog.vue'
+import ReportFreeDrawer from '../components/ReportFreeDrawer.vue'
 import { relTime } from '../lib/reltime.js'
 /* 🆕 批 B：预览弹窗的「图表」Tab。🔴 只用 `mountOption` 把**服务端给的** option 画出来，
    ⛔ 这里（或任何前端）都不建 option —— 见 `lib/chart.js` 模块头那条红线。 */
 import { mountOption } from '../lib/chart.js'
+/* 🆕 2026-10-30：纯文案映射与剪贴板实现搬去 `lib/`（审计详情弹窗拆成组件时要共用）。
+   ⚠️ 模板里的调用名**没变** —— 只是定义从本文件挪走。 */
+import { runStatusText, runStatusCls, slotKindText, triggerText, nextFireText, templateNameOf } from '../lib/report-text.js'
+import { writeClipboard } from '../lib/clipboard.js'
+/* 🆕 2026-11-04：预览里的示意图（Mermaid）。🔴 与对话屏 / 「文件」屏用**同一份**
+   `lib/mermaid.js`（它自己从 `/static` 取那份 `mermaid.min.js`，⛔ 不装 npm 包）；
+   渲染不出来的图会**原样留在代码块**里（那份指令的既有降级行为）。 */
+import { vMermaid } from '../lib/mermaid.js'
+import { renderMarkdown } from '../lib/md.js'
 
 /* 报告（B1d / BR-7）—— 定期报告的配置面。
    🔴 端点前缀是 `/api/v1/reports`（独立资源族），但**闸门是 agent 模块**
@@ -1698,12 +2418,46 @@ const app = useAppStore()
    🔴 阈值写字面 100、不写角色名：与后端 `PERMISSIONS` 的级别同源。 */
 const canPlan = computed(() => app.level >= 100)
 
+/** 🆕 2026-10-31：能不能写**当前这份模板**。
+ *  🔴 判据与服务端同一套：空间管理员（能管全部），或**这份是我建的**（个人模板）。
+ *  ⛔ 别用 `cur.custom` 当判据 —— 自定义 ≠ 我能改（别人的私有模板我看不到，
+ *  但管理员看得到却不能替他的创建者身份说话；统一走服务端下发的 `mine`）。 */
+const canEditTpl = computed(() => {
+  const t = cur.value
+  if (!t) return false
+  if (canPlan.value) return true
+  return !!(t.editable && t.mine)
+})
+
+/* 🆕 2026-10-31 自由生成抽屉的开关。**两个入口共用它**（屏头右上 + 模板卡片右端）。 */
+const freeOpen = ref(false)
+
+/** 自由生成出件之后的收尾：把运行记录刷一遍，并在屏上留一句回执。
+ *  🔴 只刷记录、⛔ 不动当前模板与表单 —— 那份报告不是任何模板出的，
+ *  拿它去覆盖右栏等于把用户手上的配置改掉。 */
+function onFreeGenerated(r) {
+  if (r && r.ok) {
+    note.value = '自由生成的报告已归档到「文件」屏'
+    if (tab.value === 'runs') loadRuns()
+  }
+}
+
 const TABS = [
   { key: 'lib', label: '模板库' },
   { key: 'plans', label: '计划' },
   { key: 'runs', label: '运行记录' },
 ]
 const tab = ref('lib')
+/* 🆕 2026-10-31（用户提出）：「模板库、计划后面显示对应个数」，
+   随后又定：「如果数字为 0，就不要显示数字了啊」。
+   ⇒ 计数药丸**只在 > 0 时出现**：0 是一颗空药丸配一个 0，读起来像"这一节坏了"，
+   不如干脆不出现（⛔ 别在这里写 `|| ''`——那会留一颗空药丸）。
+   ⛔ 运行记录不挂数字：它是最长的表，动辄几百行，一颗三位数药丸会把 tab 挤歪。 */
+function tabCount(k) {
+  if (k === 'lib') return templates.value.length
+  if (k === 'plans') return plans.value.length
+  return null
+}
 
 const templates = ref([])
 /* 🆕 S4：模板来源与写操作。🔴 判据一律用服务端下发的 `custom` / `editable`，
@@ -1712,36 +2466,129 @@ const tplBusy = ref(false)
 const tplMsg = ref('')
 const saveAsOpen = ref(false)
 const saveAsName = ref('')
-const delArmed = ref(false)
+/* 🆕 2026-11-01（用户：「希望用户都可以去建一份全新模板」）：
+   ① 左栏「新建空白模板」的内联表单；② 模板卡片里那份**模板自己**的结构编辑器。
+   🔴 后者与 `struct`（计划覆盖）是**两个不同的东西**：那个存到计划行 / 这份存到模板行。
+   同名会静默互相覆盖 —— 所以前缀 `tpl*` 分开取。 */
+const newTplOpen = ref(false)
+const newTplName = ref('')
+const tplStructOpen = ref(false)
+const tplStruct = ref([])
+/** 🆕 2026-11-01：改名与删除**在左栏行上**（用户：「放在模板列表这一侧」）。
+ *  改名 = 双击行名，输入框展开在行下方（见 `.rpt-item-rename`）。
+ *  删除 = 行右端图标键，**武装态按模板 id 记**（⛔ 别共用一个布尔：
+ *  第一下点了 A、第二下点 B 会把 B 删掉 —— 用户以为自己在确认 A）。 */
+const renameId = ref('')
+const renameName = ref('')
+/** 行内改名输入框：`v-for` 里用**函数 ref**（字符串 ref 会收集成数组）。
+ *  同一时刻只可能有一行在编辑（`renameId` 单值），所以拿到最后一个就是它。 */
+const renameInputEl = ref(null)
+function setRenameInput(el) { renameInputEl.value = el }
+const delArmedId = ref('')
 /* 🆕 视觉风格清单（随模板列表一起下发）。 */
 const themes = ref([])
+/* 🆕 2026-11-05：离线地图包（`GET /api/v1/maps`）。地图图型必须带包键，
+   所以选「地图」的同一处就要能选包 —— ⛔ 让用户猜一个 `3301` 是设计缺陷。
+   `mapState`: loading / ok / empty / error —— 「没装」与「读不到」必须分开说。 */
+const mapOptions = ref([])
+const mapState = ref('loading')
+const mapStateHint = computed(() => {
+  if (mapState.value === 'empty') return '服务端一个地图包都没装 —— 地图画不了，请先装边界包'
+  if (mapState.value === 'error') return '地图包清单读取失败（不是"没装"）'
+  return ''
+})
+function defaultMapKey() {
+  const first = mapOptions.value[0]
+  return first ? String(first.key || '') : ''
+}
+async function loadMaps() {
+  mapState.value = 'loading'
+  try {
+    const out = await app.listMaps()
+    mapOptions.value = out.maps
+    mapState.value = out.maps.length ? 'ok' : 'empty'
+  } catch (e) {
+    mapOptions.value = []
+    mapState.value = 'error'
+  }
+}
+/* 🆕 2026-10-31：**业务域顺序**（服务端 `spec.DOMAINS` 下发）。
+   ⛔ 别按"第一次出现的顺序"分组 —— 注册表里插一条模板就会悄悄换组序，
+   而屏上看着仍然像个正常的列表。 */
+const tplDomains = ref([])
 const tplState = ref('loading')   // loading | ok | error —— **三态**，见模板那段注释
 const tplErr = ref('')
 const picked = ref('')
 
-/* 🆕 左栏状态：搜索 + 三档筛选。
-   ⚠️ 筛选**不隐藏**缺模块的模板 —— 灰显 + `!` 角标（隐藏 = 用户不知道为什么没有他要的那份）。 */
+/* 🆕 左栏状态：搜索 + 「全部」计数（2026-11-01 用户：「可用与缺模块可以删掉」）。
+   ⚠️ 搜索**不隐藏**缺模块的模板 —— 灰显 + `!` 角标（隐藏 = 用户不知道为什么没有他要的那份）；
+   缺模块的总数仍由列表脚说明，不再做成筛选档。 */
 const tplQuery = ref('')
-const tplFilter = ref('all')
-const TPL_FILTERS = [
-  { key: 'all', label: '全部' },
-  { key: 'ready', label: '可用' },
-  { key: 'missing', label: '缺模块' },
-]
+const railBlockedCount = computed(() => templates.value.filter((t) => !tplReady(t)).length)
 const visibleTemplates = computed(() => {
   const q = tplQuery.value.trim().toLowerCase()
-  const f = tplFilter.value
-  return templates.value.filter((t) => {
-    if (f === 'ready' && !t.modules_ready) return false
-    if (f === 'missing' && t.modules_ready) return false
-    if (!q) return true
-    return [t.name, t.description, t.id].some((x) => String(x || '').toLowerCase().includes(q))
-  })
+  let list = templates.value
+  if (q) {
+    list = list.filter(
+      (t) => [t.name, t.description, t.id].some((x) => String(x || '').toLowerCase().includes(q)),
+    )
+  }
+  return list
 })
-function tplCount(key) {
-  if (key === 'ready') return templates.value.filter((t) => t.modules_ready).length
-  if (key === 'missing') return templates.value.filter((t) => !t.modules_ready).length
-  return templates.value.length
+/* 🆕 2026-10-31（用户：「默认模板太少了，只适用于公安行业」）：左栏按**业务域**分组。
+   🔴 三条口径：
+   ① 组序取服务端 `domains`（⛔ 不按出现顺序）；**「我的模板」永远排第一**（2026-11-01
+      用户：「我的模版放在最上方」）—— 自己攒的那几份是每天要动的，行业组是偶尔换的；
+      ② **空组不渲染**（列一个点不出东西的行业，只会让人以为平台有那个能力）；
+   ③ 搜索**跨组**：过滤后再分组，命中项所在的组照常显示计数。
+   ⚠️ 这就是"文件夹"的等价物，但**只一层**：报告模板没有子模板，树形层级不存在。 */
+const MY_GROUP = '我的模板'
+const domainRank = computed(() => {
+  const rank = {}
+  tplDomains.value.forEach((d, i) => { rank[d] = i })
+  return rank
+})
+/** 一份模板落在哪一组。🆕 2026-10-31：**自己的私有模板**一律进「我的模板」——
+    它们虽然从某份出厂模板派生（因此有 domain），但对用户来说"这是我攒的那几份"，
+    埋在「金融」这类行业组里等于找不到。空间级自定义模板仍按基础模板的域走。 */
+function groupOf(t) {
+  if (t.custom && t.visibility === 'private' && t.mine) return MY_GROUP
+  return t.domain || MY_GROUP
+}
+const templateGroups = computed(() => {
+  const buckets = {}
+  for (const t of visibleTemplates.value) {
+    const g = groupOf(t)
+    if (!buckets[g]) buckets[g] = []
+    buckets[g].push(t)
+  }
+  const names = Object.keys(buckets)
+  /* 🔴 2026-11-01（用户：「我的模版放在最上方」）：`-1` 让「我的模板」永远第一组；
+     未知域走 `1e6` 仍在行业组之后。⛔ 别改回 `Infinity`（那就退回"最后一组"）。 */
+  const rankOf = (n) => (n === MY_GROUP ? -1 : (domainRank.value[n] ?? 1e6))
+  /* `Array.prototype.sort` 自 ES2019 起**稳定** ⇒ 同档（同为 `1e6`）保持插入序。 */
+  names.sort((a, b) => rankOf(a) - rankOf(b))
+  return names.map((g) => ({ domain: g, items: buckets[g] }))
+})
+/* 🆕 2026-10-31：左栏组头 = 折叠开关，**默认全收起**（用户：「默认需要折叠吧」）。
+   ⚠️ 名字刻意与右栏那组折叠状态（`openGroups`）分开：两者是**不同的东西**
+   （这里是左栏模板分组，那边是右栏表单分组），同名会互相覆盖且**构建不报错**。 */
+const railOpen = ref({})
+function toggleRailGroup(name) {
+  // ⚠️ 存**显式的 true/false**（不是取反"默认规则"）：默认规则里含"选中项那组开着"，
+  // 直接取反会让用户**点不动**选中项所在组的组头（算出来永远是 true）。
+  railOpen.value = { ...railOpen.value, [name]: !isGroupOpen(name) }
+}
+function isGroupOpen(name) {
+  // ① 搜索中：全部展开 —— 命中项藏在收起的组里等于"搜不到"。
+  if (tplQuery.value.trim()) return true
+  // ② 用户手动拨过就听用户的（含"把选中项那组合上"）。
+  const manual = railOpen.value[name]
+  if (manual !== undefined) return manual
+  // ③ 默认：只展开**当前选中那份**所在的组 —— 右栏正显示着它，左栏却找不到，
+  //    比"全展开"更让人迷惑。其余组一律收起。
+  const curTpl = templates.value.find((t) => t.id === picked.value)
+  return !!curTpl && groupOf(curTpl) === name
 }
 /* 🔴 搜索/筛选后**当前选中项可能不在结果里** ⇒ 右栏保留，但顶部要说一句（U4）。
    ⛔ 别静默清掉选中：那等于用户在搜索框里打一个字就把填了一半的表单丢了。 */
@@ -1757,6 +2604,122 @@ const openGroups = ref({ binds: true, sched: false, struct: false, prompt: false
 function toggleGroup(k) {
   openGroups.value = { ...openGroups.value, [k]: !openGroups.value[k] }
 }
+
+/* 🆕 第十轮（用户按原型点单）：运行设置的周期从"手写 5 段 cron"改成
+   **四个周期芯片 + 一个时刻下拉**（原型 `.period-row`）。
+   🔴 真值仍然是 `form.cron`：芯片与下拉都只是它的**视图** ——
+   点芯片/改时刻 = 直接改写那个串，`schedPeriod` / `schedTime` 是从串**反解**出来的。
+   ⛔ 别把 period/time 存成 ref 当真值：那样"屏上选的是每周一、发出去的是别的 cron"
+   会变成一种合法状态，而它不报任何错（`form.cron` 才是保存时唯一上送的东西）。 */
+const SCHED_PERIODS = [
+  { key: 'daily', label: '每日' },
+  { key: 'weekly', label: '每周一' },
+  { key: 'monthly', label: '每月 1 号' },
+  { key: 'custom', label: '自定义' },
+]
+/* 原型给的是这三档；已有计划里别的时刻**必须原样留在选项里**（见 `schedTimeOptions`）。 */
+const SCHED_TIMES = ['08:00', '09:00', '18:00']
+/* 🆕 自定义 = "你在下面自己写" ⇒ 点它只把光标放进 cron 输入框，⛔ 不改写 cron：
+   改写会把用户手上的自定义表达式直接抹掉。 */
+const cronEl = ref(null)
+
+/** 5 段 cron → `{ period, time }`。**认不出来就是 `custom`**（⛔ 猜一个近似的周期：猜错=静默改期）。 */
+function parseSchedCron(text) {
+  const parts = String(text || '').trim().split(/\s+/)
+  if (parts.length !== 5) return { period: 'custom', time: '' }
+  const [mi, hh, dom, mon, dow] = parts
+  const two = (s) => (/^\d{1,2}$/.test(s) ? Number(s) : null)
+  const m = two(mi)
+  const h = two(hh)
+  const time = (m !== null && h !== null && m < 60 && h < 24)
+    ? String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') : ''
+  const std = mon === '*'
+  if (std && dom === '*' && dow === '*') return { period: 'daily', time }
+  if (std && dom === '*' && dow === '1') return { period: 'weekly', time }
+  if (std && /^0?1$/.test(dom) && dow === '*') return { period: 'monthly', time }
+  return { period: 'custom', time }
+}
+const schedParsed = computed(() => parseSchedCron(form.value.cron))
+const schedPeriod = computed(() => schedParsed.value.period)
+const schedTime = computed(() => schedParsed.value.time)
+/* 🔴 预置三档之外、**已存在**的那个时刻也要列为选项 —— 否则编辑一份 19:30 的计划时
+   下拉里找不到当前值：Firefox 会把它显示成空白，人一碰就静默改成了别的点。 */
+const schedTimeOptions = computed(() => {
+  const set = new Set(SCHED_TIMES)
+  if (schedParsed.value.time) set.add(schedParsed.value.time)
+  return [...set].sort()
+})
+/** 周期 + 时刻 → 5 段 cron（与 `parseSchedCron` 严格互逆；`custom` 返回空串，调用方别用）。 */
+function schedCron(period, hhmm) {
+  const [h, m] = String(hhmm || '08:00').split(':').map(Number)
+  const base = `${m || 0} ${h || 0} `
+  if (period === 'daily') return base + '* * *'
+  if (period === 'weekly') return base + '* * 1'
+  if (period === 'monthly') return base + '1 * *'
+  return ''
+}
+function pickPeriod(key) {
+  if (key === 'custom') {
+    nextTick(() => {
+      const el = cronEl.value
+      if (el && typeof el.focus === 'function') el.focus()
+    })
+    return
+  }
+  form.value.cron = schedCron(key, schedTime.value || '08:00')
+}
+function pickTime(v) {
+  if (!v || schedPeriod.value === 'custom') return
+  form.value.cron = schedCron(schedPeriod.value, v)
+}
+/** 组头药丸与卡片 meta 共用：「每日 08:00」/「每周一 09:00」/ 自定义时如实给原文。 */
+const schedFreqText = computed(() => {
+  const p = schedPeriod.value
+  if (p === 'custom') return String(form.value.cron || '').trim() || '未设周期'
+  const label = (SCHED_PERIODS.find((x) => x.key === p) || {}).label || ''
+  return schedTime.value ? label + ' ' + schedTime.value : label
+})
+const schedCronHint = computed(() => schedPeriod.value === 'custom'
+  ? '分 时 日 月 周 · 建议 ' + (cur.value ? cur.value.periodic_default || '—' : '—')
+  : '由上面的周期与时刻生成；直接改这里也行，芯片会跟着认')
+/* 🆕 批 3d（用户：「目前也没有指定时间区间的地方啊」）：计划的统计区间。
+   🔴 它**同时**是期次文案与取数窗口（服务端 `_period_with_cron` + `range_window` 用同一对值）
+   —— ⛔ 只写标题不改取数：那会做出"标题写着这一段、数是另一段"的报告，而屏上不报错。
+   三态如实：都空 = 按周期推；填一半 / 起点晚于终点 ⇒ 明说（服务端也会 400，别让人等到点保存）。 */
+const planRangeErr = computed(() => {
+  const st = String(form.value.range_start || ''), en = String(form.value.range_end || '')
+  if (!st && !en) return ''
+  if (!st || !en) return '统计区间要成对填（现在只填了一头）。'
+  if (st > en) return '统计起点晚于终点。'
+  return ''
+})
+/* 卡片右上角那句：一眼看出"这段是钉死的还是跟着周期走"（⛔ 留空时别显示一段假日期）。 */
+const planRangeText = computed(() => {
+  if (planRangeErr.value) return '区间不完整'
+  const st = String(form.value.range_start || ''), en = String(form.value.range_end || '')
+  if (!st || !en) return '按运行周期自动推'
+  return st + ' ~ ' + en
+})
+function clearPlanRange() {
+  form.value.range_start = ''
+  form.value.range_end = ''
+}
+/* 🔴 下次运行**永远不在这里推**（cron 推错一次就是"写着周一 9:00、实际跑的是别的点"，
+   而这种错不会报错）：只有**编辑态且 cron 一个字都没改**时才敢用服务端算好的那个值。 */
+const schedNextText = computed(() => {
+  const cron = String(form.value.cron || '').trim()
+  const p = asidePlan.value
+  if (p && cron === String(p.cron || '').trim()) return nextFireText(p)
+  return cron ? '保存后按「' + cron + '」由服务端计算' : '设置周期后由服务端计算'
+})
+/* 第四张卡的摘要：三件事（视觉 / 封面 / 失败提醒）先说结论，控件在下面。 */
+const schedLook = computed(() => {
+  const t = themes.value.find((x) => x.name === form.value.visual)
+  const cover = form.value.cover === '1' ? '加封面'
+    : (form.value.cover === '0' ? '不加封面' : '封面跟随模板')
+  return (t ? t.label : '视觉跟随模板') + ' · ' + cover
+    + (form.value.notify_on_failure === false ? ' · 失败不通知' : ' · 失败通知')
+})
 
 const plans = ref([])
 const planState = ref('loading')
@@ -1777,93 +2740,6 @@ const dictErr = ref('')
    （从回执按 id 点进来时，那一行可能还不在列表里 ⇒ 没有 `status` / `created_at`）。 */
 const auditRow = ref(null)
 const audit = ref({ state: '', data: null, err: '' })
-const audTab = ref('base')
-const AUD_TABS = [
-  { key: 'base', label: '概要' },
-  { key: 'sections', label: '章节与槽位' },
-  { key: 'gaps', label: '缺口与告警' },
-  { key: 'llm', label: '叙述调用' },
-  { key: 'spec', label: '生效结构' },
-]
-const audHead = computed(() => audit.value.data || auditRow.value || {})
-const specText = computed(() => {
-  const sn = (audit.value.data && audit.value.data.spec_snapshot) || null
-  /* 空对象 ⇒ 空串（界面按"没有留下快照"说）；⛔ 别渲染成 `{}` 让人以为是"结构是空的"。 */
-  return sn && Object.keys(sn).length ? JSON.stringify(sn, null, 2) : ''
-})
-
-/* ── 🆕 批 6：审计详情（规格 §9 A1~A6）的汇总与合规清单 ─────────────── */
-const audCopied = ref('')
-let _audCopiedTimer = null
-
-/** 复制这次运行的 spec 快照原文。 */
-async function copySpecJson() {
-  if (!specText.value) return
-  audCopied.value = await writeClipboard(specText.value)
-  if (_audCopiedTimer) clearTimeout(_audCopiedTimer)
-  _audCopiedTimer = setTimeout(() => { audCopied.value = '' }, 2500)
-}
-
-/** 统计汇总：**只用已采集的证据**数，⛔ 不拿总耗时/状态去反推。 */
-const audStats = computed(() => {
-  const d = audit.value.data || {}
-  let okSlots = 0
-  let gapSlots = 0
-  let rls = 0
-  let masked = 0
-  for (const sec of (d.sections || [])) {
-    for (const sl of (sec.slots || [])) {
-      if (sl.ok) okSlots += 1
-      else gapSlots += 1
-      if (sl.rls_applied) rls += 1
-      if ((sl.masked_columns || []).length) masked += 1
-    }
-  }
-  return {
-    okSlots, gapSlots, rls, masked,
-    gaps: (d.gaps || []).length,
-    warnings: (d.warnings || []).length,
-    calls: (d.llm_calls || []).length,
-  }
-})
-
-/** 合规清单。🔴 每一行都是三态：有据可查 / 这次没做 / 没读出来 ——
- *  ⛔ 不把"没做"渲染成"通过"（那是在替一次没发生的检查背书）。 */
-const audCompliance = computed(() => {
-  const d = audit.value.data || {}
-  const st = audStats.value
-  const out = []
-  out.push(d.sections_error
-    ? { t: '逐槽位证据', s: 'warn', note: `没读出来：${d.sections_error}` }
-    : { t: '逐槽位证据', s: 'ok',
-        note: `${st.okSlots + st.gapSlots} 个槽位逐个留证（取到数 ${st.okSlots} / 缺数据 ${st.gapSlots}）` })
-  out.push(st.rls
-    ? { t: '数据权限', s: 'ok', note: `${st.rls} 个槽位按数据权限过滤过` }
-    : { t: '数据权限', s: 'warn',
-        note: '这次没有槽位触发权限过滤 —— 不等于没有权限约束（也可能规则没配）' })
-  out.push(st.masked
-    ? { t: '脱敏', s: 'ok', note: `${st.masked} 个槽位有列被脱敏` }
-    : { t: '脱敏', s: 'warn', note: '没有槽位报告脱敏列 —— 不等于没有敏感列' })
-  if (d.alerts_error) {
-    out.push({ t: '缺口如实标注', s: 'warn', note: `缺口记录没读出来：${d.alerts_error}` })
-  } else {
-    out.push(st.gaps
-      ? { t: '缺口如实标注', s: 'warn', note: `${st.gaps} 条缺口已写进文档与运行记录` }
-      : { t: '缺口如实标注', s: 'ok', note: '这次没有缺口' })
-  }
-  /* 🔴 数值核对的三态：两遍式才做；单遍式/没写叙述 ⇒ **没做**（⛔ 说成通过）。 */
-  if (!st.calls) {
-    out.push({ t: '叙述数值核对', s: 'warn', note: '这次没写叙述或没留下调用记录 ⇒ 核对没有执行' })
-  } else if ((d.llm_calls || []).some((c) => c.mode === 'two_pass')) {
-    out.push(st.warnings
-      ? { t: '叙述数值核对', s: 'warn', note: `${st.warnings} 条数字在数据里找不到出处` }
-      : { t: '叙述数值核对', s: 'ok', note: '已逐章核对，没有可疑数字' })
-  } else {
-    out.push({ t: '叙述数值核对', s: 'warn', note: '单遍式不核对数字 ⇒ 这项没有执行' })
-  }
-  return out
-})
-
 /* 🆕 R3：计划表行展开（一次只开一行，与运行记录同一套交互）。 */
 const openPlanId = ref('')
 function togglePlanRow(p) {
@@ -1879,12 +2755,6 @@ function _scrollPaneIntoView() {
   }, 0)
 }
 
-/* 下次执行：停用的计划**永远不跑** ⇒ 写「已停用」，⛔ 不给一个时间；
-   服务端算不出来（空串）也如实说，⛔ 不编。 */
-function nextFireText(p) {
-  if (!p || !p.enabled) return '已停用'
-  return p.next_fire_at || '算不出来'
-}
 
 /* 展开行里的绑定概览。`display_bindings` 已把 metric id 换成**当前名字**，
    这里只做"填了几个、叫什么"的摘要（多指标槽位值是逗号串）。 */
@@ -1909,35 +2779,158 @@ function coverText(v) {
   return v ? '加封面' : '不加封面'
 }
 
+/* 🆕 批 C③：叙述口味三档。`key` 与后端 `report/narrative.py::TONES` 的**键**一一对应
+   （`''` = 标准 ⇒ 只走红线，与加三档之前逐字节一致）。
+   🔴 这里只写键 + 一句人话，⛔ 别把整段话术抄一份到前端：话术只有后端一份，
+   抄一份之后改后端那句话，前端存下去的还是老说法，而两边都不报错。 */
+const TONE_TIERS = [
+  { key: '', label: '标准', desc: '按模板出厂措辞' },
+  { key: '简明', label: '简明', desc: '只留结论与关键数' },
+  { key: '详实', label: '详实', desc: '补口径、逐条展开' },
+]
+
 const form = ref({ name: '', cron: '', recipients: '', bindings: {}, visual: '', cover: '',
-                   prompt_id: '',
+                   /* 🆕 轴 C：文件格式，三态 —— `''` = 跟随模板（⛔ 别回填成模板的值：
+                      那样"跟随"就被焊死，模板以后改格式它也不跟了）。 */
+                   format: '',
+                   tone: '', notify_on_failure: true,
                    /* 🆕 批 B：两遍式叙述，三态 —— `''` = 跟随模板（⛔ 别回填成模板的值：
                       那样"跟随"就被焊死成一个具体值，模板以后改它也不跟了）。 */
                    two_pass: '' })
 const editing = ref('')          // 正在编辑的计划 id；空 = 新建
 
-/* 🆕 ④ 叙述文风。`reportPrompts` 是**列表形状**（每条只有 80 字 `preview`）——
-   编辑前必须走 `getReportPrompt` 拿全文，⛔ 别拿 preview 回填（见 store 那段注释）。 */
-const reportPrompts = ref([])
+/* 🆕 批 B：右辅栏的「下次运行」与那句提示。
+   🔴 新建时服务端**还没算过**下次时间 ⇒ 只说"保存后按周期计算"，⛔ 在前端自己推 cron
+   （推错一次就是"屏上写着周一 9:00、实际跑的是别的点"，而这种错不会报错）。
+   编辑态读**这条计划自己**的 `next_fire_at`，停用 / 算不出来一律如实说（走 `nextFireText`）。 */
+const asidePlan = computed(() => plans.value.find(p => p.id === editing.value) || null)
+const asideNext = computed(() => {
+  /* 🆕 第十轮：右栏与中栏周期卡**共用一套口径**（`schedNextText`）——
+     两处各写一遍时，编辑态改了 cron 会出现"中栏说保存后重算、右栏还在报旧时间"。
+     ⛔ 没设周期时也别再说"保存会被挡下"：上一行与底部操作条都已经说了。 */
+  return schedNextText.value
+})
+/* 🆕 2026-10-31（用户提出，按其原型）：右栏两张只读卡。
+   🔴 结构与中栏 ③ 同源（`activeSections`）—— ⛔ 不在这里另算一遍：
+   两处各算一次，改 ③ 之后右边会悄悄停在旧结构上。 */
+const structMetaText = computed(() => {
+  if (struct.value) return '已改为自定义结构'
+  return cur.value && cur.value.editable ? '模板自带 · 可编辑' : '出厂 · 不可编辑'
+})
+const isSlotBound = (heading, label) => _bindingNames(heading + '.' + label).length > 0
+const boundNamesText = computed(() => {
+  const names = []
+  for (const r of slotRows.value) names.push(..._bindingNames(r.key))
+  return names.length ? names.join('、') : '尚未绑定'
+})
+const cronSet = computed(() => !!String(form.value.cron || '').trim())
+const cronText = computed(() => String(form.value.cron || '').trim() || '未设周期')
+const allBound = computed(() => boundCount.value === slotRows.value.length)
+const toneLabel = computed(() => {
+  const hit = TONE_TIERS.find((t) => t.key === (form.value.tone || ''))
+  return hit ? hit.label : '标准'
+})
+/* 🆕 2026-10-31（用户：「多了一块啊，最下面的去掉，只留下：下次运行 / 设置运行周期后自动运行」）：
+   这里原本还有一条 `.rpt-railwarn` 警示条，现在**删掉**了 —— 它说的三句话底栏
+   `.rpt-precheck` 逐字都有（`text` + `warn` 两个 span），于是同一句
+   「设置运行周期后即可保存」在一屏上出现两次，看起来像两块不同的东西。
+   ⛔ 别再往这张卡底部加提示：要加先看底栏是不是已经有了。
+   留空槽位那句说明仍然在「绑定指标槽位」组的第一行（那里才是它管的地方）。 */
+
+/* 🆕 2026-10-30（第三轮）：右栏那块"能不能保存"清单。
+   🔴 `block` 只给**真会把保存打回来**的两件事：模板结构不合法、周期没填（服务端 400）。
+   指标没绑满 / 收件人为 0 都是**合法状态**（报告里标注缺数据、没人收就不发信），
+   ⇒ 只作提示，⛔ 跟阻断项一样亮红（那会把"选择"说成"故障"）。 */
+const checkItems = computed(() => {
+  const items = [{
+    key: 'binds', name: '绑定指标', block: false,
+    ok: boundCount.value > 0,
+    value: boundCount.value + ' / ' + slotRows.value.length + ' 项',
+  }]
+  if (canPlan.value) {
+    const cron = String(form.value.cron || '').trim()
+    items.push({ key: 'cron', name: '运行周期', block: true, ok: !!cron, value: cron || '未设置' })
+    items.push({
+      key: 'rcpt', name: '收件人', block: false,
+      ok: recipientCount.value > 0,
+      value: recipientCount.value ? recipientCount.value + ' 位' : '未添加',
+    })
+  }
+  items.push({
+    key: 'struct', name: '模板结构', block: true,
+    ok: !structErr.value,
+    value: structErr.value ? '待修' : '正常',
+  })
+  return items
+})
+const checkBlocked = computed(() => checkItems.value.some((c) => c.block && !c.ok))
+
+/* 🆕 2026-10-30（第八轮）：组标题的**完成度**。序号点与摘要药丸共用这一个来源 ——
+   ⛔ 两处各算一遍，迟早一处绿一处灰，而屏上分不清哪个可信。
+   🔴 只给**真会拦保存**的事上警示色：`warn` 只有「周期没填」与「结构待修」两种；
+   指标没绑满 / 没设收件人都是**合法选择**（报告里标注缺数据 / 只发给自己）⇒ `idle`，
+   ⛔ 画成红的等于把"选择"说成"故障"。 */
+const bindsState = computed(() => {
+  const total = slotRows.value.length
+  return total && boundCount.value >= total ? 'done' : 'idle'
+})
+const schedState = computed(() => (
+  !canPlan.value ? 'idle' : (String(form.value.cron || '').trim() ? 'done' : 'warn')
+))
+const structState = computed(() => (structErr.value ? 'warn' : 'done'))
+/* 🆕 2026-10-31：④ 的状态恒为 `done` —— 口味永远有一个合法值（`''` = 标准），
+   文风提示词那层下线后这里**没有**可失败的状态。⛔ 别把它画成 idle/warn：
+   那是把"选择"说成"没配"/"故障"。 */
+const promptState = computed(() => 'done')
+
+/* 🆕 2026-10-30（第六轮）：右栏「还差什么」→ 中栏对应那一组的定位。
+   🔴 三件事必须一起做，少一件这个动作就等于没发生：
+   ① 把那一组**展开**（折叠着滚过去，滚到的是一个标题行）；
+   ② 滚到**可视区**（容器是 `.rpt-pane`）；
+   ③ 亮 1.6s 把视线钉住（滚过去但整屏长得一样时，人找不到刚才那一下是给谁亮的）。
+   ⚠️ `data-g` 是给这里用的锚点（三组各一个），⛔ 别改成按序号 `nth-child`：
+   ②③ 是 `v-if="canPlan"` 的，非管理员时序号会错位。 */
+const JUMP_GROUP = { binds: 'binds', cron: 'sched', rcpt: 'sched', struct: 'struct' }
+/* 🆕 第十轮：② 组现在是**三张平铺卡** ⇒ 滚到"这一组"还不够，得把**那一张卡**也点亮，
+   否则滚过去看到的是三张卡横在那里，人还得自己找哪张是「周期」（等于没做定位）。
+   与组级的 `flashKey` 分开：卡片亮的是自己那颗，⛔ 共用一个 ref 会让两张卡同时亮。 */
+const JUMP_ROW = { cron: 'cron', rcpt: 'rcpt' }
+const jumpRow = ref('')
+let jumpRowTimer = 0
+const flashKey = ref('')
+let flashTimer = 0
+function jumpTo(key) {
+  const g = JUMP_GROUP[key]
+  if (!g) return
+  openGroups.value = { ...openGroups.value, [g]: true }
+  if (JUMP_ROW[key]) {
+    jumpRow.value = JUMP_ROW[key]
+    clearTimeout(jumpRowTimer)
+    jumpRowTimer = setTimeout(() => { jumpRow.value = '' }, 1600)
+  }
+  nextTick(() => {
+    const el = document.querySelector('[data-g="' + g + '"]')
+    if (!el) return
+    el.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    flashKey.value = g
+    clearTimeout(flashTimer)
+    flashTimer = setTimeout(() => { flashKey.value = '' }, 1600)
+  })
+}
+/* 通过的行点了什么都不做（`jump` 类也不给）—— 一行可点、点了没反应，比不可点更像坏了。 */
+/* 🆕 2026-10-31：摘要行 → 中栏定位。🔴 只有**没配好**的行可点（`ok` 为真时是普通文本）。 */
+function onSumRow(key, ok) {
+  if (ok) return
+  jumpTo(key)
+}
+onBeforeUnmount(() => { clearTimeout(flashTimer); clearTimeout(gapTimer) })
+
+/* 🆕 ④ 叙述层（2026-10-31 起只剩平台红线）。
+   🔴 红线原文**由服务端给**（`GET /reports/narrative`）：前端写死一份 ⇒ 改了
+   `report/narrative.py::REDLINE` 屏上还是旧的，而屏上正是用户学习它的地方。
+   ⛔ 别把「文风提示词」那套 UI/状态接回来（用户：「这个口味就是文风」）。 */
 const promptsRedline = ref('')
 const promptsErr = ref('')
-const promptDraft = ref(null)    // null = 收起；否则 `{ id, name, description, system_prompt }`
-const promptBusy = ref(false)
-const promptErr = ref('')
-
-const promptPicked = computed(() => reportPrompts.value
-  .find((p) => p.id === form.value.prompt_id) || null)
-const promptSummary = computed(() => {
-  if (promptsErr.value) return '列表没读到'
-  const p = promptPicked.value
-  return p ? p.name : '不用文风'
-})
-/* 能否改这条：个人模板只有建它的人能改；空间公共的只有管理员能改。
-   ⚠️ 列表形状里**没有** `can_edit`（`_shape()` 只给 `mine`/`scope`），所以这里算；
-   服务端才是真值（越权会 403），这里只是别把必然失败的按钮画出来。 */
-function canEditPrompt(p) {
-  return !!p && (!!p.mine || (p.scope === 'tenant' && canPlan.value))
-}
 const note = ref('')
 const err = ref('')
 const saving = ref(false)
@@ -1967,6 +2960,19 @@ const SMTP_CONSOLE_URL = '/?open=email-smtp'
    自己再开一个读端点去判，会和服务端真正的发送结果打架（读到了但连不上 ≠ 能发）。 */
 function _mentionsSmtp(s) { return String(s || '').toUpperCase().includes('SMTP') }
 const smtpInErr = computed(() => _mentionsSmtp(err.value))
+
+/* 🆕 2026-11-04：失败浮卡 3s 自动淡出（用户：「主动滑出 3s 主动淡出」）。
+   🔴 到点是**清空 `err`**，⛔ 不是只把卡片藏起来：`err` 不清，再点一次同样的操作
+   赋的还是同一句话 ⇒ `watch` 不触发、卡片**永远不再出现**（静默）。
+   🔴 `smtpInErr` 那一类**不自动走**：它存在的意义是带人去配置，3s 后消失等于没给入口。
+   ⚠️ 计时器必须随组件卸载清掉：切走这一屏后 3s 才触发就是改一个已卸载组件的状态。 */
+let errTimer = null
+watch(err, (v) => {
+  if (errTimer) { clearTimeout(errTimer); errTimer = null }
+  if (!v || smtpInErr.value) return
+  errTimer = setTimeout(() => { err.value = ''; errTimer = null }, 3000)
+})
+onBeforeUnmount(() => { if (errTimer) clearTimeout(errTimer) })
 const smtpInSendOut = computed(() =>
   ((sendOut.value && sendOut.value.results) || []).some(r => !r.ok && _mentionsSmtp(r.reason)))
 
@@ -2007,7 +3013,17 @@ const mailReason = ref('')
    保存计划成功 / 收起面板时清掉。⛔ 不做多模板多份草稿：会变成看不见的垃圾堆。
    ⚠️ 只在这台浏览器里有效；存不进（隐私模式、配额满）**静默放弃** ——
    草稿是锦上添花，绝不能因为它失败就让填写本身失败。 */
-const DRAFT_KEY = 'octoever.report-draft.v1'
+/* 🔴 键必须带**空间 + 用户**（v1 是单单一份，谁都能读到谁的）：
+   草稿里装的是绑定、收件人、计划名 —— 换个空间登录还看到上一个空间的填写，
+   等于把 A 空间的指标名绑进 B 空间的计划，而屏上一切正常、保存也不报错。
+   同一条纪律见 `stores/app.js` 的 `agent.filesSeen`（那里连用户名一起进键）。
+   ⚠️ 身份还没到时写 `?`（那一档只会在登录态的极短窗口里出现，不会串给别人）。 */
+const DRAFT_SCOPE = (app.tenantId || '?') + '.' + (app.username || '?')
+const DRAFT_KEY = 'octoever.report-draft.v2.' + DRAFT_SCOPE
+/* v1 是**已经上线过**的旧键（不带身份）。⛔ 直接弃用 = 用户升级后昨天填的没了、
+   屏上一句解释都没有。⇒ 读到就认一次，随即迁到 v2 并删掉旧的；
+   ⚠️ 只在**身份已知**时迁（`?.?` 底下迁等于没迁，还会把别人那份留成孤儿）。 */
+const DRAFT_LEGACY_KEY = 'octoever.report-draft.v1'
 const DRAFT_TTL_MS = 7 * 24 * 3600 * 1000
 const draftRestored = ref(false)   // 这次进来恢复了上次的草稿 ⇒ 界面上说一句
 
@@ -2023,6 +3039,26 @@ const struct = ref(null)
    ⚠️ 声明位置在这里而不是向导那段：下面 `if (_draft)` 在**模块顶层**就会读它，
    引到还没初始化的 `const` 是 ReferenceError（同 `struct` 那条注释）。 */
 const wizSlotMeta = ref({})
+/* 🆕 批 3b：**计划级**输出形式，键 = `章节.槽位`（与绑定键同形）。
+   🔴 与 `wizSlotMeta` 分开：它进覆盖的顶层 `slot_outputs`，**不带 `sections`**
+   ⇒ 结构仍跟随模板。这样出厂模板上也能配「只出图」，而计划不会被固化。
+   `''` / 缺键 = 跟随模板。 */
+const planOutputs = ref({})
+/* 🆕 2026-11-04：**计划级**图型，键 = `章节.槽位`（与 `planOutputs` 同形）。
+   🔴 进覆盖的顶层 `slot_charts`，**不带 `sections`** ⇒ 计划不固化结构。
+   没有它，换图型只能「改成自定义结构」⇒ 计划脱离出厂模板。 */
+const planCharts = ref({})
+/* 🆕 2026-11-05：**计划级**分组维度，键 = `章节.槽位`，值是维度数组。
+   🔴 进覆盖的顶层 `slot_dims`，**不带 `sections`** ⇒ 计划仍跟随模板。
+   用户原话：「这个 sql 没有选择着色的列…前端是不是应该让其选择好呢」——
+   没有它，「这一格按哪一列分组」只能靠模板写死，或者是"改成自定义结构"
+   （计划从此脱离出厂模板）。 */
+const planDims = ref({})
+/* 🆕 2026-11-04：**计划级**「哪些章允许画示意图」，值是章节标题数组。
+   🔴 与 `struct` 互斥使用：有计划自己的结构时，`diagram` 写在章节对象上；
+   只有**跟随模板**（`struct === null`）时才走顶层 `diagram_sections`
+   —— 出厂模板只读，没有这条路就只能在"固化结构"与"没有示意图"之间二选一。 */
+const planDiagrams = ref([])
 
 function _normSections(list, key) {
   const out = []
@@ -2032,6 +3068,8 @@ function _normSections(list, key) {
       heading: String(s.heading || ''),
       narrative: !!s.narrative,
       narrative_hint: String(s.narrative_hint || ''),
+      // 🆕 2026-11-04：漏读 ⇒ 一存就静默关掉示意图（与 narrative 同一条纪律）。
+      diagram: !!s.diagram,
       slots: (Array.isArray(s[key]) ? s[key] : []).map(x => String(x || '')),
       results: (Array.isArray(s.results) ? s.results : []).map(x => String(x || '')),
     })
@@ -2040,13 +3078,32 @@ function _normSections(list, key) {
 }
 
 function draftClear() {
-  try { localStorage.removeItem(DRAFT_KEY) } catch (e) { /* 见上 */ }
+  try {
+    localStorage.removeItem(DRAFT_KEY)
+    localStorage.removeItem(DRAFT_LEGACY_KEY)
+  } catch (e) { /* 见上 */ }
   draftRestored.value = false
 }
 
 function draftLoad() {
   try {
-    const raw = localStorage.getItem(DRAFT_KEY)
+    let raw = localStorage.getItem(DRAFT_KEY)
+    if (!raw) {
+      /* 老键那一份**认一次就搬走**：搬到当前身份名下再删旧的。
+         ⚠️ 身份未知（`?`）时只读不搬 —— 搬进 `?.?` 等于把这份锁死给第一个进来的人。 */
+      const old = localStorage.getItem(DRAFT_LEGACY_KEY)
+      if (old) {
+        if (DRAFT_SCOPE.indexOf('?') < 0) {
+          try {
+            localStorage.setItem(DRAFT_KEY, old)
+            localStorage.removeItem(DRAFT_LEGACY_KEY)
+            raw = old
+          } catch (e) { raw = old }
+        } else {
+          raw = old
+        }
+      }
+    }
     if (!raw) return null
     const d = JSON.parse(raw)
     /* 形状逐项验：localStorage 是用户可改的，坏形状直接当没有草稿，
@@ -2063,6 +3120,14 @@ function draftLoad() {
        回来"这条路会把图静默丢掉：结构还在、绑定还在、只有图没了，而保存不报错。 */
     if (d.slotMeta !== undefined && d.slotMeta !== null
         && (typeof d.slotMeta !== 'object' || Array.isArray(d.slotMeta))) return null
+    /* 🆕 批 3b：计划级输出形式。坏形状 ⇒ 当没有草稿（与上面同一条）。 */
+    if (d.outputs !== undefined && d.outputs !== null
+        && (typeof d.outputs !== 'object' || Array.isArray(d.outputs))) return null
+    /* 🆕 2026-11-04：计划级图型。坏形状 ⇒ 当没有草稿（与上面同一条）。 */
+    if (d.charts !== undefined && d.charts !== null
+        && (typeof d.charts !== 'object' || Array.isArray(d.charts))) return null
+    /* 🆕 2026-11-04：跟随模板时勾的示意图章节（数组）。坏形状 ⇒ 当没有草稿。 */
+    if (d.diagrams !== undefined && d.diagrams !== null && !Array.isArray(d.diagrams)) return null
     if (typeof d.at === 'number' && Date.now() - d.at > DRAFT_TTL_MS) {
       localStorage.removeItem(DRAFT_KEY)
       return null
@@ -2071,11 +3136,29 @@ function draftLoad() {
   } catch (e) { return null }   // 坏 JSON / 隐私模式读不到 ⇒ 当作没有草稿
 }
 
+/* 🔴 草稿记的是**用户改过的东西**，不是"页面打开过"。`loadTemplates()` 把 `picked`
+   从 `''` 填成模板 id 同样会触发下面那条 deep watch —— 没有基线的话，每次进来都会写一份
+   默认值草稿，下次进来横幅说「已恢复上次没保存的填写」，而人什么都没改过。
+   ⇒ 只在与**最近一次落地态**（模板默认 / 已存计划 / 刚保存 / 刚恢复）不同时才写。
+   `draftReady` 之前的写一律跳过：首屏 `loadAll()` 还没回来时，300ms 定时器看到的
+   只是半成品，落下去就是一份假草稿。 */
+let draftBase = ''
+let draftReady = false
+function draftSig() {
+  return JSON.stringify([picked.value, editing.value || '', form.value, struct.value, wizSlotMeta.value, planOutputs.value, planCharts.value, planDims.value, planDiagrams.value])
+}
+function draftMarkClean() {
+  draftBase = draftSig()
+  draftReady = true
+}
+
 let draftTimer = null
 function draftSave() {
-  if (!picked.value) return
+  if (!picked.value || !draftReady) return
   clearTimeout(draftTimer)
   draftTimer = setTimeout(() => {
+    // 与落地态逐字段相同 ⇒ 没有"没保存的填写"，⛔ 别落一份让人下次以为丢过东西的草稿
+    if (draftSig() === draftBase) return
     try {
       localStorage.setItem(DRAFT_KEY, JSON.stringify({
         picked: picked.value,
@@ -2085,6 +3168,10 @@ function draftSave() {
         // 自定义结构就没了（而改结构的成本比填绑定高得多）。
         struct: struct.value,
         slotMeta: wizSlotMeta.value,
+        outputs: planOutputs.value,
+        charts: planCharts.value,
+        dims: planDims.value,
+        diagrams: planDiagrams.value,
         at: Date.now(),
       }))
     } catch (e) { /* 见上：草稿存不下不影响填写 */ }
@@ -2112,13 +3199,24 @@ if (_draft) {
     // 🔴 草稿里是用户可改的任意值 ⇒ 只认字符串；不认识的值服务端会 400，
     //    但那要等用户点保存才知道，所以这里至少挡住"对象/数组"。
     visual: typeof f.visual === 'string' ? f.visual : '',
+    // 🆕 轴 C：三态格式，只认字符串；不认识的值服务端会 400。
+    format: typeof f.format === 'string' ? f.format : '',
     // 三态：`''` = 跟随模板（⛔ 别把草稿里的 false 变成显式"不要封面"）。
     // 草稿存的是下拉的字符串值，服务端回的是布尔/null —— 两种形状都要认。
     cover: (f.cover === '1' || f.cover === true) ? '1'
       : ((f.cover === '0' || f.cover === false) ? '0' : ''),
-    // 文风：只认字符串（草稿是用户可改的任意值）。不在列表里的 id 由界面**明说**，
-    // ⛔ 别在这里静默清掉 —— 那会让"我选过一条"变成"我自己没选"。
-    prompt_id: typeof f.prompt_id === 'string' ? f.prompt_id : '',
+    /* 🔴🔴 这一处是**白名单重建**：上面每一项都写死，漏一个键的表现是"刷新后那个控件是空的"
+       —— 下拉没有匹配项（用户报的「撰写方式刷新后为空」就是漏了 `two_pass`）、
+       单选一个都没选中（`tone`）、勾选悄悄变未勾（`notify_on_failure`）。
+       ⇒ 新增任何 `form` 键，**三处**（这里 / `pickTemplate` / `editPlan`）必须同时加
+       （结构检查把它们三处的键集合钉成相等，`DF1`）。未知值一律回落默认值，⛔ 原样喂给控件。 */
+    tone: typeof f.tone === 'string' ? f.tone : '',
+    notify_on_failure: f.notify_on_failure !== false,
+    two_pass: (f.two_pass === '1' || f.two_pass === '0') ? f.two_pass : '',
+    // 🆕 批 3d：统计区间（`YYYY-MM-DD`，都空 = 按周期推）。三态由 `planRangeErr` 判，
+    //     ⛔ 在这里折成"只留一头"：半截区间服务端会 400，草稿里原样留着让人看见更好改。
+    range_start: String(f.range_start || ''),
+    range_end: String(f.range_end || ''),
   }
   const st = _normSections(_draft.struct, 'slots')
   struct.value = st.length ? st : null
@@ -2129,11 +3227,55 @@ if (_draft) {
     if (v && typeof v === 'object' && !Array.isArray(v)) meta[String(k)] = v
   }
   wizSlotMeta.value = meta
+  planOutputs.value = _normOutputs(_draft.outputs)
+  planCharts.value = _normCharts(_draft.charts)
+  planDims.value = _normDims(_draft.dims)
+  planDiagrams.value = _normDiagramSections(_draft.diagrams)
   draftRestored.value = true
 }
-watch([picked, editing, form, struct, wizSlotMeta], draftSave, { deep: true })
+watch([picked, editing, form, struct, wizSlotMeta, planOutputs, planCharts, planDims,
+       planDiagrams], draftSave, { deep: true })
 
 const cur = computed(() => templates.value.find(t => t.id === picked.value) || null)
+
+/** 预览里的示意图源码 → 一个 mermaid 围栏的 HTML。
+    🔴 `v-mermaid` 只认 `pre > code.language-mermaid`（对话屏那条渲染链的入口），
+    所以这里必须拼成**围栏**再走 `renderMarkdown`（它自带 `<` 转义 + DOMPurify 两道），
+    ⛔ 别手拼 innerHTML —— 源码是模型写的，按不可信输入处理。 */
+function mmdHtml(src) {
+  return renderMarkdown('```mermaid\n' + String(src || '') + '\n```')
+}
+
+/* 🔴 说明里可能带 Markdown 的 `**加粗**`（出厂模板曾经就是这么写的，已改；但服务端文字
+   还可能有别的来源）。插值会把星号原样画出来（用户看到的就是两个星号），所以只**去标记**：
+   ⛔ 别改成 `v-html` 渲染成 <b>：那段文字来自服务端，等于给自己开一条注入面。 */
+const descText = computed(() => String((cur.value && cur.value.description) || '')
+  .replace(/\*\*/g, ''))
+
+/* 🆕 2026-10-31（用户提出）：卡片底部那排信息。
+   ⚠️ 全部从**已有数据**算，⛔ 不新增请求、⛔ 不编时间：
+   - `计划`：模板 id 对计划的 `report_id`（后端就叫这个名字，别改成 template_id）；
+   - `最近使用`：这一份模板名下计划的 `last_run_at` **最大值**。一条计划都没有 ⇒
+     如实说「还没有计划用过」；有计划但从没跑过 ⇒ 「有 N 条计划，都还没跑过」。
+     ⛔ 别拿 `updated_at` 冒充"使用" —— 改个名字就会显得"刚用过"。 */
+const tplPlans = computed(() => (plans.value || []).filter(p => p.report_id === picked.value))
+const tplPlanCount = computed(() => tplPlans.value.length)
+const tplLastUsedText = computed(() => {
+  const times = tplPlans.value.map(p => p.last_run_at).filter(Boolean)
+  if (!times.length) {
+    return tplPlans.value.length ? '计划都还没跑过' : '还没有计划用过'
+  }
+  /* 后端给的是本地朴素 ISO 串 ⇒ 按字典序比即可拿到最新的那条（同格式定长）。 */
+  const newest = times.slice().sort().pop()
+  return relTime(newest) || newest
+})
+
+/* 版式档的中文名：与「导出」弹窗**同一份词表**（`EXP_LAYOUTS`），此处只做查表。
+   ⚠️ `EXP_LAYOUTS` 声明在文件后半段 —— 函数在渲染时调用，那时早已初始化。 */
+function layoutLabelOf(k) {
+  const hit = EXP_LAYOUTS.find((o) => o.key === (k || 'plain'))
+  return hit ? hit.label : (k || '通用版式')
+}
 
 /* 头部胶囊用的视觉档中文名（`themes` 随模板列表一起下发；查不到就原样显示）。 */
 const visualLabel = computed(() => {
@@ -2150,9 +3292,8 @@ function factorySections(t) { return _normSections(t && t.sections, 'metrics') }
 /** 当前**生效**的章节（自定义优先，否则出厂）。绑定行也从这里长出来。 */
 const activeSections = computed(() => struct.value || factorySections(cur.value))
 
-const activeSectionsText = computed(() => activeSections.value
-  .map(s => s.heading + '：' + ([...s.slots, ...s.results].join(' / ') || '叙述'))
-  .join('；'))
+/* ⚠️ 原先还有一个 `activeSectionsText`（给「章节」折叠用）。2026-10-31 用户要求
+   把那一块整个删掉 —— 章节名与槽位在下面的①里本来就逐条列着，"再抄一遍"没有增量信息。 */
 
 /* 🔴 前端先判一遍的**唯一理由**是"别让人填到点保存才知道"：服务端
    `apply_override` 才是真值（这里能放过、那边 400 的组合以那边为准）。 */
@@ -2180,11 +3321,94 @@ const structErr = computed(() => {
   return ''
 })
 
+/* 🆕 2026-11-01：**模板自身**结构的合法性（保存前当场说，服务端同样会 400）。
+   🔴 这里 ⛔ 不判"绑没绑指标"：绑定是**计划**上的事（`form.bindings`），
+   模板只是骨架 —— 同一份模板可以被多份计划绑不同的指标。
+   其余规则与服务端 `validate_registry` 对齐：≥1 章、标题非空且唯一、槽位名非空且章内唯一、
+   整份至少有一个槽位（数据槽位或结果槽位）。 */
+const tplStructErr = computed(() => {
+  if (!tplStructOpen.value) return ''
+  const list = tplStruct.value
+  if (!list.length) return '至少要有一章'
+  const hs = list.map(s => String(s.heading || '').trim())
+  if (hs.some(h => !h)) return '章节标题不能为空'
+  const dupH = hs.find((h, i) => hs.indexOf(h) !== i)
+  if (dupH) return `章节标题重复：${dupH}`
+  let total = 0
+  for (const s of list) {
+    const ls = (s.slots || []).map(x => String(x.label || '').trim())
+    if (ls.some(x => !x)) return `「${s.heading}」里有空的槽位名`
+    const dupL = ls.find((x, i) => ls.indexOf(x) !== i)
+    if (dupL) return `「${s.heading}」里槽位名重复：${dupL}`
+    total += ls.length + (s.results || []).length
+  }
+  if (!total) return '一个槽位都没有（只有叙述 = 不是报告，是文章）'
+  return ''
+})
+
 const _renameFrom = { sec: null, old: '', slot: -1 }
 
+/** 原始 `structure.sections` 里**槽位对象**除 `label` 外的其余键（维度/图/过滤…），
+ *  按槽位名收集。⚠️ 同名槽位出现在多章时后者覆盖前者 —— 与 `wizSlotMeta`
+ *  本来的键法一致（`overrideOf()` 也是按名字并回去的）。 */
+function _slotMetaFromRaw(sections) {
+  const out = {}
+  for (const s of Array.isArray(sections) ? sections : []) {
+    for (const x of (Array.isArray(s && s.slots) ? s.slots : [])) {
+      if (!x || typeof x !== 'object' || !x.label) continue
+      const meta = Object.assign({}, x)
+      delete meta.label
+      if (Object.keys(meta).length) out[String(x.label)] = meta
+    }
+  }
+  return out
+}
+
 function editStructure() {
-  if (!cur.value) return
-  struct.value = factorySections(cur.value)
+  /* 🔴 出厂模板/别人的模板：结构只读 —— ③ 那一支根本不渲染「改成自定义结构」，
+     这里再挡一道，防止其它入口（两遍式开关、向导回填）绕过。 */
+  if (!cur.value || !cur.value.editable) return
+  /* 🔴 自定义模板优先取**原始差量** `structure`：材料化的 `sections` 只剩槽位名，
+     向导/高级设置挂在槽位上的维度与图已经不在了 —— 从它起手再「存进这份模板」，
+     等于把这些配置**静默清空**（与模板自身编辑器 `openTplStruct()` 同一条红线）。
+     出厂模板没有可写的 structure，仍按材料化结果起手。 */
+  const raw = cur.value.editable && cur.value.structure
+    && Array.isArray(cur.value.structure.sections)
+    ? cur.value.structure.sections : []
+  if (raw.length) {
+    struct.value = raw.map(s => ({
+      heading: String(s.heading || ''),
+      narrative: !!s.narrative,
+      narrative_hint: String(s.narrative_hint || ''),
+      diagram: !!s.diagram,
+      slots: (Array.isArray(s.slots) ? s.slots : [])
+        .map(x => String((x && typeof x === 'object') ? (x.label || '') : (x || '')))
+        .filter(Boolean),
+      results: (Array.isArray(s.results) ? s.results : []).map(x => String(x || '')),
+    }))
+    /* 槽位对象上的其余键原样挂在 `wizSlotMeta` 上：`overrideOf()` 会把它们
+       并回槽位对象 —— 少了这一步，光保住名字照样会丢配置。 */
+    wizSlotMeta.value = _slotMetaFromRaw(raw)
+    /* 🆕 批 3b：`output` 从槽位对象搬进计划级映射（键 = 章节.槽位），
+       ⛔ 不留在 `wizSlotMeta` 里 —— 否则 `overrideOf()` 会同时发两份。 */
+    const outs = Object.assign({}, planOutputs.value)
+    for (const s of raw) {
+      for (const x of (Array.isArray(s && s.slots) ? s.slots : [])) {
+        if (!x || typeof x !== 'object' || !x.output) continue
+        const val = String(x.output).trim().toLowerCase()
+        if (val === 'both' || val === 'chart' || val === 'table') {
+          outs[String(s.heading || '') + '.' + String(x.label || '')] = val
+        }
+      }
+    }
+    planOutputs.value = outs
+    for (const k of Object.keys(wizSlotMeta.value)) {
+      delete wizSlotMeta.value[k].output
+      if (!Object.keys(wizSlotMeta.value[k]).length) delete wizSlotMeta.value[k]
+    }
+  } else {
+    struct.value = factorySections(cur.value)
+  }
 }
 
 function resetStructure() {
@@ -2194,17 +3418,33 @@ function resetStructure() {
   // 向导给的维度/图是挂在**槽位名**上的；回出厂结构之后那些名字已经不在了，
   // 留着只会在下次同名槽位出现时"复活"一段谁也说不清来历的图配置。
   wizSlotMeta.value = {}
+  // 🆕 批 3b：输出形式同理（键 = 章节.槽位）。
+  planOutputs.value = {}
+  // 🆕 2026-11-04：计划级图型同理。
+  planCharts.value = {}
+  // 🆕 2026-11-05：计划级分组维度同理（键 = 章节.槽位；旧名字存回去就是 400）。
+  planDims.value = {}
+  // 🆕 2026-11-04：跟随模板时的示意图名单同理（名字已经不在了）。
+  planDiagrams.value = []
 }
 
 function addSection() {
   if (!struct.value) editStructure()
   if (!struct.value || struct.value.length >= 20) return
   struct.value.push({ heading: '新章节', narrative: false, narrative_hint: '',
-                      slots: [], results: [] })
+                      diagram: false, slots: [], results: [] })
 }
 
 function removeSection(i) {
   if (!struct.value || struct.value.length <= 1) return
+  /* 🆕 批 3b：这一章的输出键跟着走（留着就是保存时 400「槽位不存在」）。 */
+  const sec = struct.value[i]
+  for (const lb of (sec && Array.isArray(sec.slots) ? sec.slots : [])) {
+    delete planOutputs.value[sec.heading + '.' + String(lb)]
+    delete planCharts.value[sec.heading + '.' + String(lb)]
+  }
+  planOutputs.value = Object.assign({}, planOutputs.value)
+  planCharts.value = Object.assign({}, planCharts.value)
   struct.value.splice(i, 1)
 }
 
@@ -2212,7 +3452,25 @@ function addSlot(sec) { sec.slots.push('新槽位') }
 function removeSlot(sec, i) {
   /* 槽位没了 ⇒ 它的草稿也一起扔（留着的话，将来同名槽位再加回来，
      草稿会**凭空重现**上一份没落盘的输入）。 */
-  delete drafts[sec.heading + '.' + String(sec.slots[i] || '')]
+  const key = sec.heading + '.' + String(sec.slots[i] || '')
+  delete drafts[key]
+  if (Object.prototype.hasOwnProperty.call(planOutputs.value, key)) {
+    const next = Object.assign({}, planOutputs.value)
+    delete next[key]
+    planOutputs.value = next
+  }
+  // 🆕 2026-11-04：图型键同理（留着就是保存时 400「槽位不存在」）。
+  if (Object.prototype.hasOwnProperty.call(planCharts.value, key)) {
+    const next = Object.assign({}, planCharts.value)
+    delete next[key]
+    planCharts.value = next
+  }
+  // 🆕 2026-11-05：分组维度键同理（同上：存回去就是 400）。
+  if (Object.prototype.hasOwnProperty.call(planDims.value, key)) {
+    const next = Object.assign({}, planDims.value)
+    delete next[key]
+    planDims.value = next
+  }
   sec.slots.splice(i, 1)
 }
 
@@ -2231,12 +3489,86 @@ function _moveBinding(from, to) {
   }
 }
 
+/** 槽位改名 ⇒ 挂在旧名下的维度/图跟着搬（⛔ 留旧键 = 存回去时新名字变"干净槽位"）。 */
+function _moveSlotMeta(from, to) {
+  if (!from || !to || from === to) return
+  const m = wizSlotMeta.value
+  if (!Object.prototype.hasOwnProperty.call(m, from)) return
+  m[to] = m[from]
+  delete m[from]
+}
+
+/** 🆕 批 3b：输出形式的键也是 `章节.槽位` ⇒ 改名必须一起搬。 */
+function _moveOutput(from, to) {
+  if (!from || !to || from === to) return
+  const m = planOutputs.value
+  if (!Object.prototype.hasOwnProperty.call(m, from)) return
+  const next = Object.assign({}, m)
+  next[to] = next[from]
+  delete next[from]
+  planOutputs.value = next
+}
+
+/** 🆕 2026-11-04：计划级图型的键同样是 `章节.槽位` ⇒ 改名必须一起搬。 */
+function _moveChart(from, to) {
+  if (!from || !to || from === to) return
+  const m = planCharts.value
+  if (!Object.prototype.hasOwnProperty.call(m, from)) return
+  const next = Object.assign({}, m)
+  next[to] = next[from]
+  delete next[from]
+  planCharts.value = next
+}
+
+/** 🆕 2026-11-05：计划级分组维度的键同样是 `章节.槽位` ⇒ 改名必须一起搬
+ *  （⛔ 不搬 = 存回去 400「槽位不存在」，而屏上还显示着选好的那一列）。 */
+function _moveDim(from, to) {
+  if (!from || !to || from === to) return
+  const m = planDims.value
+  if (!Object.prototype.hasOwnProperty.call(m, from)) return
+  const next = Object.assign({}, m)
+  next[to] = next[from]
+  delete next[from]
+  planDims.value = next
+}
+
+/** 🆕 2026-11-04：章节标题数组的形状闸（草稿 / 后端回包都用它）。 */
+function _normDiagramSections(raw) {
+  const out = []
+  for (const x of Array.isArray(raw) ? raw : []) {
+    const h = String(x || '').trim()
+    if (h && !out.includes(h)) out.push(h)
+  }
+  return out
+}
+
+/** 勾/取消「这一章允许画示意图」。🔴 换新数组，⛔ 原地 push/splice —— 后者不触发草稿 watch。 */
+function togglePlanDiagram(heading, on) {
+  const h = String(heading || '').trim()
+  if (!h) return
+  const rest = planDiagrams.value.filter(x => x !== h)
+  planDiagrams.value = on ? rest.concat([h]) : rest
+}
+
+/** 🆕 2026-11-04：标题改名 ⇒ 计划级的示意图名单跟着搬（⛔ 留旧名 = 存回去 400）。 */
+function _moveDiagram(from, to) {
+  if (!from || !to || from === to) return
+  if (!planDiagrams.value.includes(from)) return
+  planDiagrams.value = planDiagrams.value.map(x => (x === from ? to : x))
+}
+
 function onHeadingFocus(sec) { _renameFrom.sec = sec; _renameFrom.old = sec.heading }
 function onHeadingChange(sec) {
   if (_renameFrom.sec !== sec) return
   const old = String(_renameFrom.old || '')
   _renameFrom.old = sec.heading
-  for (const lb of sec.slots) _moveBinding(old + '.' + lb, sec.heading + '.' + lb)
+  for (const lb of sec.slots) {
+    _moveBinding(old + '.' + lb, sec.heading + '.' + lb)
+    _moveOutput(old + '.' + lb, sec.heading + '.' + lb)
+    _moveChart(old + '.' + lb, sec.heading + '.' + lb)
+    _moveDim(old + '.' + lb, sec.heading + '.' + lb)
+  }
+  _moveDiagram(old, sec.heading)
 }
 
 function onLabelFocus(sec, i) {
@@ -2249,33 +3581,66 @@ function onLabelChange(sec, i) {
   const old = _renameFrom.old
   _renameFrom.old = sec.slots[i]
   _moveBinding(sec.heading + '.' + old, sec.heading + '.' + sec.slots[i])
+  _moveSlotMeta(old, sec.slots[i])
+  _moveOutput(sec.heading + '.' + old, sec.heading + '.' + sec.slots[i])
+  _moveChart(sec.heading + '.' + old, sec.heading + '.' + sec.slots[i])
+  _moveDim(sec.heading + '.' + old, sec.heading + '.' + sec.slots[i])
 }
 
 /** 送后端的覆盖结构。`null` = 没改过（⛔ 别送 `{sections: 出厂结构}`：
  *  那样平台以后改出厂结构，这条计划还会钉着今天这份旧结构）。 */
 function overrideOf() {
-  if (!struct.value) return null
-  return {
-    /* 🆕 批 B：两遍式开关跟着结构一起走。留空 = **不写这个键** ⇒ `apply_override`
-       按模板继承（写 `false` 就等于把"跟随模板"焊成"关"）。
-       ⚠️ 它只能在有结构时下发：服务端的覆盖格式里「只钉开关」不存在
-       （`apply_override` 要求带 `sections`），所以 `onTwoPass` 会先固化结构。 */
-    ...(form.value.two_pass === '' ? {}
-        : { enable_two_pass_narrative: form.value.two_pass === '1' }),
-    sections: struct.value.map(s => ({
+  const outs = planOutputs.value
+  const hasOut = Object.keys(outs).length > 0
+  const charts = planCharts.value
+  const hasChart = Object.keys(charts).length > 0
+  const dims = planDims.value
+  const hasDims = Object.keys(dims).length > 0
+  const hasDiag = planDiagrams.value.length > 0
+  /* 🆕 批 3b：只改输出 ⇒ 只发 `slot_outputs`，**不带 `sections`**
+     ⇒ 计划不固化结构（模板以后改章节仍然跟着变）。
+     🆕 2026-11-04：只改图型 / 只勾示意图同理（顶层键，⛔ 不固化结构）。 */
+  if (!struct.value && !hasOut && !hasChart && !hasDims && !hasDiag) return null
+  const ov = {}
+  /* 🆕 批 B：两遍式开关跟着结构一起走。留空 = **不写这个键** ⇒ `apply_override`
+     按模板继承（写 `false` 就等于把"跟随模板"焊成"关"）。
+     ⚠️ 它只能在有结构时下发：服务端的覆盖格式里「只钉开关」不存在
+     （`apply_override` 要求带 `sections`），所以 `onTwoPass` 会先固化结构。 */
+  if (struct.value && form.value.two_pass !== '') {
+    ov.enable_two_pass_narrative = form.value.two_pass === '1'
+  }
+  if (struct.value) {
+    ov.sections = struct.value.map(s => ({
       heading: String(s.heading || '').trim(),
       narrative: !!s.narrative,
       ...(s.narrative_hint ? { narrative_hint: String(s.narrative_hint) } : {}),
+      // 🆕 2026-11-04：结构里带了 `diagram` ⇒ 走下面 `if (hasDiag)` 的**互斥**分支。
+      diagram: !!s.diagram,
       /* 🔴 槽位可以写成对象：向导给的**维度与图**就挂在这里（按槽位名）。
          只发 label 的话 `apply_override` 给的是"干净槽位" ⇒ 向导造的分项永远没图，
-         而保存与生成都不报错（设计稿 §1 的第 3 条）。 */
+         而保存与生成都不报错（设计稿 §1 的第 3 条）。
+         🆕 批 3b：`output` **不在这里发** —— 它统一走顶层 `slot_outputs`
+         （只改输出的计划不带 `sections`，也就不会把结构固化下来）。 */
       slots: s.slots.map(x => String(x || '').trim()).filter(Boolean).map(lb => {
         const meta = wizSlotMeta.value[lb]
-        return meta ? { label: lb, ...meta } : lb
+        if (!meta) return lb
+        const clean = Object.assign({}, meta)
+        delete clean.output
+        return Object.keys(clean).length ? { label: lb, ...clean } : lb
       }),
       results: s.results,
-    })),
+    }))
   }
+  if (hasOut) ov.slot_outputs = Object.assign({}, outs)
+  if (hasChart) ov.slot_charts = Object.assign({}, charts)
+  /* 🆕 2026-11-05：分组维度同理走顶层，⛔ 不进 `sections` ——
+     进结构就等于把计划固化，出厂模板以后改章节它就再也跟不上。 */
+  if (hasDims) ov.slot_dims = Object.assign({}, dims)
+  /* 🔴 **只在跟随模板时**发 `diagram_sections`：计划有自己的结构时，示意图开关
+     已经写在每一章的 `diagram` 上；再发一份顶层集合就是两个真值，
+     后一个（顶层）会**覆盖**前一个，而屏上两处勾选看起来各说各话。 */
+  if (!struct.value && hasDiag) ov.diagram_sections = planDiagrams.value.slice()
+  return ov
 }
 
 /** 🆕 批 E：**试跑用**的覆盖 = `overrideOf()` + 向导填的起止时间。
@@ -2293,7 +3658,10 @@ function overrideOf() {
 function previewOverride() {
   const ov = overrideOf()
   const r = wizRange.value
-  if (!ov || !r) return ov
+  /* 🆕 批 3b：只有 `slot_outputs` 的覆盖**没有** `sections` ⇒ 起止时间无处安放。
+     ⛔ 别硬塞一个空 `sections`（服务端会 400「至少要有一章」，而用户只是填了个日期）；
+     与"没有结构时起止时间被忽略"的历史行为保持一致。 */
+  if (!ov || !r || !ov.sections) return ov
   const tr = { field: r.field, start: r.start, end: r.end }
   return {
     ...ov,
@@ -2316,17 +3684,53 @@ const templateTwoPass = computed(() => !!(cur.value && cur.value.enable_two_pass
  *  ⇒ 不固化就保存，会得到 400「至少要有一章」，而用户只是换了个写法。
  *  🔴 固化 = 这份计划从此不再跟随模板章节 —— 这句必须当场说出来（见 ④ 的 hint）。 */
 function onTwoPass() {
-  if (form.value.two_pass === '' || struct.value) return
-  editStructure()
-  note.value = '两遍式开关只存在于「这份计划自己的结构」上，已顺带把结构固化下来。'
+  /* 🆕 2026-10-31 第二轮（用户：「现在这个无法选择有问题」）：
+     出厂模板上**也允许拨** —— 固化的是**这份计划自己的快照**（计划级分叉），
+     ⛔ 不动平台模板；下面那行当场说明「模板以后改章节不再跟随它」。
+     ③ 的「模板结构」编辑仍然只读（`editStructure()` 的守卫不动）。 */
+  if (!cur.value) return
+  if (form.value.two_pass === '') {
+    /* 拨回「跟随模板」：出厂模板的 ③ 只读 ⇒ 这份快照只可能是上一次拨开关留下的。
+       留着就是「屏上写跟随、实际已分叉」，而保存与生成都不报错。 */
+    if (!cur.value.editable && struct.value) {
+      struct.value = null
+      wizSlotMeta.value = {}
+      note.value = '已拨回「跟随模板」，这份计划不再固化结构。'
+    }
+    return
+  }
+  if (!struct.value) {
+    if (cur.value.editable) editStructure()
+    else struct.value = factorySections(cur.value)
+  }
+  if (!struct.value) return
+  note.value = '撰写方式只存在于「这份计划自己的结构」上，已顺带把结构固化下来（模板以后改章节，这份计划不再跟随）。'
 }
+
+/* 🆕 2026-10-31（用户：「哪些属于必选的都应该标注出来」）：
+   模板下发的 `sections[].required` 与 `metrics` 同序等长 ⇒ 拼回 `章节.槽位 → 必选?`。
+   ⚠️ 用 `=== true / === false` 判，**缺键不落进这张表** —— 用户自己加的槽位、
+   老后端没有这个字段时，"不知道"不能冒充"不是必选"（界面就不出那颗标）。 */
+const requiredSlotMap = computed(() => {
+  const map = {}
+  const secs = (cur.value && cur.value.sections) || []
+  for (const s of secs) {
+    const labels = Array.isArray(s.metrics) ? s.metrics : []
+    const reqs = Array.isArray(s.required) ? s.required : []
+    labels.forEach((label, i) => {
+      if (typeof reqs[i] === 'boolean') map[String(s.heading) + '.' + String(label)] = reqs[i]
+    })
+  }
+  return map
+})
 
 /* 指标槽位 → 一行一个输入。键与后端同形：`章节.槽位`（`bindings` 的键）。 */
 const slotRows = computed(() => {
   const out = []
   for (const sec of activeSections.value) {
     for (const label of sec.slots || []) {
-      out.push({ key: sec.heading + '.' + label, heading: sec.heading, label })
+      const key = sec.heading + '.' + label
+      out.push({ key, heading: sec.heading, label, required: requiredSlotMap.value[key] })
     }
   }
   return out
@@ -2337,6 +3741,77 @@ const boundCount = computed(() => slotRows.value.filter(
   (r) => _bindingNames(r.key).length > 0,
 ).length)
 const recipientCount = computed(() => parseRecipients(form.value.recipients).length)
+
+/* 🆕 2026-11-05（用户：「页面上标着必选，可没绑也能生成、一路不报错，只有生成出来的文档才说没绑」）：
+   🔴 判定只看**模板自己标了必选**（`required === true`）且**一个指标都没绑**的槽位。
+   「槽位留空合法」这条**不变**（报告里写「⚠️ 缺数据」）⇒ 这里**不阻断**：
+   第一次点下面三颗动作按钮 = 展开 ① + 滚到第一处 + 呼吸红 + 页内说明；同一组缺口再点一次才放行。
+   ⛔ 别把 `required !== true` 的槽位算进来（用户自己加的槽位、老后端缺键 ⇒ 不知道 ≠ 必选，
+   见 `requiredSlotMap` 那条注释）。 */
+const requiredGaps = computed(() => slotRows.value.filter(
+  (r) => r.required === true && _bindingNames(r.key).length === 0,
+))
+/** 缺口指纹：绑定一改就变 ⇒ 上一轮的"已提示"自动失效（不用额外 watch）。 */
+const gapSig = computed(() => requiredGaps.value.map((r) => r.key).join('|'))
+const gapWarn = ref([])   // 正在呼吸红的槽位键
+const gapArmed = ref('')  // 已经提示过的那一组缺口（同一组再点一次才放行）
+let gapTimer = 0
+const gapNames = computed(() => requiredGaps.value.map((r) => r.heading + ' · ' + r.label))
+const gapNotice = computed(() => {
+  if (!gapWarn.value.length || !requiredGaps.value.length) return ''
+  return requiredGaps.value.length + ' 个必选槽位还空着：' + gapNames.value.join('、')
+    + '。已在下面标红。确实要留空，就再点一次刚才那颗按钮 —— 报告里会写「⚠️ 缺数据」。'
+})
+
+/** 三颗动作按钮（先试一次 / 预览 / 保存为定期计划）的共用闸门。`false` ⇒ 这一次不执行。 */
+function bindGuard() {
+  if (!requiredGaps.value.length) { gapArmed.value = ''; return true }
+  if (gapArmed.value === gapSig.value) return true
+  gapArmed.value = gapSig.value
+  gapWarn.value = requiredGaps.value.map((r) => r.key)
+  openGroups.value = { ...openGroups.value, binds: true }
+  clearTimeout(gapTimer)
+  gapTimer = setTimeout(() => { gapWarn.value = []; gapArmed.value = '' }, 8000)
+  /* 滚到**第一处**缺口（组级 `jumpTo` 只能滚到组标题，这里要直接看到那一行）。 */
+  nextTick(() => {
+    const el = document.querySelector('.rpt-bind.need')
+    if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  })
+  return false
+}
+
+/* 🆕 批 A：操作栏上方的校验摘要。
+   🔴 「槽位留空」**不是问题**（报告里写「⚠️ 缺数据」是合法结果）⇒ 只进摘要、不上红灯；
+   会真正挡住保存的只有两件事：结构不合法（前端先拦）、周期没填（服务端 400）。 */
+const precheck = computed(() => {
+  /* 🆕 2026-10-30：文案从**工程口径**改成人话 ——
+     「已绑定 0/2 个槽位」「保存会被服务端挡下」这两句暴露了内部结构，
+     用户既不知道"槽位"是什么，也不知道"挡下"之后该做什么。 */
+  const text = '已绑定 ' + boundCount.value + ' / ' + slotRows.value.length + ' 项指标'
+    + (canPlan.value
+      ? ' · ' + (String(form.value.cron || '').trim() ? '已设周期' : '未设周期')
+        + ' · ' + recipientCount.value + ' 位收件人'
+      : '')
+  /* 🆕 2026-11-06（原型 `.warntext` / `.warntext.ok`）：三档不是三个文案，是**三种颜色语义** ——
+     红 = 真会把保存打回来（结构不合法 / 没设周期）；
+     黄 = 合法但会留下缺口（必选槽位空着 ⇒ 保存要连点两次，报告里那几节标「缺数据」）；
+     绿 = 现在就能直接存。
+     🔴 槽位留空是**合法结果**（见 `checkItems` 那条注释），⛔ 不能并进红档 ——
+     把"选择"说成"故障"是这块提示最容易犯的错。 */
+  if (structErr.value) return { text, warn: '模板结构待修（在 ③）', tone: 'bad' }
+  if (canPlan.value && !String(form.value.cron || '').trim()) {
+    return { text, warn: '设置运行周期后即可保存', tone: 'bad' }
+  }
+  if (requiredGaps.value.length) {
+    return {
+      text,
+      warn: requiredGaps.value.length + ' 个必选槽位还空着 · 保存后这几节会标「缺数据」',
+      tone: 'warn',
+    }
+  }
+  /* 绿档也带一句**后果**（原型的句式）：只说"绑了几项"回答不了"点了保存会怎样"。 */
+  return { text, warn: canPlan.value ? '保存后按周期自动运行' : '', tone: 'ok' }
+})
 
 /* 结果槽位：只用来**说明为什么这里绑不了**，⛔ 不渲染输入框。 */
 const resultRows = computed(() => {
@@ -2360,10 +3835,374 @@ const metricOptions = computed(() => {
   return out.sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-Hans-CN'))
 })
 
+/* ── 🆕 2026-11-01：绑定预检（「这条指标能不能挂到这个槽位」） ──────────────
+   🔴 槽位的分组维度是**模板**给的、指标是**用户**挑的，两边互不相识。没有这一层，
+   跨表维度 / SQL 型指标带分组 / 指标没有默认表 这几种，只能等报告生成后在正文里
+   看到「⚠️ 缺数据」——那时用户已经在读一份错报告了。
+   ⛔ 判定不在前端写第二份：`/reports/bindings/check` 复用取数那一份 `build_metric_sql`，
+   这里只负责把 `reason` 念出来。 */
+const slotDimsMap = computed(() => {
+  const map = {}
+  const secs = (cur.value && cur.value.sections) || []
+  for (const s of secs) {
+    const labels = Array.isArray(s.metrics) ? s.metrics : []
+    const dims = Array.isArray(s.dims) ? s.dims : []
+    labels.forEach((label, i) => {
+      const key = String(s.heading) + '.' + String(label)
+      const fromTpl = Array.isArray(dims[i]) ? dims[i].map(String) : []
+      const meta = wizSlotMeta.value[label] || {}
+      map[key] = Array.isArray(meta.dimensions) ? meta.dimensions.map(String) : fromTpl
+    })
+  }
+  /* 🆕 2026-11-05：**计划级**维度盖在最上面。层级：计划覆盖 > 结构里的槽位对象
+     > 模板槽位声明 —— 与后端 `_apply_slot_dims` 的施加顺序一致（它在
+     `sections` 建好之后跑）。 */
+  for (const [k, v] of Object.entries(planDims.value)) {
+    if (Array.isArray(v) && v.length) map[k] = v.map(String)
+  }
+  return map
+})
+const slotDimsOf = (key) => slotDimsMap.value[key] || []
+
+/** 🆕 2026-11-05：这个槽位**会不会尝试画图**（有效输出 ≠「只出表」）。
+ *  跟随链与后端一致：计划覆盖 → 模板槽位声明 → 缺省「表 + 图」
+ *  （`builder.py` 那句 `want_chart = output != "table"`）。 */
+function slotWillChart(key) {
+  const plan = planSlotOutput(key)
+  if (plan !== '__inherit') return plan !== 'table'
+  const k = String(key || '')
+  const lb = k.slice(k.indexOf('.') + 1)
+  return String(slotOutputs.value[lb] || '').toLowerCase() !== 'table'
+}
+
+/** 🆕 2026-11-05：各图型**到底缺哪一列**。用户原话：「如果无法出图的话，需要说明原因啊…
+ *  比如现在这个 sql 没有选择着色的列」。一句"没有分组维度"说不清是哪一列，
+ *  用户没法据此去补。⛔ 别再退回那种万金油文案。
+ *  键集与 `SLOT_KIND_OPTIONS` 的取值一致（不在表里 ⇒ 走下面那句通用兜底）。 */
+const KIND_DIM_NEEDS = {
+  map: '地图靠一列区域名着色',
+  heatmap: '热力图要两个分类列（横轴、纵轴各一列）',
+  pie: '饼图要一列分类来切扇区',
+  donut: '环形图要一列分类来切扇区',
+  funnel: '漏斗图要一列分类来分段',
+  bar: '柱状图要一列分类作横轴',
+  hbar: '条形图要一列分类作纵轴',
+  line: '折线图要一列时间或分类作横轴',
+  area: '面积图要一列时间或分类作横轴',
+  stack: '堆叠柱要一列分类作横轴',
+  stack_pct: '百分比堆叠柱要一列分类作横轴',
+  waterfall: '瀑布图要一列分类来分段',
+  scatter: '散点图要两个数值列',
+}
+
+/** 这个槽位**生效**的图型：计划覆盖 → 模板声明 → 自动（`auto`）。
+ *  🔴 判"缺哪一列"必须用它，⛔ 不能用 `planSlotKindOf`：跟随模板时它答"__inherit"，
+ *  于是用户明明选了地图、提示却说"没有分组维度"（用户就是这么撞上的）。 */
+function effSlotKind(key) {
+  const v = planSlotKindOf(key)
+  if (v && v !== '__inherit') return v
+  const k = String(key || '')
+  const lb = k.slice(k.indexOf('.') + 1)
+  return String(slotChartTypes.value[lb] || '').toLowerCase() || 'auto'
+}
+
+/** 绑定在这一格的**那一个**指标（旁边还有别的就不算）。 */
+function _oneMetricOf(key) {
+  const names = _bindingNames(key)
+  return names.length === 1 ? metricLookup(names[0]) : null
+}
+
+/** 这一格可选的分组列 = 指标自己声明的 `group_columns`。
+ *  ⚠️ 不用"整张表的列"：维度会进 GROUP BY，随便选一列等于让报告按身份证号分组。 */
+function dimOptionsOf(key) {
+  const m = _oneMetricOf(key)
+  return m && Array.isArray(m.group_columns) ? m.group_columns.map(String).filter(Boolean) : []
+}
+
+/** 这个槽位要几列分组（热力图两轴）。 */
+function dimSlots(key) {
+  return effSlotKind(key) === 'heatmap' ? 2 : 1
+}
+
+/** 能不能在这里当场补分组列。
+ *  🔴 只给**恰好 1 个指标**：两个以上走指标对比图（按指标名分系列），加维度会把它
+ *  变成"指标 × 维度"簇状图 —— 那是另一种图，不是用户要的。
+ *  🔴 SQL 型指标的分组写死在 SQL 里（请求带维度会 400）⇒ 不给选择器，
+ *  由 `chartHint` 如实说明"得改指标口径"，⛔ 别放一个选了必报错的下拉。
+ *  🔴 已经有了生效维度（模板/结构给的）且计划级没动过 ⇒ 不给第二套控件。 */
+function dimPickEligible(key) {
+  if (!slotWillChart(key)) return false
+  const kind = effSlotKind(key)
+  if (kind === 'scatter') return false       // 散点要两个数值列，不是分组列
+  const m = _oneMetricOf(key)
+  if (!m) return false
+  if (String(m.source_kind || '').toLowerCase() === 'sql') return false
+  if (!dimOptionsOf(key).length) return false
+  if (slotDimsOf(key).length
+      && !Object.prototype.hasOwnProperty.call(planDims.value, key)) return false
+  return true
+}
+
+/* 🆕 2026-11-05：**按这条指标真实返回的列**补图。
+   用户原话：「我需要的不只是提示，最好是能基于拿到的数据、或者取出的列，是不是让用户
+   进行选择对应可分组的列呢？是不是更为合理，在不改变业务sql的前提下」。
+
+   🔴 关键前提：**不动业务 SQL**。做法是把已经取回来的那几列**映射成图的轴**
+   （`slot_charts` 的显式列映射 + `auto:false`，运行时 `build_option` 直接用它们），
+   而不是往 SQL 里塞 GROUP BY —— 后者对 SQL 型指标是会 400 的另一回事。
+
+   ⚠️ 哪些列能当轴**不靠前端猜**：真跑一次 `/metrics/query`（与报告取数同一条实现，
+   RLS / 脱敏 / 缓存都在），拿回来的 `columns` 就是答案。只跑**一次**、按槽位缓存。 */
+const slotSample = ref({})          // key → {state:'loading'|'ok'|'error', columns, rows, error}
+
+function sampleOf(key) {
+  return slotSample.value[key] || null
+}
+
+/** 这一格计划级已经指定的列映射（在 `slot_charts` 的对象值里）。 */
+function slotColPlanOf(key) {
+  const v = planCharts.value[key]
+  if (v && typeof v === 'object'
+      && String(v.x || '').trim()
+      && Array.isArray(v.series) && v.series.length) return v
+  return null
+}
+
+/** 能不能在这里按结果集的列补图：**会画图 + 恰好 1 个指标 + 还没有可用的分组列**。
+ *  🔴 已经有生效维度（模板/结构）的不给 —— 那是另一套（`dimPickEligible`）。 */
+function colPickEligible(key) {
+  if (!slotWillChart(key)) return false
+  if (_bindingNames(key).length !== 1) return false
+  if (slotDimsOf(key).length) return false
+  if (!_oneMetricOf(key)) return false
+  // 已经选过列 ⇒ 只有这次真取过样例才继续显示（否则整屏都是"已解决"的控件）。
+  if (slotColPlanOf(key)) return !!sampleOf(key)
+  return true
+}
+
+/** 把样例里的值判成"数值列 / 分类列"。空值不算证据；混了字符串就按分类列。 */
+function sampleColsOf(key) {
+  const s = sampleOf(key)
+  if (!s || s.state !== 'ok') return []
+  const rows = Array.isArray(s.rows) ? s.rows : []
+  return (s.columns || []).map((name) => {
+    const vals = rows.map(r => (Array.isArray(r) ? r[s.columns.indexOf(name)] : r[name]))
+      .filter(v => v !== null && v !== undefined && String(v).trim() !== '')
+    const numeric = vals.length > 0 && vals.every((v) => {
+      const t = String(v).trim().replace(/,/g, '')
+      return t !== '' && Number.isFinite(Number(t))
+    })
+    return { name: String(name), numeric }
+  })
+}
+
+function slotColPickOf(key, field) {
+  const spec = slotColPlanOf(key)
+  if (!spec) return ''
+  if (field === 'x') return String(spec.x || '')
+  return String((spec.series && spec.series[0]) || '')
+}
+
+/** 把「分类列 / 数值列」写进这一格的图配置。
+ *  🔴 写的是**计划级覆盖**（`slot_charts` 对象值），⛔ 不改模板、⛔ 不动结构。 */
+function setSlotColPick(key, field, col) {
+  if (!key) return
+  const x = field === 'x' ? String(col || '').trim() : slotColPickOf(key, 'x')
+  const y = field === 'y' ? String(col || '').trim() : slotColPickOf(key, 'y')
+  if (!x || !y) return
+  if (x === y) return                       // 同一列既当轴又当值 ⇒ 不是一张图
+  applySlotColumns(key, x, y)
+}
+
+/** 真正落覆盖。图型必须是**具体**的一档（后端 `_clean_slot_chart`：给了列就必须给 type）。 */
+function applySlotColumns(key, x, y) {
+  let kind = effSlotKind(key)
+  if (!kind || kind === 'auto') kind = 'bar'   // 没声明图型时给一档可改的默认（下面能换）
+  const cfg = { type: kind, x, series: [y], auto: false }
+  if (kind === 'map') {
+    const mapKey = planSlotMapOf(key) || defaultMapKey()
+    if (!mapKey) return                     // 没有地图包 ⇒ 不落一个注定画不出来的配置
+    cfg.map = mapKey
+  }
+  planCharts.value = Object.assign({}, planCharts.value, { [key]: cfg })
+}
+
+/** 取一次数据（用户点了才取：这是真 SQL，不点就不该花钱）。 */
+async function fetchSlotSample(key) {
+  if (sampleOf(key) && sampleOf(key).state === 'loading') return
+  const m = _oneMetricOf(key)
+  if (!m) return
+  slotSample.value = Object.assign({}, slotSample.value,
+    { [key]: { state: 'loading', columns: [], rows: [], error: '' } })
+  let data = null
+  try {
+    data = await app.queryMetricRows(m.id || m.name, { limit: 50 })
+  } catch (e) {
+    slotSample.value = Object.assign({}, slotSample.value,
+      { [key]: { state: 'error', columns: [], rows: [], error: e.message || '取数失败' } })
+    return
+  }
+  if (!data || data.executed === false) {
+    const why = String((data && (data.error || (data.cost_guard && data.cost_guard.reason))) || '取数失败')
+    slotSample.value = Object.assign({}, slotSample.value,
+      { [key]: { state: 'error', columns: [], rows: [], error: why } })
+    return
+  }
+  slotSample.value = Object.assign({}, slotSample.value,
+    { [key]: { state: 'ok', columns: data.columns || [], rows: data.rows || [], error: '' } })
+  // 有"一列分类 + 一列数值"就**先替用户选好**（用户上一轮的原话：「前端是不是应该让其选择好呢」），
+  // 选错了下面两个下拉随时改。
+  const cols = sampleColsOf(key)
+  const text = cols.find(c => !c.numeric)
+  const num = cols.find(c => c.numeric)
+  if (text && num && text.name !== num.name) applySlotColumns(key, text.name, num.name)
+  else if (num && !text) {
+    // 只有数值列、没有分类列 ⇒ 画不出图，别静默落一个画不出来的配置
+    slotSample.value = Object.assign({}, slotSample.value, {
+      [key]: Object.assign({}, slotSample.value[key], {
+        note: '这次取数没有返回可分组的列（只有数值列），要按区域或类别看，得先在指标口径里把那一列取出来。',
+      }),
+    })
+  }
+}
+
+function planDimOf(key, i) {
+  const v = planDims.value[key]
+  return Array.isArray(v) ? String(v[i] || '') : ''
+}
+
+/** 选/清一列分组。🔴 选完**立刻复验**：这一列到底能不能跟这个指标一起分组，
+ *  判定在服务端（`/reports/bindings/check` 与取数共用一份），⛔ 前端不自己猜。 */
+function setPlanDimOf(key, i, col) {
+  if (!key) return
+  const list = (planDims.value[key] || []).slice()
+  const val = String(col || '').trim()
+  while (list.length <= i) list.push('')
+  list[i] = val
+  const clean = list.filter(Boolean)
+  const next = Object.assign({}, planDims.value)
+  if (clean.length) next[key] = clean
+  else delete next[key]
+  planDims.value = next
+  checkBound(key)
+}
+
+/** 🆕 批 3b / 2026-11-05：这个槽位为什么画不出图 —— **说清缺的是哪一列**。
+ *  只在「**会画图** + 绑了 1 个指标 + 没有分组维度」时说。
+ *  🔴 **输出是「只出表」时一个字都不说**：用户压根没要图（用户原话：「这个槽位没有分组维度…
+ *     再绑一个指标会按指标名做对比图。我也没有让他输出对比图啊，一直显示这段提示文本不合适吧」）。
+ *  🔴 文案**⛔ 不劝"再绑一个指标做对比图"** —— 提示只陈述事实与降级结果，不推销备选方案。
+ *  🔴 按**生效图型**说（`effSlotKind`），⛔ 不再用一句"没有分组维度"打发：
+ *     地图缺的是区域名列、热力图缺的是两列、折线缺的是时间列，用户要据此去补。 */
+function chartHint(key) {
+  const n = _bindingNames(key).length
+  if (!n || n !== 1 || !slotWillChart(key) || slotDimsOf(key).length) return ''
+  if (slotColPlanOf(key)) return ''          // 已经从结果集里选好列了 ⇒ 不再是问题
+  const kind = effSlotKind(key)
+  const need = KIND_DIM_NEEDS[kind] || '图要一列分类（按它分组）'
+  const m = _oneMetricOf(key)
+  if (kind === 'scatter') {
+    return `这个槽位画不出图：${need}，而现在只有一个指标、取数只得到一个数。`
+      + '报告里会按表格显示。'
+  }
+  if (m && String(m.source_kind || '').toLowerCase() === 'sql') {
+    // 🔴 不再说"这里改不了"：能改的**不是 SQL**，而是"用返回的哪一列当轴"。
+    return `这个槽位画不出图：${need}，而这条指标的分组写在 SQL 里（这里不改它）。`
+      + '点下面「取一次数据」，看看它真正返回的列 —— 有一列分类就能选它当轴画出来。'
+  }
+  if (dimPickEligible(key)) {
+    return `这个槽位画不出图：${need}，现在取数只会得到一个总数。`
+      + '在下面选一列分组，就能画出来。'
+  }
+  return `这个槽位画不出图：${need}，而这条指标没有登记可分组列，取数只会得到一个总数。`
+    + '点下面「取一次数据」看看它实际返回了哪几列，能选就选一列当轴。'
+}
+
+const checkKey = (key, name) => key + '｜' + name
+/** 已绑定指标的预检结果（`槽位｜指标名` → `{ok, reason}`）。读失败 ⇒ 空对象，
+ *  ⛔ 不许把"没做的检查"画成"不可用"。 */
+const bindChecks = ref({})
+/** 选择面板那一次批量预检（按**维度组合**缓存：同一组维度下指标结论相同）。 */
+const pickChecks = ref({})
+const pickCheckSig = ref('')
+const pickCache = new Map()
+
+function slotIssue(key) {
+  for (const name of _bindingNames(key)) {
+    const hit = bindChecks.value[checkKey(key, name)]
+    if (hit && hit.ok === false) return `${name}：${hit.reason}`
+  }
+  return ''
+}
+
+async function checkBound(key) {
+  const names = _bindingNames(key)
+  if (!names.length) {
+    const next = { ...bindChecks.value }
+    for (const k of Object.keys(next)) if (k.startsWith(key + '｜')) delete next[k]
+    bindChecks.value = next
+    return
+  }
+  try {
+    const out = await app.checkReportBindings(
+      names.map(n => ({ metric: n, dimensions: slotDimsOf(key) })))
+    const next = { ...bindChecks.value }
+    for (const k of Object.keys(next)) if (k.startsWith(key + '｜')) delete next[k]
+    for (const r of (out.results || [])) next[checkKey(key, r.metric)] = r
+    bindChecks.value = next
+  } catch (e) { /* 预检读不到 ⇒ 不标；真问题仍会在生成时以缺口如实出现 */ }
+}
+
+async function checkAllBound() {
+  bindChecks.value = {}
+  for (const r of slotRows.value) {
+    if (_bindingNames(r.key).length) checkBound(r.key)
+  }
+}
+
+/** 打开选择面板时，把**当前槽位维度下**所有候选一次判完。 */
+async function checkPickOptions(key) {
+  const dims = slotDimsOf(key)
+  const sig = JSON.stringify(dims)
+  pickCheckSig.value = sig
+  if (pickCache.has(sig)) { pickChecks.value = pickCache.get(sig); return }
+  pickChecks.value = {}
+  try {
+    const out = await app.checkReportBindings(
+      metricOptions.value.map(m => ({ metric: m.name, dimensions: dims })))
+    const map = {}
+    for (const r of (out.results || [])) map[r.metric] = r
+    pickCache.set(sig, map)
+    if (pickCheckSig.value === sig) pickChecks.value = map
+  } catch (e) { /* 同 `checkBound`：读不到就不标 */ }
+}
+const pickBad = (m) => pickChecks.value[m.name] && pickChecks.value[m.name].ok === false
+
 function metricLookup(value) {
   const v = String(value || '').trim()
   if (!v) return null
   return metrics.value.find(m => m.name === v || m.id === v) || null
+}
+
+/* 🆕 批 A：已绑定指标的「版本 / 责任人」小字 + 「口径」一行。
+   🔴 两个字段是 `GET /metrics` 列表**本来就下发**的（`_LIST_FIELDS` 含 `owner` / `version` /
+   `definition`）⇒ 这里不新增任何请求，也⛔ 不要改成"每个槽位再去查一次字典"。
+   🔴 查不到（手打的名字 / 字典没读到）⇒ 返回空串：屏上既不写「—」也不写「未维护」，
+   因为"没读到"和"没维护"是两件事（与本组件 `unchecked` 那一档同一条纪律）。 */
+function metricMeta(value) {
+  const m = metricLookup(value)
+  if (!m) return ''
+  const parts = []
+  const ver = String(m.version == null ? '' : m.version).trim()
+  const owner = String(m.owner || '').trim()
+  if (ver) parts.push('版本 ' + ver)
+  if (owner) parts.push(owner)
+  return parts.join(' · ')
+}
+function _bindingDefs(key) {
+  return _bindingNames(key)
+    .map(n => String((metricLookup(n) || {}).definition || '').trim())
+    .filter(Boolean)
 }
 
 /* 🔴 五态：`unchecked` 是必须有的 —— 字典读不到时**判不了**，
@@ -2388,6 +4227,8 @@ function setBinding(key, list) {
   const joined = list.join(',')
   if (joined) form.value.bindings[key] = joined
   else delete form.value.bindings[key]
+  // 绑定变了就重判这一格（⛔ 只在选择面板里判：手打进来的名字也要能撞出原因）
+  checkBound(key)
 }
 
 /** 草稿落一颗（可以一次落多颗：粘贴进来一串逗号分隔的也算）。空草稿 ⇒ 什么都不做。 */
@@ -2409,14 +4250,151 @@ function dropBinding(key, i) {
   setBinding(key, names)
 }
 
+/* 🆕 批 B2：卡式候选面板。
+   🔴 两条硬约束：① 必须 Teleport 到 body（`.rpt-view` 是滚动容器，挂在表单里会被裁）；
+   ② 面板是 `position:fixed` ⇒ **滚动 / 缩放时必须重算位置**，否则滚一下它就"留在原地"。
+   ⛔ 也别退回原生 `<datalist>`：弹层交给浏览器 ⇒ 样式与深色不受控，也带不出口径与版本。 */
+const pickKey = ref('')            // 哪个槽位开着候选面板（空 = 都关着）
+/* 🔴🔴 初值必须是 `-1`（= 一条都不高亮）。⛔ 别写成 `0`：
+   面板一开就替用户选了第一行，看着像"只有这个可选"；而回车又会把它悄悄绑上去
+   （用户 2026-10-31：「既出现下拉选项，又多出现个案件数量」「刷新之后还是在」）。 */
+const pickIndex = ref(-1)          // 键盘高亮的那一条；`-1` = 没有
+const pickPos = reactive({ top: 0, left: 0, width: 260, maxH: 300 })
+let pickAnchor = null              // 面板锚定的那个输入框（DOM 元素，不是响应式的）
+
+/* 候选：按草稿里的字过滤（名字 / id / 别名），**已经绑上的不再列**。
+   🔴 上限 40 条：几百个指标全画出来，面板就成了一堵墙，反而更难选。 */
+const pickOptions = computed(() => {
+  const key = pickKey.value
+  if (!key) return []
+  const q = String(drafts[key] || '').trim().toLowerCase()
+  const taken = _bindingNames(key)
+  return metricOptions.value.filter((m) => {
+    const name = String(m.name || '')
+    if (!name || taken.includes(name)) return false
+    if (!q) return true
+    const alias = Array.isArray(m.aliases) ? m.aliases.join(' ') : String(m.aliases || '')
+    return name.toLowerCase().includes(q) || String(m.id || '').toLowerCase().includes(q)
+      || alias.toLowerCase().includes(q)
+  }).slice(0, 40)
+})
+
+function placePicker() {
+  const el = pickAnchor
+  if (!el || !el.getBoundingClientRect) return
+  const r = el.getBoundingClientRect()
+  const vh = window.innerHeight || 800
+  const vw = window.innerWidth || 1200
+  const width = Math.max(240, Math.min(420, r.width))
+  const below = vh - r.bottom - 8
+  /* 🔴 下方空间不够且上方更宽裕 ⇒ 翻到输入框**上面**。不翻的话面板底边会落在视口外，
+     `.rpt-view` 又不会替它滚（它是 fixed）⇒ 底部的候选永远点不到。 */
+  const up = below < 200 && r.top > below
+  const maxH = Math.max(120, Math.min(320, up ? r.top - 12 : below))
+  pickPos.width = width
+  pickPos.maxH = maxH
+  pickPos.top = up ? Math.max(8, r.top - maxH - 6) : r.bottom + 6
+  pickPos.left = Math.max(8, Math.min(r.left, vw - width - 8))
+}
+
+function openPicker(key, el) {
+  if (!key) return
+  if (el) pickAnchor = el
+  pickKey.value = key
+  // 槽位维度决定"哪些候选根本挂不上"；面板一开就判，⛔ 等用户选完再报错。
+  checkPickOptions(key)
+  /* 每次开面板 / 每次敲字都回到"没有高亮"：候选是随草稿过滤的，留着上一轮的
+     高亮下标，回车就会绑到一条用户没看过的候选上。 */
+  pickIndex.value = -1
+  placePicker()
+}
+function closePicker() {
+  pickKey.value = ''
+  pickAnchor = null
+}
+
+/** 🆕 2026-10-30（第五轮）：清单项右侧的「选择指标」。
+ *  🔴 它**不另开一套选择面板**，只是把焦点交给这一行的草稿框 —— 候选面板锚在输入框上
+ *  （`placePicker` 要一个 `getBoundingClientRect`）。⛔ 也**不许**因此删掉输入框：
+ *  字典读不到（`dictState === 'error'`）时，用户还得能手打名字。 */
+function focusDraft(key) {
+  const el = document.getElementById('rb-' + key)
+  if (!el) return
+  el.focus()
+  openPicker(key, el)
+}
+
+function choosePick(m) {
+  const key = pickKey.value
+  if (!key || !m) return
+  const names = _bindingNames(key)
+  if (!names.includes(m.name)) setBinding(key, [...names, m.name])
+  drafts[key] = ''
+  closePicker()
+}
+
+/* 点面板外面关掉。⚠️ 必须放行 `.rpt-pick` 自己：候选在 body 下、不在输入框里，
+   漏掉这一条就会"一点先关、选择丢失"（mousedown.prevent 只挡住了 blur）。 */
+function onPickOutside(ev) {
+  if (!pickKey.value) return
+  const t = ev.target
+  if (pickAnchor && (t === pickAnchor || pickAnchor.contains(t))) return
+  if (t && t.closest && t.closest('.rpt-pick')) return
+  closePicker()
+}
+
+watch(pickKey, (k) => {
+  if (k) {
+    window.addEventListener('scroll', placePicker, true)
+    window.addEventListener('resize', placePicker)
+    document.addEventListener('pointerdown', onPickOutside, true)
+  } else {
+    window.removeEventListener('scroll', placePicker, true)
+    window.removeEventListener('resize', placePicker)
+    document.removeEventListener('pointerdown', onPickOutside, true)
+  }
+})
+onBeforeUnmount(closePicker)
+
+function onBindBlur(key) {
+  commitDraft(key)
+  if (pickKey.value === key) closePicker()
+}
+
 /** 分隔符 / 回车 = 「落了这一颗」。
  *  ⚠️ `keydown` 发生在 `input` **之前** ⇒ 此刻草稿里还没有那个逗号；
  *  `preventDefault` 之后它永远不会被拼进值里（否则会落一颗空名字，键变成 `a,,b`）。 */
 function onBindKey(ev, key) {
   const sep = [',', '，', ';', '；']
+  const opts = pickOptions.value
+  const open = pickKey.value === key && opts.length > 0
+  if (open && (ev.key === 'ArrowDown' || ev.key === 'ArrowUp')) {
+    ev.preventDefault()
+    const n = opts.length
+    const down = ev.key === 'ArrowDown'
+    /* `-1`（无高亮）时：↓ 落到第一条、↑ 落到**最后**一条。⛔ 别用 `(i±1+n)%n` 硬套：
+       `-1` 走 ↑ 会算成 `n-2`，跳过最后一条。 */
+    if (pickIndex.value < 0) pickIndex.value = down ? 0 : n - 1
+    else pickIndex.value = down ? (pickIndex.value + 1) % n : (pickIndex.value - 1 + n) % n
+    return
+  }
+  if (ev.key === 'Escape') { closePicker(); return }
   if (ev.key === 'Enter' || sep.includes(ev.key)) {
     ev.preventDefault()
+    /* 🔴 空草稿 + 面板开着：**只有用户真的高亮了某条**（`pickIndex >= 0`，靠 ↓↑ 或悬停）
+       回车才绑它。没有高亮 ⇒ 只关面板，绝不替用户拿第一条
+       （`|| opts[0]` 那个兜底就是「多出现个案件数量」的根源）。
+       草稿里有字 ⇒ 照旧当"自由输入"落：字典里没有的名字也允许绑（会被标红）。 */
+    if (ev.key === 'Enter' && open && !String(drafts[key] || '').trim()) {
+      const picked = pickIndex.value
+      /* ⚠️ 顺序不能倒：`choosePick` 读的是 `pickKey.value` 当槽位键，
+         先 `closePicker()` 它就成了空操作（静默不绑）。 */
+      if (picked >= 0 && opts[picked]) choosePick(opts[picked])
+      else closePicker()
+      return
+    }
     commitDraft(key)
+    closePicker()
   }
 }
 
@@ -2457,21 +4435,7 @@ function bindingText(key) {
   }[st]
 }
 
-function sectionsText(t) {
-  return (t.sections || [])
-    .map(s => {
-      const slots = [...(s.metrics || []), ...(s.results || [])].join(' / ')
-      // 纯叙述章（出厂模板的「结论」）没有槽位 —— 写「叙述」，
-      // ⛔ 别在卡上留一个光秃秃的「结论：」（看着像模板坏了）。
-      return s.heading + '：' + (slots || '叙述')
-    })
-    .join('；')
-}
-
-function templateName(id) {
-  const t = templates.value.find(x => x.id === id)
-  return t ? t.name : id
-}
+function templateName(id) { return templateNameOf(templates.value, id) }
 
 function planStateText(p) {
   if (!p.enabled) return '已停用'
@@ -2488,26 +4452,19 @@ function planStateCls(p) {
   return 'ok'
 }
 
-/* 🔴 运行状态三档：`partial`（有槽位缺数据但整份出来了）⛔ 不能折叠成"成功"。 */
-function runStatusText(s) {
-  return { ok: '成功', partial: '部分缺数据', failed: '失败' }[s] || (s || '未知')
-}
-
-function runStatusCls(s) {
-  if (s === 'failed') return 'failed'
-  if (s === 'partial') return 'warn'
-  return 'ok'
-}
-
-function slotKindText(k) {
-  return { metric: '指标槽位', result: '结果槽位' }[k] || (k || '')
-}
-
-function triggerText(t) {
-  // 🆕 BR-3：`board` = 从看板上带过来生成的（`/reports/from-board`）。
-  // ⛔ 别漏掉这一档：未知值会原样吐英文 `board`，看起来像个 bug。
-  return { schedule: '定时', manual: '手点', chat: '对话', board: '看板' }[t] || (t || '未知')
-}
+/* 🆕 批 A：计划页四张统计卡的数 —— 全部从 `GET /plans` 现算，⛔ 不新增请求。
+   🔴 「上次失败」只数 `last_status === 'failed'`；`partial`（有槽位缺数据但整份出来了）
+   是**另一档**，⛔ 不能并进来（并进来会让"失败"虚高，也让人以为整份没出来）。 */
+const planStats = computed(() => {
+  const list = plans.value || []
+  const on = list.filter(p => p.enabled).length
+  return {
+    total: list.length,
+    on,
+    off: list.length - on,
+    failed: list.filter(p => p.last_status === 'failed').length,
+  }
+})
 
 /* 收件人输入是**一行逗号分隔**（用户名或裸邮箱）。⛔ 不在前端做存在性校验 ——
    那要查用户表，而服务端已经查过（`_recipients_error`）；这里再判一遍就是两份真值。 */
@@ -2593,12 +4550,33 @@ function pickTemplate(t) {
   armedDel.value = ''
   // 换模板 = 换形态 ⇒ 结构回到出厂（旧结构里的章节未必还成立）
   struct.value = null
+  // 🆕 在 A 上点开的「另存 / 改名 / 删除武装」⛔ 跟着跑到 B 上 ——
+  // 那时它填的是 A 的名字、武装的是 A 的删除键。
+  saveAsOpen.value = false
+  saveAsName.value = ''
+  renameId.value = ''
+  renameName.value = ''
+  delArmedId.value = ''
+  // 🆕 2026-11-01：模板结构编辑器同理 —— 开着的是上一份的章节，带过去会改错模板。
+  tplStructOpen.value = false
+  tplStruct.value = []
+  tplMsg.value = ''
   // 向导给的槽位维度/图属于**上一份模板**的结构，换模板必须一起丢掉
   wizSlotMeta.value = {}
+  // 🆕 批 3b：输出形式的键是"章节.槽位"，换模板后可能一个都对不上 ⇒ 一起清
+  planOutputs.value = {}
+  // 🆕 2026-11-04：计划级图型同理。
+  planCharts.value = {}
+  // 🆕 2026-11-05：计划级分组维度同理（换模板后旧槽位名一个都对不上）。
+  planDims.value = {}
+  // 预检结果认的是「上一份模板的槽位」⇒ 一起清（选择面板那份缓存按维度组合存，可留）
+  bindChecks.value = {}
+  pickChecks.value = {}
   draftRestored.value = false   // 主动换模板 = 放弃恢复出来的那份
   resetDrafts()
   // 换模板 = 换一套要填的东西 ⇒ 折叠组回到初始（只展开 ①）
   openGroups.value = { binds: true, sched: false, struct: false, prompt: false }
+  jumpRow.value = ''   // 换模板 = 换任务：上一份点亮过的那张卡不能还亮着
   // 窄屏下主从是上下堆叠：选完模板**自动滚到右栏顶部**，否则用户看不到刚选中的东西
   if (window.innerWidth < 1080) _scrollPaneIntoView()
   // 选模板 = 明确要这份 ⇒ 关掉向导（两者都占右栏，同时开着会互相盖住）
@@ -2611,22 +4589,28 @@ function pickTemplate(t) {
     visual: '',
     // 换模板 ⇒ 回到"跟随这份模板"（⛔ 别把上一份的显式开关带过来）
     cover: '',
-    // 换模板 = 换一份新计划 ⇒ 文风也回到"不用"（带着上一份的选择存下去是静默继承）
-    prompt_id: '',
+    // 同样是"跟随这份模板"：格式显式设成 PDF 时，模板以后改格式也不该跟着变
+    format: '',
+    // 同一条理由：口味回到「标准」（⛔ 别把上一份的「简明」带进新计划）
+    tone: '',
+    // 失败通知是**这份计划**的偏好：换模板就当新计划，回到默认「开」
+    // （新计划最需要它 —— 没人替你盯着头几次跑得成不成）。
+    notify_on_failure: true,
     // 换模板 ⇒ 回到"跟随这份模板"的两遍式设定（⛔ 别把上一份的显式开关带过来）
     two_pass: '',
+    // 🆕 批 3d：换模板 = 换一份新计划 ⇒ 上一份写死的统计区间⛔ 带过来
+    // （那会让新计划每期都取旧计划那一段数，而屏上写着"每期都用"）。
+    range_start: '',
+    range_end: '',
   }
+  // 换模板 = 上一份的草稿作废（存着的那份属于别的模板/计划，留着重进会张冠李戴）
+  draftClear()
+  draftMarkClean()
 }
 
-function closeEditor() {
-  picked.value = ''
-  editing.value = ''
-  struct.value = null
-  genOut.value = null
-  note.value = ''
-  err.value = ''
-  draftClear()   // 主动收起 = 放弃这份填写（与「离开页面去配 SMTP」不是一回事）
-}
+/* 🆕 2026-10-31（用户提出）：「右上角收起按钮其实是不需要的」——
+   连同函数一起去掉（按钮没了还留着函数就是死代码）。右栏不再有"什么都不选"那一态：
+   换模板走左栏（`pickTemplate` 里同样 `draftClear()`，放弃填写的语义没丢）。 */
 
 function startNewPlan() {
   tab.value = 'lib'
@@ -2644,7 +4628,18 @@ async function loadTemplates() {
     const tplOut = await app.listReportTemplates()
     templates.value = tplOut.templates
     themes.value = tplOut.themes
+    tplDomains.value = Array.isArray(tplOut.domains) ? tplOut.domains : []
     tplState.value = 'ok'
+    /* 🆕 2026-10-30：**进屏默认选中第一份可用模板**（原型行为 `activeId = TEMPLATES[0].id`）。
+       不选的时候右栏只剩一句「先选一份模板」，一屏 1122px 全是白的 —— 用户原话
+       「你这现在算个啥」。列表本来就是有序的，"选哪份"有默认答案。
+       🔴 只在**还没选**的时候补：用户上次选的那份还在列表里就⛔ 别动它（下面那条
+       分支专门处理"那份没了"的情况）。
+       ⚠️ 优先 `modules_ready` 的：先选中一份缺模块的，等于一进屏就撞一堵"不可用"的墙；
+       全都缺模块时退回第一份 —— 列表本身已经把原因写在各行第二行了。 */
+    if (!picked.value && templates.value.length) {
+      picked.value = (templates.value.find(t => t.modules_ready) || templates.value[0]).id
+    }
     /* 草稿指向的模板已经不在（平台发版下线/改名）⇒ 如实说一句再丢，
        ⛔ 不能留着一份永远恢复不出来的草稿在 localStorage 里。 */
     if (picked.value && !templates.value.some(t => t.id === picked.value)) {
@@ -2685,12 +4680,503 @@ function saveAsStructure(t) {
 }
 
 function openSaveAs() {
-  delArmed.value = false
+  delArmedId.value = ''
   tplMsg.value = ''
   saveAsName.value = (cur.value ? cur.value.name : '') + '（我的）'
   saveAsOpen.value = true
 }
+/** 🆕 2026-11-01：**这一行**能不能改名/删除 —— 与 `canEditTpl` 同一套判据
+ *  （管理员 或 这份是我建的），只是它对**任意一行**求值，⛔ 不绑当前选中项。 */
+function canEditRow(t) {
+  if (!t) return false
+  return !!(t.editable && (canPlan.value || t.mine))
+}
+/** 双击行名开始改名。先把这一份选中（否则输入框开在一行、右栏还是上一份）。
+ *  🔴 输入框渲染出来之后要**当场聚焦并全选**：双击的目的就是"直接改"，
+ *  还让用户再点一下输入框等于双击只做了一半。 */
+async function startRowRename(t) {
+  if (!canEditRow(t) || tplBusy.value) return
+  delArmedId.value = ''
+  tplMsg.value = ''
+  if (picked.value !== t.id) pickTemplate(t)
+  renameId.value = t.id
+  renameName.value = t.name || ''
+  await nextTick()
+  const el = renameInputEl.value
+  if (el) { el.focus(); el.select() }
+}
+function cancelRowRename() { renameId.value = ''; renameName.value = '' }
+
+/** 只改名字（服务端 `PUT /templates/{id}` 支持只发 `name`）。
+ *  🔴 改完必须**重读列表**：左栏那行、计划下拉、`report_runs` 的回指都按 id 走，
+ *  但屏上显示的是列表里的 `name` —— 不重读就会"改完了还叫旧名字"。 */
+async function doRename() {
+  const id = renameId.value
+  const t = templates.value.find((x) => x.id === id)
+  if (!id || !t || tplBusy.value) return
+  const name = String(renameName.value || '').trim()
+  if (!name) { tplMsg.value = '名字不能为空'; return }
+  if (name === t.name) { cancelRowRename(); return }
+  tplBusy.value = true
+  tplMsg.value = ''
+  try {
+    await app.updateReportTemplate(id, { name })
+    renameId.value = ''
+    renameName.value = ''
+    await loadTemplates()
+    tplMsg.value = `已改名为「${name}」。引用它的计划不受影响。`
+  } catch (e) {
+    /* 重名 / 与出厂同名 / 太长 —— 服务端 400 的原因原样给人看。 */
+    tplMsg.value = (e && e.message) || '改名失败'
+  } finally {
+    tplBusy.value = false
+  }
+}
 function cancelSaveAs() { saveAsOpen.value = false; saveAsName.value = '' }
+
+/* 🆕 2026-11-01：从零新建一份模板（所有登录用户）。
+   🔴 开局的章节必须**自带一个槽位**：服务端 `validate_registry` 拒"一个数据槽位都没有"，
+   而新建那一刻用户还没机会加槽位 —— 不给默认值的话，保存会直接 400。 */
+function openNewTpl() {
+  delArmedId.value = ''
+  tplMsg.value = ''
+  newTplName.value = ''
+  newTplOpen.value = true
+}
+function cancelNewTpl() {
+  newTplOpen.value = false
+  newTplName.value = ''
+}
+
+async function createBlankTemplate() {
+  if (tplBusy.value) return
+  const name = String(newTplName.value || '').trim()
+  if (!name) { tplMsg.value = '模板名字不能为空'; return }
+  tplBusy.value = true
+  tplMsg.value = ''
+  try {
+    /* 结构给一份**能跑的骨架**（本仓的报告必须有槽位才算报告）：
+       总览带一个「核心指标」槽位，结论是纯叙述章。用户可以随手改成自己的样子。 */
+    const structure = {
+      title_template: name + '（{period}）',
+      sections: [
+        { heading: '总览', narrative: true, narrative_hint: '', slots: ['核心指标'] },
+        { heading: '结论', narrative: true, narrative_hint: '', slots: [] },
+      ],
+    }
+    const out = await app.createReportTemplate('', name, structure)
+    newTplOpen.value = false
+    newTplName.value = ''
+    await loadTemplates()
+    /* 🔴 建完直接切到这一份：不切的话屏幕上几乎没变化，用户会以为没建成。
+       ⚠️ 必须拿刷新后列表里那一行（`pickTemplate` 要读 `periodic_default` 等字段）。 */
+    const fresh = out && out.id ? templates.value.find(t => t.id === out.id) : null
+    if (fresh) {
+      pickTemplate(fresh)
+      note.value = canPlan.value
+        ? `已新建「${fresh.name}」，接着去右侧「模板结构」改章节，改完点「存进这份模板」。`
+        : `已新建「${fresh.name}」，接着在右侧「编辑模板结构」里改章节。`
+    }
+  } catch (e) {
+    /* 服务端 400 的原因（重名 / 与出厂同名 / 配额）原样给人看。 */
+    tplMsg.value = (e && e.message) || '新建失败'
+  } finally {
+    tplBusy.value = false
+  }
+}
+
+/* 🆕 批 2：每个槽位的**图型**。十二档 + 「自动」+「跟随模板」。
+   🔴 `auto` 与「跟随模板」必须分开：前者写进槽位（`{auto:true}`，按数据形状挑），
+   后者**删掉** `chart` 键、让基础模板的类型生效 —— 合成一档的话，选中「自动」
+   会静默继承出一个饼图（用户以为自己在挑形状）。 */
+const SLOT_KIND_OPTIONS = [
+  { value: 'bar', label: '柱状图' },
+  { value: 'hbar', label: '横向条形图' },
+  { value: 'line', label: '折线图' },
+  { value: 'area', label: '面积图' },
+  { value: 'stack', label: '堆叠柱状图' },
+  { value: 'stack_pct', label: '百分比堆叠柱' },
+  { value: 'pie', label: '饼图' },
+  { value: 'donut', label: '环形图' },
+  { value: 'funnel', label: '漏斗图' },
+  { value: 'heatmap', label: '热力图' },
+  { value: 'waterfall', label: '瀑布图' },
+  { value: 'scatter', label: '散点图' },
+  { value: 'map', label: '地图' },
+]
+const SLOT_KIND_LABELS = Object.fromEntries(SLOT_KIND_OPTIONS.map(o => [o.value, o.label]))
+/* 下拉的取值：`__inherit` = 跟随；`auto` = 按数据形状；其余 = 具体图型。 */
+function slotKindValue(chart) {
+  if (!chart || typeof chart !== 'object') return '__inherit'
+  const t = String(chart.type || '').trim().toLowerCase()
+  return t || 'auto'
+}
+function slotKindLabel(kind) {
+  const t = String(kind || '').trim().toLowerCase()
+  return SLOT_KIND_LABELS[t] || ''
+}
+
+/* 🆕 2026-11-05：每档图型的**数据前提**。⛔ 只写"要几列、什么符号"，⛔ 不写"该画什么" ——
+   后者是业务判断，交给用户 / 模型。措辞与后端 `chart_spec` 的拒绝原因同义（不是新口径）：
+   热力图要**两个**分类列、散点要**恰好两列**数值、瀑布要**带正负号**的逐行增减。
+   🔴 这张表与 `SLOT_KIND_OPTIONS` **同键集**（结构检查盯着）：少一档 ⇒ 用户选到那档时
+   屏上什么都没有，而保存 / 出件都成功 —— 等到试跑才看见「图表没画出来」。 */
+const SLOT_KIND_HINTS = {
+  bar: '需要 1 个分类列 + 1~4 个数值列',
+  hbar: '需要 1 个分类列 + 1~4 个数值列（类别在纵轴，长名字更好读）',
+  line: '需要 1 个分类列（通常是时间）+ 1~4 个数值列',
+  area: '需要 1 个分类列（通常是时间）+ 1~4 个数值列',
+  stack: '需要 1 个分类列 + 1~4 个数值列（多列叠成一摞）',
+  stack_pct: '需要 1 个分类列 + 1~4 个非负数值列（按每行合计换算成占比）',
+  pie: '需要 1 个分类列 + 1 个非负数值列',
+  donut: '需要 1 个分类列 + 1 个非负数值列',
+  funnel: '需要 1 个分类列 + 1 个非负数值列（行序就是阶段顺序）',
+  heatmap: '需要 2 个分类列（横轴 + 纵轴）+ 1 个数值列，同一格只能有一个数',
+  waterfall: '需要 1 个分类列 + 1 个带正负号的数值列（逐行增减，末位合计自动算）',
+  scatter: '需要 1 个标签列 + 恰好 2 个数值列（依次作 x、y）',
+  map: '需要 1 个区域名列 + 1 个数值列（区域名要和地图包里的名字对得上），并选择地图包',
+}
+/* `auto` 没有固定前提 —— 它按结果集形状挑，所以要说的恰恰是"别问我要几列"。 */
+const AUTO_KIND_HINT = '按结果集形状挑：时间轴 → 折线，可加总的构成 → 饼图，其余 → 柱状'
+/** 下拉当前值 → 那一行灰字提示；`__inherit` 返回空串（跟随时看模板本身的档）。 */
+function slotKindHint(kind) {
+  const t = String(kind || '').trim().toLowerCase()
+  if (t === '__inherit') return ''
+  if (t === 'auto') return AUTO_KIND_HINT
+  return SLOT_KIND_HINTS[t] || ''
+}
+/** 下拉 → `chart` 对象；`null` = 删掉这个键（跟随模板）。 */
+function slotKindChart(chart, value) {
+  if (value === '__inherit') return null
+  const out = Object.assign({}, chart || {})
+  if (value === 'auto') delete out.type
+  else out.type = value
+  if (value === 'map') {
+    /* 🔴 地图必须带包键（服务端保存时就会 400）。换过来时若还没选过，
+       默认第一个已装包；一个包都没装则留空，由屏上的原因说明拦一下。 */
+    out.map = String(out.map || defaultMapKey())
+  } else {
+    // 切离地图必须丢掉旧包键 —— 否则下次切回来会静默复活上一座城市。
+    delete out.map
+  }
+  out.auto = true
+  return out
+}
+/* 🆕 批 3：输出形式三档 + 「跟随」。⛔ 不能省掉 `both`：「跟随」与「表 + 图」
+   在服务端等价，但用户改过一档后要靠 `both` 才能**明确**拨回来。 */
+const SLOT_OUTPUT_OPTIONS = [
+  { value: 'both', label: '表 + 图' },
+  { value: 'chart', label: '只出图' },
+  { value: 'table', label: '只出表' },
+]
+function slotOutputValue(output) {
+  const t = String(output || '').trim().toLowerCase()
+  return t || '__inherit'
+}
+function slotOutputSet(obj, value) {
+  if (!obj || typeof obj !== 'object') return
+  if (value === '__inherit') delete obj.output
+  else obj.output = value
+}
+function tplSlotOutput(sl) { return slotOutputValue(sl.output) }
+function setTplSlotOutput(sl, value) { slotOutputSet(sl, value) }
+/** 计划级输出形式的键 = `章节.槽位`（与绑定键同形，⛔ 不用裸槽位名：
+ *  同名槽位出现在两章时会互相顶掉）。 */
+function _normOutputs(raw) {
+  const out = {}
+  for (const [k, v] of Object.entries(raw && typeof raw === 'object' ? raw : {})) {
+    const t = String(v || '').trim().toLowerCase()
+    if (t === 'both' || t === 'chart' || t === 'table') out[String(k)] = t
+  }
+  return out
+}
+function planSlotOutput(key) { return slotOutputValue(planOutputs.value[key]) }
+function setPlanSlotOutput(key, value) {
+  if (!key) return
+  const next = Object.assign({}, planOutputs.value)
+  if (value === '__inherit') delete next[key]
+  else next[key] = value
+  planOutputs.value = next
+}
+/** 🆕 2026-11-04：计划级图型（`slot_charts`）。取值：`auto` / `bar` / `line` /
+ *  `area` / `pie`；缺键 = 跟随模板。🔴 `auto` 与「跟随」**是两档**：
+ *  前者明确"按数据形状定"，后者让模板声明生效（与 ③ 结构那个下拉同一条理由）。 */
+/** 🆕 2026-11-05：计划级维度的形状闸（草稿恢复 / 后端回包共用）。
+ *  🔴 只留下**非空字符串**：坏形状整条丢掉 ⇒ 覆盖里就当没有这个槽位，
+ *  比把 `[null]` 原样发给服务端（400「维度必须是字符串」）好。
+ *  ⛔ 与后端 `_clean_dimensions` 同形（`列` / `列@粒度`），这里不再校粒度 ——
+ *  封闭集合的权威在服务端，前端多写一份必然漂。 */
+function _normDims(raw) {
+  const out = {}
+  for (const [k, v] of Object.entries(raw && typeof raw === 'object' ? raw : {})) {
+    const key = String(k || '').trim()
+    if (!key || !Array.isArray(v)) continue
+    const list = v.map(x => String(x == null ? '' : x).trim()).filter(Boolean)
+    if (list.length) out[key] = list
+  }
+  return out
+}
+
+function _normCharts(raw) {
+  /* 🔴 这里**不能**用 `SLOT_KIND_LABELS`：`_normCharts` 在 setup 期就会被草稿恢复
+     调到，而那两张表声明在文件后半段 ⇒ 取到的是 TDZ，整屏白。用字面量，
+     取值与 `SLOT_KIND_OPTIONS` 保持一致（后端还会再校一遍）。 */
+  const kinds = ['bar', 'hbar', 'line', 'area', 'stack', 'stack_pct', 'pie', 'donut',
+                 'funnel', 'heatmap', 'waterfall', 'scatter', 'map']
+  const out = {}
+  for (const [k, v] of Object.entries(raw && typeof raw === 'object' ? raw : {})) {
+    /* 🆕 2026-11-05：地图在计划级必须是对象（`{type:'map', map:'3301'}`）——
+       字符串放不下包键。保存到计划的 `slot_charts` 后原样进覆盖。
+       🆕 显式列映射（`x` / `series` / `group` + `auto:false`）同理：用户在预览里
+       指定过画图用哪几列，恢复草稿时**必须原样带回来**，否则再生成又回到"猜轴"，
+       而屏上还写着已经指定过。 */
+    if (v && typeof v === 'object') {
+      const t = String(v.type || '').trim().toLowerCase()
+      const mapKey = String(v.map || '').trim()
+      if (t === 'auto') out[String(k)] = 'auto'
+      else if (kinds.includes(t)) {
+        if (t === 'map' && !mapKey) continue   // 没有包键的地图配置是坏的，⛔ 别带回来
+        const next = { type: t }
+        if (t === 'map') next.map = mapKey
+        const x = String(v.x || '').trim()
+        const series = Array.isArray(v.series)
+          ? v.series.map(s => String(s || '').trim()).filter(Boolean) : []
+        if (x && series.length) {
+          next.x = x
+          next.series = series
+          next.auto = false
+          const g = String(v.group || '').trim()
+          if (g) next.group = g
+        }
+        // 只有图型、没有列映射 ⇒ 运行时仍是"按数据形状定轴"（与旧草稿同形）。
+        out[String(k)] = next
+      }
+      continue
+    }
+    const t = String(v || '').trim().toLowerCase()
+    if (t === 'auto' || kinds.includes(t)) out[String(k)] = t
+  }
+  return out
+}
+function planSlotKindOf(key) {
+  const v = planCharts.value[key]
+  if (v && typeof v === 'object') {
+    return String(v.type || '').trim().toLowerCase() || '__inherit'
+  }
+  return String(v || '').trim().toLowerCase() || '__inherit'
+}
+function setPlanSlotKindOf(key, value) {
+  if (!key) return
+  const next = Object.assign({}, planCharts.value)
+  const t = String(value || '').trim().toLowerCase()
+  const old = planCharts.value[key]
+  /* 🔴 2026-11-05：换图型**不许丢掉已选好的列映射**。
+     原先这里一律写字符串 / 新对象 ⇒ 用户选过"分类列=区域、数值列=案件数"之后
+     改一下图型，两张表就白填了（而屏上不会有任何提示）。 */
+  const keep = old && typeof old === 'object'
+    ? { x: old.x, series: old.series, group: old.group, auto: old.auto }
+    : {}
+  const hasCols = !!(keep.x && Array.isArray(keep.series) && keep.series.length)
+  if (!t || t === '__inherit') delete next[key]
+  else if (t === 'map') {
+    const oldMap = old && typeof old === 'object' ? String(old.map || '') : ''
+    next[key] = hasCols
+      ? Object.assign({ type: 'map', map: oldMap || defaultMapKey() }, keep, { auto: false })
+      : { type: 'map', map: oldMap || defaultMapKey() }
+  } else if (hasCols) {
+    // 从地图切到别的图型：旧包键要丢掉（与后端 `_clean_slot_chart` 同一条形状）。
+    next[key] = Object.assign({ type: t }, keep, { auto: false })
+  } else next[key] = t
+  planCharts.value = next
+}
+function planSlotMapOf(key) {
+  const v = planCharts.value[key]
+  return v && typeof v === 'object' ? String(v.map || '') : ''
+}
+function setPlanSlotMapOf(key, mapKey) {
+  if (!key) return
+  const v = planCharts.value[key]
+  if (!v || typeof v !== 'object' || String(v.type || '').toLowerCase() !== 'map') return
+  const next = Object.assign({}, planCharts.value)
+  /* 🔴 换地图包**不许丢掉已选好的列映射**（同 `setPlanSlotKindOf`）。 */
+  const cfg = { type: 'map', map: String(mapKey || '') }
+  if (String(v.x || '').trim() && Array.isArray(v.series) && v.series.length) {
+    cfg.x = v.x
+    cfg.series = v.series
+    cfg.auto = false
+    if (v.group) cfg.group = v.group
+  }
+  next[key] = cfg
+  planCharts.value = next
+}
+/** 当前模板**生效**的槽位输出形式（按槽位名收集，空串 = 表 + 图）。 */
+const slotOutputs = computed(() => {
+  const out = {}
+  const secs = (cur.value && cur.value.sections) || []
+  for (const s of secs) {
+    const names = s.metrics || []
+    const outputs = s.outputs || []
+    names.forEach((lb, i) => { out[String(lb)] = String(outputs[i] || '') })
+  }
+  return out
+})
+function inheritOutputHint(lb) {
+  const v = String(slotOutputs.value[String(lb || '')] || '').toLowerCase()
+  if (v === 'chart') return '只出图'
+  if (v === 'table') return '只出表'
+  return '表 + 图'
+}
+
+/** 当前模板**生效**的槽位图型（材料化后的 `charts`，按槽位名收集）。
+ *  用于「跟随模板（柱状图）」那行说明 —— ⛔ 别让用户以为"跟随"= 没图。 */
+const slotChartTypes = computed(() => {
+  const out = {}
+  const secs = (cur.value && cur.value.sections) || []
+  for (const s of secs) {
+    const names = s.metrics || []
+    const charts = s.charts || []
+    names.forEach((lb, i) => { out[String(lb)] = String((charts[i] || {}).type || '') })
+  }
+  return out
+})
+function tplSlotKind(sl) { return slotKindValue(sl.chart) }
+function setTplSlotKind(sl, value) {
+  if (!sl || typeof sl !== 'object') return
+  const chart = slotKindChart(sl.chart, value)
+  if (chart) sl.chart = chart
+  else delete sl.chart
+}
+function tplSlotMap(sl) {
+  const c = sl && sl.chart
+  return c && typeof c === 'object' ? String(c.map || '') : ''
+}
+function setTplSlotMap(sl, mapKey) {
+  if (!sl || typeof sl !== 'object' || !sl.chart || typeof sl.chart !== 'object') return
+  sl.chart = Object.assign({}, sl.chart, { map: String(mapKey || '') })
+}
+/** 计划结构：`wizSlotMeta` 按槽位名挂属性（`overrideOf()` 并回槽位对象）。 */
+function planSlotKind(lb) {
+  return slotKindValue((wizSlotMeta.value[lb] || {}).chart)
+}
+function setPlanSlotKind(lb, value) {
+  const meta = Object.assign({}, wizSlotMeta.value[lb] || {})
+  const chart = slotKindChart(meta.chart, value)
+  if (chart) meta.chart = chart
+  else delete meta.chart
+  const next = Object.assign({}, wizSlotMeta.value)
+  if (Object.keys(meta).length) next[lb] = meta
+  else delete next[lb]
+  wizSlotMeta.value = next
+}
+function planSlotMap(lb) {
+  const c = (wizSlotMeta.value[lb] || {}).chart
+  return c && typeof c === 'object' ? String(c.map || '') : ''
+}
+function setPlanSlotMap(lb, mapKey) {
+  const meta = Object.assign({}, wizSlotMeta.value[lb] || {})
+  if (!meta.chart || typeof meta.chart !== 'object') return
+  meta.chart = Object.assign({}, meta.chart, { map: String(mapKey || '') })
+  const next = Object.assign({}, wizSlotMeta.value)
+  next[lb] = meta
+  wizSlotMeta.value = next
+}
+function inheritKindHint(lb) {
+  const kind = slotChartTypes.value[String(lb || '')]
+  return kind ? slotKindLabel(kind) : '不画图'
+}
+/** 🆕 2026-11-04：① 每一行「跟随模板（…）」那句说明。🔴 与 ③ 那条的差别：
+ *  多指标槽位即使模板没声明图型，后端也会画**指标对比图** —— 这里必须如实说，
+ *  ⛔ 别写「不画图」让用户以为跟随=没图。 */
+function inheritKindHintRow(r) {
+  const kind = slotChartTypes.value[String((r && r.label) || '')]
+  if (kind) return slotKindLabel(kind)
+  return r && _bindingNames(r.key).length > 1 ? '按指标对比' : '不画图'
+}
+
+/* 🆕 2026-11-01：模板**自身**的结构编辑。
+   🔴 初始值优先取 `cur.structure.sections`（**原始差量**）而不是 `cur.sections`：
+   后者是材料化结果，槽位的 `dimensions/chart/filters/time_range` 已经不在了 ——
+   从它反推再存回去，等于把向导/高级设置给这个槽位配的图与维度**静默清空**。 */
+function openTplStruct() {
+  if (!cur.value || !cur.value.editable) return
+  const raw = cur.value.structure && Array.isArray(cur.value.structure.sections)
+    ? cur.value.structure.sections : []
+  const src = raw.length ? raw : (cur.value.sections || []).map(s => ({
+    heading: s.heading, narrative: s.narrative, narrative_hint: s.narrative_hint,
+    diagram: s.diagram, slots: s.metrics || [], results: s.results || [],
+  }))
+  tplStruct.value = src.map(s => ({
+    heading: String(s.heading || ''),
+    narrative: !!s.narrative,
+    narrative_hint: String(s.narrative_hint || ''),
+    diagram: !!s.diagram,
+    /* 槽位可以是字符串（只给名字）或对象（带维度/图）。对象**原样保留**全部键，
+       只把 `label` 拿出来编辑 —— 否则一存就丢维度（同上面那条红线的另一半）。 */
+    slots: (Array.isArray(s.slots) ? s.slots : []).map(x =>
+      (typeof x === 'string')
+        ? { label: x }
+        : Object.assign({}, x, { label: String(x.label || '') })),
+    results: (Array.isArray(s.results) ? s.results : []).map(x => String(x || '')),
+  }))
+  tplStructOpen.value = true
+}
+function closeTplStruct() {
+  tplStructOpen.value = false
+  tplStruct.value = []
+}
+function addTplSection() {
+  if (tplStruct.value.length >= 20) return
+  tplStruct.value.push({ heading: '新章节', narrative: false, narrative_hint: '',
+                         diagram: false, slots: [], results: [] })
+}
+function removeTplSection(i) {
+  if (tplStruct.value.length <= 1) return
+  tplStruct.value.splice(i, 1)
+}
+function addTplSlot(sec) { sec.slots.push({ label: '新槽位' }) }
+function removeTplSlot(sec, i) { sec.slots.splice(i, 1) }
+
+/** 编辑器 → 覆盖结构。🔴 章节对象只允许这五个键（服务端会拒未知键），
+ *  非章节键（`format` / `layout` / `title_template` / `enable_two_pass_narrative`）
+ *  从**模板当前的差量**原样带回去 —— PUT 是整体替换，漏带就是静默重置。 */
+function tplStructPayload() {
+  const base = (cur.value && cur.value.structure) || {}
+  const sections = tplStruct.value.map(s => {
+    const out = {
+      heading: String(s.heading || '').trim(),
+      narrative: !!s.narrative,
+      narrative_hint: String(s.narrative_hint || ''),
+      // 🆕 2026-11-04：存进模板结构 ⇒ 跟随它的所有计划下一期都带示意图开关。
+      diagram: !!s.diagram,
+      slots: (s.slots || []).map(sl => {
+        const keys = Object.keys(sl)
+        return (keys.length === 1 && keys[0] === 'label') ? String(sl.label) : Object.assign({}, sl)
+      }),
+    }
+    if ((s.results || []).length) out.results = s.results.slice()
+    return out
+  })
+  return Object.assign({}, base, { sections })
+}
+
+async function saveTplStruct() {
+  if (!cur.value || !cur.value.editable || tplBusy.value) return
+  if (tplStructErr.value) { tplMsg.value = '结构还有问题：' + tplStructErr.value; return }
+  tplBusy.value = true
+  tplMsg.value = ''
+  try {
+    await app.updateReportTemplate(cur.value.id, { structure: tplStructPayload() })
+    /* 🔴 存完重读一遍再重开编辑器：材料化后的槽位属性可能与输入略有归一，
+       接着在原对象上改，下一次保存会把归一前的旧值再写回去。 */
+    await loadTemplates()
+    openTplStruct()
+    tplMsg.value = '模板结构已保存；跟随它的计划下一期生效'
+  } catch (e) {
+    tplMsg.value = (e && e.message) || '保存失败'
+  } finally {
+    tplBusy.value = false
+  }
+}
 
 async function saveAsTemplate() {
   if (!cur.value || tplBusy.value) return
@@ -2727,12 +5213,20 @@ async function saveAsTemplate() {
   }
 }
 
+/** ③ 的覆盖 → 模板差量。🔴 PUT 是**整体替换**：只发 `{ sections }` 会把模板差量里
+ *  的非章节键（`title_template` / `format` / `layout` …）静默重置 —— 与
+ *  `tplStructPayload()` 同一条红线。 */
+function _tplStructureOf(ov) {
+  const base = (cur.value && cur.value.structure) || {}
+  return Object.assign({}, base, ov)
+}
+
 async function saveStructToTemplate() {
   if (!cur.value || !cur.value.editable || !struct.value || tplBusy.value) return
   tplBusy.value = true
   tplMsg.value = ''
   try {
-    await app.updateReportTemplate(cur.value.id, { structure: overrideOf() })
+    await app.updateReportTemplate(cur.value.id, { structure: _tplStructureOf(overrideOf()) })
     /* 🔴 存完就**清掉本地那份覆盖**：结构已经长在模板上了。留着的话 ③ 仍显示
        「已改 N 章」，用户接着点保存就顺手存了一份 fork —— 而他要的是"跟随"。 */
     struct.value = null
@@ -2746,22 +5240,45 @@ async function saveStructToTemplate() {
   }
 }
 
-async function removeCustomTemplate() {
-  if (!cur.value || !cur.value.editable || tplBusy.value) return
-  /* 🔴 两段式：一次点击就删，误触的代价是"引用它的计划全部开始失败"。 */
-  if (!delArmed.value) { delArmed.value = true; tplMsg.value = ''; return }
+/** 🆕 2026-11-01（用户：「删除按键武装删除」）：左栏行右端的删除键。
+ *  🔴 两段式**按模板 id** 记武装态，⛔ 不是共用一个布尔：先点 A 再点 B 时，
+ *  共用布尔会让第二下直接删掉 B（用户以为自己在确认 A）。
+ *  一次点击就删的代价是"引用它的计划全部开始失败"。 */
+async function removeTemplate(t) {
+  if (!t || !canEditRow(t) || tplBusy.value) return
+  if (delArmedId.value !== t.id) { delArmedId.value = t.id; tplMsg.value = ''; return }
   tplBusy.value = true
   tplMsg.value = ''
   try {
-    await app.deleteReportTemplate(cur.value.id)
-    delArmed.value = false
-    picked.value = ''
+    await app.deleteReportTemplate(t.id)
+    delArmedId.value = ''
+    renameId.value = ''
+    if (picked.value === t.id) picked.value = ''
     await loadTemplates()
-    note.value = '模板已删除。'
+    note.value = `模板「${t.name}」已删除。`
   } catch (e) {
     /* 还被计划引用时服务端 400 并点名 —— 原样显示，⛔ 别改写成"删除失败"。 */
     tplMsg.value = (e && e.message) || '删除失败'
-    delArmed.value = false
+    delArmedId.value = ''
+  } finally {
+    tplBusy.value = false
+  }
+}
+
+/** 🆕 2026-10-31：个人模板 → 空间模板（`admin`+）。
+ *  🔴 这是**不可随手反悔**的一步：拨完同事的列表里就多出这一份。所以不做两段式
+ *  确认、但把后果写在按钮的 `title` 里；失败原因（新范围里重名）原样显示 ——
+ *  服务端会先按空间范围重查一遍名字，重名时 400 并说清是哪一种。 */
+async function promoteTemplate() {
+  if (!cur.value || !cur.value.editable || !canPlan.value || tplBusy.value) return
+  tplBusy.value = true
+  tplMsg.value = ''
+  try {
+    await app.updateReportTemplate(cur.value.id, { visibility: 'space' })
+    await loadTemplates()
+    tplMsg.value = '已设为空间模板：全空间的人现在都能看到并选用它。'
+  } catch (e) {
+    tplMsg.value = (e && e.message) || '设为空间模板失败'
   } finally {
     tplBusy.value = false
   }
@@ -2850,76 +5367,18 @@ async function loadMail() {
   }
 }
 
-/* 🆕 ④ 叙述文风：列表 + 红线原文。🔴 读不到只影响"选哪条"，
-   ⛔ 不许拖垮模板/计划/运行三块（与 `loadMetrics` 同一条纪律）。 */
-async function loadReportPrompts() {
+/* 🆕 ④ 叙述层：只取**红线原文**（口味是计划上的一个键，不需要另取）。
+   🔴 读不到只影响那块只读折叠，⛔ 不许拖垮模板/计划/运行三块（与 `loadMetrics` 同一条纪律）。 */
+async function loadReportNarrative() {
   promptsErr.value = ''
   try {
-    const d = await app.listReportPrompts()
-    reportPrompts.value = (d && Array.isArray(d.prompts)) ? d.prompts : []
+    const d = await app.getReportNarrative()
     promptsRedline.value = String((d && d.redline) || '')
   } catch (e) {
-    /* 失败 ⇒ **空列表 + 一句原因**：与"平台还没有任何文风"在屏上长得一样，
-       而那时用户还能用「不用文风」，所以只降级不用拦。 */
-    reportPrompts.value = []
+    /* 🔴 失败就**说一句**：⛔ 拿前端写死的一份顶上 —— 那正是这一层要避免的谎报
+       （屏上写着红线、服务端的其实已经改了）。 */
+    promptsRedline.value = ''
     promptsErr.value = (e && e.message) || '读取失败'
-  }
-}
-
-function newPrompt() {
-  promptErr.value = ''
-  promptDraft.value = { id: '', name: '', description: '', system_prompt: '' }
-}
-
-async function editPrompt() {
-  const p = promptPicked.value
-  if (!p || promptBusy.value) return
-  promptErr.value = ''
-  promptBusy.value = true
-  try {
-    // 🔴 先取全文：列表里的 `preview` 只有 80 字，拿它回填等于一保存就截断。
-    const full = await app.getReportPrompt(p.id)
-    promptDraft.value = {
-      id: full.id,
-      name: full.name || '',
-      description: full.description || '',
-      system_prompt: full.system_prompt || '',
-    }
-  } catch (e) {
-    promptErr.value = (e && e.message) || '这条文风的正文没读到'
-  } finally {
-    promptBusy.value = false
-  }
-}
-
-async function savePrompt() {
-  const d = promptDraft.value
-  if (!d || promptBusy.value) return
-  const body = String(d.system_prompt || '').trim()
-  /* 空正文服务端会 400；先在这里说一句，免得等一轮往返。 */
-  if (!body) { promptErr.value = '文风正文不能为空'; return }
-  promptErr.value = ''
-  promptBusy.value = true
-  const payload = {
-    name: String(d.name || '').trim(),
-    description: String(d.description || '').trim(),
-    system_prompt: body,
-  }
-  try {
-    const saved = d.id
-      ? await app.updateReportPrompt(d.id, payload)
-      : await app.createReportPrompt(payload)
-    promptDraft.value = null
-    await loadReportPrompts()
-    /* 新建出来就**顺手选中**：不选的话用户会以为没建成（下拉还停在"不用文风"）。
-       ⚠️ 只有当它真的出现在可见列表里才选 —— 别人的个人模板不会出现在这里。 */
-    if (saved && saved.id && reportPrompts.value.some((p) => p.id === saved.id)) {
-      form.value.prompt_id = saved.id
-    }
-  } catch (e) {
-    promptErr.value = (e && e.message) || '保存失败'
-  } finally {
-    promptBusy.value = false
   }
 }
 
@@ -2929,7 +5388,9 @@ async function loadAll() {
   /* 邮件状态跟着刷新走：用户可能刚在另一个标签页配好 SMTP 回来，
      点「刷新」就该看到缺口消失（⛔ 别只在 mounted 时取一次）。 */
   await Promise.all([loadTemplates(), loadPlans(), loadRuns(), loadMetrics(), loadMail(),
-                     loadReportPrompts()])
+                     loadReportNarrative(), loadMaps()])
+  // 首屏落地（含恢复出来的那份草稿）= 基线；此后的改动才算"没保存的填写"
+  draftMarkClean()
 }
 
 /* ══════════════════════════════════════════════════════════════════════════
@@ -2953,11 +5414,17 @@ const wiz = ref({ object: '', focus: '', time_column: '', grain: '',
                   group_column: '', audience: '', start: '', end: '' })
 /* 🆕 批 E：四步。⛔ 别做成"四页各存一份答案" —— 答案始终只在这一个 `wiz` 里，
    步进只控制看得见哪一段（`v-show`），`v-if` 会把 Step 3 的勾选与滚动位置一起丢掉。 */
+/* 🆕 2026-11-01（用户：「用指标向导配计划 这个打开的编辑页面是不是也要优化下」）：
+   🔴🔴 题号必须**写进步进条** —— 原来条上是 1/2/3/4、正文里却是 ①~⑤，而 ③④⑤ 全挤在
+   「第 2 步」里 ⇒ 屏幕上同时存在两套编号，人对着「第 2 步」找不到「第 2 题」。
+   现在条上的前缀就是那一步包含的题号；第 3、4 步没有问卷题，就不带前缀。
+   第 4 步原叫「生成」—— 它**什么都不生成**（`confirm` 只把结构与绑定铺回计划表单），
+   改名「确认并铺结构」跟屏幕上的真事对齐。 */
 const WIZ_STEPS = [
-  { key: 1, label: '看什么' },
-  { key: 2, label: '时间与分组' },
-  { key: 3, label: '确认指标' },
-  { key: 4, label: '生成' },
+  { key: 1, label: '①② 看什么' },
+  { key: 2, label: '③④⑤ 时间与分组' },
+  { key: 3, label: '挑候选指标' },
+  { key: 4, label: '确认并铺结构' },
 ]
 const wizStep = ref(1)
 const wizState = ref('idle')      // idle | loading | ok | error
@@ -3202,6 +5669,29 @@ const pvKindWhy = computed(() => {
   const ch = pvPreview.value.chart
   return (ch && ch.reasons && ch.reasons[pvKind.value]) || ''
 })
+/* 🆕 2026-11-05：预览弹窗的「推荐图型」标记。
+   🔴 推荐 = 服务端 `default_kind`（下拉默认选中那一档），⛔ 前端再算一套（两份判断会漂）。
+   🔴 `default_from === 'pick'` 才是按数据形状挑的；`type` 是模板/用户钉的 ⇒ 只说「已指定」，
+      把钉住的档说成「推荐」会让用户以为还有更合适的。
+   🔴 默认那档画不出来（`options` 里没有）时**不显示**：推荐一张画不出的图比不说更误导。 */
+const pvRecKind = computed(() => {
+  const ch = pvPreview.value.chart
+  if (!ch || !ch.default_kind) return ''
+  if (!ch.options || !ch.options[ch.default_kind]) return ''
+  return String(ch.default_kind)
+})
+const pvRecFrom = computed(() => {
+  const ch = pvPreview.value.chart
+  return (ch && ch.default_from) || ''
+})
+const pvRecLabel = computed(() => {
+  const k = PV_KINDS.find(x => x.key === pvRecKind.value)
+  return k ? k.label : ''
+})
+const pvRecReason = computed(() => {
+  const ch = pvPreview.value.chart
+  return pvRecKind.value ? String((ch && ch.default_reason) || '') : ''
+})
 /* 按钮灰着必须给理由（G4）。禁用元素的 `title` 在部分浏览器**不弹** ⇒ 写在这一行字里。 */
 const pvFootHint = computed(() => {
   if (!pvCanPick.value) return '跑不通的指标不能加进报告 —— 先把上面那个原因解决。'
@@ -3215,8 +5705,10 @@ function openPreview(c) {
   pvCand.value = c
   // 规格 M1：默认停在第一个 Tab（口径说明）。跑不通时**不用**偷偷换页 ——
   // 那条原因挂在 Tab 外的横幅上，哪一页都看得见。
+  // 🆕 默认图型跟服务端 `pick_kind` 走（时间轴 → 折线 / 可加总构成 → 饼图），
+  // ⛔ 别再写死 bar —— 否则预览看到的是柱状，报告里却是另一张。
   pvTab.value = 'def'
-  pvKind.value = 'bar'
+  pvKind.value = (c.preview && c.preview.chart && c.preview.chart.default_kind) || 'bar'
   pvCopied.value = ''
 }
 
@@ -3237,36 +5729,25 @@ async function copyPvSql() {
   _pvCopiedTimer = setTimeout(() => { pvCopied.value = '' }, 2500)
 }
 
-/** 把一段文本写进剪贴板，返回 `'ok'` / `'fail'`（⛔ 静默失败）。
- *  🔴 只有这一份实现：`navigator.clipboard` 在非安全上下文没有，落 `execCommand`。
- *  两处各抄一份时，"有一处只写了 clipboard 分支"就会在 http 自建环境里静默失败。 */
-async function writeClipboard(text) {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text)
-    } else {
-      const ta = document.createElement('textarea')
-      ta.value = text
-      ta.setAttribute('readonly', '')
-      ta.style.position = 'fixed'
-      ta.style.left = '-9999px'
-      document.body.appendChild(ta)
-      ta.select()
-      const okCopy = document.execCommand('copy')
-      document.body.removeChild(ta)
-      if (!okCopy) throw new Error('execCommand copy 返回 false')
-    }
-    return 'ok'
-  } catch (e) {
-    return 'fail'
-  }
-}
-
 /** 换图表类型 = 换一份**服务端**算好的 option（⛔ 前端不重建）。 */
 async function setPvKind(k) {
   if (pvKind.value === k) return
   pvKind.value = k
+  _rememberPvKind()
   await _mountPvChart()
+}
+
+/** 把预览里选的图型**记回这条候选**，确认选用后随 items 一起发给服务端。
+ *  ⛔ 不落库：只改内存（与 `wizSel` 同一条纪律，写库仍只在向导底部「确认」）。
+ *  选回默认那一档 ⇒ 删掉 `type`，回到「按数据形状挑」（⛔ 不把默认值钉死）。 */
+function _rememberPvKind() {
+  const c = pvCand.value
+  if (!c || !(c.dimensions || []).length) return
+  if (pvKind.value === 'table') return   // 「表格视图」只是预览，不是图型
+  const def = (c.preview && c.preview.chart && c.preview.chart.default_kind) || 'bar'
+  c.chart = pvKind.value === def
+    ? { auto: true }
+    : { auto: true, type: pvKind.value }
 }
 
 /** 切 Tab。⚠️ 图必须**在容器真的显示出来之后**才 init（`v-if` 换 Tab / 换类型时容器是新建的），
@@ -3363,6 +5844,7 @@ function applyWizardResult(out) {
   // 🔴 药丸上是**指标名**，落库走 id（批 7）：`binding_names` 是后端给的显示形态。
   // 拿 `bindings`（id）直接回填，用户看到的就是 `m_7f3a…`。
   form.value.bindings = { ...(out.binding_names || out.bindings || {}) }
+  checkAllBound()
   /* 🆕 批 B（PRD §5.4）+ 批 3：**向导新建的报告默认开两遍式**，但以向导里那一步的选择为准。
      存量计划不受影响（`pickTemplate` / `editPlan` 都不是这条路）。
      ⚠️ 这里一定已经有结构（向导就是靠结构回来的）⇒ 开关能随 `overrideOf` 一起下发。 */
@@ -3402,6 +5884,10 @@ const EXP_LAYOUTS = [
 const EXP_FORMATS = [
   { key: 'docx', label: 'Word（.docx）' },
   { key: 'pdf', label: 'PDF' },
+  // 🆕 轴 C：pptx / md 后端一直支持（`REPORT_FORMATS`），只是这里没摆出来 ⇒
+  // 用户只能改后端代码。两者同样**没有**公文版式与装帧层。
+  { key: 'pptx', label: 'PPT（.pptx）' },
+  { key: 'md', label: 'Markdown（.md）' },
 ]
 const expOpen = ref(false)
 const expBusy = ref(false)
@@ -3413,17 +5899,18 @@ const expRange = ref(true)
 const expWarnDoc = ref('1')
 const expUnit = ref('')
 
-/** PDF 能不能选：official/brief 只有 docx 那套渲染；有封面也一样（PDF 没有装帧层）。 */
+/** 非 docx 能不能选：official/brief 只有 docx 那套渲染；封面也一样（那三套没有装帧层）。
+    口径与后端 `report/spec.py::REPORT_FORMATS` 一致：pdf/pptx/md 都只走通用版式。 */
 function expFmtOk(key) {
   if (key !== 'docx') return expLayout.value === 'plain' && form.value.cover !== '1'
   return true
 }
 const expFmtWhy = computed(() => {
   if (expLayout.value !== 'plain' && expFmt.value !== 'docx') {
-    return '公文版式只有 Word 有 —— 选 PDF 只会拿到一份通用版式的文件，而报告上看不出来。'
+    return '公文版式只有 Word 有 —— 选其他格式只会拿到一份通用版式的文件，而报告上看不出来。'
   }
   if (form.value.cover === '1' && expFmt.value !== 'docx') {
-    return '这份要封面：PDF 没有装帧层，先关掉封面或改用 Word。'
+    return '这份要封面：只有 Word 有装帧层，先关掉封面或改用 Word。'
   }
   return ''
 })
@@ -3461,7 +5948,11 @@ async function runNow() {
   if (!cur.value || running.value) return
   note.value = ''
   err.value = ''
-  if (wizRangeErr.value) { err.value = wizRangeErr.value; return }
+  /* 🆕 批 3d：两处区间任一填错都不发（计划的与向导的）；静默忽略 = 用户以为按这一段取的数。 */
+  const _rErr = wizRangeErr.value || planRangeErr.value
+  if (_rErr) { err.value = _rErr; return }
+  /* 🆕 2026-11-05：必选槽位还空着 ⇒ 第一次只定位 + 标红（再点一次才生成）。 */
+  if (!bindGuard()) return
   genOut.value = null
   // 生成完还留着预览面板，两份数挨着放，人分不清哪份是"真要发的"。
   previewOut.value = null
@@ -3471,7 +5962,14 @@ async function runNow() {
     const out = await app.reportGenerate({
       report_id: cur.value.id,
       bindings: bindingsOf(),
+      // 🆕 2026-11-04：不前端算期次 —— 把计划 cron 交给服务端，用与定时链路
+      // **同一个** `derive_from_cron` 推上一完整周期（两套算法会漂）。
       period: '',
+      cron: String(form.value.cron || ''),
+      /* 🆕 批 3d：统计区间 —— 试出来的是**这份计划存下去之后**会得到的那份
+         （标题与取数都按这一段），⛔ 不带它就会"试出来是上周、存下去是这一段"。 */
+      range_start: String(form.value.range_start || ''),
+      range_end: String(form.value.range_end || ''),
       // 「先试一次」必须与存下来的计划**长得一样**（结构/配色/装帧都一样），
       // 否则用户试出来的是出厂结构、存下去却是自定义结构。
       // 🆕 批 E：「先试一次」也算"现在这一次"⇒ 起止时间生效；⛔ 存计划时不带它。
@@ -3480,12 +5978,14 @@ async function runNow() {
       visual: String(form.value.visual || ''),
       // 三态：`null` = 跟随模板
       cover: form.value.cover === '' ? null : form.value.cover === '1',
-      // 🆕 文风：试跑必须与存下来的计划**用同一条文风**，否则试出来的腔调不是那份计划的
-      prompt_id: String(form.value.prompt_id || ''),
+      // 🆕 批 C③：口味同理 —— 试出来的腔调必须就是存下来那份会用的腔调。
+      tone: String(form.value.tone || ''),
       /* 🆕 批 5：导出配置。`expTouched=false` ⇒ 版式/格式是空串（跟随模板）。
          🔴 这两个键⛔ 不能"总是带上"：那会把 official 模板静默降级成 plain。 */
       layout: expTouched.value ? expLayout.value : '',
-      format: expTouched.value ? expFmt.value : '',
+      // 🆕 轴 C：「先试一次」必须试出**这份计划会得到的文件** ⇒ 弹窗没动过时
+      // 跟随计划表单里的格式（空 = 跟随模板）。
+      format: expTouched.value ? expFmt.value : String(form.value.format || ''),
       include_data_range: expRange.value,
       warnings_in_doc: expWarnDoc.value === '1',
       sign_off_unit: expTouched.value ? String(expUnit.value || '').trim() : '',
@@ -3506,14 +6006,23 @@ async function previewNow(narrative) {
   if (!cur.value || previewing.value) return
   note.value = ''
   err.value = ''
-  /* 🔴 起止时间填错就别发请求：静默忽略 = 用户以为按这一段取的数，其实是全量。 */
-  if (wizRangeErr.value) { err.value = wizRangeErr.value; return }
+  /* 🔴 起止时间填错就别发请求：静默忽略 = 用户以为按这一段取的数，其实是全量。
+     🆕 批 3d：计划的统计区间同理，两处任一填错都不发。 */
+  const _rErr = wizRangeErr.value || planRangeErr.value
+  if (_rErr) { err.value = _rErr; return }
+  /* 🆕 2026-11-05：同「先试一次」—— 必选槽位空着先标红，再点一次才预览。 */
+  if (!bindGuard()) return
   previewing.value = true
   try {
     previewOut.value = await app.reportPreview({
       report_id: cur.value.id,
       bindings: bindingsOf(),
+      // 🆕 与「先试一次」同一条：预览里的数据区间必须就是生成时会写的那一段。
       period: '',
+      cron: String(form.value.cron || ''),
+      /* 🆕 批 3d：预览里的期次与取数都按计划存的统计区间走（与生成同一条）。 */
+      range_start: String(form.value.range_start || ''),
+      range_end: String(form.value.range_end || ''),
       // 🆕 批 E：**试跑路**（含起止时间）；保存路仍走 `overrideOf()`。
       spec_override: previewOverride(),
       /* 🆕 批 4：默认**不写叙述**（一次真实模型调用）。`true` 由用户点
@@ -3523,6 +6032,10 @@ async function previewNow(narrative) {
       // 🆕 批 5：预览必须与**导出配置里那个开关**一致，否则预览上写着、
       // 发出去的 docx 里没有（最伤信任的一种"两份不一样"）。
       include_data_range: expRange.value,
+      /* 🆕 批 C③：同一条纪律 —— 勾了「连叙述一起预览」时，写出来的腔调必须是
+         这份表单**存下去之后**会用的那一档（口味），⛔ 不然人是在两份
+         不一样的稿子上做决定的。 */
+      tone: String(form.value.tone || ''),
     })
   } catch (e) {
     // 🔴 失败必须落在这一屏：预览不上却静默，用户会以为"数就是没有"。
@@ -3547,13 +6060,24 @@ const previewBlocks = computed(() => {
     const blocks = []
     for (const s of (sec.slots || [])) {
       if (s.parts && s.parts.length) {
+        /* 🆕 批 3b：多指标槽位的**对比图**只有一张（画在槽位上，不在每个 part 上）。
+           「只出图」且图画出来了 ⇒ 逐指标的表格不再画（与出件同口径）。 */
+        if (s.chart_key) {
+          blocks.push({ heading: sec.heading, label: s.label, metric: '', ok: true, reason: '',
+                        columns: [], rows: [], row_count: 0, parts: true,
+                        chart_key: s.chart_key, output: s.output || '' })
+        }
+        const hideParts = s.output === 'chart' && !!s.chart_key
         for (const p of s.parts) {
-          blocks.push({ label: s.label, metric: p.metric, ok: p.ok, reason: p.reason,
+          if (hideParts) continue
+          blocks.push({ heading: sec.heading, label: s.label, metric: p.metric,
+                        ok: p.ok, reason: p.reason, parts: true,
                         columns: p.columns, rows: p.rows, row_count: p.row_count,
                         chart_key: '' })
         }
       } else {
-        blocks.push({ label: s.label, metric: s.metric, ok: s.ok, reason: s.reason,
+        blocks.push({ heading: sec.heading, label: s.label, metric: s.metric,
+                      ok: s.ok, reason: s.reason,
                       columns: s.columns, rows: s.rows, row_count: s.row_count,
                       chart_key: s.chart_key || '',
                       // 🆕 BR-6：上期对比（后端只给比得了的那些槽位）。
@@ -3565,6 +6089,155 @@ const previewBlocks = computed(() => {
   }
   return out
 })
+
+/* 🆕 2026-11-05：**先查数、再指定列**。
+   用户原话：「能不能先去查询，然后让用户先去指定好对应的列；因为现在出现很多类似
+   的问题了的，不能说是生成报告之后再去暴露问题吧」。
+   ⇒ 预览已经把这个槽位的真实结果集取回来了（`b.columns` / `b.rows`），
+   用户在**这里**点名画图用哪几列，保存进槽位图配置的 `x` / `series` / `group`，
+   运行时 `auto:false` ⇒ ⛔ 不再调 `derive_spec` 猜。
+   🔴 只对**单指标**槽位开放：多指标槽位的「数据集」是构造出来的「指标 / 值」两列
+   （见 `_parts_chart_dataset`），让用户去选那两列没有意义。 */
+const colEditKey = ref('')
+const colDraft = ref({ kind: 'bar', x: '', group: '', series: [], map: '' })
+
+/** 块的键 = `章节.槽位`（与服务端 `slot_key` 同形；⛔ 不用裸槽位名）。 */
+function colKeyOf(b) {
+  return String((b && b.heading) || '') + '.' + String((b && b.label) || '')
+}
+/** 模板**自身**给这个槽位声明的图配置（材料化后的 `cur.sections[].charts`）。
+ *  ⚠️ 只在"跟随模板"且计划级没覆盖时用得上 —— 少了它，地图槽位的默认包键
+ *  会退成"第一个已装包"，而不是模板里写的那座城市。 */
+function templateChartOf(b) {
+  const secs = (cur.value && cur.value.sections) || []
+  for (const s of secs) {
+    if (String(s.heading || '') !== String((b && b.heading) || '')) continue
+    const i = (s.metrics || []).indexOf(String((b && b.label) || ''))
+    if (i < 0) continue
+    const c = (s.charts || [])[i]
+    return c && typeof c === 'object' ? c : null
+  }
+  return null
+}
+/** 这个块**当前**生效的图配置（计划级覆盖 > 模板声明；自有结构 = `wizSlotMeta`）。 */
+function blockChartOf(b) {
+  if (!b) return null
+  if (struct.value) {
+    const c = (wizSlotMeta.value[b.label] || {}).chart
+    return c && typeof c === 'object' ? c : null
+  }
+  const v = planCharts.value[colKeyOf(b)]
+  if (v) return typeof v === 'object' ? v : { type: v }
+  return templateChartOf(b)
+}
+/** 结果集里**看起来是数值**的列：至少一行的值能被 `Number()` 读成有限数。
+ *  ⚠️ 空串 / null 不算 0 —— `Number('') === 0` 是这个判断唯一的坑。 */
+function numColsOf(b) {
+  const cols = Array.isArray(b && b.columns) ? b.columns : []
+  const rows = Array.isArray(b && b.rows) ? b.rows : []
+  return cols.filter((c, i) => rows.some((r) => {
+    const v = Array.isArray(r) ? r[i] : undefined
+    return v !== null && v !== undefined && String(v).trim() !== ''
+      && Number.isFinite(Number(v))
+  }))
+}
+/** 各图型**最多**几根数值列（与 `chart_spec.parse_spec` 同一个封闭集合）。 */
+function maxSeriesOf(kind) {
+  const t = String(kind || '').trim().toLowerCase()
+  if (t === 'pie' || t === 'donut' || t === 'funnel' || t === 'heatmap'
+      || t === 'waterfall' || t === 'map') return 1
+  return t === 'scatter' ? 2 : 4
+}
+/** 槽位当前画图口径的一行说明（⛔ 不写「自动」就完事：用户要知道现在到底拿哪列画）。 */
+function colMapHintOf(b) {
+  const c = blockChartOf(b)
+  if (!c) return '当前：跟随模板'
+  const t = String(c.type || '').trim().toLowerCase()
+  const kind = t && t !== 'auto' ? (slotKindLabel(t) || t) : '自动（按数据形状）'
+  const x = String(c.x || '').trim()
+  const series = Array.isArray(c.series) ? c.series.filter(Boolean) : []
+  if (!x || !series.length) return '当前：' + kind
+  return '当前：' + kind + ' · 横轴 ' + x + ' · 数值 ' + series.join('、')
+}
+function openColEdit(b) {
+  const key = colKeyOf(b)
+  if (colEditKey.value === key) { colEditKey.value = ''; return }
+  const c = blockChartOf(b) || {}
+  const cols = Array.isArray(b.columns) ? b.columns : []
+  const nums = numColsOf(b)
+  const cats = cols.filter((c0) => nums.indexOf(c0) < 0)
+  const t = String(c.type || '').trim().toLowerCase()
+  colEditKey.value = key
+  colDraft.value = {
+    kind: t && t !== 'auto' ? t : 'bar',
+    x: String(c.x || '') || cats[0] || cols[0] || '',
+    group: String(c.group || '') || (cats[1] && cats[1] !== cats[0] ? cats[1] : ''),
+    series: Array.isArray(c.series) && c.series.length
+      ? c.series.slice()
+      : (nums[0] ? [nums[0]] : []),
+    map: String(c.map || '') || defaultMapKey(),
+  }
+}
+function onColKind(kind) {
+  const d = Object.assign({}, colDraft.value, { kind })
+  d.series = (d.series || []).slice(0, maxSeriesOf(kind))
+  colDraft.value = d
+}
+function toggleColSeries(col) {
+  const d = Object.assign({}, colDraft.value)
+  const list = (d.series || []).slice()
+  const i = list.indexOf(col)
+  if (i >= 0) list.splice(i, 1)
+  else if (list.length < maxSeriesOf(d.kind)) list.push(col)
+  d.series = list
+  colDraft.value = d
+}
+/** 把列映射写进**这个槽位**的图配置：跟随模板 ⇒ `planCharts`；自有结构 ⇒ `wizSlotMeta`。 */
+function saveBlockChart(b, chart) {
+  if (struct.value) {
+    const meta = Object.assign({}, wizSlotMeta.value[b.label] || {})
+    meta.chart = chart
+    wizSlotMeta.value = Object.assign({}, wizSlotMeta.value, { [b.label]: meta })
+  } else {
+    planCharts.value = Object.assign({}, planCharts.value, { [colKeyOf(b)]: chart })
+  }
+}
+async function applyColEdit(b) {
+  const d = colDraft.value
+  const kind = String(d.kind || '').trim().toLowerCase()
+  const x = String(d.x || '').trim()
+  const series = (Array.isArray(d.series) ? d.series : []).filter(Boolean)
+  if (!x || !series.length) {
+    note.value = '要先选好横轴列和至少一个数值列，再点「用这些列重画」。'
+    return
+  }
+  const cap = maxSeriesOf(kind)
+  if (series.length > cap) {
+    note.value = '「' + (slotKindLabel(kind) || kind) + '」最多只能有 ' + cap + ' 根数值列。'
+    return
+  }
+  if (kind === 'scatter' && series.length !== 2) {
+    note.value = '散点图要恰好 2 根数值列（依次作 x、y）。'
+    return
+  }
+  if (kind === 'heatmap' && !String(d.group || '').trim()) {
+    note.value = '热力图还要选第二个分类列（纵轴），否则同一格会有多个数。'
+    return
+  }
+  if (kind === 'map' && !String(d.map || '').trim()) {
+    note.value = '地图要先选一个地图包。'
+    return
+  }
+  const chart = { type: kind, x, series, auto: false }
+  if (kind === 'heatmap') chart.group = String(d.group || '').trim()
+  if (kind === 'map') chart.map = String(d.map || '').trim()
+  saveBlockChart(b, chart)
+  colEditKey.value = ''
+  // 🔴 立刻按新口径重查一次：用户是在**生成之前**看效果的，不是保存完才发现画错了。
+  await previewNow(false)
+  note.value = '已按你选的列重画：' + (slotKindLabel(kind) || kind)
+    + ' · 横轴 ' + x + ' · 数值 ' + series.join('、')
+}
 
 /** 🆕 批 4：某章的数值核对告警。服务端给的是一章一句 `「章名：3.2、17」` ——
  *  按前缀取，**原样显示**（⛔ 在这里重新拼中文，两份说法迟早对不上）。 */
@@ -3588,6 +6261,14 @@ async function save() {
     err.value = '模板结构还有问题：' + structErr.value
     return
   }
+  /* 🆕 批 3d：区间填错就别发 —— 服务端会 400，但让人等到点保存才知道等于白填一遍。 */
+  if (planRangeErr.value) {
+    err.value = planRangeErr.value
+    return
+  }
+  /* 🆕 2026-11-05：必选槽位空着先标红（再点一次才存）。存下来的计划**允许**空槽位，
+     报告里照旧写「⚠️ 缺数据」—— 这里只是别让"忘了绑"和"故意留空"长得一样。 */
+  if (!bindGuard()) return
   const body = {
     name: String(form.value.name || '').trim(),
     cron: String(form.value.cron || '').trim(),
@@ -3600,28 +6281,51 @@ async function save() {
        "没表态"存成"明确不要封面"，模板以后改了就静默不生效）。 */
     cover: form.value.cover === '' ? null
       : (form.value.cover === '1'),
-    /* 🆕 文风：`''` = 不用文风（只用平台红线）。后端按它**重新钉版本**；
-       列表里没有的 id 会被服务端 400 挡下（界面在 ④ 里先说了原因）。 */
-    prompt_id: String(form.value.prompt_id || ''),
+    /* 🆕 轴 C：文件格式。`''` = 跟随模板（恒带 —— PATCH 判"发没发"看
+       `model_fields_set`，不恒带的话"改回跟随模板"永远存不下去）。 */
+    format: String(form.value.format || ''),
+    /* 🆕 批 C③：叙述口味三档的**键**（`''` = 标准）。恒带 —— `''` 是"改回标准"的
+       唯一表达，而 PATCH 里判"发没发"看的是 `model_fields_set`。 */
+    tone: String(form.value.tone || ''),
+    /* 🆕 批 C②：恒带 boolean（`false` 是有效值 —— 服务端判"带没带"用 `is not None`，
+       ⛔ 不是 truthy；不恒带的话「关掉」永远存不下去）。 */
+    notify_on_failure: form.value.notify_on_failure !== false,
+    /* 🆕 批 3d：统计区间。**恒带两个键**（`''` 是"改回按周期推"的唯一表达；
+       PATCH 判"带没带"看 `model_fields_set` ⇒ 只在一头清空时另一头会留下旧值）。 */
+    range_start: String(form.value.range_start || ''),
+    range_end: String(form.value.range_end || ''),
     // 🔴 **恒带这个键**：`null` 是"恢复出厂结构"的唯一表达（PATCH 里靠
     // `model_fields_set` 判"带没带"，⛔ 不是靠 `is not None`）。
     spec_override: overrideOf(),
   }
   saving.value = true
   try {
+    let res = null
     if (editing.value) {
-      await app.updateReportPlan(editing.value, body)
+      res = await app.updateReportPlan(editing.value, body)
       note.value = '已保存修改'
       editing.value = ''
       tab.value = 'plans'
     } else {
       /* 「停用也保存」：`enabled` 恒为 true —— 停用是列表里的一个动作，
          ⛔ 不在新建时提供"先建成停用态"这种半状态。 */
-      await app.createReportPlan({ report_id: cur.value.id, enabled: true, ...body })
+      res = await app.createReportPlan({ report_id: cur.value.id, enabled: true, ...body })
       note.value = '计划已创建'
       tab.value = 'plans'
     }
+    /* 🆕 2026-11-06（原型：「已保存，计划将于 X 首次运行」）：回执带上"下一次什么时候跑"。
+       🔴 只认服务端回的 `next_fire_at`（⛔ 前端不推 cron —— 推错一次就是"写着周一 9:00、
+       实际跑的是别的点"，而这种错不报错）；没有这个字段就只说到"已保存"为止。 */
+    if (res && res.next_fire_at) note.value += '，下次运行 ' + res.next_fire_at
+    /* 🆕 批 3d：区间存下去了，但有些指标根本没声明时间列 ⇒ 对它们不生效。
+       🔴 必须在这里说出来：静默生效一半 = "我配了区间，报告还是全量"，而两处都不报错。 */
+    const miss = (res && res.range_unapplied) || []
+    if (miss.length) {
+      note.value += '；统计区间对这些指标不生效（没有声明时间列）：' + miss.join('、')
+    }
     draftClear()   // 已落库 ⇒ 草稿没有存在的理由了
+    // 且这批值从此是"落地态"：不动它的前提下，watch 再响也不该再落一份草稿
+    draftMarkClean()
     await loadPlans()
   } catch (e) {
     err.value = (e && e.message) || '保存失败'
@@ -3641,9 +6345,50 @@ function editPlan(p) {
   armedDel.value = ''
   // 🆕 B2：这条计划改过结构 ⇒ 编辑器里要**显出它**（⛔ 显出出厂结构，
   // 那样人一按保存就把自定义结构覆盖掉了）。
-  const ov = p.spec_override && Array.isArray(p.spec_override.sections)
-    ? _normSections(p.spec_override.sections, 'slots') : []
+  /* 🔴 槽位可能是**对象**（向导写的维度/图）。⛔ 不能走 `_normSections`：
+     它把槽位 `String()` 成 `[object Object]`，一保存就把结构和配置全毁了。 */
+  const rawSecs = p.spec_override && Array.isArray(p.spec_override.sections)
+    ? p.spec_override.sections : []
+  const ov = rawSecs.map(s => ({
+    heading: String(s.heading || ''),
+    narrative: !!s.narrative,
+    narrative_hint: String(s.narrative_hint || ''),
+    diagram: !!s.diagram,
+    slots: (Array.isArray(s.slots) ? s.slots : [])
+      .map(x => String((x && typeof x === 'object') ? (x.label || '') : (x || '')))
+      .filter(Boolean),
+    results: (Array.isArray(s.results) ? s.results : []).map(x => String(x || '')),
+  }))
   struct.value = ov.length ? ov : null
+  // 槽位属性（维度/图/过滤）按槽位名挂在 `wizSlotMeta` 上，与 `overrideOf()` 同一条路。
+  wizSlotMeta.value = _slotMetaFromRaw(rawSecs)
+  /* 🆕 批 3b：输出形式统一收进 `planOutputs`（键 = 章节.槽位）。
+     ① 顶层 `slot_outputs` 是这一版存的；② 旧计划可能把 `output` 挂在槽位对象上
+     （批 3 刚落地时的形状）⇒ 一起搬过来，⛔ 别让它们在下一次保存时静默消失。 */
+  const outs = _normOutputs((p.spec_override || {}).slot_outputs)
+  for (const s of rawSecs) {
+    for (const x of (Array.isArray(s.slots) ? s.slots : [])) {
+      if (!x || typeof x !== 'object' || !x.output) continue
+      const val = String(x.output).trim().toLowerCase()
+      if (val === 'both' || val === 'chart' || val === 'table') {
+        outs[String(s.heading || '') + '.' + String(x.label || '')] = val
+      }
+    }
+  }
+  planOutputs.value = outs
+  /* 🆕 2026-11-04：计划级图型（顶层 `slot_charts`）。不读回 ⇒ 屏上显示「跟随模板」，
+     用户再保存一次就把它静默抹掉。槽位对象上的 `chart` **不往这里搬**：
+     它是结构的一部分（`wizSlotMeta` 已经收好），搬过来会变成非结构覆盖。 */
+  planCharts.value = _normCharts((p.spec_override || {}).slot_charts)
+  /* 🆕 2026-11-05：计划级分组维度（顶层 `slot_dims`）。不读回 ⇒ 屏上那一格显示
+     "没分组"，用户再保存一次就把它静默抹掉（取数又回到一个数）。 */
+  planDims.value = _normDims((p.spec_override || {}).slot_dims)
+  /* 🆕 2026-11-04：跟随模板时勾的示意图名单。不读回 ⇒ 屏上全空，再保存一次就抹掉。 */
+  planDiagrams.value = _normDiagramSections((p.spec_override || {}).diagram_sections)
+  for (const k of Object.keys(wizSlotMeta.value)) {
+    delete wizSlotMeta.value[k].output
+    if (!Object.keys(wizSlotMeta.value[k]).length) delete wizSlotMeta.value[k]
+  }
   resetDrafts()
   form.value = {
     name: p.name || '',
@@ -3654,14 +6399,26 @@ function editPlan(p) {
     visual: p.visual || '',
     // 三态：`null` = 跟随模板（⛔ 回填成 `false` = 把"跟随"焊成"不要封面"）
     cover: p.cover === true ? '1' : (p.cover === false ? '0' : ''),
-    // 文风：照原样回填。它已不可见时界面会**明说**（见 ④ 那段 warn），
-    // ⛔ 别在这里悄悄清空 —— 那等于"打开编辑再保存"就把文风弄丢了。
-    prompt_id: p.prompt_id || '',
+    // `""` = 跟随模板（⛔ 别回填成模板的 format：那会把"跟随"焊成具体值）
+    format: typeof p.format === 'string' ? p.format : '',
+    // 🆕 批 C③：口味照原样回填（服务端已把「标准」归一成 `''`）。
+    tone: typeof p.tone === 'string' ? p.tone : '',
+    // 🆕 批 C②：老后端没有这个字段 ⇒ `undefined` ⇒ 当**开**（与列的默认值一致，
+    // ⛔ 别折成 false：那会让"没这个字段"显示成"已关"）。
+    notify_on_failure: p.notify_on_failure !== false,
     // 🆕 批 B：覆盖里**有这个键**才回填，没有 = 跟随模板（⛔ 用 `!!` 折成 `'0'`：
     // 那会把"跟随"焊成"关"，而模板可能是开的）。
     two_pass: typeof (p.spec_override || {}).enable_two_pass_narrative === 'boolean'
       ? ((p.spec_override || {}).enable_two_pass_narrative ? '1' : '0') : '',
+    // 🆕 批 3d：计划里存的统计区间原样回填（老后端没有这两列 ⇒ 空串 = 按周期推）。
+    range_start: String(p.range_start || ''),
+    range_end: String(p.range_end || ''),
   }
+  // 打开一条已存计划 = 换了个落点 ⇒ 上一份草稿作废；这份计划的内容就是基线
+  draftClear()
+  draftMarkClean()
+  // 存的绑定可能早就跟槽位维度对不上了（指标改过表 / 模板改过维度）⇒ 一打开就判
+  checkAllBound()
 }
 
 /* 🆕 7c 余项：「复制为新计划」。
@@ -3725,9 +6482,6 @@ async function delPlan(p) {
 async function openAudit(r) {
   if (!r || !r.id) return
   auditRow.value = r
-  audTab.value = 'base'
-  audCopied.value = ''
-  if (_audCopiedTimer) { clearTimeout(_audCopiedTimer); _audCopiedTimer = null }
   audit.value = { state: 'loading', data: null, err: '' }
   try {
     audit.value = { state: 'ok', data: await app.getReportRun(r.id), err: '' }
@@ -3736,14 +6490,11 @@ async function openAudit(r) {
   }
 }
 
+/* 组件发 `close` ⇒ 只在这里复位取数状态（组件自己负责 Tab / 已复制提示的复位）。 */
 function closeAudit() {
-  /* 关掉就清掉"已复制"的提示：下次打开同一条记录时那颗字不能还亮着。 */
-  audCopied.value = ''
   auditRow.value = null
   audit.value = { state: '', data: null, err: '' }
 }
-
-function setAudTab(k) { audTab.value = k }
 
 /* 从「已生成」回执点进去：那条记录可能不在当前 30 条里
    ⇒ 切到运行记录、把它补进列表头（否则表格里没有"它"，人不知道看的是哪一条）。 */

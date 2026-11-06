@@ -18,8 +18,13 @@ from .manifest import CONTENT_SECTIONS, SkillPack, validate_pack
 #: 🔴 中文包名（= `INDUSTRY_PRESETS` 的键，也就是旧的 `POST /semantic/presets/{name}` 的 name）
 #: → 技能包元数据。`pack_id` 是 ASCII slug，`preset` 是它在 `INDUSTRY_PRESETS` 里的键。
 PACK_META: dict[str, dict] = {
-    "公安": {"pack_id": "public-security", "version": "1.0.0", "vendor": "内置",
-             "description": "公安行业术语与指标：人员管控、分析研判、布控预警、案件管理、数据源"},
+    # 🆕 2026-11-01 用户拍板：「不要既有公安，也有反诈吧。都归档到公安当中」
+    # ⇒ 原「反诈」包（v1.1.0，含 14 个指标与 6 条表关联）整体并入本包，目录里只留这一个。
+    # 🔴 版本 1.0.0 → 1.1.0：内容变了必须升版本，否则已装空间不会显示「可更新」，
+    #    那些只有 30 条通用术语的空间永远补不到账户/资金/战果这一批指标。
+    "公安": {"pack_id": "public-security", "version": "1.1.0", "vendor": "内置",
+             "description": "公安行业术语与指标：人员管控、分析研判、布控预警、案件管理、"
+                            "反诈资金流向与账户维度（含 case_* 表关联）"},
     "金融": {"pack_id": "finance", "version": "1.0.0", "vendor": "内置",
              "description": "银行金融术语与指标：风控、风险、监管、客户、经营、产品"},
     "电商": {"pack_id": "ecommerce", "version": "1.0.0", "vendor": "内置",
@@ -30,8 +35,6 @@ PACK_META: dict[str, dict] = {
              "description": "制造业术语与指标：生产、质量、设备、物料、供应链"},
     "法律": {"pack_id": "legal", "version": "1.0.0", "vendor": "内置",
              "description": "法律行业术语与指标：案件、合同、诉讼、争议解决、知识产权、合规"},
-    "反诈": {"pack_id": "anti-fraud", "version": "1.0.0", "vendor": "内置",
-             "description": "反诈案件语义：资金流向、账户维度、人员维度、案件维度（含表关联）"},
 }
 
 

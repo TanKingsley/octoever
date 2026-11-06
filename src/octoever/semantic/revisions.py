@@ -55,6 +55,9 @@ _FIELDS = {
         "name", "aliases", "expr", "default_table", "default_filter", "time_column",
         "group_columns", "format", "target", "category", "definition", "published",
         "visible_roles", "owner", "version",
+        # 口径类型（SQL 型指标）。🔴 这一份是创建/更新/**审核草稿**/快照/回滚的总白名单：
+        # 漏加 ⇒ 全链路静默丢字段，且 `_same()` 判不出变化（"保存成功但没改"）。
+        "source_kind", "sql_text",
     ),
     "relation": ("from_col", "to_col", "join_type", "description"),
 }

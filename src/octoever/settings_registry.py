@@ -159,6 +159,16 @@ _HOT = {
     "agent_tool_output_max", "agent_tool_retry_max", "agent_tool_trip_after",
     "agent_tool_mcp_timeout", "agent_tool_sql_timeout", "agent_tool_kb_timeout",
     "agent_tool_schema_timeout", "agent_paused_max_days",
+    # 🆕 叙述阶段动态检索：读点在 `report/enrich.py::tools_enabled`（每次叙述调用）
+    "agent_report_narrative_tools",
+    # 🆕 2026-11-06 报告链预算：读点逐个核过，全部在**调用时**
+    # （`chart_render.render_timeout/total_budget`、`narrative.narrative_timeout`、
+    # `enrich.enrich_seconds/enrich_rounds`、`free_plan.planner_timeout`；
+    # `agent_tool_report_timeout` 在 `agent/tools.py` 每次生成时读）
+    "agent_chart_render_timeout", "agent_chart_render_total_budget",
+    "agent_report_narrative_timeout", "agent_report_narrative_enrich_seconds",
+    "agent_report_narrative_enrich_rounds", "agent_report_planner_timeout",
+    "agent_tool_report_timeout",
     # 外部 MCP
     "mcp_ext_read_timeout", "mcp_ext_connect_timeout", "mcp_ext_discovery_ttl",
     "mcp_ext_bulkhead_global", "mcp_ext_bulkhead_per_tenant",
@@ -240,6 +250,13 @@ _WRITABLE = {
     "agent_tool_output_max", "agent_tool_retry_max", "agent_tool_trip_after",
     "agent_tool_mcp_timeout", "agent_tool_sql_timeout", "agent_tool_kb_timeout",
     "agent_tool_schema_timeout", "agent_paused_max_days",
+    # 🆕 叙述阶段动态检索（读点在 `report/enrich.py::tools_enabled`，改完即生效）
+    "agent_report_narrative_tools",
+    # 🆕 2026-11-06 报告链预算 —— 同 `_HOT`，改完即生效
+    "agent_chart_render_timeout", "agent_chart_render_total_budget",
+    "agent_report_narrative_timeout", "agent_report_narrative_enrich_seconds",
+    "agent_report_narrative_enrich_rounds", "agent_report_planner_timeout",
+    "agent_tool_report_timeout",
     # 多轮 / 指标出口
     "conversation_context_enabled", "conversation_rewrite_min_len",
     "sse_rows_cap", "stats_max_trend_days", "stats_top_tables_limit",
@@ -488,6 +505,20 @@ _DESC: dict[str, str] = {
     "agent_tool_schema_index_timeout": "schema_reindex 内层读超时（秒，大库首次可能很慢）",
     "agent_tool_schema_index_outer_timeout": "schema_reindex 外层超时（秒，必须大于内层）",
     "agent_tool_report_timeout": "report_generate 外层超时（秒，一次要取多个槽位）",
+    "agent_report_narrative_tools": (
+        "报告叙述阶段是否允许模型按需检索知识库（只查制度/流程/背景，"
+        "⛔ 不取数；本空间可用 tenants.config 的同名键覆盖）"),
+    "agent_chart_render_timeout": "单张数据图表的渲染超时（秒）；超时该图降级为源码块",
+    "agent_chart_render_total_budget": (
+        "一次导出里所有图表的渲染总预算（秒）；单图还受剩余预算封顶"),
+    "agent_report_narrative_timeout": (
+        "报告叙述单次模型调用的超时（秒）；两遍式每章各受一次"),
+    "agent_report_narrative_enrich_seconds": (
+        "叙述前知识库检索的时限（秒，从叙述预算里切一块，⛔ 不额外加时间）"),
+    "agent_report_narrative_enrich_rounds": (
+        "叙述前知识库检索的最多往返轮数（不含最后那次收口调用）"),
+    "agent_report_planner_timeout": (
+        "自由规划（不用模板出报告）那一次模型调用的超时（秒）"),
     "agent_tool_mcp_timeout": "单个外部 MCP 工具超时（秒）",
     "agent_tool_retry_max": "工具失败后最多再试几次（默认 1）",
     "agent_tool_trip_after": "同一工具本次任务累计失败几次就摘掉",
@@ -713,6 +744,8 @@ def _subgroup_of(group: str, name: str) -> str:
     if group == "agent":
         if name.startswith("agent_tool_"):
             return "工具与超时"
+        if name.startswith(("agent_report_", "agent_chart_")):
+            return "报告链"
         if name.startswith("agent_retention_"):
             return "保留"
         if name.startswith(("agent_task_", "agent_awaiter_", "agent_await_",

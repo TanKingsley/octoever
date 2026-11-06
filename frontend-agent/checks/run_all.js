@@ -5,7 +5,7 @@
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
  * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十七个**脚本是这半个前端
- * **唯一**的真检查（合计 **1641** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * **唯一**的真检查（合计 **1935** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -833,26 +833,26 @@ const EXPECTED = {
   'skillsupload_struct_check.js': 83,
   'agentevent_struct_check.js': 33,
   'task_trace_struct_check.js': 32,
-  'taskcard_replayable_check.js': 27,
+  'taskcard_replayable_check.js': 40,
   'task_end_truthfulness_check.js': 54,
   'taskcard_await_progress_check.js': 16,
   'chatview_fold_check.js': 44,
   'chatjump_struct_check.js': 32,
   'toolsview_list_detail_check.js': 221,
   'toolsview_render_smoke_check.js': 4,
-  'taskcard_render_smoke_check.js': 6,
+  'taskcard_render_smoke_check.js': 9,
   'agentconfig_render_smoke_check.js': 6,
   'eval_render_smoke_check.js': 8,
   'conversationlist_struct_check.js': 62,
-  'filesview_struct_check.js': 101,
+  'filesview_struct_check.js': 104,
   'filesview_render_smoke_check.js': 11,
   'sheetpreview_smoke_check.js': 15,
   'voice_input_struct_check.js': 19,
   'extview_render_smoke_check.js': 4,
   'extskillform_render_smoke_check.js': 4,
   'mermaid_struct_check.js': 18,
-  'chart_struct_check.js': 16,
-  'reports_struct_check.js': 164,
+  'chart_struct_check.js': 17,
+  'reports_struct_check.js': 438,
 }
 
 let failed = 0

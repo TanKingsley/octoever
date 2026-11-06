@@ -183,6 +183,60 @@ if (explDims.length === 1) {
   assert(/跳过这一次/.test(txt(dim)), '③ 「拒绝只是跳过这一次」还在')
 }
 
+// ══ ④ 🆕 2026-11-06：产出文件的工具，卡片要**说清这一次会新增什么** ══════════
+// 用户报障「问一次出两份」：模型先导一版、自查后又补一版，而两张审批卡都只写
+// `file_export` ⇒ 看不出第二次会**再产生**一份新文件（平台刻意不覆盖）。
+// 判据分两半：脚本里怎么算（后果与份数），模板里挂在哪（⛔ 不许无条件渲染）。
+assert(!!fns.exportTarget, '④ 脚本里有 exportTarget 函数（答"这一次会生成什么"）')
+assert(!!fns.priorFiles, '④ 脚本里有 priorFiles 函数（答"这是第几份"）')
+if (fns.exportTarget) {
+  assert(/d\.args/.test(fns.exportTarget) && /d\.tool/.test(fns.exportTarget),
+    '④ exportTarget 读的是 `d.args` / `d.tool`（服务端送来的待决行本身）')
+  assert(/file_export/.test(fns.exportTarget) && /report_generate/.test(fns.exportTarget),
+    '④ exportTarget 认**两类**产出文件的工具（file_export / report_generate）')
+  // 🔴 认不出的工具必须回**空串**（模板据此整行不渲染）—— ⛔ 不许编一个"新文件"。
+  assert(/return\s*''/.test(fns.exportTarget),
+    '④ exportTarget 对认不出的工具回空串（缺事实时不编后果）')
+}
+if (fns.priorFiles) {
+  assert(/d\.prior_approved/.test(fns.priorFiles),
+    '④ priorFiles 读的是服务端现算的 `d.prior_approved`（⛔ 不是前端自己数按钮）')
+  assert(/typeof\s+\w+\s*===\s*'number'/.test(fns.priorFiles),
+    '④ priorFiles 只认数字（缺键/字符串 ⇒ 退回 0，⛔ 不猜一个更大的数）')
+  // 🔴 回落值必须是 **0**。写成 `: 1`（"读不到就当他导过一次"）会让**首次**导出
+  //    显示「本轮已生成 1 份，这将是第 2 份」—— 用户会以为已经重复了。
+  assert(/\?\s*n\s*:\s*0\s*\}/.test(fns.priorFiles),
+    '④ 读不到的回落值是 0（首次导出就明说"这是第 1 份"，⛔ 不虚报）')
+}
+
+// 模板：那一行挂 `v-if="exportTarget(d)"`，⛔ 不是无条件渲染
+const metaLine = []
+walk(descriptor.template.ast, n => {
+  if (n.type !== ELEM || !n.props) return
+  if ((n.props || []).some(p => p.type === 6 && p.name === 'class'
+    && p.value && /\btk-meta\b/.test(p.value.content || ''))) metaLine.push(n)
+})
+const exportLines = metaLine.filter(n => /exportTarget\s*\(/.test(propSource(n, 'if') || ''))
+assert(exportLines.length === 1,
+  `④ 唯一一行「将生成」文案，且闸门是 exportTarget(...)（找到 ${exportLines.length}）`)
+if (exportLines.length === 1) {
+  const line = exportLines[0]
+  let text = ''
+  walk(line, n => { if (n.type === TEXT) text += n.content })
+  assert(/将生成/.test(text), '④ 那一行写着「将生成：<目标>」')
+  assert(/第 1 份/.test(text) && /不覆盖/.test(text),
+    '④ 首次导出那档说明「这是第 1 份、不覆盖已有的」')
+  const priorBranch = []
+  walk(line, n => {
+    const s = propSource(n, 'if')
+    if (s && /priorFiles\s*\(/.test(s)) priorBranch.push(s)
+  })
+  assert(priorBranch.length === 1,
+    `④ 「本轮已生成 N 份」那档挂在 priorFiles(...) 上（找到 ${priorBranch.length}）`)
+  assert(/第 \{\{\s*priorFiles\(d\)\s*\+\s*1\s*\}\}\s*份/.test(line.loc.source),
+    '④ 已有 N 份时说「这将是第 N+1 份」（⛔ 不是重复说 N）')
+}
+
 // ── 收尾 ────────────────────────────────────────────────────────────────────
 console.log(ok.map(m => '  ✓ ' + m).join('\n'))
 if (fail.length) {
@@ -245,4 +299,22 @@ const MUTATIONS = [
    'src/components/TaskCard.vue',
    [['<template v-if="d.reason_code">政策拦截 · </template>', '政策拦截 · ']],
    '挂在 d.reason_code 上'],
+
+  // 🆕 2026-11-06 · 产出文件那三档。⚠️ 三条各自打一条断言，⛔ 别合并：
+  //    第一条打"有没有闸门"，第二条打"认不出时编不编"，第三条打"读不到时猜不猜"。
+  ['M9 「将生成」那行去掉 v-if（每张审批卡都多一句编出来的后果）',
+   'src/components/TaskCard.vue',
+   [['<div v-if="exportTarget(d)" class="tk-meta">', '<div class="tk-meta">']],
+   '唯一一行「将生成」文案'],
+
+  ['M10 认不出的工具也编一个「新文件」（缺事实时谎报后果）',
+   'src/components/TaskCard.vue',
+   [["  return ''\n}", "  return '新文件'\n}"]],
+   '对认不出的工具回空串'],
+
+  ['M11 读不到 prior_approved 时当成第 1 份已生成（把首次导出说成第 2 份）',
+   'src/components/TaskCard.vue',
+   [["return typeof n === 'number' && n > 0 ? n : 0",
+     "return typeof n === 'number' && n > 0 ? n : 1"]],
+   '读不到的回落值是 0'],
 ]

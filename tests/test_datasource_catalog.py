@@ -107,6 +107,26 @@ class TestRefsForTable:
             assert out[key] is None
             assert out[f"{key}_total"] is None
 
+    def test_sql_metric_refs_come_from_sql_text(self, monkeypatch):
+        """SQL 型指标（`source_kind="sql"`）的口径在 `sql_text` 里，`expr` 恒空。
+
+        只看 `expr` / `default_table` ⇒ 这条指标在数据地图上显示成「不引用任何表」，
+        看着像没有依赖，其实跨了几张 —— 而这张图正是"能不能删列/停表"的唯一依据。
+        """
+        from types import SimpleNamespace
+
+        from octoever.admin import datasource_catalog as DC
+
+        metric = SimpleNamespace(
+            id="m1", name="跨表销售额", expr="", default_table="",
+            sql_text="SELECT SUM(o.amount) FROM orders o JOIN users u ON u.id = o.user_id")
+        store = SimpleNamespace(metrics=[metric], terms=[], relations=[],
+                                ensure_loaded=lambda: None)
+        monkeypatch.setattr("octoever.semantic.store.get_semantic_store",
+                            lambda t="default": store)
+        refs = DC.collect_refs("default")
+        assert {"orders", "users"} <= dict(refs["metrics"])["跨表销售额"]
+
     def test_collect_swallows_single_source(self):
         assert _collect("probe", lambda: 1 / 0) is None
 

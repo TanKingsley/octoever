@@ -22,6 +22,18 @@ LEVEL_RULE_PREFIX = "分级-"
 #: 刻意是**定长**的：不泄露原值长度（分级命中必须真的看不见）。
 LEVEL_GENERIC_MASK = "***"
 
+#: 🆕 手动规则里的「不脱敏」值（列级豁免）。
+#: 🔴 只跳过**自动检测**，⛔ 不跳过分级闸门：分级是管理员显式定级 + 策略，
+#: 比按值猜的正则强；豁免一个已定级的列仍会被分级脱敏（见 `_level_forced` 的过滤）。
+MASK_NONE = "none"
+
+#: 🆕 允许**只按值**自动检测的规则 —— 共同点是格式**强可判定**（手机号/身份证/邮箱/银行卡）。
+#: 🔴 「姓名」「地址」刻意**不在这里**：它们只有列名才能判定（`^[一-龥]{2,4}$` 会把
+#: 「盗窃」「西湖区」判成人名，`^[一-龥].{4,}` 会把任何长一点的中文分类值判成地址）。
+#: 2026-11-06 用户实测：`region` 列（值「杭州市滨江区长河街」）被当成地址整列掩码，
+#: 报告里的地图因此拿不到区域名。
+VALUE_ONLY_RULES = frozenset({"手机号", "身份证", "邮箱", "银行卡"})
+
 #: 因分级策略被强制展示脱敏的列次数。🔴 必须有计数 —— 否则「到底拦没拦」只能翻代码。
 try:  # pragma: no cover —— 依赖缺失降级 no-op
     from prometheus_client import Counter
@@ -126,8 +138,11 @@ class DataMasker:
                     detected[col_name] = rule_name
                     break
             # 2. 数据值正则匹配（取样前20行）
+            # 🔴 只有**强格式**规则允许纯值判定（见 `VALUE_ONLY_RULES` 的说明）。
             if col_name not in detected:
                 for rule_name, keywords, pattern, _ in MASK_RULES:
+                    if rule_name not in VALUE_ONLY_RULES:
+                        continue
                     sample_count = 0
                     match_count = 0
                     for row in rows[:20]:
@@ -207,23 +222,28 @@ class DataMasker:
         # 额外传入的 override
         if config_override:
             manual_rules.update(config_override)
+        # 🆕 列级豁免（`rule: "none"`）：⛔ 只跳过自动检测，**分级闸门照旧**生效 ——
+        # 分级是管理员显式定的，不能靠一句「不脱敏」把它绕过。
+        exempt = {c for c, r in manual_rules.items() if r == MASK_NONE}
         # 分级强制脱敏（显式规则已覆盖的列跳过：二次打码的幂等性没有保证）
         level_rules: dict[str, tuple[str, Callable[[str], str]]] = {}
         if role_level is not None:
             level_rules = {c: v for c, v in self._level_forced(columns, role_level).items()
-                           if c not in manual_rules}
+                           if c not in manual_rules or c in exempt}
         # 自动检测的列（正则匹配，不覆盖手动/分级）
         auto_rules = self._detect_auto(columns, rows, set(manual_rules) | set(level_rules))
 
         from .data_levels import LEVELS
 
+        # 豁免列不进 `rules`：它不是一条脱敏规则，混进去会让审计读成「这条规则生效了」
         total_rules = {**auto_rules,
                        **{c: f"{LEVEL_RULE_PREFIX}{LEVELS.get(lv, lv)}"
                           for c, (lv, _) in level_rules.items()},
-                       **manual_rules}
-        if total_rules:
+                       **{c: r for c, r in manual_rules.items() if c not in exempt}}
+        if total_rules or exempt:
             logger.info(f"🔒 脱敏规则应用: {len(total_rules)} 列, "
-                        f"手动={list(manual_rules.keys())}, "
+                        f"手动={[c for c in manual_rules if c not in exempt]}, "
+                        f"豁免={sorted(exempt)}, "
                         f"分级={list(level_rules.keys())}, 自动={list(auto_rules.keys())}")
 
         masked_rows = []
@@ -235,20 +255,24 @@ class DataMasker:
                 val = str(new_row[ci]) if new_row[ci] is not None else ""
                 if not val:
                     continue
+                # 分级强制列：无条件脱敏（⛔ 不按正则放行 —— 级别承诺必须成立）。
+                # 🔴 排在豁免**前面**：`none` 只豁免自动检测，⛔ 不豁免分级。
+                if col_name in level_rules:
+                    before = new_row[ci]
+                    new_row[ci] = level_rules[col_name][1](val)
+                    if new_row[ci] != before:
+                        masked_cols.add(col_name)
+                # 🔴 豁免列：一个字节都不动（自动检测在上面已被排除）
+                elif col_name in exempt:
+                    continue
                 # 手动指定列：强制脱敏
-                if col_name in manual_rules:
+                elif col_name in manual_rules:
                     mask_fn = _FN_BY_RULE.get(manual_rules[col_name])
                     if mask_fn is not None:
                         before = new_row[ci]
                         new_row[ci] = mask_fn(val)
                         if new_row[ci] != before:
                             masked_cols.add(col_name)
-                # 分级强制列：无条件脱敏（⛔ 不按正则放行 —— 级别承诺必须成立）
-                elif col_name in level_rules:
-                    before = new_row[ci]
-                    new_row[ci] = level_rules[col_name][1](val)
-                    if new_row[ci] != before:
-                        masked_cols.add(col_name)
                 # 自动检测列：正则匹配
                 elif col_name in auto_rules:
                     for rn, _, pattern, mask_fn in MASK_RULES:

@@ -79,16 +79,34 @@ def test_signature_ignores_dict_order_and_blank_values():
 # ── 2. 正文里那一行 ────────────────────────────────────────
 
 
-def test_comparison_line_names_the_column_and_the_previous_period():
+def test_comparison_line_names_the_slot_and_the_previous_period():
+    """🆕 2026-11-04：那一行印**槽位名**，⛔ 不印结果列名。
+
+    列名是执行细节：表型口径恒为 `metric_value`、SQL 型口径就是用户 SQL 里的别名
+    （用户报过「总览写 metric_value、分项写 avg_accounts_per_case」）。
+    """
     built = asyncio.run(build_report(_spec(), fetch_metric=_fetch([[1500]]),
                                      period=_PER, previous=_prev(1000)))
     assert "上期对比" in built.markdown
-    # 🔴 必须说清**比的是哪一列**（同一槽位可能有好几列，只说"上期 1000"没人知道指哪列）
-    assert "「起数」" in built.markdown
+    assert "「核心」" in built.markdown, "要说清比的是哪个槽位"
+    assert "「起数」" not in built.markdown, "⛔ 结果列名是执行细节，读者看不懂"
     assert _PREV_PER in built.markdown
     assert "+50.0%" in built.markdown
     assert len(built.comparisons) == 1
     assert built.comparisons[0]["delta"] == 50.0
+
+
+def test_comparison_line_adds_the_column_only_when_the_slot_has_several():
+    """一槽多列时列名才有区分意义 —— 那时补一个括注。"""
+
+    async def _two_cols(metric, slot):
+        return {"ok": True, "sql": "select 1", "columns": ["地区", "起数"],
+                "rows": [["甲", 1500]], "row_count": 1}
+
+    built = asyncio.run(build_report(_spec(), fetch_metric=_two_cols,
+                                     period=_PER, previous=_prev(1000)))
+    assert "上期对比" in built.markdown
+    assert "（起数）" in built.markdown, "多列时必须说清是那一列"
 
 
 def test_no_comparison_when_column_missing_or_not_numeric():
@@ -282,9 +300,15 @@ MUTATIONS = [
             '            binding_sig="",')]),
     ], ["tests/test_report_compare.py::test_record_run_persists_the_signature"]),
 
-    ("C10 那一行不说比的是哪一列", [
+    ("C10 对比行退回印结果列名（读者看到 metric_value / SQL 别名）", [
         ("src/octoever/report/builder.py", [(
-            'f"（上期对比 · 「{cmp[\'column\']}」：{when} "',
-            'f"（上期对比：{when} "')]),
-    ], ["tests/test_report_compare.py::test_comparison_line_names_the_column_and_the_previous_period"]),
+            '    name = str(cmp.get("label") or cmp["column"])',
+            '    name = str(cmp["column"])')]),
+    ], ["tests/test_report_compare.py::test_comparison_line_names_the_slot_and_the_previous_period"]),
+
+    ("C13 一槽多列时不说比的是哪一列", [
+        ("src/octoever/report/builder.py", [(
+            '    col_hint = f"（{cmp[\'column\']}）" if int(cmp.get("n_columns") or 1) > 1 else ""',
+            '    col_hint = ""')]),
+    ], ["tests/test_report_compare.py::test_comparison_line_adds_the_column_only_when_the_slot_has_several"]),
 ]

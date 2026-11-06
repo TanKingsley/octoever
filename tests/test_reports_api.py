@@ -117,6 +117,67 @@ def test_templates_list_the_factory_registry(_users, monkeypatch):
     assert tpl["sections"] and "heading" in tpl["sections"][0]
 
 
+def test_template_sections_carry_required_parallel_to_metrics(_users, monkeypatch):
+    """🔴 槽位签「必选 / 可选」只认服务端的 `required`（界面⛔ 自己猜）。
+
+    🔴 `required` 必须与 `metrics` **同序等长** —— 错开一格就是「总览·核心指标」
+    挂着「分项指标」的签，而屏上两边都长得对，没人会发现。
+    """
+    _on(monkeypatch)
+    body = _client().get("/api/v1/reports/templates").json()
+    seen_optional = False
+    for tpl in body["templates"]:
+        for sec in tpl["sections"]:
+            assert len(sec["required"]) == len(sec["metrics"]), (tpl["id"], sec["heading"])
+            assert all(isinstance(b, bool) for b in sec["required"]), (tpl["id"], sec["heading"])
+            seen_optional = seen_optional or (False in sec["required"])
+    assert seen_optional, "出厂模板里至少有一个可选槽位 —— 一个都没有，这条判据就测不出错位"
+
+
+def test_every_template_declares_a_known_domain_and_order_is_server_owned(_users, monkeypatch):
+    """🆕 2026-10-31：左栏按**业务域**分组（用户：「默认模板太少了，只适用于公安行业」）。
+
+    🔴 三条都要判：
+    ① 每份模板都有 `domain` 且在闭集 `DOMAINS` 里 —— 漏写/写错 ⇒ 那份模板落进「其它」，
+       用户永远翻不到它，而屏上**不报错**；
+    ② 分组顺序由服务端下发（`domains`），界面 ⛔ 自己按出现顺序排 —— 顺序漂了不会红；
+    ③ 至少**三个**域真有模板 —— 只有一个域时，"分组"这条判据什么都测不出来。
+    """
+    from octoever.report.spec import DOMAINS
+
+    _on(monkeypatch)
+    body = _client().get("/api/v1/reports/templates").json()
+    assert body["domains"] == list(DOMAINS)
+    used = set()
+    for tpl in body["templates"]:
+        if tpl.get("error"):
+            # 坏结构自定义模板：它没有 spec 可继承 ⇒ domain 空 ⇒ 界面归「我的模板」。
+            assert tpl.get("domain") == "", tpl["id"]
+            continue
+        assert tpl.get("domain"), f"{tpl['id']} 没声明 domain"
+        assert tpl["domain"] in DOMAINS, (tpl["id"], tpl["domain"])
+        used.add(tpl["domain"])
+    assert len(used) >= 3, f"有模板的业务域只有 {used} —— 分组形同虚设"
+
+
+def test_cross_industry_templates_never_hardcode_metric_names(_users, monkeypatch):
+    """跨行业模板的槽位**一个指标名都不许写死**（`metric=""`）。
+
+    🔴 非公安空间没有本仓那套反诈指标字典：写死一个名字 ⇒ 那一格**永远**「缺数据」，
+    而报告照样生成成功、界面上看不出来。行业模板交付的是结构与写作要求，
+    指标由各空间运行期绑定（`bindings` / 按 label 同名匹配）。
+    """
+    from octoever.report.spec import REPORTS
+
+    for rid in ("ops_weekly", "finance_risk_monthly", "shipping_ops_weekly"):
+        spec = REPORTS[rid]
+        assert spec.domain != "公共安全", f"{rid} 是跨行业模板，不该挂公安域"
+        for sec in spec.sections:
+            for slot in sec.metrics:
+                assert slot.metric == "" and slot.metrics == (), (
+                    f"{rid}/{sec.heading}/{slot.label} 写死了指标名 —— 非公安空间永远缺数据")
+
+
 def test_a_template_whose_module_is_off_is_still_listed_but_marked(_users, monkeypatch):
     """🔴 依赖缺的模板**灰显而不是消失**：看不到就不知道"为什么没有我要的那份"。"""
     _stub_features(monkeypatch, {"agent": True, "nl2sql": False})
@@ -323,6 +384,116 @@ def test_generate_passes_manual_trigger_and_cleans_result_slots(_users, monkeypa
     assert kw["sources"] == {"明细": "r1"}
     assert kw["results"][0]["qid"] == "r1", "没给 qid 的结果按顺序编 r1..rn"
     assert kw["results"][0]["columns"] == ["辖区", "起数"]
+
+
+def test_generate_derives_the_period_from_the_plan_cron(_users, monkeypatch):
+    """没填 `period` 但带了计划 `cron` ⇒ 服务端推上一完整周期（与定时链路同源）。
+
+    🔴 前端⛔ 自己算：两套算法漂了，标题上那一期就会与真正取数的那一段对不上。
+    🔴 人工填了 `period` ⇒ 逐字用它（⛔ 被 cron 推导覆盖）。
+    变异：`_period_with_cron` 里直接把 cron 分支改成返回空串 ⇒ 红。
+    """
+    _on(monkeypatch)
+    import octoever.report.runner as runner_mod
+    from octoever.report.period import Period
+
+    seen: list = []
+
+    async def _fake(spec, **kw):
+        seen.append(kw.get("period"))
+        return {"ok": True, "status": "ok", "title": "t", "filename": "x.md",
+                "attachment_id": "a1", "conversation_id": "c1", "bytes": 1,
+                "run_id": "", "gaps": [], "chart_failures": [], "error": "",
+                "report_id": spec.id, "report_version": spec.version}
+
+    monkeypatch.setattr(runner_mod, "generate_report", _fake)
+    client = _client()
+
+    client.post("/api/v1/reports/generate",
+                json={"report_id": "data_overview", "cron": "0 8 * * 1"})
+    client.post("/api/v1/reports/generate",
+                json={"report_id": "data_overview", "period": "2026年第43周",
+                      "cron": "0 8 * * 1"})
+    client.post("/api/v1/reports/generate", json={"report_id": "data_overview"})
+
+    derived = seen[0]
+    assert isinstance(derived, Period) and derived.source == "plan"
+    assert derived.start and derived.end and derived.label
+    assert seen[1] == "2026年第43周"
+    assert seen[2] == "", "没 cron 也没 period ⇒ 保持「未识别」，⛔ 猜一个自然周期"
+
+
+def test_generate_uses_a_stored_range_as_the_period_and_the_window(_users, monkeypatch):
+    """计划存了统计区间 ⇒ 期次是那一段，**而且**同一段作为取数窗口下发。
+
+    🔴 只改标题不改取数 = 用排版说谎。两条入参必须同进同出。
+    变异：`_period_with_cron` 里丢掉 range 那支 ⇒ 红。
+    """
+    _on(monkeypatch)
+    import octoever.report.runner as runner_mod
+    from octoever.report.period import Period
+
+    seen: list = []
+
+    async def _fake(spec, **kw):
+        seen.append(kw)
+        return {"ok": True, "status": "ok", "title": "t", "filename": "x.md",
+                "attachment_id": "a1", "conversation_id": "c1", "bytes": 1,
+                "run_id": "", "gaps": [], "chart_failures": [], "error": "",
+                "report_id": spec.id, "report_version": spec.version}
+
+    monkeypatch.setattr(runner_mod, "generate_report", _fake)
+    resp = _client().post("/api/v1/reports/generate", json={
+        "report_id": "data_overview", "cron": "0 8 * * 1",
+        "range_start": "2026-10-01", "range_end": "2026-10-31"})
+    assert resp.status_code == 200
+    per = seen[0]["period"]
+    assert isinstance(per, Period)
+    assert (per.start, per.end, per.source) == ("2026-10-01", "2026-10-31", "manual")
+    assert seen[0]["range_window"] == ("2026-10-01", "2026-10-31"), \
+        "区间必须同时是取数窗口（⛔ 只改标题）"
+
+    # 🆕 2026-11-04：「先试一次」也要说清**哪些指标不吃这个区间**。
+    # 🔴 只有保存计划才提示 ⇒ 试跑时屏上一句话没有，而正文照写「数据区间」。
+    body = _client().post("/api/v1/reports/generate", json={
+        "report_id": "data_overview", "cron": "0 8 * * 1",
+        "range_start": "2026-10-01", "range_end": "2026-10-31",
+        "bindings": {"总览.核心指标": "m_ids"}}).json()
+    assert body["range_unapplied"] == ["m_ids"], "没声明时间列的指标必须点名（与保存计划同口径）"
+
+    # 半截 / 倒置 / 非日期 ⇒ 400（⛔ 等到跑出空报告才知道）
+    for bad in ({"range_start": "2026-10-01"},
+                {"range_start": "2026-10-31", "range_end": "2026-10-01"},
+                {"range_start": "10/01", "range_end": "2026-10-31"}):
+        r = _client().post("/api/v1/reports/generate",
+                           json={"report_id": "data_overview", **bad})
+        assert r.status_code == 400, bad
+
+
+def test_a_plan_round_trips_its_stored_range_and_says_which_metrics_cannot_use_it(
+        _users, monkeypatch):
+    """统计区间写进计划（每次都用）；没声明时间列的指标要**如实回给用户**。
+
+    🔴 夹具指标没有 `time_column` ⇒ 区间对它不生效。静默忽略 = 标题写着这一段、
+    数却是它自己的默认口径。变异：创建时不落区间 ⇒ 往返断言红。
+    """
+    _on(monkeypatch)
+    _smtp_ready(monkeypatch)
+    client = _client("rep_admin", "admin")
+    body = _plan_body(range_start="2026-10-01", range_end="2026-10-31")
+    plan = client.post("/api/v1/reports/plans", json=body).json()
+    assert plan["range_start"] == "2026-10-01" and plan["range_end"] == "2026-10-31"
+    assert plan["range_unapplied"] == ["m_ids"], "没声明时间列的指标必须点名"
+
+    listed = client.get("/api/v1/reports/plans").json()["plans"][0]
+    assert (listed["range_start"], listed["range_end"]) == ("2026-10-01", "2026-10-31")
+
+    # PATCH：两列同进同出；清空 = 改回"按周期推"
+    r = client.put(f"/api/v1/reports/plans/{plan['id']}", json={"range_start": "2026-11-01"})
+    assert r.status_code == 400 and "成对" in r.json()["detail"]
+    kept = client.put(f"/api/v1/reports/plans/{plan['id']}",
+                      json={"range_start": "", "range_end": ""}).json()
+    assert kept["range_start"] == "" and kept["range_end"] == ""
 
 
 def test_generate_rejects_malformed_results(_users, monkeypatch):
@@ -611,6 +782,22 @@ def test_a_plan_round_trips_its_custom_structure(_users, monkeypatch):
     assert plain["spec_override"] == {}, "没改过结构 ⇒ 空对象（界面据此显示「出厂结构」）"
 
 
+def test_an_output_only_override_does_not_freeze_the_structure(_users, monkeypatch):
+    """🆕 批 3b：只配「只出图」的计划，`follows_template` 必须仍是 True。"""
+    _on(monkeypatch)
+    client = _client("rep_admin", "admin")
+    plan = client.post("/api/v1/reports/plans", json=_plan_body(
+        spec_override={"slot_outputs": {"总览.核心指标": "chart"}})).json()
+    assert plan["spec_override"] == {"slot_outputs": {"总览.核心指标": "chart"}}
+    assert plan["follows_template"] is True, \
+        "只改输出 ⛔ 不等于改了结构（模板以后改章节仍要跟着变）"
+    assert "sections" not in plan["spec_override"]
+
+    kept = client.put(f"/api/v1/reports/plans/{plan['id']}", json={"name": "改个名"}).json()
+    assert kept["spec_override"]["slot_outputs"] == {"总览.核心指标": "chart"}
+    assert kept["follows_template"] is True
+
+
 def test_patch_resets_only_when_the_structure_is_explicitly_sent(_users, monkeypatch):
     """🔴 `spec_override: null` = 恢复出厂；**没提这个字段** = 原样保留。"""
     _on(monkeypatch)
@@ -637,12 +824,83 @@ def test_a_plan_with_a_broken_structure_is_rejected(_users, monkeypatch):
     assert "自定义结构不合法" in resp.json()["detail"]
 
 
+def test_a_plan_stores_its_file_format_and_empty_means_follow_template(_users, monkeypatch):
+    """🆕 轴 C：`""` = 跟随模板；显式格式恒带（PATCH 判"发没发"看 `model_fields_set`）。"""
+    _on(monkeypatch)
+    client = _client("rep_admin", "admin")
+    plan = client.post("/api/v1/reports/plans", json=_plan_body(format="pdf")).json()
+    assert plan["format"] == "pdf"
+    assert client.get("/api/v1/reports/plans").json()["plans"][0]["format"] == "pdf"
+
+    kept = client.put(f"/api/v1/reports/plans/{plan['id']}", json={"name": "改个名"}).json()
+    assert kept["format"] == "pdf", "没提格式 ⛔ 不等于改回跟随模板"
+
+    # 🔴 显式 `null` 也是"改回跟随模板"（判据必须是 `model_fields_set`；
+    #    `is not None` 会把这一次静默当成"没提这个字段"）。
+    reset = client.put(f"/api/v1/reports/plans/{plan['id']}",
+                       json={"format": None}).json()
+    assert reset["format"] == "", "显式 null = 跟随模板（与 visual 同一条判据）"
+
+
+def test_an_unknown_plan_format_is_refused(_users, monkeypatch):
+    _on(monkeypatch)
+    resp = _client("rep_admin", "admin").post(
+        "/api/v1/reports/plans", json=_plan_body(format="doc"))
+    assert resp.status_code == 400
+    assert "docx" in resp.json()["detail"]
+
+
+def test_a_plan_format_conflicting_with_layout_is_refused_at_save(_users, monkeypatch):
+    """🔴 保存时就拦：存下来一条"每期都失败"的计划，用户要等到收不到报告才知道。"""
+    _on(monkeypatch)
+    resp = _client("rep_admin", "admin").post(
+        "/api/v1/reports/plans",
+        json=_plan_body(format="pdf",
+                        spec_override={**_OVERRIDE, "layout": "official"}))
+    assert resp.status_code == 400
+    assert "只支持通用版式" in resp.json()["detail"]
+
+
 def test_delete_plan_then_404(_users, monkeypatch):
     _on(monkeypatch)
     client = _client("rep_admin", "admin")
     plan = client.post("/api/v1/reports/plans", json=_plan_body()).json()
     assert client.delete(f"/api/v1/reports/plans/{plan['id']}").status_code == 200
     assert client.delete(f"/api/v1/reports/plans/{plan['id']}").status_code == 404
+
+
+# ── 🆕 2026-11-04 自由生成 · 参考报告 ──
+
+def test_reference_upload_returns_an_outline_and_never_stores_the_file(
+        _users, monkeypatch):
+    """上传件 ⇒ 只回提纲；🔴 原文**不落库**（存了就要回答"谁能删、谁能看"）。"""
+    _on(monkeypatch)
+    import octoever.utils.doc_store as ds
+
+    def _boom(*_a, **_k):
+        raise AssertionError("参考报告不应进文档库/知识库")
+
+    monkeypatch.setattr(ds, "get_doc_store", _boom)
+    body = ("某某市局周报\n\n一、总体情况\n本周警情平稳，未发生重大案件。\n"
+            "二、警情分析\n环比上升 3%。")
+    r = _client().post(
+        "/api/v1/reports/free/reference",
+        files={"file": ("上周报告.txt", body.encode("utf-8"), "text/plain")})
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["ok"] is True and data["filename"] == "上周报告.txt"
+    assert data["info"]["headings"] == 2
+    assert "【一、总体情况】" in data["outline"]
+    assert data["info"]["chars_out"] > 0
+
+
+def test_reference_upload_refuses_an_empty_file(_users, monkeypatch):
+    _on(monkeypatch)
+    r = _client().post(
+        "/api/v1/reports/free/reference",
+        files={"file": ("空.txt", b"", "text/plain")})
+    assert r.status_code == 400
+    assert "空" in r.json()["detail"]
 
 
 # ══════════════════════════════════════════════════════════
@@ -840,6 +1098,139 @@ MUTATIONS = [
         '        return {"ready": False, "reason": "SMTP 未配置"}',
         "tests/test_reports_api.py::test_mail_status_does_not_invent_a_gap_when_it_cannot_tell",
     ),
+    (
+        "REQ-1 必选签写死 True（「可选」永远标不出来，用户以为每个槽位都得绑）",
+        "src/octoever/api/routes_reports.py",
+        '                "required": [bool(s.required) for s in sec.metrics],',
+        '                "required": [True for s in sec.metrics],',
+        "tests/test_reports_api.py::test_template_sections_carry_required_parallel_to_metrics",
+    ),
+    (
+        "REQ-2 `required` 取自 results（与 `metrics` 错开一格 ⇒ 签挂到隔壁槽位）",
+        "src/octoever/api/routes_reports.py",
+        '                "required": [bool(s.required) for s in sec.metrics],',
+        '                "required": [bool(s.required) for s in sec.results],',
+        "tests/test_reports_api.py::test_template_sections_carry_required_parallel_to_metrics",
+    ),
+    (
+        "DOM-1 运营周报不声明业务域（左栏落进「我的模板」，用户找不到它）",
+        "src/octoever/report/spec.py",
+        '        id="ops_weekly",\n        domain="通用",',
+        '        id="ops_weekly",\n        domain="",',
+        "tests/test_reports_api.py::test_every_template_declares_a_known_domain_and_order_is_server_owned",
+    ),
+    (
+        "DOM-2 分组顺序交给界面猜（服务端不再下发 `domains`）",
+        "src/octoever/api/routes_reports.py",
+        '"domains": list(DOMAINS),',
+        '"domains": [],',
+        "tests/test_reports_api.py::test_every_template_declares_a_known_domain_and_order_is_server_owned",
+    ),
+    (
+        "DOM-3 跨行业模板写死公安指标名（非公安空间每格都「缺数据」）",
+        "src/octoever/report/spec.py",
+        '                heading="本期概览",\n                metrics=(MetricSlot(label="核心指标"),),',
+        '                heading="本期概览",\n                metrics=(MetricSlot(label="核心指标", metric="案件数量"),),',
+        "tests/test_reports_api.py::test_cross_industry_templates_never_hardcode_metric_names",
+    ),
+    # ── 轴 C：计划级文件格式 ──
+    (
+        "C4 建计划不落格式（用户选的 PDF 保存后消失）",
+        "src/octoever/report/plan_store.py",
+        '                format=(format or "")[:16],',
+        '                format="",',
+        "tests/test_reports_api.py::test_a_plan_stores_its_file_format_and_empty_means_follow_template",
+    ),
+    (
+        "C5 PATCH 用 is not None 判格式（改回跟随模板永远不生效）",
+        "src/octoever/api/routes_reports.py",
+        '    if "format" in req.model_fields_set:',
+        "    if req.format is not None:",
+        "tests/test_reports_api.py::test_a_plan_stores_its_file_format_and_empty_means_follow_template",
+    ),
+    (
+        "C6 计划列表不回吐格式",
+        "src/octoever/api/routes_reports.py",
+        '        "format": getattr(plan, "format", "") or "",',
+        '        "format": "",',
+        "tests/test_reports_api.py::test_a_plan_stores_its_file_format_and_empty_means_follow_template",
+    ),
+    (
+        "C7 保存时不拦格式与版式冲突（存下一条每期都失败的计划）",
+        "src/octoever/api/routes_reports.py",
+        '    if not fmt or fmt == "docx":\n        return ""',
+        '    if True:\n        return ""',
+        "tests/test_reports_api.py::test_a_plan_format_conflicting_with_layout_is_refused_at_save",
+    ),
+    (
+        "B3c-2 带了 cron 也不推期次（计划的周报全写「未识别时间区间」）",
+        "src/octoever/api/routes_reports.py",
+        '    from ..report.period import derive_from_cron\n\n    return derive_from_cron(cron)\n',
+        '    return ""\n',
+        "tests/test_reports_api.py::test_generate_derives_the_period_from_the_plan_cron",
+    ),
+    (
+        "B3d-3 请求带了统计区间仍按 cron 推期次（标题与取数对不上）",
+        "src/octoever/api/routes_reports.py",
+        '    a, b = _range_pair(range_start, range_end)\n    if a and b:\n',
+        '    a, b = _range_pair(range_start, range_end)\n    if False:\n',
+        "tests/test_reports_api.py::test_generate_uses_a_stored_range_as_the_period_and_the_window",
+    ),
+    (
+        "B3d-4 新建计划不落统计区间（重开就没了）",
+        "src/octoever/api/routes_reports.py",
+        "        range_start=range_start, range_end=range_end,\n",
+        '        range_start="", range_end="",\n',
+        "tests/test_reports_api.py::test_a_plan_round_trips_its_stored_range_and_says_which_metrics_cannot_use_it",
+    ),
+
+    (
+        "B3d-7 「先试一次」不回区间未生效的指标（屏上一句话没有，正文却写着区间）",
+        "src/octoever/api/routes_reports.py",
+        '                   if str(v or "").strip()}), _rng_cols) if _rng_window else [])',
+        '                   if str(v or "").strip()}), _rng_cols) if False else [])',
+        "tests/test_reports_api.py::test_generate_uses_a_stored_range_as_the_period_and_the_window",
+    ),
+
+    # ── 🆕 2026-11-04 参考报告（上传既有报告，只借结构） ──
+    (
+        "REF1 参考提纲每节不限长（整份报告原文塞进提示词，顶掉指标清单）",
+        "src/octoever/report/free_plan.py",
+        '        snippet = " ".join(chunk)[:_FREE_REF_SECTION_CHARS]',
+        '        snippet = " ".join(chunk)',
+        "tests/test_report_free_plan.py::"
+        "test_reference_outline_keeps_headings_and_caps_each_section",
+    ),
+    (
+        "REF2 有参考件时不写「不采信数字」（模型照着上传件写别人的数）",
+        "src/octoever/report/free_plan.py",
+        '            "⛔ 不采信其中任何数字（数据一律从本空间重算）；⛔ 不照抄它的取数口径；"',
+        '            "⛔ 数据一律从本空间重算；"',
+        "tests/test_report_free_plan.py::"
+        "test_reference_prompt_carries_the_three_prohibitions_only_when_provided",
+    ),
+    (
+        "REF3 认不出标题时给空提纲（解析成功、规划却当没这回事）",
+        "src/octoever/report/free_plan.py",
+        '        out = ["（未识别出章节标题，以下是原文开头）",\n'
+        '               " ".join(lines)[:FREE_MAX_REFERENCE_CHARS]]',
+        "        out = []",
+        "tests/test_report_free_plan.py::"
+        "test_reference_outline_without_headings_falls_back_to_opening_not_empty",
+    ),
+    (
+        "REF4 参考件的指标名被就近顶替成某个 id（数字对、口径错，读者看不出来）",
+        "src/octoever/report/free_plan.py",
+        "            if mid not in allowed_ids:\n"
+        "                # 🔴 编出来的口径**不猜、不顶替**，如实回报（界面要把这条念给用户听）。\n"
+        "                unresolved.append({\"heading\": heading, \"metric\": mid,\n"
+        "                                   \"label\": label or mid})\n"
+        "                continue\n",
+        "            if mid not in allowed_ids:\n"
+        "                mid = sorted(allowed_ids)[0]\n",
+        "tests/test_report_free_plan.py::"
+        "test_reference_metric_names_are_reported_as_gaps_not_guessed",
+    ),
 ]
 
 
@@ -966,3 +1357,87 @@ def test_generate_uses_request_cover_or_the_template_default(_users, monkeypatch
                 json={"report_id": "case_trend", "cover": False})
 
     assert seen == [True, False], "不给 ⇒ 跟随模板；显式 False ⇒ 真的不要封面"
+
+
+# ═══════════════════════════════════════════════════════════
+#  🆕 2026-11-01：绑定预检 `/reports/bindings/check`
+#
+#  这条端点存在的理由：槽位的分组维度是模板给的、指标是用户挑的，两边互不相识。
+#  没有它，用户只能等报告生成后在正文里看到「⚠️ 缺数据」。
+#  🔴 判定必须复用 `build_metric_sql`（与真取数同一份），否则预检说行、取数说不行。
+# ═══════════════════════════════════════════════════════════
+
+
+def _check_env(monkeypatch, metrics):
+    import octoever.db.tenant_connector as tc
+    import octoever.semantic.store as sem
+
+    class _Store:
+        def __init__(self, _tid=""):
+            self.metrics = metrics
+
+        def ensure_loaded(self):
+            pass
+
+    class _Conn:
+        def get_all_tables_info(self):
+            return [
+                SimpleNamespace(name="case_info", qualified_name="db.case_info",
+                                columns=[{"name": "case_id"}, {"name": "case_type"},
+                                         {"name": "case_level"}, {"name": "police_unit"}]),
+                SimpleNamespace(name="case_account", qualified_name="db.case_account",
+                                columns=[{"name": "account_id"},
+                                         {"name": "bank_name"},
+                                         {"name": "risk_level"}]),
+            ]
+
+        def _get_dialect_name(self):
+            return "mysql"
+
+    monkeypatch.setattr(sem, "SemanticStore", _Store)
+    monkeypatch.setattr(tc, "get_connector", lambda *a, **k: _Conn())
+
+
+def _m(mid, name, table, *, kind="table", expr="COUNT(*)", sql_text=""):
+    return SimpleNamespace(id=mid, name=name, expr=expr, sql_text=sql_text,
+                           source_kind=kind, default_table=table,
+                           default_filter="", visible_to=lambda _r: True)
+
+
+def test_bindings_check_catches_the_three_shapes(_users, monkeypatch):
+    _check_env(monkeypatch, [
+        _m("m_cases", "案件数量", "case_info"),
+        _m("m_acct", "涉案账户数", "case_account"),
+        _m("m_sql", "每个案件下平均有多少个账户？", "",
+           kind="sql", expr="", sql_text="SELECT COUNT(*) AS v FROM case_info"),
+        _m("m_na", "破案率", "", expr="COUNT(破案)/COUNT(立案)*100"),
+    ])
+    client = _client()
+    res = client.post("/api/v1/reports/bindings/check", json={"items": [
+        {"metric": "案件数量", "dimensions": ["case_type"]},        # 对得上
+        {"metric": "案件数量", "dimensions": ["harm_level"]},       # 维度在别的表
+        {"metric": "涉案账户数", "dimensions": ["case_type"]},      # 跨表
+        {"metric": "每个案件下平均有多少个账户？", "dimensions": ["police_unit"]},
+        {"metric": "破案率", "dimensions": []},                     # 没有默认表
+        {"metric": "不存在的指标", "dimensions": []},
+    ]})
+    assert res.status_code == 200, res.text
+    got = res.json()["results"]
+    assert [r["ok"] for r in got] == [True, False, False, False, False, False], got
+    assert "harm_level" in got[1]["reason"] and "case_info" in got[1]["reason"]
+    assert "case_account" in got[2]["reason"]
+    assert "SQL 型指标不支持外挂维度" in got[3]["reason"]
+    assert "默认表" in got[4]["reason"]
+    assert "不存在" in got[5]["reason"]
+
+
+def test_template_payload_ships_slot_dimensions(_users, monkeypatch):
+    """🔴 模板得把每个槽位的维度一起下发：不给，界面就判不了兼容性。"""
+    _on(monkeypatch)
+    client = _client()
+    tpl = next(t for t in client.get("/api/v1/reports/templates").json()["templates"]
+               if t["id"] == "case_type_struct")
+    sec = next(s for s in tpl["sections"] if s["heading"] == "类型与区域交叉")
+    # 与 `metrics` 同序等长的平行数组（⛔ 不是对象数组：三处消费方都按字符串列表写）
+    assert sec["dims"] == [["case_type", "police_unit"]]
+    assert len(sec["dims"]) == len(sec["metrics"]) == len(sec["required"])

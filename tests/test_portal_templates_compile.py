@@ -5,8 +5,8 @@
 门户 SPA（`src/octoever/static/js/app.js`）没有构建步骤：模板是运行时编译的 JS 模板串。
 模板**结构**错（少一个 `</div>`、注释里塞一个反引号把模板串提前闭合）不会被 `node --check`
 拦下 —— JS 语法照样合法 —— 而是直接白屏或局部不渲染。已有的
-`test_admin_backup_ui_gate.py` 只真编了 settings-modal 一个模板；这里把**全部 44 个**都编一遍
-（`app.js` 43 个 + `docs-page.js` 1 个）。
+`test_admin_backup_ui_gate.py` 只真编了 settings-modal 一个模板；这里把**全部 45 个**都编一遍
+（`app.js` 44 个 + `docs-page.js` 1 个）。
 
 ### 为什么**不**编 `static/*.html` 的 in-DOM 模板
 
@@ -79,7 +79,7 @@ _COMPILER = _REPO / "frontend-agent" / "node_modules" / "@vue" / "compiler-dom"
 
 # 每个文件的模板字面量个数（含单引号写法，也含写在**一行里**的 `app.component('msg-error', {…})`）。
 # 钉死个数是防「抽取逻辑悄悄退化成 0 个 ⇒ 永远绿」的哨兵：改了这里说明真加了/删了模板。
-_EXPECT_COUNT = {"app.js": 43, "docs-page.js": 1}   # 43 = 42 + `pinned-question`（2026-10-25 悬停问句条）
+_EXPECT_COUNT = {"app.js": 44, "docs-page.js": 1}   # 44 = 43 + `to-metric-modal`（2026-10-30 ⇪ 存为业务指标）
 
 # 已登记的存量结构错（见模块 docstring）。键 = 组件名（拿不到组件名时用 `文件:行号`）。
 # 2026-09-27 起**空了**：`semantic-modal` 那条（`</div>` / `</template>` 写反位）已修。
@@ -258,7 +258,7 @@ _CACHE: dict | None = None
 def _scan_all() -> dict:
     """跑一次 node：`{"bad": {模板: 编译错误}, "bare": [(模板, 标识符, 表达式)…], "interp"/"dir": 两支各扫到几条}`。
 
-    ⚠️ 只跑一次：44 个模板 × 每个用例一次子进程 = 45 次 node 启动，太慢（每个用例判的是同一份
+    ⚠️ 只跑一次：45 个模板 × 每个用例一次子进程 = 46 次 node 启动，太慢（每个用例判的是同一份
     结果 —— 模板串在这次测试运行里不会变）。
     """
     global _CACHE

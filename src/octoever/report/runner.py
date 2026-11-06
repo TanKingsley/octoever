@@ -156,16 +156,27 @@ async def render_chart_png(chart: dict, dataset: dict, *,
     推导不出来就**如实说**，⛔ 不猜一个轴 —— 猜出来的图看着挺对，横轴却是另一列。
     """
     from ..utils.chart_render import render_option
-    from ..utils.chart_spec import build_option, derive_spec
+    from ..utils.chart_spec import build_option, derive_spec, pick_kind
 
     if not dataset.get("rows"):
         return None, "这个槽位没有数据，画不了图"
     spec = dict(chart or {})
     if spec.get("auto"):
+        kind = str(spec.get("type") or "").strip().lower()
+        if not kind or kind == "auto":
+            # 🆕 自由生成：没有写死图型时按数据形状挑（时间轴 → 折线 / 可加总构成 → 饼图 /
+            # 其余 → 柱状）。模板显式写了 `type` ⇒ 这里一个字节都不变。
+            kind = pick_kind(dataset.get("columns") or [], dataset.get("rows") or [],
+                             time_axis=bool(spec.get("time_axis")),
+                             additive=bool(spec.get("additive")))
+        # 🔴 地图包键随图表配置一起下来（模板结构 / 计划覆盖里选的）。
+        # 少了它，地图槽位在报告里会退化成"没有数值列"或一张空白地图。
+        map_key = str(spec.get("map") or "")
         spec, why = derive_spec(dataset.get("columns") or [], dataset.get("rows") or [],
-                                kind=str(spec.get("type") or "bar"),
+                                kind=kind,
                                 title=str(spec.get("title") or ""),
-                                unit=str(spec.get("unit") or ""))
+                                unit=str(spec.get("unit") or ""),
+                                map_key=map_key)
         if spec is None:
             return None, why
     option, why = build_option(spec, dataset, palette=palette,
@@ -217,14 +228,14 @@ async def generate_report(spec, *, tenant_id: str, username: str,
                           conversation_title: str = SYSTEM_CONVERSATION_TITLE,
                           narrative_timeout: float | None = None,
                           custom: bool = False,
-                          prompt_id: str = "", prompt_version: int = 0,
                           tone: str = "",
                           metric_snapshot: dict | None = None,
                           plan_id: str = "",
                           source_note: str = "",
                           sign_off_unit: str = "",
                           include_data_range: bool = True,
-                          warnings_in_doc: bool = True) -> dict:
+                          warnings_in_doc: bool = True,
+                          range_window: tuple[str, str] | None = None) -> dict:
     """生成一份报告并归档到创建者的「定期报告」会话。
 
     返回结构（调用方据此做通知/邮件，⛔ 不要去解析模型-facing 的文本）::
@@ -249,10 +260,16 @@ async def generate_report(spec, *, tenant_id: str, username: str,
     **一眼可见**的信号 —— 否则历史里两行同版本号的报告，一章一样、一章不一样，
     看的人只能猜。
 
-    `prompt_id` / `prompt_version`（🆕 批 3）：计划钉的叙述文风模板与**保存时**那一版。
-    🔴 运行时用**当前**版本（编辑立刻生效），漂移写进 `out["narrative_prompt"]["note"]`
-    —— ⛔ 不许"悄悄换掉"也不许"永远不用新版"，两种都收不到报错（设计稿 §3.5）。
-    `tone`（🆕 ③ 层）：这一次的一句话口味，**不落库**。
+    `tone`（🆕 ③ 层）：口味，也是**唯一**那层用户措辞。2026-10-31 起「叙述文风
+    提示词」整层下线（用户：「这个口味就是文风」）⇒ 不再有 `prompt_id`/`prompt_version`。
+    可以是**三档的键**（`简明`/`详实`）也可以是自由措辞
+    —— `narrative.compose_system` 用 `resolve_tone` 统一翻（键存不存库是**调用方**的
+    事：计划存键、向导那句话只随这一次）。
+
+    `range_window`（🆕 批 3d）：计划上存死的统计区间 `(start, end)`。给了就按
+    **每个指标自己的 `time_column`** 下发 `time_range`（没声明时间列的指标保持默认，
+    建计划时已如实回给用户）。🔴 它只管**取数窗口**；标题/正文那行期次由 `period`
+    决定 —— 两条调用路径（定时/手工）必须**同进同出**，否则「标题写一段、数取另一段」。
 
     `metric_snapshot`（🆕 批 7）：计划**保存时**的口径快照。每个槽位用的指标定义被改过
     ⇒ 在正文第一屏写「口径变更」（`report/bindings.py`）。🔴 这不是"哪个数错了"，
@@ -261,8 +278,7 @@ async def generate_report(spec, *, tenant_id: str, username: str,
     """
     from ..agent.registry import ToolCtx
     from .builder import build_report
-    from .narrative import NARRATIVE_TIMEOUT_S, write_narrative
-    from .prompts import resolve_for_run
+    from .narrative import narrative_timeout, write_narrative
     from .store import record_run
 
     # 🆕 视觉层：模板声明 `visual="business"` ⇒ 表格/标题/图表统一上色。
@@ -290,11 +306,6 @@ async def generate_report(spec, *, tenant_id: str, username: str,
 
     out["conversation_id"] = conv_id
 
-    # 🆕 批 3：② 文风层（**运行时**取当前版本；漂移/缺口如实进 `narrative_prompt`）。
-    style_prompt, prompt_info = resolve_for_run(
-        tenant_id, username, prompt_id, prompt_version)
-    out["narrative_prompt"] = prompt_info
-
     # 🆕 S1：期次对象（`str | Period` 都收）。⛔ 这里**不再**回落「本期」：
     # 推不出来就写「未识别时间区间」，那是一个读者能据此追问的说法。
     from .period import as_period
@@ -311,10 +322,21 @@ async def generate_report(spec, *, tenant_id: str, username: str,
     binding_sig = binding_signature(spec.id, version, bindings)
     previous = previous_run_for_sig(tenant_id, spec.id, binding_sig)
 
+    # 🆕 批 3d：区间要落到"每个指标自己的时间列" ⇒ 运行前取一次 id → time_column。
+    # 只在真要过滤时才取（没配区间的计划路径**一个字节都不变**）。
+    _time_cols: dict = {}
+    if range_window:
+        from .bindings import metric_time_columns
+
+        _time_cols = metric_time_columns(tenant_id)
+
     built = await build_report(
         spec, bindings=bindings or {},
         # 🆕 BR-6：上一次（签名相同）的逐槽位快照；`None` = 没有可比的上一次。
         previous=previous,
+        # 🆕 批 3d：计划里的统计区间（取数窗口）。`None` = 按指标自己的默认口径。
+        range_window=range_window,
+        metric_time_cols=_time_cols,
         fetch_metric=lambda metric, slot: fetch_metric(ctx, metric, slot),
         period=per,
         # 🆕 批 5：每章那行「数据区间」可以在导出配置里关掉（默认 **开** ⇒ 逐字节不变）。
@@ -336,10 +358,10 @@ async def generate_report(spec, *, tenant_id: str, username: str,
         # （⇒ 定期链路最坏是 N+1 个时限叠加，这是开关的代价，不是 bug）。
         narrative=lambda payload: write_narrative(
             payload, tenant_id=tenant_id, username=username,
-            timeout=(NARRATIVE_TIMEOUT_S if narrative_timeout is None
+            timeout=(narrative_timeout() if narrative_timeout is None
                      else float(narrative_timeout)),
             # 🔴 文风与口味都只在这**一次**调用里生效（`compose_system` 再拼 ① 红线）。
-            style_prompt=style_prompt, tone=tone),
+            tone=tone),
     )
     out.update(status=built.status, title=built.title,
                gaps=list(built.gaps), chart_failures=list(built.chart_failures),
@@ -393,6 +415,26 @@ async def generate_report(spec, *, tenant_id: str, username: str,
 
     from ..utils.doc_export import ExportError, export, suggested_name
 
+    # 🆕 2026-11-04：叙述里的示意图（Mermaid）→ PNG。
+    # 🔴 与 `_report_generate` 的工具路径**必须同一份实现**（`utils/mermaid_render`），
+    # ⛔ 别在这里另写一套 playwright；两处漂了就会"定时发的报告有图、对话里生成的是源码"。
+    # ⚠️ `md` 是原样落正文 ⇒ 围栏本来就该留着（也画不了），跳过。
+    images = dict(built.images or {})
+    diagram_note = ""
+    if spec.format != "md":
+        from ..utils.mermaid_render import extract_sources, render_all
+
+        sources = extract_sources(content)
+        if sources:
+            rendered = await render_all(content)
+            images.update(rendered)
+            missing = len(sources) - len(rendered)
+            if missing:
+                # 如实说：那几张图会以源码块留在文档里（⛔ 不谎报"已画好"）。
+                diagram_note = (f"{missing} 张示意图没有渲染出来，"
+                                "文档里按源码块保留")
+                logger.warning("[report] %s：%s", spec.id, diagram_note)
+
     filename = suggested_name(built.title, spec.format)
     # 🆕 批 2：公文版式的落款。🔴 **日期取运行时刻**（⛔ 模型不写，它会编一个日期）；
     # 单位名取空间名，取不到就留空 —— 渲染层只写日期，⛔ 不编一个单位。
@@ -404,13 +446,15 @@ async def generate_report(spec, *, tenant_id: str, username: str,
     sign_off = _sign if spec.layout == "official" else None
     cover = cover_payload(spec, built.title, _sign)
     try:
-        data = export(content, spec.format, title=built.title, images=built.images,
+        data = export(content, spec.format, title=built.title, images=images,
                       layout=spec.layout, sign_off=sign_off, theme=theme,
                       cover=cover)
     except ExportError as e:
         out["error"] = f"导出失败：{e}"
         return out
     out.update(filename=filename, bytes=len(data))
+    if diagram_note:
+        out["diagram_note"] = diagram_note
 
     try:
         from ..agent.attachments import (KIND_CHUNKED, KIND_FULL,

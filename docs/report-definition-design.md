@@ -35,7 +35,7 @@
 | 正文上限 20 万字，**没有**任何"章节是否齐全"的校验 | `agent/tools.py:2750` |
 | 数据图表的数据源**只有** `ctx.last_query`（同一次 run 最近一次 `sql_query`） | `agent/tools.py:2809` |
 | `metric_query` **不写** `ctx.last_query` ⇒ 按指标取的数在报告里**画不出图** | `agent/tools.py:1597-1627` |
-| `ctx` 只保留**一份**查询结果，且**不进恢复快照** | `agent/registry.py`（`last_query`）/ `agent/loop.py:2918-2922` |
+| `ctx` 只保留**一份**查询结果；它**必须进恢复快照**（导出要审批，恢复时 ctx 重建，不存就永远画不出图 —— 2026-11-05 修），登记簿仍不进 | `agent/registry.py`（`last_query`）/ `agent/loop.py::_snapshot_payload` |
 | 指标执行器自带表达式校验 / 列级权限 / RLS / 脱敏 / 成本防护 | `api/routes_metrics.py:322` |
 | 导出物与上传附件同一个桶，走 `AgentAttachmentStore.store()` | `agent/attachments.py:368`、`agent/tools.py:2753` |
 | 写工具两把钥匙：`needs_approval=True` **且** `write_op ∈ WRITE_OPS`，缺一即**不装配** | `agent/registry.py:252-253`、`:146`、`:174` |
@@ -99,7 +99,10 @@
 
 ### 2.5 「组合已有数据」要加一本**结果登记簿**
 
-今天只有 `ctx.last_query`（`registry.py`；`loop.py:2918-2922` 刻意不进快照，因为几百行会撑爆快照）。
+今天只有 `ctx.last_query`（`registry.py`）。⚠️ **订正（2026-11-05）**：它原先"刻意不进快照"，
+理由是几百行会撑爆快照 —— 但 `file_export` 要审批、恢复时 ctx 由 `ctx_from_snapshot` 重建，
+剔掉它等于**每次导出都画不出图**（用户实测两次，含"先查再导"）。现在它**跟着快照走**
+（写入侧已按 200 行截过），`pending-browser-verification.md` 406 有完整经过。
 组合模式至少要能引用**本次 run 里的前几次**查询，因此：
 
 - `ToolCtx` 新增 `query_results: list[dict]`（`default_factory=list`，**只 append 不改重绑定**，
@@ -107,7 +110,8 @@
 - 每条：`{qid, question, columns, rows, sql, row_count, source: "sql"|"metric"}`；
   **上限 10 条**、每条行数沿用 `last_query` 的 200 行上限（多的截断并记 `truncated`）。
 - 写入方：`_sql_query` 与 `_metric_query` **各自追加一条**（后者今天连 `last_query` 都不写）。
-- 🔴 **同样不进恢复快照**（同 `last_query` 的理由）。后果要写清：**恢复后只能走指标槽位**，
+- 🔴 **登记簿仍不进恢复快照**（10 条 × 200 行，比 `last_query` 还大；`last_query` 自 2026-11-05 起
+  必须进 —— 导出审批后要靠它画图）。后果要写清：**恢复后只能走指标槽位**，
   结果槽位标"缺数据：会话已恢复，之前的查询结果不再保留"——⛔ 不许静默换数。
 - 模型**看不见**这份寄存器的原始行（不涨 token）。它只看得到 `sql_query` 本来回喂的文本摘要，
   以及 `report_generate` 返回的缺口说明。

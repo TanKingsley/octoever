@@ -190,7 +190,9 @@ def _library_candidates(tenant_id: str, role: str, answer) -> tuple[list[dict], 
             "time_column": m.time_column or "",
             "group_columns": list(m.group_columns or []),
             "dimensions": dims,
-            "chart": {"auto": True, "type": "bar"} if dims else {},
+            # 🆕 不写死图型：交给运行时 `pick_kind` 按数据形状挑（时间轴 → 折线 /
+            # 可加总构成 → 饼图 / 其余 → 柱状）。用户能在预览里改，改了才落 type。
+            "chart": {"auto": True} if dims else {},
         })
     return out, notes
 
@@ -204,7 +206,7 @@ def _schema_candidates(table, answer) -> tuple[list[dict], list[str]]:
     col_names = {str(c.get("name") or "").lower() for c in cols}
     dims = _dims(answer, col_names)
     by_suffix = ("，" + "、".join(dims)) if dims else ""
-    chart = {"auto": True, "type": "bar"} if dims else {}
+    chart = {"auto": True} if dims else {}
 
     cands = [{
         "id": "schema:count", "source": "schema", "metric_id": "",
@@ -296,7 +298,43 @@ async def _preview(tenant_id: str, username: str, role: str,
 PREVIEW_CHART_KINDS = ("bar", "line", "pie")
 
 
-def _chart_preview(chart: dict, preview: dict) -> dict:
+def _clean_chart(chart, dims: list[str]) -> dict:
+    """校验向导写进槽位的图配置。
+
+    - 没有维度 ⇒ **丢弃**（推不出横轴，存进去也画不出来）
+    - 有维度但没给 ⇒ `{"auto": True}`（运行时按数据形状挑图型）
+    - 给了 `type` ⇒ 必须是弹窗能看到的那三档之一（`PREVIEW_CHART_KINDS`），
+      写错**当场 400** —— ⛔ 别等渲染期静默降级成柱状
+    - 🔴 **恒补 `auto: True`**：向导只给图型、不给 x/series；没有 `auto` 就
+      `derive_spec` 根本不会被调用，图会静默画不出来
+    """
+    if not dims:
+        return {}
+    if chart is None:
+        chart = {}
+    if not isinstance(chart, dict):
+        raise ValueError("图表配置必须是对象")
+    allowed = {"auto", "type", "title", "unit"}
+    unknown = sorted(set(chart) - allowed)
+    if unknown:
+        raise ValueError("图表配置里有不认识的键：" + "、".join(unknown))
+    out: dict = {}
+    kind = str(chart.get("type") or "").strip().lower()
+    if kind and kind != "auto":
+        if kind not in PREVIEW_CHART_KINDS:
+            raise ValueError("不支持的图表类型：%s（可用：auto / %s）"
+                             % (kind, " / ".join(PREVIEW_CHART_KINDS)))
+        out["type"] = kind
+    for key in ("title", "unit"):
+        val = chart.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()
+    out["auto"] = True
+    return out
+
+
+def _chart_preview(chart: dict, preview: dict, *,
+                   time_axis: bool = False, additive: bool = False) -> dict:
     """预览弹窗第 4 个 Tab：把这一条候选的**图**提前算出来（几种类型各一份）。
 
     🔴 option 必须在**服务端**拼（`utils/chart_spec.build_option`，与导出/对话同一条实现）。
@@ -304,19 +342,36 @@ def _chart_preview(chart: dict, preview: dict) -> dict:
     症状是「弹窗里的图和下周报告里的图不是同一张」，而两边都不报错。
 
     ⇒ 返回 `{"option": <dict>|None, "reason": "<为什么画不出来>",
+              "default_kind": "<默认那一档>",
+              "default_from": "pick"|"type", "default_reason": "<为什么是这一档>",
               "options": {"bar"/"line"/"pie": <dict>}, "reasons": {…}}`。
-    `option` / `reason` 是**默认那张**（`chart.type`，向导给的是 `bar`）—— 老调用点只读这两个键。
+    `default_from` 区分「按数据形状挑的」与「模板/用户钉的」—— 界面只对前者说「推荐」，
+    对后者说「已指定」（把模板钉的档说成推荐，用户会以为还有更合适的）。
+    默认档 = `chart.type`（用户/模板钉了图型）或 `pick_kind` 按**数据形状**挑的那一档；
+    前端 `openPreview` 用它初始化下拉，⛔ 别再写死 `bar` —— 否则预览与报告里的图不是同一张。
     画不出来⛔ 不猜：`derive_spec` 推不出轴就如实说，猜出来的图横轴可能是另一列；
     某一种类型推不出来只写进 `reasons[那一种]`，**不拖累**其余几种。
     """
-    from ..utils.chart_spec import build_option, derive_spec
+    from ..utils.chart_spec import build_option, derive_spec, pick_kind_with_reason
 
     if not chart:
-        return {"option": None, "options": {}, "reasons": {},
+        return {"option": None, "default_kind": "", "options": {}, "reasons": {},
+                "default_from": "", "default_reason": "",
                 "reason": "这条口径没有分组维度 —— 明细本来就是一列一列看的，不需要图"}
-    dataset = {"columns": preview.get("columns") or [], "rows": preview.get("rows") or []}
+    columns = preview.get("columns") or []
+    rows = preview.get("rows") or []
+    dataset = {"columns": columns, "rows": rows}
     base = dict(chart)
-    default_kind = str(base.get("type") or "bar")
+    default_kind = str(base.get("type") or "").strip().lower()
+    if not default_kind or default_kind == "auto":
+        # 🔴 与运行时同一条规则（`runner.render_chart_png`）：没有显式 type 时
+        # 按数据形状挑，hints 来自**指标口径**（时间轴 / 可加总），⛔ 不猜列名。
+        default_kind, default_reason = pick_kind_with_reason(
+            columns, rows, time_axis=time_axis, additive=additive)
+        default_from = "pick"
+    else:
+        default_from = "type"
+        default_reason = "模板或你已经指定了这一档"
     title = str(base.get("title") or "")
     unit = str(base.get("unit") or "")
     options: dict[str, dict] = {}
@@ -339,6 +394,9 @@ def _chart_preview(chart: dict, preview: dict) -> dict:
             options[kind] = option
     return {"option": options.get(default_kind),
             "reason": reasons.get(default_kind, ""),
+            "default_kind": default_kind,
+            "default_from": default_from,
+            "default_reason": default_reason,
             "options": options, "reasons": reasons}
 
 
@@ -378,7 +436,17 @@ async def propose(tenant_id: str, username: str, role: str, answer) -> dict:
         # 跑通了才有图可画（跑不通时 `columns/rows` 是空的，画出来只会是一张空图）
         pv = cand["preview"]
         if pv.get("ok"):
-            pv["chart"] = _chart_preview(cand.get("chart") or {}, pv)
+            # 两个提示按**指标口径**给（与自由生成同一条）：分组维度里有时间列
+            # ⇒ 时间轴；COUNT/SUM 口径 ⇒ 可加总的构成。⛔ 不靠猜列名。
+            dims = cand.get("dimensions") or []
+            tcol = (cand.get("time_column") or "").strip().lower()
+            time_axis = bool(tcol) and any(
+                str(d).partition("@")[0].strip().lower() == tcol for d in dims)
+            expr = str(cand.get("expr") or "").strip().upper()
+            pv["chart"] = _chart_preview(
+                cand.get("chart") or {}, pv,
+                time_axis=time_axis,
+                additive=expr.startswith(("COUNT(", "SUM(")))
     ok = sum(1 for c in cands if c["preview"]["ok"])
     if cands and ok == 0:
         notes.append("候选一条都没跑通 —— 先把上面的原因解决，不要在跑不通的口径上建计划。")
@@ -471,11 +539,11 @@ def confirm(tenant_id: str, username: str, role: str, template_id: str, items) -
         name = (it.name or "").strip()
         dims = [str(d).strip() for d in (it.dimensions or []) if str(d).strip()]
         dims = dims[: sp.MAX_DIMENSIONS]
-        chart = it.chart if isinstance(it.chart, dict) else {}
         # 没有分类维度的槽位画不出图（`derive_spec` 没有轴）⇒ 别把一堆图配置存进去；
-        # 反过来，**有维度却没给图配置**时补一个默认柱图 —— 新槽位 label 在基础模板里
-        # 没有同名项可继承 ⇒ 不补的话这条永远不出图，而保存与生成都不报错。
-        chart = (chart or {"auto": True, "type": "bar"}) if dims else {}
+        # 有维度却没给图配置 ⇒ 补 `{"auto": True}`：新槽位 label 在基础模板里没有同名项
+        # 可继承，不补的话这条永远不出图，而保存与生成都不报错。
+        # 🆕 用户预览里选过的图型随 `it.chart` 进来 ⇒ 校验后**照用**（⛔ 别再强制改回 bar）。
+        chart = _clean_chart(it.chart, dims)
 
         metric = None
         created = False
@@ -516,6 +584,17 @@ def confirm(tenant_id: str, username: str, role: str, template_id: str, items) -
                 by_name[name] = metric
                 by_id[metric.id] = metric
                 created = True
+
+        # 🆕 没钉图型（`auto`）时，把「按什么形状挑」的两个提示一起存进去 ——
+        # 预览里的默认档就是按这两个提示算的；不存的话运行时只能看到 False/False
+        # ⇒ 永远落柱状，预览与报告里的图**不是同一张**（正是本批要修的那个病）。
+        if chart and not chart.get("type"):
+            tcol = (getattr(metric, "time_column", "") or "").strip().lower()
+            if tcol and any(str(d).partition("@")[0].strip().lower() == tcol for d in dims):
+                chart["time_axis"] = True
+            expr_u = (getattr(metric, "expr", "") or it.expr or "").strip().upper()
+            if expr_u.startswith(("COUNT(", "SUM(")):
+                chart["additive"] = True
 
         if metric.id in seen_ids:
             notes.append(f"「{metric.name}」重复确认，只算一次。")
@@ -572,6 +651,7 @@ def confirm(tenant_id: str, username: str, role: str, template_id: str, items) -
     out_sections = [{"heading": sec.heading,
                      "narrative": bool(sec.narrative),
                      "narrative_hint": sec.narrative_hint,
+                     "diagram": bool(sec.diagram),
                      "slots": [m.label for m in sec.metrics],
                      "results": [r.label for r in sec.results]}
                     for sec in resolved.sections]

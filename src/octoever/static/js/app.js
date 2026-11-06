@@ -2,6 +2,10 @@
 console.log('[OctoEver] app.js loaded');
 const { createApp } = Vue;
 var App = window.AppStore, Q = window.QueryStore;
+/* 语义层左栏的「未分组」伪分组：`category === ''` 的条目在界面上**没有别的地方能看到**
+   （语义层按分组浏览，`folderItems()` 没选分组就是空）。用哨兵值是因为 '' 在模板里
+   = `!selectedFolder` = 右侧显示「选择左侧分组」。⛔ 别让这个值真的落库。 */
+const UNGROUPED_FOLDER = '__ungrouped__';
 
 /* ===== echarts 懒加载注入器 =====
  * echarts.min.js(~1MB) 与 echarts-wordcloud.min.js(~16KB) 已从 index.html 首帧移除，
@@ -775,12 +779,27 @@ app.component('msg-question', {
     // 触屏无 hover → 动作条常显（桌面 hover 驱动不变）
     if (window.matchMedia('(hover: none), (pointer: coarse)').matches) this.hover = true; },
   beforeUnmount() { clearInterval(this._timer); },
-  computed: { favorited() { return (Q.favorites||[]).some(f => f.question === this.text); }, relTime() { void this._tick; const t=Q.messages[this.index]?.time; if(!t) return ''; const d=(Date.now()-new Date(t).getTime())/1000; if(d<60) return 'just now'; if(d<3600) return Math.floor(d/60)+'m ago'; if(d<86400) return Math.floor(d/3600)+'h ago'; return new Date(t).toLocaleDateString('en-US',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); } },
+  computed: {
+    favorited() { return (Q.favorites||[]).some(f => f.question === this.text); },
+    // 「存为指标」要用的是**这条问答产生的那条 SQL**：与 `saveFav` 同一条取法
+    // （相邻 result → 历史按问题匹配）。取不到就不出按钮 —— ⛔ 别让它点了才发现没 SQL。
+    metricSql() {
+      const resultMsg = (this.index != null) ? Q.messages[this.index + 1] : null;
+      const data = (resultMsg && resultMsg.type === 'result') ? resultMsg.data : null;
+      if (data && data.sql) return data.sql;
+      if (this.sql) return this.sql;
+      const match = (Q.history || []).find(e => e.question === this.text || e.question?.endsWith(this.text));
+      return (match && match.sql) || '';
+    },
+    relTime() { void this._tick; const t=Q.messages[this.index]?.time; if(!t) return ''; const d=(Date.now()-new Date(t).getTime())/1000; if(d<60) return 'just now'; if(d<3600) return Math.floor(d/60)+'m ago'; if(d<86400) return Math.floor(d/3600)+'h ago'; return new Date(t).toLocaleDateString('en-US',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); } },
   methods: {
     startEdit() { this.editText = this.text; this.editing = true; this.$nextTick(() => { const el = this.$el.querySelector('.edit-input'); if (el) { el.focus(); el.select(); } }); },
     // 编辑重问：作为新消息发送（追加到对话末尾，回复在底部出现），不做原地替换
     confirmEdit() { if (!this.editText.trim()) return; this.editing = false; Q._fillInput(this.editText.trim()); Q.doQuery(); },
     cancelEdit() { this.editing = false; },
+    // 「⇪ 存为指标」：把这条 SQL 推成 SQL 型指标（口径的正式件，看板/报告能绑它）。
+    // 与「☆ 收藏」是两件事：收藏是问题的副本（复现 + 喂 few-shot），指标进全空间指标库。
+    toMetric() { if (!this.metricSql) return; Q.openMetricDraft(this.text, this.metricSql); },
     async saveFav() {
       // 立即收藏：点击即同步右侧栏收藏 + 星星变黄（与历史面板状态一致）
       const wasFav = this.favorited;
@@ -828,9 +847,206 @@ app.component('msg-question', {
       <span v-if="relTime" class="msg-time">{{ relTime }}</span>
       <button @click="startEdit" title="编辑重问" class="msg-act-btn">✎</button>
       <button @click="saveFav" :title="favorited?'取消收藏':'收藏'" class="msg-act-btn" :class="{fav: favorited}">{{ favorited?'★':'☆' }}</button>
+      <!-- 门比收藏高一档：指标进全空间字典，能收藏的人不一定能写指标（semantic = 分析师+） -->
+      <button v-if="metricSql && App.can('semantic')" @click="toMetric" title="存为业务指标（看板 / 报告可绑）" class="msg-act-btn">⇪</button>
     </div>
   </div>`,
 });
+/* ── 「存为业务指标」 ────────────────────────────────────────────────────────
+   把问答里这条 SQL 推成 SQL 型指标（`source_kind="sql"`）。
+
+   🔴 存之前必须先问一句「这条 SQL 能不能按期跑」（`POST /metrics/sql/suggest`）：
+   NL2SQL 生成的 SQL 通常把时间范围写死成字面量，原样存成指标**不会报错**，
+   但定期报告每期都会取同一段（`sql_metric.render()` 里那条 400 挡的就是它）。
+   改写建议**默认勾上、必须看得见**（面板并排显示「原 SQL / 将保存的 SQL」），
+   ⛔ 不静默替换 —— 用户得知道自己存进去的到底是哪一句。
+
+   ⛔ 与「收藏」互不替代：收藏是问题的副本（复现 + few-shot 语料），
+   指标是口径的正式件（看板 / 报告的出口）。素材不同、生命周期不同，别合并。
+   ─────────────────────────────────────────────────────────────────────── */
+/* ⛔ 别在这里写 `Q.metricDraft = null` —— 键声明在 `stores/query-store.js` 的 reactive 字面量里
+   （store 键闸门只认那一处；在这里赋值不算声明，首帧 `undefined` = 弹窗静默不开）。
+   同理 `Q.metricFolders = []` 也不能在这里初始化。 */
+
+/* 「分组」输入框的候选项 = 本空间**已有**的分组（存储的分组表 + 条目里出现过的分类）。
+   它只喂 `<datalist>`，**不是**白名单：手填一个新分组照旧生效（后端允许任意分组名）。
+   拉取失败静默留空 —— 候选是便利，⛔ 不该挡住保存。 */
+Q.loadMetricFolders = async function() {
+  try {
+    const r = await fetch('/api/v1/semantic');
+    if (!r.ok) return;
+    const d = await r.json();
+    const seen = [];
+    (d.metric_folders || []).forEach(f => { if (f && !seen.includes(f)) seen.push(f); });
+    (d.metrics || []).forEach(m => { if (m.category && !seen.includes(m.category)) seen.push(m.category); });
+    Q.metricFolders = seen;
+  } catch (e) { /* 断网/401：候选留空，手填照旧 */ }
+};
+
+Q.openMetricDraft = async function(question, sql) {
+  const text = (sql || '').trim();
+  if (!text) { Q.toast('这条回答没有可用的 SQL', 'error'); return; }
+  Q.metricDraft = {
+    question: question || '',
+    sql: text,
+    name: (question || '').slice(0, 200),
+    definition: question || '',
+    // 语义层**按分组浏览**（`folderItems()` 没选分组就是空）。留空 = 进「未分组」伪分组，
+    // 不会丢；但用户下次想找它时，分组写得越具体越好找。
+    category: '',
+    suggest: null, useRewrite: true,
+    loading: true, error: '', saving: false, notice: '',
+  };
+  // 🔴🔴 **改这份草稿必须走 `Q.metricDraft`（读回来拿到的是 Proxy）**。
+  //    Vue 3 的 `reactive` 只跟踪代理上的写：留一个原始对象在手里改，界面**一声不响不更新**；
+  //    更糟的是 `Q.metricDraft !== 原始对象` 恒为真 ⇒ 下面每处"用户已关掉"的判断全部误判，
+  //    函数提前 return、`finally` 也跳过 ⇒ `loading` 永远是 true ⇒ 保存按钮永远灰着。
+  const d = Q.metricDraft;
+  Q.loadMetricFolders();                                  // 不 await：候选是便利，不该拖慢弹窗
+  try {
+    const r = await fetch('/api/v1/metrics/sql/suggest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ sql_text: text }, Q._dsBody())),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (Q.metricDraft !== d) return;                       // 这期间用户关掉了
+    if (!r.ok) d.error = body.detail || ('取建议失败：HTTP ' + r.status);
+    else {
+      d.suggest = body;
+      // 服务端会**剥掉注释与结尾分号**（词法级，字符串里的不动）⇒ 以它回的那份为准，
+      // 否则面板上显示的和真正存进去的差一截（注释看着还在，存进去没了）。
+      if (body.sql) d.sql = body.sql;
+    }
+  } catch (e) {
+    if (Q.metricDraft === d) d.error = '取建议失败：' + (e.message || e);
+  } finally {
+    if (Q.metricDraft === d) d.loading = false;
+  }
+};
+
+Q.saveMetricDraft = async function() {
+  const d = Q.metricDraft;
+  if (!d || d.saving) return;
+  const name = (d.name || '').trim();
+  if (!name) { d.error = '指标名称不能为空'; return; }
+  // 保存的**就是面板上显示的那份**（`finalSql` 与这里的判据必须逐字一致）
+  const sql = (d.useRewrite && d.suggest && d.suggest.rewritten) ? d.suggest.rewritten : d.sql;
+  d.saving = true; d.error = ''; d.notice = '';
+  try {
+    const r = await fetch('/api/v1/semantic/metrics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name,
+        definition: (d.definition || '').trim(),
+        // ⛔ 别省 `category`：语义层按分组浏览，没有分组的老条目要靠左栏「未分组」才找得到，
+        // 但没人愿意去那里找自己刚存的东西（用户报过「保存之后没有搜索到」）。
+        category: (d.category || '').trim().slice(0, 50),
+        source_kind: 'sql',
+        sql_text: sql,
+        published: true,
+      }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) { d.error = body.detail || ('保存失败：HTTP ' + r.status); return; }
+    // 保存成功必须**告诉人去哪儿看**：语义层是按分组浏览的，只说「已存为指标」
+    // 等于让用户自己猜（2026-10-30 用户报「保存之后没有搜索到」）。
+    const where = '（语义层配置 › 业务指标 › ' + ((d.category || '').trim() || '未分组') + '）';
+    d.notice = body.pending
+      ? '已提交，等审核通过后才会进指标库'
+      : '已存为指标：' + name + where;
+    setTimeout(() => { if (Q.metricDraft === d) Q.metricDraft = null; }, 1400);
+  } catch (e) {
+    d.error = '保存失败：' + (e.message || e);
+  } finally {
+    d.saving = false;
+  }
+};
+
+app.component('to-metric-modal', {
+  data() { return {}; },
+  computed: {
+    d() { return Q.metricDraft; },
+    canRewrite() { const s = this.d && this.d.suggest; return !!(s && s.rewritten); },
+    // 🔴 面板上「将保存的 SQL」与 `Q.saveMetricDraft` 里那份必须同源 —— 改一处忘另一处
+    // 就是"看着改了、存进去还是老的"那类静默错。
+    finalSql() {
+      const d = this.d; if (!d) return '';
+      return (d.useRewrite && d.suggest && d.suggest.rewritten) ? d.suggest.rewritten : d.sql;
+    },
+    windowCount() { const s = this.d && this.d.suggest; return (s && s.windows && s.windows.length) || 0; },
+    notes() { const s = this.d && this.d.suggest; return (s && s.notes) || []; },
+    hardLimit() { const s = this.d && this.d.suggest; return (s && s.limit) || 0; },
+  },
+  methods: {
+    close() { if (!this.d || !this.d.saving) Q.metricDraft = null; },
+    save() { Q.saveMetricDraft(); },
+  },
+  template: `
+  <div class="modal-overlay" :class="{open: !!Q.metricDraft}" @click.self="close">
+    <div v-if="Q.metricDraft" class="modal-box" style="max-width:760px;max-height:84vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px">
+      <h2><span class="h2-ico" v-html="Icons.tag"></span> 存为业务指标 <button class="modal-close" @click="close">✕</button></h2>
+      <div style="font-size:11px;color:var(--text-muted);line-height:1.7">
+        存进指标库后，<b>看板</b>与<b>报告</b>都能绑这条口径，定期报告也按它出数。<br>
+        「☆ 收藏」只留一条问答记录（还会进问法语料），两者互不影响。
+      </div>
+
+      <label style="font-size:11px;color:var(--text-muted)">指标名称</label>
+      <input v-model="Q.metricDraft.name" maxlength="200" placeholder="例如：近 30 天跨表销售额"
+             style="padding:6px 8px;border:1px solid var(--border);border-radius:4px;font-size:12px;background:var(--bg);color:var(--text)">
+      <label style="font-size:11px;color:var(--text-muted)">分组（语义层的左栏按它归类）</label>
+      <!-- ⛔ 别改成原生 select：下拉弹层在带 overflow 的弹窗里会被裁掉（本仓踩过，
+           见角色那一栏的注释）。用 datalist 同「责任人」那一栏：候选可选、也能手填新分组。 -->
+      <input v-model="Q.metricDraft.category" list="to-metric-folder-opts" maxlength="50"
+             placeholder="留空 ⇒ 未分组；也可选已有分组或手填新的"
+             style="padding:6px 8px;border:1px solid var(--border);border-radius:4px;font-size:12px;background:var(--bg);color:var(--text)">
+      <datalist id="to-metric-folder-opts"><option v-for="f in Q.metricFolders" :key="f" :value="f"></option></datalist>
+      <span style="font-size:9px;color:var(--text-dim);margin-top:-4px">候选 = 本空间已有的分组；留空保存则进「未分组」</span>
+      <label style="font-size:11px;color:var(--text-muted)">口径说明（可选，写给人看）</label>
+      <textarea v-model="Q.metricDraft.definition" rows="2"
+                style="font-family:inherit;font-size:12px;padding:6px 8px;border:1px solid var(--border);border-radius:4px;resize:vertical;background:var(--bg);color:var(--text)"></textarea>
+
+      <div v-if="Q.metricDraft.loading" style="font-size:11px;color:var(--text-muted)">正在看这条 SQL 能不能按期出数…</div>
+
+      <div v-else-if="canRewrite" style="border:1px solid var(--primary);border-radius:6px;padding:8px 10px;background:var(--primary-light)">
+        <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--text);cursor:pointer">
+          <input type="checkbox" v-model="Q.metricDraft.useRewrite" style="margin-top:2px">
+          <span>把 <b>{{ windowCount }}</b> 段写死的时间范围换成
+            <code v-pre>{{start}}</code> / <code v-pre>{{end}}</code>（推荐）
+            <div style="font-size:11px;color:var(--text-muted);line-height:1.6;margin-top:2px">
+              不换的话，这条口径每一期都会取同一段日期 —— 数字看着正常，但永远不会变。
+            </div>
+          </span>
+        </label>
+      </div>
+
+      <div v-if="hardLimit" style="font-size:11px;color:var(--warning,#d97706)">
+        这条 SQL 自带 <b>LIMIT {{ hardLimit }}</b>：它会跟着进每一期结果，行多了会被截断。
+      </div>
+      <div v-for="(n,i) in notes" :key="'n'+i" style="font-size:11px;color:var(--text-muted)">· {{ n }}</div>
+
+      <label style="font-size:11px;color:var(--text-muted)">将保存的 SQL</label>
+      <pre style="margin:0;padding:8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:150px;overflow:auto">{{ finalSql }}</pre>
+      <details v-if="canRewrite && Q.metricDraft.useRewrite">
+        <summary style="font-size:11px;color:var(--text-muted);cursor:pointer">看原 SQL（生成时的那份）</summary>
+        <pre style="margin:6px 0 0;padding:8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text-dim);font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:150px;overflow:auto">{{ Q.metricDraft.sql }}</pre>
+      </details>
+
+      <div v-if="Q.metricDraft.error" style="font-size:12px;color:var(--danger);line-height:1.6">{{ Q.metricDraft.error }}</div>
+      <div v-if="Q.metricDraft.notice" style="font-size:12px;color:var(--success);line-height:1.6">{{ Q.metricDraft.notice }}</div>
+
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button class="btn btn-sm btn-ghost" @click="close" :disabled="Q.metricDraft.saving">取消</button>
+        <button class="btn btn-sm btn-primary" @click="save" :disabled="Q.metricDraft.saving || Q.metricDraft.loading">
+          <span v-if="Q.metricDraft.saving" class="icon-spin" v-html="Icons.loading"></span>
+          {{ Q.metricDraft.saving ? '保存中…' : '存为指标' }}
+        </button>
+      </div>
+    </div>
+  </div>`,
+});
+
 app.component('msg-loading', {
   props:['stage','text','stages','procVersion','rag'],
   data() { return { pinned: true }; },
@@ -2557,12 +2773,25 @@ app.component('semantic-item-form', {
      `pending` 时标题行挂「有待审改动」，因为**卡片与表单里的值仍是正式值**（待审内容不在 /semantic 里）。 */
   props: { tab: String, form: Object, editing: Object, aclRoles: Array,
     owners: { type: Array, default: () => [] },
+    /* 试跑（SQL 型指标）：结果/忙态/错误由**父组件**持有 —— 保存成功后父组件会 `resetForm`
+       收起表单，预览状态必须跟它一起清，放在子组件自己的 data 里会留下上一次的结果。 */
+    preview: { type: Object, default: () => null },
+    previewBusy: Boolean,
+    previewError: { type: String, default: '' },
     reviewOn: Boolean, revision: { type: Object, default: () => ({ version: 0, pending: false }) } },
-  emits: ['save', 'remove', 'polish', 'toggle-role', 'close', 'history'],
+  emits: ['save', 'remove', 'polish', 'toggle-role', 'close', 'history', 'preview'],
+  computed: {
+    /* 🔴 缺键 = 表型（存量指标没有 `source_kind`）。⛔ 别写成 `!== 'table'`：
+       那样所有老指标打开表单都会跳到 SQL 分支，表达式字段消失、一保存就把口径丢了。 */
+    isSqlKind() { return ((this.form && this.form.source_kind) || 'table') === 'sql'; },
+  },
   methods: {
     // 删除要两击：第一击只武装（.arm-on 红底 + 「确认删除」），第二击才真删。
     // 用独立键 'semform'，与卡片右侧那个键互不串（切换键本来就会撤防）。
     askRemove() { if (this.armDelete('semform')) this.$emit('remove'); },
+    /* 切口径类型：只改 `source_kind`，**不动** `expr` / `sql_text` 的已有内容 ——
+       来回切一下就把另一份口径清空，等于静默丢数据。 */
+    setKind(kind) { if (this.form) this.form.source_kind = kind === 'sql' ? 'sql' : 'table'; },
   },
   template: `<div style="background:var(--bg);border:1px solid var(--primary);border-radius:10px;padding:14px">
             <!-- ⚠️ 标题行必须 flex，⛔ 别用 float:right：浮动元素不占父框高度 ⇒ 父框只剩那行 11px 文字
@@ -2597,10 +2826,20 @@ app.component('semantic-item-form', {
               <input v-model="form.tags" placeholder="用户, 分层" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
             </template>
             <template v-if="tab==='metrics'">
+              <!-- 口径类型：表型（单表 + 表达式）/ SQL 型（整条只读 SELECT，可 JOIN）。
+                   两个按钮**都要写清代价**：SQL 型不支持外挂维度/过滤（分组与条件写在 SQL 里），
+                   时间窗口只能用占位符 —— 这些都是服务端会 400 的硬约定，别让人保存后才发现。 -->
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                <span style="font-size:10px;color:var(--text-muted)">口径类型</span>
+                <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;cursor:pointer;padding:3px 8px;border:1px solid var(--border);border-radius:12px" :style="{background:!isSqlKind?'var(--primary-light)':'transparent',color:!isSqlKind?'var(--primary)':'var(--text-muted)'}"><input type="radio" name="sem-metric-kind" value="table" :checked="!isSqlKind" @change="setKind('table')" style="accent-color:var(--primary)"> 单表表达式</label>
+                <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;cursor:pointer;padding:3px 8px;border:1px solid var(--border);border-radius:12px" :style="{background:isSqlKind?'var(--primary-light)':'transparent',color:isSqlKind?'var(--primary)':'var(--text-muted)'}"><input type="radio" name="sem-metric-kind" value="sql" :checked="isSqlKind" @change="setKind('sql')" style="accent-color:var(--primary)"> SQL 口径（可多表连接）</label>
+                <span style="font-size:10px;color:var(--text-dim)">{{ isSqlKind ? '整条只读 SELECT；需要按期出数的时间条件写 ' : '单表 + 聚合表达式（报告绑定一直用的是这种）' }}<template v-if="isSqlKind"><code v-pre>{{start}}</code> / <code v-pre>{{end}}</code></template></span>
+              </div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
                 <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">指标名 *</label><input v-model="form.name" placeholder="如: 毛利率" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
                 <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">别名</label><input v-model="form.aliases" placeholder="margin, 毛利" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
               </div>
+              <template v-if="!isSqlKind">
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">SQL 表达式 *</label>
               <div style="position:relative">
                 <textarea v-model="form.expr" rows="3" placeholder="(SUM(amount)-SUM(cost))/SUM(amount)*100" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;font-family:var(--mono);resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
@@ -2614,6 +2853,26 @@ app.component('semantic-item-form', {
                 <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block" title="填了它，「上月/近7天」这类问句才能直接按口径取数；不填则一律交模型自由写 SQL">时间列</label><input v-model="form.time_column" placeholder="发生时间" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
                 <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block" title="列名，逗号分隔。问句里出现该列名且有「按/各/每」时才按它分组">可分组列</label><input :value="(form.group_columns||[]).join('，')" @input="form.group_columns=$event.target.value.split(/[,，\s]+/).filter(Boolean)" placeholder="事故形态，辖区" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
               </div>
+              </template>
+              <template v-else>
+                <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">SQL 口径 *<span style="color:var(--text-dim);font-weight:400"> —— 只读 SELECT，可 JOIN / 子查询 / CTE。注释与结尾分号保存时自动去掉；⛔ 写操作、系统库、读文件类函数一律拒</span></label>
+                <textarea v-model="form.sql_text" rows="8" spellcheck="false" placeholder="SELECT r.name AS 地区, SUM(o.amount) AS 金额&#10;FROM orders o JOIN regions r ON r.id = o.region_id&#10;GROUP BY r.name" style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;font-family:var(--mono);line-height:1.6;resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px">
+                  <button @click="$emit('preview')" class="btn btn-sm btn-ghost" :disabled="previewBusy || !(form.sql_text||'').trim()" title="用当前 SQL 跑一次看样例数据 —— 走与正式取数同一条链（行级权限 + 成本防护 + 出口脱敏）">{{ previewBusy ? '试跑中…' : '试跑一次' }}</button>
+                  <span style="font-size:10px;color:var(--text-dim)">语句里有时间占位符时按近 30 天试跑 · 不写结果缓存 · 报告绑定后不支持外挂分组/过滤</span>
+                </div>
+                <div v-if="previewError" style="margin-top:6px;font-size:11px;color:var(--danger);white-space:pre-wrap">{{ previewError }}</div>
+                <div v-if="preview && preview.executed" style="margin-top:6px;border:1px solid var(--border);border-radius:6px;overflow:hidden">
+                  <div style="font-size:10px;color:var(--text-muted);padding:4px 8px;background:var(--bg)">{{ preview.row_count }} 行 · {{ (preview.columns||[]).length }} 列<span v-if="preview.rls_applied"> · 已注入行级权限</span><span v-if="(preview.masked_columns||[]).length"> · 脱敏 {{ preview.masked_columns.length }} 列</span></div>
+                  <div style="max-height:200px;overflow:auto">
+                    <table style="border-collapse:collapse;font-size:11px;width:100%">
+                      <thead><tr><th v-for="c in preview.columns" :key="c" style="text-align:left;padding:3px 8px;border-bottom:1px solid var(--border);color:var(--text-muted);font-weight:600;white-space:nowrap">{{ c }}</th></tr></thead>
+                      <tbody><tr v-for="(row,i) in preview.rows" :key="i"><td v-for="(v,j) in row" :key="j" style="padding:3px 8px;border-bottom:1px solid var(--border);color:var(--text);white-space:nowrap">{{ v }}</td></tr></tbody>
+                    </table>
+                  </div>
+                </div>
+                <div v-else-if="preview && !preview.executed" style="margin-top:6px;font-size:11px;color:var(--danger)">没跑通：{{ preview.error || '未知原因' }}</div>
+              </template>
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">指标定义（业务字典展示）</label>
               <div style="position:relative">
                 <textarea v-model="form.definition" rows="2" placeholder="如: 毛利占营业收入的比例，反映业务盈利能力" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
@@ -2652,7 +2911,11 @@ app.component('semantic-item-form', {
 app.component('semantic-modal', {
   props: ['open'], emits: ['close'],
   data() { return { tab:'terms', sdata:{terms:[],metrics:[],relations:[]}, loading:false, aiBusy:false,
+    // 「试跑一次」（SQL 型指标）：结果 / 忙态 / 错误都由这一层持有，随 resetForm 一起清。
+    sqlPreview:null, sqlPreviewBusy:false, sqlPreviewError:'',
     selectedFolder:'', showNewFolder:false, newFolderName:'', showForm:false, search:'',
+    // 模板里要用哨兵值比大小 ⇒ 必须挂到实例上（模板是 `new Function` 编的，看不到模块作用域的 const）
+    UNGROUPED_FOLDER,
     // 左栏宽度（拖动分隔条可调）。localStorage 只是界面偏好，读写失败一律回落 175。
     folderWidth: (() => { try { const v = parseInt(localStorage.getItem('semantic.folderWidth') || '', 10); return (v >= 120 && v <= 420) ? v : 175; } catch(e) { return 175; } })(),
     selectedItems:[], batchMode:false, showBatchMove:false, testQuery:'', testResult:null,
@@ -2699,9 +2962,14 @@ app.component('semantic-modal', {
     folders() {
       // 保持存储顺序 + 追加数据中出现的未存储分组
       const stored = this.tab==='terms'?(this.sdata.term_folders||[]):(this.sdata.metric_folders||[]);
-      const result = [...stored];
+      const result = [...stored].filter(Boolean);
       const list = this.tab==='terms'?this.sdata.terms:this.tab==='metrics'?this.sdata.metrics:[];
       list.forEach(x => { if (x.category && !result.includes(x.category)) result.push(x.category); });
+      /* 🔴 「未分组」是个**伪分组**（`category === ''`），只在真有这种条目时才出现。
+         没有它，任何没写分组的东西在界面上一条都找不到 —— 语义层是**按分组浏览**的
+         （`folderItems()` 没选分组就返回空），用户会以为「保存没成功」（2026-10-30 真踩：
+         ⇪ 从问答存指标时没带 `category`，存进去了却在界面上搜不到）。 */
+      if (list.some(x => !x.category)) result.push(UNGROUPED_FOLDER);
       return result;
     },
     folderItems() {
@@ -2709,7 +2977,7 @@ app.component('semantic-modal', {
       const list = this.tab==='terms'?this.sdata.terms:this.tab==='metrics'?this.sdata.metrics:[];
       if (!cat) return [];
       const q = this.search.toLowerCase();
-      const hit = list.filter(x => x.category === cat && (!q || x.name.toLowerCase().includes(q) || (x.aliases||'').toLowerCase().includes(q) || (x.definition||'').toLowerCase().includes(q)));
+      const hit = list.filter(x => (cat === UNGROUPED_FOLDER ? !x.category : x.category === cat) && (!q || x.name.toLowerCase().includes(q) || (x.aliases||'').toLowerCase().includes(q) || (x.definition||'').toLowerCase().includes(q)));
       /* 🔴 **新加的排最上面**（用户报「新增的都没有顺序」：原先是库的插入顺序 ⇒ 刚保存的那条
          沉在分组最末，一屏看不出来，像是没加进去）。排序键 `created_at`（服务端下发的
          `YYYY-MM-DD HH:MM:SS`，⛔ 别用 id —— id 是随机 hex，按它排等于乱排）。
@@ -2746,13 +3014,41 @@ app.component('semantic-modal', {
       finally { this.loading=false; this.loadPacks(); this.loadOwners(); }
     },
     heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
-    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this.selectedFolder,expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.editing=null; this.showForm=false; this.saveError=''; this.revInfo={version:0,pending:false}; this.rev={open:false,name:'',items:[],loading:false,error:'',busy:0}; },
+    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this._folderToCat(this.selectedFolder),expr:'',default_table:'',default_filter:'',source_kind:'table',sql_text:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.sqlPreview=null; this.sqlPreviewError=''; this.editing=null; this.showForm=false; this.saveError=''; this.revInfo={version:0,pending:false}; this.rev={open:false,name:'',items:[],loading:false,error:'',busy:0}; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
+    /* 「未分组」伪分组 ↔ 真实 `category` 的唯一换算处。⛔ 别把哨兵值发给后端
+       （否则库里会多出一个叫 `__ungrouped__` 的分组，而且它会出现在每个空间里）。 */
+    _folderToCat(f) { return (f && f !== UNGROUPED_FOLDER) ? f : ''; },
+    folderLabel(f) { return f === UNGROUPED_FOLDER ? '未分组' : f; },
     toggleSelect(item) { const idx=this.selectedItems.findIndex(x=>x.id===item.id); if(idx>=0) this.selectedItems.splice(idx,1); else this.selectedItems.push(item); this.batchMode=this.selectedItems.length>0; },
     toggleSelectAll() { if(this.selectedItems.length===this.folderItems.length) this.selectedItems=[]; else this.selectedItems=[...this.folderItems]; this.batchMode=this.selectedItems.length>0; },
     async batchDelete() { const t=this.tab==='terms'?'term':'metric'; const n=this.selectedItems.length; for(const item of this.selectedItems){await fetch('/api/v1/semantic/'+t+'s/'+item.id,{method:'DELETE'});} this.selectedItems=[];this.batchMode=false; this.saveNotice = this.reviewOn ? ('已提交 '+n+' 项删除，正在用的口径暂时不变（等审核通过后生效）') : ''; await this.load(); },
     toggleBatchMove() { this.showBatchMove=!this.showBatchMove; },
-    async batchMoveTo(cat) { const t=this.tab==='terms'?'term':'metric'; const n=this.selectedItems.length; for(const item of this.selectedItems){await fetch('/api/v1/semantic/'+t+'s/'+item.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({category:cat})});} this.selectedItems=[];this.batchMode=false;this.showBatchMove=false; this.saveNotice = this.reviewOn ? ('已提交 '+n+' 项移动到「'+cat+'」，正在用的口径暂时不变（等审核通过后生效）') : ''; await this.load(); },
+    async batchMoveTo(f) { const cat = this._folderToCat(f); const label = this.folderLabel(f); const t=this.tab==='terms'?'term':'metric'; const n=this.selectedItems.length; for(const item of this.selectedItems){await fetch('/api/v1/semantic/'+t+'s/'+item.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({category:cat})});} this.selectedItems=[];this.batchMode=false;this.showBatchMove=false; this.saveNotice = this.reviewOn ? ('已提交 '+n+' 项移动到「'+label+'」，正在用的口径暂时不变（等审核通过后生效）') : ''; await this.load(); },
+    /* 试跑（SQL 型指标专用）：拿当前输入的 SQL 让服务端跑一次，回样例数据。
+       🔴 与「保存」是两个动作：这里**不写库**、也不写结果缓存（那两件事各有端点）。
+       时间窗口：语句里带了占位符才传近 30 天；⛔ 别反过来"没占位符也传窗口" ——
+       那等于把服务端的渲染闸门判断挪到前端，后端那句 400 就成了摆设。 */
+    async previewSql() {
+      const sql = (this.form.sql_text || '').trim();
+      if (!sql) { this.sqlPreviewError = '先写一条 SQL 再试跑'; return; }
+      const hasTok = sql.indexOf('{{start}}') >= 0 || sql.indexOf('{{end}}') >= 0;
+      const ymd = (d) => d.toISOString().slice(0, 10);
+      this.sqlPreviewBusy = true; this.sqlPreviewError = ''; this.sqlPreview = null;
+      try {
+        const body = { sql_text: sql, limit: 20 };
+        if (hasTok) { body.start = ymd(new Date(Date.now() - 30 * 86400000)); body.end = ymd(new Date()); }
+        const r = await fetch('/api/v1/metrics/sql/preview', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) { this.sqlPreviewError = (d && d.detail) ? String(d.detail) : ('试跑失败（HTTP ' + r.status + '）'); return; }
+        this.sqlPreview = d;
+      } catch (e) {
+        this.sqlPreviewError = '试跑失败：' + ((e && e.message) || e);
+      } finally {
+        this.sqlPreviewBusy = false;
+      }
+    },
     async runLint() {
       // 指标体检：只报告缺什么，⛔ 不拦发布。失败要把话说出来（api 自身一字不弹）
       this.lintLoading = true;
@@ -2799,7 +3095,7 @@ app.component('semantic-modal', {
     },
     resetFolderWidth() { this.folderWidth = 175; this.saveFolderWidth(); },
     saveFolderWidth() { try { localStorage.setItem('semantic.folderWidth', String(this.folderWidth)); } catch(e) {} },
-    newItem() { this.resetForm(); this.form.category=this.selectedFolder; this.showForm=true; },
+    newItem() { this.resetForm(); this.form.category=this._folderToCat(this.selectedFolder); this.showForm=true; },
     toggleAclRole(key) { const i=this.form.visible_roles.indexOf(key); if(i>=0) this.form.visible_roles.splice(i,1); else this.form.visible_roles.push(key); },
     // ── 审核 / 历史 / 回滚（O-7 后半 + O-8） ───────────────────────────────────────────────────────
     editKind() { return this.editing ? this.editing.type : (this.tab==='terms'?'term':this.tab==='metrics'?'metric':'relation'); },
@@ -2943,7 +3239,7 @@ app.component('semantic-modal', {
     },
     async save() {
       if (!this.form.name && !this.form.from_col) return;
-      if (this.selectedFolder && !this.form.category) this.form.category = this.selectedFolder;
+      if (this.selectedFolder && !this.form.category) this.form.category = this._folderToCat(this.selectedFolder);
       const t=this.tab==='terms'?'term':this.tab==='metrics'?'metric':'relation';
       const url='/api/v1/semantic/'+t+'s'+(this.editing?'/'+this.editing.id:'');
       const method=this.editing?'PUT':'POST';
@@ -3096,7 +3392,7 @@ app.component('semantic-modal', {
       const items = this.folderItems.map(x=>x.name);
       try {
         const r = await fetch('/api/v1/semantic/suggest/'+t, { method:'POST', headers:{'Content-Type':'application/json'},
-          body: JSON.stringify({ category: this.selectedFolder, existing: items }) });
+          body: JSON.stringify({ category: this._folderToCat(this.selectedFolder), existing: items }) });
         const d = await r.json();
         this.suggestions = (d.suggestions||[]).map(s => {
           const parts = String(s).split(/[,，]/);
@@ -3119,8 +3415,8 @@ app.component('semantic-modal', {
       const t = this.tab==='terms'?'term':'metric';
       try {
         const body = t==='term'
-          ? { name: sug.name, aliases: sug.alias, definition: sug.detail, category: this.selectedFolder }
-          : { name: sug.name, aliases: sug.alias, expr: sug.detail, category: this.selectedFolder };
+          ? { name: sug.name, aliases: sug.alias, definition: sug.detail, category: this._folderToCat(this.selectedFolder) }
+          : { name: sug.name, aliases: sug.alias, expr: sug.detail, category: this._folderToCat(this.selectedFolder) };
         const r = await fetch('/api/v1/semantic/'+t+'s', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
         if (r.ok) { sug.added = true; await this.load(); }
       } catch(e) {}
@@ -3315,8 +3611,8 @@ app.component('semantic-modal', {
           </div>
           <div v-for="f in folders" :key="f" @click="selectFolder(f)" style="padding:7px 10px;cursor:pointer;border-radius:6px;font-size:12px;margin-bottom:2px;display:flex;align-items:center;gap:6px;transition:all .1s" :style="{background:selectedFolder===f?'var(--primary-light)':'transparent',color:selectedFolder===f?'var(--primary)':'var(--text)'}">
             <span><span class="icon-14" v-html="selectedFolder===f?Icons.folderOpen:Icons.folder"></span></span>
-            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(f)"></span>
-            <span style="font-size:9px;color:var(--text-dim);flex-shrink:0">{{ (tab==='terms'?sdata.terms:sdata.metrics).filter(x=>x.category===f).length }}</span>
+            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(folderLabel(f))"></span>
+            <span style="font-size:9px;color:var(--text-dim);flex-shrink:0">{{ (tab==='terms'?sdata.terms:sdata.metrics).filter(x => f===UNGROUPED_FOLDER ? !x.category : x.category===f).length }}</span>
           </div>
         </div>
         <div @mousedown.prevent="startFolderDrag" @dblclick="resetFolderWidth()" title="拖动调整左栏宽度，双击恢复默认" style="width:6px;flex-shrink:0;cursor:col-resize;align-self:stretch;background:linear-gradient(90deg,transparent 2px,var(--border) 2px,var(--border) 4px,transparent 4px)"></div>
@@ -3326,13 +3622,13 @@ app.component('semantic-modal', {
           </div>
           <template v-if="selectedFolder">
           <div style="display:flex;align-items:center;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--border)">
-            <span style="font-size:14px;font-weight:600;color:var(--text)" v-html="highlight(selectedFolder)"></span>
+            <span style="font-size:14px;font-weight:600;color:var(--text)" v-html="highlight(folderLabel(selectedFolder))"></span>
             <span @click="toggleSelectAll()" style="font-size:10px;color:var(--text-dim);cursor:pointer;user-select:none" :title="'全选/取消'">{{ folderItems.length }} 项{{ selectedItems.length?' (已选'+selectedItems.length+')':'' }}</span>
             <button @click="aiSuggest()" style="padding:5px 10px;border:1px dashed var(--primary);border-radius:5px;background:none;color:var(--primary);cursor:pointer;font-size:10px;white-space:nowrap;display:inline-flex;align-items:center;gap:4px" title="AI 根据分组和已有数据生成建议"><span class="icon-12" v-html="Icons.robot"></span> 生成</button>
             <button @click="newItem()" style="margin-left:auto;padding:5px 12px;border:none;border-radius:5px;background:var(--primary);color:#fff;cursor:pointer;font-size:11px;font-weight:500">+ 新增</button>
           </div>
           <!-- 新增表单贴在分组标题下（编辑表单则贴在对应卡片下方，见列表内 semantic-item-form） -->
-          <semantic-item-form v-if="showForm && !editing" :tab="tab" :form="form" :editing="editing" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @close="closeForm"></semantic-item-form>
+          <semantic-item-form v-if="showForm && !editing" :tab="tab" :form="form" :editing="editing" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" :preview="sqlPreview" :preview-busy="sqlPreviewBusy" :preview-error="sqlPreviewError" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @preview="previewSql" @close="closeForm"></semantic-item-form>
           <!-- 条目卡片 -->
           <div v-if="folderItems.length" style="display:flex;flex-direction:column;gap:4px">
             <template v-for="item in folderItems" :key="item.id">
@@ -3352,7 +3648,7 @@ app.component('semantic-modal', {
               <!-- 展开/收起指示：这一条正在编辑时给 ▾ 且卡片换底，⛔ 别再让用户自己找表单在哪 -->
               <span style="flex-shrink:0;color:var(--text-dim);display:inline-flex;align-items:center" :title="editing&&editing.id===item.id?'收起编辑':'展开编辑'" v-html="editing&&editing.id===item.id?Icons.chevronDown:Icons.chevronRight"></span>
             </div>
-            <semantic-item-form v-if="showForm && editing && editing.id===item.id" :tab="tab" :form="form" :editing="editing" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @close="closeForm"></semantic-item-form>
+            <semantic-item-form v-if="showForm && editing && editing.id===item.id" :tab="tab" :form="form" :editing="editing" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" :preview="sqlPreview" :preview-busy="sqlPreviewBusy" :preview-error="sqlPreviewError" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @preview="previewSql" @close="closeForm"></semantic-item-form>
             </template>
           </div>
           </template>
@@ -3365,7 +3661,7 @@ app.component('semantic-modal', {
               <button @click="selectedItems=[];batchMode=false;showBatchMove=false" style="margin-left:auto;font-size:10px;border:none;background:none;color:var(--text-dim);cursor:pointer">取消选择</button>
             </div>
             <div v-if="showBatchMove" style="display:flex;gap:4px;flex-wrap:wrap">
-              <button v-for="f in folders" :key="f" @click="batchMoveTo(f)" style="font-size:9px;border:1px solid var(--border);border-radius:12px;background:var(--bg);color:var(--text);cursor:pointer;padding:2px 10px;white-space:nowrap;transition:all .1s" @mouseenter="$event.currentTarget.style.borderColor='var(--primary)';$event.currentTarget.style.color='var(--primary)'" @mouseleave="$event.currentTarget.style.borderColor='var(--border)';$event.currentTarget.style.color='var(--text)'">{{ f }}</button>
+              <button v-for="f in folders" :key="f" @click="batchMoveTo(f)" style="font-size:9px;border:1px solid var(--border);border-radius:12px;background:var(--bg);color:var(--text);cursor:pointer;padding:2px 10px;white-space:nowrap;transition:all .1s" @mouseenter="$event.currentTarget.style.borderColor='var(--primary)';$event.currentTarget.style.color='var(--primary)'" @mouseleave="$event.currentTarget.style.borderColor='var(--border)';$event.currentTarget.style.color='var(--text)'">{{ folderLabel(f) }}</button>
             </div>
           </div>
           <!-- AI 建议面板 -->
@@ -4674,7 +4970,7 @@ app.component('ds-catalog-modal', {
                   <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-dim)">{{ c.nullable ? '是' : '否' }}</td>
                   <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-dim)">{{ c.primary_key ? '是' : '' }}</td>
                   <td style="padding:6px 8px;border-bottom:1px solid var(--border);color:var(--text-muted)">{{ c.comment }}</td>
-                  <td style="padding:6px 8px;border-bottom:1px solid var(--border)" :style="c.mask ? {color:'#059669'} : {color:'var(--text-dim)'}">{{ c.mask || '—' }}</td>
+                  <td style="padding:6px 8px;border-bottom:1px solid var(--border)" :style="c.mask && c.mask !== 'none' ? {color:'#059669'} : {color:'var(--text-dim)'}">{{ c.mask === 'none' ? '不脱敏' : (c.mask || '—') }}</td>
                   <td style="padding:6px 8px;border-bottom:1px solid var(--border)" :style="(c.level==='sensitive'||c.level==='core') ? {color:'#dc2626'} : {color: c.level ? 'var(--text-muted)' : 'var(--text-dim)'}">{{ levelLabel(c.level) }}</td>
                   <td style="padding:6px 8px;border-bottom:1px solid var(--border)">
                     <div style="display:flex;align-items:center;gap:6px">
@@ -4890,7 +5186,7 @@ app.component('mask-config-modal', {
        唯一的独有信息 ⇒ 补进按钮左边那行常驻说明（见模板）。 */
     async batchApply() { for(const t of this.schema){for(const c of (t.columns||[])){if((this.config[t.name]||{})[c.name])continue; const r=this._guessRule(c.name,c.type); if(r){await this.setRule(t.name,c.name,r);}}} },
     _guessRule(name,type) { const n=(name||'').toLowerCase(); if(n.includes('phone')||n.includes('手机')||n.includes('电话'))return'手机号'; if(n.includes('id_card')||n.includes('身份证'))return'身份证'; if(n.includes('email')||n.includes('邮箱')||n.includes('mail'))return'邮箱'; if(n.includes('bank')||n.includes('银行卡'))return'银行卡'; if(n.includes('name')||n.includes('姓名')||n==='owner')return'姓名'; return''; },
-    maskPreview(value, rule) { if(!value||!rule)return value; const sv=String(value); if(rule==='手机号')return sv.slice(0,3)+'****'+sv.slice(-4); if(rule==='身份证')return sv.slice(0,6)+'********'+sv.slice(-4); if(rule==='邮箱')return sv[0]+'****@'+sv.split('@')[1]; if(rule==='银行卡')return sv.slice(0,4)+'********'+sv.slice(-4); if(rule==='姓名')return sv.length>2?sv[0]+'*'.repeat(sv.length-2)+sv[sv.length-1]:sv[0]+'*'; return sv; },
+    maskPreview(value, rule) { if(!value||!rule||rule==='none')return value; const sv=String(value); if(rule==='手机号')return sv.slice(0,3)+'****'+sv.slice(-4); if(rule==='身份证')return sv.slice(0,6)+'********'+sv.slice(-4); if(rule==='邮箱')return sv[0]+'****@'+sv.split('@')[1]; if(rule==='银行卡')return sv.slice(0,4)+'********'+sv.slice(-4); if(rule==='姓名')return sv.length>2?sv[0]+'*'.repeat(sv.length-2)+sv[sv.length-1]:sv[0]+'*'; return sv; },
   },
   mounted() { this.load(); },
   watch: { open(v) { if(v)this.load(); } },
@@ -4908,7 +5204,7 @@ app.component('mask-config-modal', {
           <select @change="setPolicy(o[0], $event.target.value)" :value="policyOf(o[0])" :disabled="!canEditPolicy" style="font-size:10px;padding:2px 5px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option v-for="r in roleOpts" :key="r[0]" :value="r[0]">{{ r[1] }}</option></select>
         </label>
       </div>
-      <div style="display:flex;gap:6px;flex-shrink:0;align-items:center"><span style="font-size:10px;color:var(--text-muted);flex:1">手动规则优先（已有手动规则的列不会被「智能检测」覆盖）；留空自动检测。支持折叠/搜索。</span><button @click="batchApply()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:4px 10px;white-space:nowrap;display:inline-flex;align-items:center;gap:4px"><span class="icon-12" v-html="Icons.search"></span> 智能检测</button></div>
+      <div style="display:flex;gap:6px;flex-shrink:0;align-items:center"><span style="font-size:10px;color:var(--text-muted);flex:1">手动规则优先（已有手动规则的列不会被「智能检测」覆盖）；留空自动检测；选「不脱敏」＝跳过自动检测（该列被定级且角色低于阈值时，分级闸门照样脱敏）。支持折叠/搜索。</span><button @click="batchApply()" style="font-size:10px;border:1px solid var(--primary);border-radius:4px;background:none;color:var(--primary);cursor:pointer;padding:4px 10px;white-space:nowrap;display:inline-flex;align-items:center;gap:4px"><span class="icon-12" v-html="Icons.search"></span> 智能检测</button></div>
       <div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
         <div v-for="t in filteredSchema" :key="t.name" style="border:1px solid var(--border);border-radius:8px;overflow:hidden;flex-shrink:0">
           <div @click="expanded[t.name]=!expanded[t.name]" style="display:flex;align-items:center;padding:8px 12px;cursor:pointer;font-weight:600;font-size:12px;gap:6px;background:var(--bg)"><span class="icon-14" v-html="expanded[t.name]?Icons.folderOpen:Icons.folder"></span> {{ t.name }} <span style="font-size:10px;color:var(--text-dim);font-weight:400">{{ (t.columns||[]).length }} 列</span><span v-if="config[t.name]" style="font-size:10px;color:var(--primary);margin-left:auto">{{ Object.keys(config[t.name]).length }} 规则</span></div>
@@ -4918,7 +5214,7 @@ app.component('mask-config-modal', {
               <span style="font-size:9px;color:var(--text-dim);width:60px;text-align:right;flex-shrink:0">{{ c.type }}</span>
               <select @change="setLevel(t.name,c.name,$event.target.value)" :value="levelOf(t.name,c.name)" title="分级（未分级 ≠ 公开）" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option v-for="o in levelOpts" :key="o[0]" :value="o[0]">{{ o[1] }}</option></select>
               <span v-if="(levelOf(t.name,c.name)==='sensitive'||levelOf(t.name,c.name)==='core') && !ruleOf(t.name,c.name) && !policyOf(levelOf(t.name,c.name))" title="敏感级别，但既没有脱敏规则、该级别也没配展示闸门" style="font-size:10px;color:#dc2626;flex-shrink:0">无保护</span>
-              <select @change="setRule(t.name,c.name,$event.target.value)" :value="(config[t.name]||{})[c.name]||\'\'" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option value="">自动</option><option value="手机号">手机号</option><option value="身份证">身份证</option><option value="邮箱">邮箱</option><option value="银行卡">银行卡</option><option value="姓名">姓名</option></select>
+              <select @change="setRule(t.name,c.name,$event.target.value)" :value="(config[t.name]||{})[c.name]||\'\'" style="font-size:10px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--text);outline:none;cursor:pointer"><option value="">自动</option><option value="手机号">手机号</option><option value="身份证">身份证</option><option value="邮箱">邮箱</option><option value="银行卡">银行卡</option><option value="姓名">姓名</option><option value="none">不脱敏</option></select>
             </div>
           </div>
         </div>

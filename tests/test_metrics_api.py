@@ -86,6 +86,10 @@ class _FakeConnector:
     def get_all_tables_info(self, use_cache=True):
         return self._tables
 
+    # 真连接器有这个方法（`db/connector.py:218`）：SQL 型指标的解析/校验要按方言走。
+    def _get_dialect_name(self):
+        return "mysql"
+
 
 class _FakeExecutor:
     def __init__(self, result):
@@ -734,7 +738,104 @@ class TestOpenApi:
 # 没有 MUTATIONS 表 —— 下次动这个文件时先跑 `--list` 确认覆盖。
 # ═══════════════════════════════════════════════════════════
 
+# ---------------------------------------------------------------- 「试跑一次」（SQL 型指标）
+
+
+class TestSqlPreview:
+    """`POST /metrics/sql/preview` —— 保存前试跑。
+
+    判据：①真的执行了、样例行回得来；②走的是**同一份** `build_metric_sql`
+    （非法 SQL 当场 400、一句都不执行，⛔ 不是"先跑再说"）；③⛔ 不碰结果缓存。
+    """
+
+    PATH = "/api/v1/metrics/sql/preview"
+    SQL = "SELECT region, SUM(amount) AS metric_value FROM sales GROUP BY region"
+
+    def test_preview_runs_the_same_gate_and_returns_rows(self, wiring, monkeypatch):
+        state = wiring(rows=[["east", 12]], columns=("region", "metric_value"))
+        puts: list = []
+        monkeypatch.setattr(rm.metric_result_cache, "put", lambda *a, **k: puts.append(a))
+        monkeypatch.setattr(rm.metric_result_cache, "get",
+                            lambda *a, **k: pytest.fail("试跑不该读缓存"))
+        client = _client("sqlprev1", role="admin")
+        r = client.post(self.PATH, json={"sql_text": self.SQL, "limit": 50})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["executed"] is True
+        assert body["rows"] == [["east", 12]]
+        # 执行的是渲染后的语句（补了 LIMIT）；成本闸拿到的仍是**注入前**那句
+        # （RLS 注入版自带谓词 ⇒ `is_filtered` 恒 True，见 `_run_readonly`）
+        assert state.executor.calls == ["/*rls*/ " + self.SQL + "\nLIMIT 50"]
+        assert state.executor.guards == [self.SQL + "\nLIMIT 50"]
+        assert puts == [], "⛔ 试跑不能写结果缓存"
+
+    def test_preview_rejects_write_sql_before_execution(self, wiring):
+        state = wiring(rows=[["east", 1]])
+        client = _client("sqlprev2", role="admin")
+        r = client.post(self.PATH, json={"sql_text": "DELETE FROM sales"})
+        assert r.status_code == 400
+        assert "查询语句" in r.json()["detail"]
+        assert state.executor.calls == [], "写语句必须在校验处就停住，一句都不执行"
+
+
+class TestSqlSuggest:
+    """`POST /metrics/sql/suggest` —— 问答里的 SQL 升格成指标前的那句建议。
+
+    判据：①**一句都不执行**（这是纯 AST 分析，不是第二条取数路径）；
+    ②把 `{{start}}` / `{{end}}` 的改写摆出来；③方言从数据源取（PG 写法别白丢建议）。
+    """
+
+    PATH = "/api/v1/metrics/sql/suggest"
+    SQL = "SELECT region, SUM(amount) FROM sales WHERE d BETWEEN '2026-09-01' AND '2026-09-30' GROUP BY region"
+
+    def test_suggest_rewrites_window_and_executes_nothing(self, wiring):
+        state = wiring()
+        client = _client("sqlsug1", role="admin")
+        r = client.post(self.PATH, json={"sql_text": self.SQL})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["windows"] == [{"start": "2026-09-01", "end": "2026-09-30", "expr": "d"}]
+        assert "{{start}}" in body["rewritten"] and "{{end}}" in body["rewritten"]
+        assert "2026-09-01" not in body["rewritten"]
+        assert state.executor.calls == [], "建议端点⛔ 不许执行任何 SQL"
+
+    def test_suggest_uses_the_datasource_dialect(self, wiring, monkeypatch):
+        """PG 的 `::date` 按 mysql 解析会直接失败 ⇒ 建议白丢（用户只看到"解析不了"）。"""
+        state = wiring()
+        conn = _FakeConnector(state.tables)
+        monkeypatch.setattr(conn, "_get_dialect_name", lambda: "postgres")
+        monkeypatch.setattr(rm, "get_connector", lambda *a, **k: conn)
+        client = _client("sqlsug3", role="admin")
+        r = client.post(self.PATH, json={"sql_text": (
+            "SELECT SUM(amount) FROM sales "
+            "WHERE d >= '2026-09-01'::date AND d < '2026-10-01'::date")})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["dialect"] == "postgres"
+        assert body["windows"] == [{"start": "2026-09-01", "end": "2026-10-01", "expr": "d"}], body
+        assert "{{start}}" in body["rewritten"]
+
+    def test_suggest_400_on_empty_sql(self, wiring):
+        wiring()
+        client = _client("sqlsug2", role="admin")
+        r = client.post(self.PATH, json={"sql_text": "   "})
+        assert r.status_code == 400
+        assert "SQL 不能为空" in r.json()["detail"]
+
+
 MUTATIONS = [
+    ("P1 试跑绕过统一校验（先执行再说）",
+     "src/octoever/api/routes_metrics.py",
+     "    sql = build_metric_sql(metric, query, tables, dialect=connector._get_dialect_name())",
+     "    sql = req.sql_text",
+     "tests/test_metrics_api.py::TestSqlPreview::test_preview_rejects_write_sql_before_execution"),
+
+    ("P2 建议端点忽略数据源方言（PG 写法解析失败 ⇒ 那句建议白丢）",
+     "src/octoever/api/routes_metrics.py",
+     '        dialect = connector._get_dialect_name() or ""\n',
+     '        dialect = ""\n',
+     "tests/test_metrics_api.py::TestSqlSuggest::test_suggest_uses_the_datasource_dialect"),
+
     ("L1 列表不过滤可见性",
      "src/octoever/api/routes_metrics.py",
      "        if not metric.visible_to(role):\n            continue\n",

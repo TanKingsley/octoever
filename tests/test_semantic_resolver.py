@@ -123,8 +123,8 @@ class TestResolveResult:
         assert len(r.matched_terms) == 1
 
 
-class TestAntiFraudPreset:
-    """反诈预设包：把用户失败查询的业务词映射到真实 schema 列（P1 治本）。"""
+class TestPublicSecurityPreset:
+    """公安预设包（2026-11-01 反诈已并入）：把用户失败查询的业务词映射到真实 schema 列（P1 治本）。"""
 
     @pytest.fixture
     def resolver(self):
@@ -132,7 +132,7 @@ class TestAntiFraudPreset:
         from octoever.semantic.store import SemanticStore
 
         store = SemanticStore(tenant_id="test-antifraud-preset")
-        preset = INDUSTRY_PRESETS["反诈"]
+        preset = INDUSTRY_PRESETS["公安"]
         for t in preset["terms"]:
             store.add_term(t["name"], aliases=t.get("aliases", ""),
                            definition=t.get("definition", ""),

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>报告模块配置页 · 优化版</title>
+  <meta name="creative-medium" content="interactive-prototype" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="preload" as="style" href="styles.css" />
+  <link rel="preload" as="script" href="data.js" />
+  <link rel="preload" as="fetch" crossorigin="anonymous" href="tweaks-panel.jsx" />
+  <link rel="preload" as="fetch" crossorigin="anonymous" href="ui.jsx" />
+  <link rel="preload" as="fetch" crossorigin="anonymous" href="config.jsx" />
+  <link rel="preload" as="fetch" crossorigin="anonymous" href="panels.jsx" />
+  <link rel="preload" as="fetch" crossorigin="anonymous" href="app.jsx" />
+  <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&display=swap" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="https://sf3-scmcdn-cn.feishucdn.com/obj/feishu-static/miaoda/coding-unpkg-sdk/react@18.3.1/umd/react.production.min.js" crossorigin="anonymous"></script>
+  <script src="https://sf3-scmcdn-cn.feishucdn.com/obj/feishu-static/miaoda/coding-unpkg-sdk/react-dom@18.3.1/umd/react-dom.production.min.js" crossorigin="anonymous"></script>
+  <script src="https://sf3-scmcdn-cn.feishucdn.com/obj/feishu-static/miaoda/coding-unpkg-sdk/@babel/standalone@7.29.0/babel.min.js" crossorigin="anonymous"></script>
+
+  <script type="text/babel">
+    const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{
+  "primary": "#1E4E8C",
+  "density": "标准",
+  "rail": true
+}/*EDITMODE-END*/;
+    window.TWEAK_DEFAULTS = TWEAK_DEFAULTS;
+  </script>
+
+  <script src="data.js"></script>
+  <script type="text/babel" src="tweaks-panel.jsx"></script>
+  <script type="text/babel" src="ui.jsx"></script>
+  <script type="text/babel" src="config.jsx"></script>
+  <script type="text/babel" src="panels.jsx"></script>
+  <script type="text/babel" src="app.jsx"></script>
+</body>
+</html>

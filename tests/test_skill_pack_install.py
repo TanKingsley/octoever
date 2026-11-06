@@ -91,13 +91,13 @@ def test_install_reports_honest_added_counts(tid):
 
 def test_install_twice_changed_zero(tid):
     """🔴 §12-2：第二次装同一版本，`changed == 0` 且行数不增长。"""
-    first = install(tid, "anti-fraud")          # 这个包带 relations
+    first = install(tid, "public-security")     # 这个包带 relations（反诈 2026-11-01 并入）
     rows_after_first = {
         "terms": len(_store(tid).terms),
         "metrics": len(_store(tid).metrics),
         "relations": len(_store(tid).relations),
     }
-    second = install(tid, "anti-fraud")
+    second = install(tid, "public-security")
     assert second["changed"] == 0
     assert rows_after_first == {
         "terms": len(_store(tid).terms),
@@ -178,10 +178,11 @@ def test_delete_by_pack_null_rows_untouched(tid):
     store.add_metric("手工指标")
     store.add_relation("t1.a", "t2.b")
 
-    install(tid, "anti-fraud")
-    counts = store.delete_by_pack("anti-fraud")
+    install(tid, "public-security")
+    counts = store.delete_by_pack("public-security")
 
-    assert counts == {"terms": 15, "metrics": 8, "relations": 6}, counts
+    # 🆕 2026-11-01：反诈包并入公安（30+14 条术语 / 14+6 个指标 / 6 条关联）
+    assert counts == {"terms": 44, "metrics": 20, "relations": 6}, counts
     assert {t.name for t in store.terms} == {"手工术语"}
     assert {m.name for m in store.metrics} == {"手工指标"}
     assert {(r.from_col, r.to_col) for r in store.relations} == {("t1.a", "t2.b")}
@@ -359,3 +360,129 @@ def test_all_builtin_packs_validate_and_are_uninstalled_by_default():
         assert p["installed_version"] == ""
         assert p["updatable"] is False
         assert p["counts"]["terms"] > 0
+
+
+# ══ 6. 已下线包的存量合并（2026-11-01「反诈」并入「公安」）══════════════
+
+def _seed_legacy_rows(tid: str, pack_id: str = "anti-fraud") -> None:
+    """在**三张表**各造一行旧包标记的行，模拟存量空间。"""
+    import uuid as _uuid
+
+    from octoever.models.base import get_meta_session
+    from octoever.models.semantic import SemanticMetric as SMModel
+    from octoever.models.semantic import SemanticRelation as SRModel
+    from octoever.models.semantic import SemanticTerm as STModel
+
+    session = get_meta_session()
+    try:
+        session.add(STModel(id=_uuid.uuid4().hex[:8], tenant_id=tid, name="遗留术语",
+                            pack_id=pack_id, pack_version="1.1.0"))
+        session.add(SMModel(id=_uuid.uuid4().hex[:8], tenant_id=tid, name="遗留指标",
+                            expr="COUNT(*)", pack_id=pack_id, pack_version="1.1.0"))
+        session.add(SRModel(id=_uuid.uuid4().hex[:8], tenant_id=tid,
+                            from_col="a.id", to_col="b.a_id",
+                            pack_id=pack_id, pack_version="1.1.0"))
+        session.commit()
+    finally:
+        session.close()
+
+
+def _pack_ids_of(tid: str, model) -> list[str | None]:
+    return [r.pack_id for r in _db_rows(tid, model)]
+
+
+def test_merge_legacy_packs_retags_rows_in_all_three_tables(tid):
+    """🔴 光改目录不够：旧包一删，行的 `pack_id` 就成了**不属于任何包**的孤儿
+    （界面看不见来源、卸载按新 id 删不到）。三张表必须一起改标。"""
+    from octoever.models.semantic import SemanticMetric as SMModel
+    from octoever.models.semantic import SemanticRelation as SRModel
+    from octoever.models.semantic import SemanticTerm as STModel
+    from octoever.semantic.repairs import merge_legacy_packs
+
+    _seed_legacy_rows(tid)
+    merge_legacy_packs()
+    for model in (STModel, SMModel, SRModel):
+        assert _pack_ids_of(tid, model) == ["public-security"], model.__name__
+
+
+def test_merge_legacy_packs_moves_install_record_with_baseline_version(tid):
+    """🔴 装载记录必须跟过去，且版本写**合并前基线 1.0.0**（不是 1.1.0）。
+
+    写新版本 ⇒ 界面说「已是最新」⇒ 那些只装过反诈、没有公安通用术语的空间
+    永远补不上缺的 30 条，且不报错。
+    """
+    from octoever.semantic.repairs import merge_legacy_packs
+    from octoever.utils.tenant_packs import record_install
+
+    record_install(tid, "anti-fraud", "1.1.0")
+    merge_legacy_packs()
+
+    packs = get_packs(tid)
+    assert "anti-fraud" not in packs
+    assert packs["public-security"]["version"] == "1.0.0"
+    assert packs["public-security"]["installed_by"] == "merge"
+    # 基线版本 < 目录里的 1.1.0 ⇒ 列表会报「可更新」
+    from octoever.skill_packs.catalog import list_packs
+
+    row = next(p for p in list_packs(tid) if p["pack_id"] == "public-security")
+    assert row["updatable"] is True
+
+
+def test_merge_legacy_packs_is_idempotent(tid):
+    from octoever.semantic.repairs import merge_legacy_packs
+    from octoever.utils.tenant_packs import record_install
+
+    _seed_legacy_rows(tid)
+    record_install(tid, "anti-fraud", "1.1.0")
+    first = merge_legacy_packs()
+    assert sum(m.get("rows", 0) for m in first) == 3
+    installed_at = get_packs(tid)["public-security"]["installed_at"]
+
+    second = merge_legacy_packs()
+    assert sum(m.get("rows", 0) for m in second) == 0
+    # 第二次不许把装载记录重写一遍（时间戳变了 = 每次都当新装）
+    assert get_packs(tid)["public-security"]["installed_at"] == installed_at
+
+
+def test_merge_keeps_newer_record_when_both_packs_installed(tid):
+    """已装过公安（1.1.0）又残留旧键的空间：只删旧键，⛔ 不把版本降回基线。"""
+    from octoever.semantic.repairs import merge_legacy_packs
+    from octoever.utils.tenant_packs import record_install
+
+    record_install(tid, "public-security", "1.1.0")
+    record_install(tid, "anti-fraud", "1.1.0")
+    merge_legacy_packs()
+
+    packs = get_packs(tid)
+    assert "anti-fraud" not in packs
+    assert packs["public-security"]["version"] == "1.1.0"
+
+
+# ══ 变异装置：只覆盖 §6 的合并判据（旧包的存量行改标 / 装载记录合并）══════
+# 每条都是 5 元组（名字, 目标文件, 原文, 替换, red 用例）。锚点在目标文件里必须唯一。
+
+MUTATIONS = [
+    ("G1 合并只改术语一张表（指标/关联成孤儿，卸载删不到）",
+     "src/octoever/semantic/repairs.py",
+     "            for model in (SemanticTerm, SemanticMetric, SemanticRelation):",
+     "            for model in (SemanticTerm,):",
+     "tests/test_skill_pack_install.py::test_merge_legacy_packs_retags_rows_in_all_three_tables"),
+
+    ("G2 装载记录既不删旧键（界面继续显示反诈已装）",
+     "src/octoever/semantic/repairs.py",
+     "                    store.remove_skill_packs(tenant.id, [old])",
+     "                    pass  # 旧键不删",
+     "tests/test_skill_pack_install.py::test_merge_legacy_packs_moves_install_record_with_baseline_version"),
+
+    ("G3 补记录时写新版本（界面说「已是最新」，缺的公安术语永远补不上）",
+     "src/octoever/semantic/repairs.py",
+     '                        record_install(tenant.id, new, _MERGE_BASELINE_VERSION, by="merge")',
+     '                        record_install(tenant.id, new, "1.1.0", by="merge")',
+     "tests/test_skill_pack_install.py::test_merge_legacy_packs_moves_install_record_with_baseline_version"),
+
+    ("G4 已有新包记录时也补基线（把 1.1.0 降成 1.0.0，界面误报可更新）",
+     "src/octoever/semantic/repairs.py",
+     "                if new not in packs:",
+     "                if True:",
+     "tests/test_skill_pack_install.py::test_merge_keeps_newer_record_when_both_packs_installed"),
+]

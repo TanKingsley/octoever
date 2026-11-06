@@ -97,7 +97,8 @@ def plan_metric_query(question: str, matched_metrics, tables, *,
                       has_time: bool = False,
                       time_range: tuple[str, str] | None = None,
                       limit: int | None = None,
-                      original_question: str = "") -> MetricFirstPlan:
+                      original_question: str = "",
+                      dialect: str = "") -> MetricFirstPlan:
     """判断本次问句能否直接按指标口径取数；不能则返回空 `sql` + 原因。
 
     Args:
@@ -109,6 +110,8 @@ def plan_metric_query(question: str, matched_metrics, tables, *,
         has_time: 问题里是否有时间表达（`time_resolver.has_time_expression`）。
         time_range: `time_resolver.parse_range` 的确定性区间；`None` = 解析不出。
         limit: 行数上限；`None` ⇒ 执行器默认值。
+        dialect: 数据源方言（`connector._get_dialect_name()`）。只有 SQL 型指标用得上 ——
+            它的 AST 校验要按真方言解析；给空则按 mysql 解，PG 写法可能被误判 ⇒ 白回落。
         original_question: 用户**原话**（未改写）。给了就要求原话里也能找到指标名 ——
             否则一次上下文改写就足以把指标塞进问句、把真正的问题（平均年龄/性别差异）
             顶掉。⛔ 别为了少回落把它当成可选装饰：指标优先不调模型，错了没人兜底。
@@ -188,6 +191,7 @@ def plan_metric_query(question: str, matched_metrics, tables, *,
                 limit=DEFAULT_LIMIT if limit is None else limit,
             ),
             tables,
+            dialect=dialect,
         )
     except HTTPException as e:
         # 口径不可执行（没默认表 / 表达式引用了表外标识符 / 表不在数据源里 /

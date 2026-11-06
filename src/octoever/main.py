@@ -172,6 +172,24 @@ async def _app_lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001  非致命，对账失败不影响启动
         logger.warning(f"⚠️  智能调度任务对账失败（非致命）: {e}")
 
+    # 🆕 2026-10-31：出厂语义指标的**已知口径错误**就地修（幂等）。
+    # 🔴 为什么必须在启动时跑：技能包按名字去重 ⇒ 同名的错口径行**重装包也修不到**，
+    # 而界面上指标还在、还能查，只是数一直错（`freeze_status = '冻结'` 恒不成立 ⇒ 冻结账户数恒 0）。
+    # 只认**逐字等于旧口径**的行，用户改过的一个字都不动（判据见 `semantic/repairs.py`）。
+    # ⚠️ 非致命：修不了不该拦住服务启动。
+    try:
+        from octoever.semantic.repairs import merge_legacy_packs, repair_known_metrics
+        # ① 已下线包的存量行改标 + 装载记录合并（「反诈」并入「公安」，2026-11-01）
+        _merged = merge_legacy_packs()
+        if any(m.get("rows") for m in _merged):
+            logger.info(f"🔧 技能包合并: {[m for m in _merged if m.get('rows')]}")
+        # ② 出厂指标口径的已知错误就地修（幂等）
+        _fixed = repair_known_metrics()
+        if any(n for _name, n in _fixed):
+            logger.info(f"🔧 语义指标口径修复: {[(n, c) for n, c in _fixed if c]}")
+    except Exception as e:  # noqa: BLE001  非致命
+        logger.warning(f"⚠️  语义层启动修复失败（非致命）: {e}")
+
     # ── 后台任务启动 ──
     import asyncio as _asyncio
     from .background import (

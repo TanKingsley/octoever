@@ -2915,15 +2915,16 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
         "tool_names": tool_names,
         "iters": iters,
         "question": question,
-        # 🔴 `last_query` **刻意不进快照**：它是最近一次查询的结果行（最多 200 行），
-        # 只为「同一 run 里随后导出图表」而活。落进快照会让体积翻一个量级；
-        # 而恢复后数据够不着时，图表按源码保留并如实说明 —— 那是可接受的降级，
-        # 不是错误。⛔ 别因为"恢复后也能画图"就把它加回来。
-        # 🆕 报告 B1b 的 `query_results`（结果登记簿）**同样剔除**：上限 10 条 × 200 行，
-        # 比 `last_query` 还大。恢复后它为空 ⇒ 结果槽位按「缺数据」如实标缺（J7/R8），
-        # ⛔ 别把它加回来让快照翻倍。
-        "ctx": {k: v for k, v in asdict(ctx).items()
-                if k not in ("last_query", "query_results")},
+        # 🔴🔴 `last_query` **必须跟着快照走**（2026-11-05 修）：
+        # `file_export` 是 `needs_approval=True` ⇒ **每一次导出都先暂停**，恢复时
+        # ctx 由 `ctx_from_snapshot` 重建。不存它 ⇒ `_file_export` 拿到的是空 dict
+        # ⇒ 图表永远按源码保留、提示「先查询再画图」—— 而用户明明刚查过。
+        # 这不是"可接受的降级"，是**主路径每次必挂**（用户实测两次导出都画不出图）。
+        # 体积可以接受：写入侧已按 `chart_spec.MAX_POINTS`（200 行）截过。
+        # 🆕 报告 B1b 的 `query_results`（结果登记簿）**仍然剔除**：上限 10 条 × 200 行，
+        # 比 `last_query` 还大，且恢复后它为空 ⇒ 结果槽位按「缺数据」如实标缺（J7/R8）。
+        # ⛔ 别把它也加回来让快照翻倍。
+        "ctx": {k: v for k, v in asdict(ctx).items() if k != "query_results"},
         "rounds": list(rounds or []),
         # 🆕 暂停那一刻**模型看见的方案**。恢复时 system 整份来自快照 ⇒ 这一列
         # 必须跟着快照走，**不能**在恢复时重读配置：管理员在暂停期间改了勾选，

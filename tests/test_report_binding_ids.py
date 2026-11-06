@@ -106,6 +106,25 @@ def test_table_change_is_reported(store):
     assert drift and "取数表已改" in drift[0]
 
 
+def test_sql_metric_change_is_reported(store):
+    """SQL 型指标的 `expr` 恒为空 —— 只比 expr+default_table 等于「改了 SQL 永不报」。"""
+    store.metrics[0].source_kind = "sql"
+    store.metrics[0].sql_text = "SELECT COUNT(*) FROM case_info WHERE a = 1"
+    snap = _snap(source_kind="sql",
+                 sql_text="SELECT COUNT(*) FROM case_info")
+    drift = B.detect_drift("default", snap)
+    assert drift == ["总览.核心指标（案件数量）：SQL 口径已改"], drift
+
+
+def test_legacy_snapshot_without_source_kind_is_not_a_drift(store):
+    """旧快照没有 `source_kind` 这个键 ⇒ 必须读成 "table"。
+
+    ⛔ 直接比会得到 `"table" != ""`：升级后**每一份历史计划**都被报成"口径已改"，
+    假警报把真警报淹掉（比不报还糟）。
+    """
+    assert B.detect_drift("default", _snap()) == []
+
+
 def test_rename_alone_is_not_a_drift_alert(store):
     """名字改了不影响算出来的数 ⇒ 只记日志，⛔ 不进"口径变更"（噪音会淹掉真警报）。"""
     assert B.detect_drift("default", _snap(name="旧名字")) == []

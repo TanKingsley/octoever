@@ -22,6 +22,9 @@ data/huggingbe/
 data/backups/
 data/pg_test/
 data/guard*/
+# 地图数据包：源 PBF（约 95MB/省）+ 离线构建出的区县 GeoJSON，体积大、不入库。
+# 运行时只读 data/maps/，缺失时按「无地图」降级，不报错。
+data/maps/
 # 闸门测试造的租户目录：正常跑（闸门在）不会落任何东西，但**变异验证**会把闸门摘掉、
 # 让 /query 真跑起来 → 顺手把 db_profile 缓存写进来，污染 git status。见 tests/test_module_gate_execution.py。
 data/t_exec_gate/

@@ -980,6 +980,38 @@ class AgentTaskStore:
         finally:
             session.close()
 
+    def approved_tool_counts(self, task_id: str) -> dict[str, int]:
+        """本任务里**已经被批准**的调用按工具名计数：`{tool: n}`。
+
+        🆕 2026-11-06：审批卡要答「这是本轮第几份」。用户报障「问一次出两份」——
+        实测是模型先导一版、发现数字/图表问题后又导一版，而两次审批卡的标题都只写
+        `file_export`，**看不出第二次会再产生一份新文件**（平台刻意不覆盖）。
+
+        ⚠️ 只数 `approved`：`rejected` 的那次没有产生文件，算进去就会把第 2 份说成第 3 份。
+        ⚠️ 读失败**不抛**，返回空 dict —— 它只决定卡片上的一句话，不能把一次 DB 抖动
+        升级成审批面打不开。方向取"少数"（退回首次导出的文案），⛔ 不编一个更大的数。
+        """
+        from sqlalchemy import func
+
+        from ..models.agent import AgentTaskDecision as DecModel
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            rows = (
+                session.query(DecModel.tool, func.count(DecModel.id))
+                .filter(DecModel.task_id == task_id,
+                        DecModel.tenant_id == self._tenant_id,
+                        DecModel.status == DECISION_APPROVED)
+                .group_by(DecModel.tool)
+                .all()
+            )
+            return {str(t or ""): int(n) for t, n in rows}
+        except Exception:  # noqa: BLE001 —— 派生位，失败按"没有历史"处理
+            return {}
+        finally:
+            session.close()
+
     def decision_statuses(self, task_id: str) -> dict[str, str]:
         """本任务**所有**人工决定的状态：`{decision_id: 'approved'|'rejected'|'pending'}`。
 

@@ -44,3 +44,12 @@ export async function copyText(text) {
     return false
   }
 }
+
+/** 🆕 2026-10-30：报告屏的两处复制（指标预览的 SQL / 审计详情的 spec 快照）要的是
+ *  `'ok'` / `'fail'` 两个字符串（直接渲染成一句提示），而 `copyText` 返回布尔。
+ *  🔴 这里**只是形态适配**，剪贴板逻辑仍然只有 `copyText` 那一份 ——
+ *  ⛔ 别把上面那两条路在这里再抄一遍（抄了就成了第二个真值：一处补了 iOS 兼容、另一处没补）。
+ *  ⚠️ 名字没跟着改成 `copyText`：报告屏的断言与变异逐字钉着 `writeClipboard(...)` 这个调用形态。 */
+export async function writeClipboard(text) {
+  return (await copyText(text)) ? 'ok' : 'fail'
+}

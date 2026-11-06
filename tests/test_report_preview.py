@@ -341,6 +341,27 @@ def test_preview_with_narrative_runs_the_same_writer_and_reports_its_failure(
     assert "一起预览" in body["narrative_note"]
 
 
+def test_preview_says_which_metrics_cannot_use_the_range(_users, monkeypatch):
+    """🆕 2026-11-04：填了统计区间 ⇒ 预览也要点名「哪些指标不吃它」。
+
+    🔴 模板槽位**自己写死**的指标（如 `case_trend` 的 `案件数量`）也要算进来：
+    只看请求体里那份绑定会漏掉它们，回执说「都生效」、正文却点了名。
+    """
+    _on(monkeypatch)
+    _stub_runner(monkeypatch, [])
+    import octoever.report.bindings as B
+
+    monkeypatch.setattr(B, "metric_time_columns", lambda _tid: {})
+    body = _client().post("/api/v1/reports/preview", json={
+        "report_id": "case_trend",
+        "range_start": "2026-10-01", "range_end": "2026-10-31"}).json()
+    assert body["range_unapplied"] == ["案件数量"]
+    # 没配区间 ⇒ 空列表（三态：[] = 没有要说的，⛔ 别当成"都生效"）
+    plain = _client().post("/api/v1/reports/preview",
+                           json={"report_id": "case_trend"}).json()
+    assert plain["range_unapplied"] == []
+
+
 MUTATIONS = [
     ("P4-1 🔴🔴 没做核对却回一个空列表（界面会把「没检查」画成「检查通过」）",
      "src/octoever/api/routes_reports.py",
@@ -356,4 +377,11 @@ MUTATIONS = [
      '''    write = None
     if True:''',
      "tests/test_report_preview.py::test_preview_does_not_write_the_narrative_by_default_and_says_the_check_was_not_done"),
+
+    ("P4-3 🔴 预览不回「区间对哪些指标不生效」（屏上一句话没有，正文却写着区间）",
+     "src/octoever/api/routes_reports.py",
+     '''        "range_unapplied": (_range_unapplied(_effective_bindings(spec, _bind), _rng_cols)
+                            if _rng_window else []),''',
+     '''        "range_unapplied": [],''',
+     "tests/test_report_preview.py::test_preview_says_which_metrics_cannot_use_the_range"),
 ]

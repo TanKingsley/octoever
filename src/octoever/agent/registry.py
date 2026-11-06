@@ -87,8 +87,9 @@ class ToolCtx:
     # frozen 只挡**重绑定**，不挡改 dict 内容。⛔ 别为了让赋值能跑就把 frozen 去掉：
     # 那层保护挡的是工具改 `tenant_id` / `enable_masking` 这类授权字段。
     #
-    # 🔴 **不进恢复快照**（`loop.py` 落 `ctx` 时显式剔掉）：几百行数据会让快照体积
-    # 翻一个量级，而恢复后"数据够不着"本来就是诚实降级的一种。⛔ 别顺手把它加回去。
+    # 🔴🔴 **必须进恢复快照**（`loop.py::_snapshot_payload` 保留本键）：`file_export`
+    # 要审批 ⇒ 每次导出都先暂停再恢复，ctx 由快照重建。剔掉它 = 导出侧永远拿到空 dict
+    # = 图表永远画不出来（2026-11-05 用户实测）。写入侧已按 200 行截过，体积可控。
     last_query: dict = field(default_factory=dict)
 
     # 🆕 报告 B1b：**本次 run 的结果登记簿**（最多 10 条 × 200 行）。

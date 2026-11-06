@@ -101,7 +101,32 @@ async def ensure_browser():
     """
     global _browser, _playwright
     if _browser is not None:
-        return _browser
+        if _is_alive(_browser):
+            return _browser
+        # 🔴 之前只判 `is not None` ⇒ chromium 崩了/被 OOM 杀掉之后，这个死句柄会
+        # 一直返回来，之后每次 `new_page()` 都卡到超时，**看起来像"图太重"**。
+        logger.warning("chromium 连接已断开，重建渲染后端")
+        if _playwright is not None:
+            try:
+                await _playwright.stop()
+            except Exception as e:      # noqa: BLE001 —— 停旧实例失败也要继续重建
+                logger.warning("旧渲染进程停止失败：%s", type(e).__name__)
+            _playwright = None
+        _browser = None
+    return await _launch()
+
+
+def _is_alive(browser) -> bool:
+    """连接还在不在。`is_connected()` 本身也可能抛（句柄已失效）⇒ 一律当死。"""
+    try:
+        return bool(browser.is_connected())
+    except Exception:       # noqa: BLE001
+        return False
+
+
+async def _launch():
+    """真的起一个 chromium（单独抽出来，便于用例替换掉）。"""
+    global _browser, _playwright
     import playwright.async_api as pw
 
     _playwright = await pw.async_playwright().start()

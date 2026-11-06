@@ -441,7 +441,9 @@ MODULE_ROUTES: dict[str, tuple[str, ...]] = {
     #    报告是 agent 的能力（工具 `report_generate` + 智能调度里的「报告」屏），
     #    ⇒ 关掉智能调度时它必须一起消失。⚠️ 复用的是同一个闸门
     #    `require_module("agent")`，所以 `MODULE_GATE_FLOOR["agent"]` 同步抬高。
-    "agent": ("/api/v1/agent", "/api/v1/reports"),
+    # 🆕 离线地图包（图表 `type:"map"`）：只给智能调度/报告的图提供边界，
+    #    与报告同一道门 —— 关掉 agent 时图表整片消失，地图也没有存在意义。
+    "agent": ("/api/v1/agent", "/api/v1/reports", "/api/v1/maps"),
 }
 
 # D2「已进入系统的工作要走完」的 HTTP 续跑入口 —— 必须放行。

@@ -576,6 +576,10 @@ class SemanticMetricCreate(BaseModel):
     expr: str = ""
     default_table: str = ""
     default_filter: str = ""
+    # 口径类型：`"table"`（缺省）= 单表 + 表达式；`"sql"` = 一整条只读 SELECT（可 JOIN）。
+    # 🔴 漏声明这两个字段 ⇒ Pydantic 默认**静默忽略**未知键 ⇒ 存进去永远是表型。
+    source_kind: str = "table"
+    sql_text: str = ""
     time_column: str = ""  # 时间维度列：执行器 time_range 只认它（空=没声明 ⇒ 带时间的问句回落）
     group_columns: list[str] = Field(default_factory=list)  # 可分组列白名单（列名逐字）
     format: str = ""
@@ -593,6 +597,8 @@ class SemanticMetricUpdate(BaseModel):
     expr: str | None = None
     default_table: str | None = None
     default_filter: str | None = None
+    source_kind: str | None = None
+    sql_text: str | None = None
     time_column: str | None = None
     group_columns: list[str] | None = None
     format: str | None = None

@@ -17,8 +17,13 @@
    ⛔ 不拼裸用户输入；值一律走字面量转义，且拒绝控制字符与反斜杠。
 3. 🔴 **可见性在服务端判**（`Metric.visible_to`），不可见与不存在**回同一个 404**
    （否则 403 等于告诉你「这个指标存在」）。
-4. 🔴 **只读单表**：v1 不解析 `default_table` 之外的关联（`Relation` 留给二期），
-   因此「口径里跨表」的指标会在白名单处 400 —— 报错好过静默算错。
+4. 🔴 **只读**：两种口径都不改写语句、不带写操作。
+   - 表型（`source_kind="table"`）：**只读单表**，不解析 `default_table` 之外的关联
+     （`Relation` 留给二期），「口径里跨表」会在白名单处 400 —— 报错好过静默算错。
+   - SQL 型（`source_kind="sql"`）：用户写的一整条只读 SELECT（**可以 JOIN / 子查询 /
+     CTE**），由 `semantic/sql_metric.py` 的 AST 判据收口（根节点只读、全树无写操作、
+     不碰系统库、无注释/分号、危险函数黑名单、表必须在数据源目录里）。它**照样**走
+     下面同一条治理链 —— ⛔ 别给它单开一条执行路径。
 
 ⚠️ 与设计稿的一处**有意偏离**：§4.5 写的「按 `query` 记录类型计费」落不了地 ——
 `cost/store.py::RECORD_TYPES` 里没有 `query`，且这里没有 LLM token 可记。
@@ -30,6 +35,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import date, datetime
+from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -130,6 +136,42 @@ class MetricQueryRequest(BaseModel):
     filters: dict[str, list] = Field(default_factory=dict)
     time_range: TimeRange | None = None
     limit: int = DEFAULT_LIMIT
+    datasource_id: str | None = None
+    db_name: str | None = None
+    db_names: list[str] | None = None
+
+
+#: SQL 型指标正文的长度上限。⛔ 不是安全边界（AST 判据才是），只是不接一兆的请求体。
+MAX_SQL_LEN = 8_000
+
+
+class SqlPreviewRequest(BaseModel):
+    """「试跑一次」——**还没保存**的 SQL 型指标。
+
+    存在的理由：SQL 型指标保存时只判形状（不判表是否存在、也不执行），
+    「表名拼错 / 列不存在 / 被成本闸拦下」要等定时报告跑起来才发现，而那时没人看着。
+    ⛔ **它不是第二条执行路径**：合规判定走 `build_metric_sql`，执行走 `_run_readonly`，
+    与 `/metrics/query` 是同一份代码。
+    """
+
+    sql_text: str = Field(default="", max_length=MAX_SQL_LEN)
+    # 时间窗口**只收两端**：SQL 型指标的时间列写在语句里，`TimeRange.field` 对它是空概念
+    # （真取数那边仍走 `TimeRange`，因为表型指标要用 field 拼 BETWEEN）。
+    start: str = Field(default="", max_length=32)
+    end: str = Field(default="", max_length=32)
+    limit: int = 50
+    datasource_id: str | None = None
+    db_name: str | None = None
+    db_names: list[str] | None = None
+
+
+class SqlSuggestRequest(BaseModel):
+    """「把这条 SQL 存成指标」——**还没保存**，先问一句它能不能按期跑。
+
+    数据源只用来取方言（解析用），取不到就按默认方言解析：这是给建议，不是执行。
+    """
+
+    sql_text: str = Field(default="", max_length=MAX_SQL_LEN)
     datasource_id: str | None = None
     db_name: str | None = None
     db_names: list[str] | None = None
@@ -249,8 +291,57 @@ def _dimension(raw: str, col, table: str) -> tuple[str, str]:
     return f"{expr} AS {alias}", expr
 
 
-def build_metric_sql(metric, req: MetricQueryRequest, tables) -> str:
-    """从 `Metric` 生成只读聚合 SQL。所有标识符先过白名单，值先转义。"""
+def _source_kind(metric) -> str:
+    """口径类型。🔴 缺键 / NULL / 空串 / 大小写不一 一律读成 `"table"`（存量行逐字节不变）。"""
+    return (str(getattr(metric, "source_kind", "") or "").strip().lower() or "table")
+
+
+def _sql_metric_sql(metric, req: MetricQueryRequest, tables, dialect: str = "") -> str:
+    """SQL 型指标：直接交用户写的那条只读 SELECT（可 JOIN / 子查询 / CTE）。
+
+    与表型指标的差别，逐条说清（每一条都是"静默出错"的形状）：
+
+    * **维度 / 过滤不外挂**：分组与条件本来就写在 SQL 里。请求带了就 **400**，
+      ⛔ 不静默忽略 —— 否则界面上的"按地区分组"是个摆设，而结果看着完全正常。
+    * **时间窗口只能走占位符**：`{{start}}` / `{{end}}`。带了窗口却没有占位符 ⇒ 400
+      （月度报告会连发十二期同一批数字）；有占位符却没窗口 ⇒ 400。
+    * **表名逐张对照数据源**：查的是执行时那份目录（`tables`），不在里面的表直接拒。
+    """
+    from ..semantic import sql_metric as SM
+
+    raw = (getattr(metric, "sql_text", "") or "").strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="这个 SQL 型指标还没有写 SQL")
+    if req.dimensions:
+        raise HTTPException(
+            status_code=400,
+            detail="SQL 型指标不支持外挂维度：分组请写在 SQL 里（这里给的分组不会生效）")
+    if req.filters:
+        raise HTTPException(
+            status_code=400,
+            detail="SQL 型指标不支持外挂过滤：条件请写在 SQL 里（这里给的过滤不会生效）")
+
+    try:
+        SM.validate(raw, tables, dialect=dialect)
+        tr = req.time_range
+        return SM.render(
+            raw,
+            start=(tr.start if tr else ""), end=(tr.end if tr else ""),
+            limit=max(1, min(int(req.limit or DEFAULT_LIMIT), MAX_LIMIT)),
+            dialect=dialect,
+        )
+    except SM.SqlMetricError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+def build_metric_sql(metric, req: MetricQueryRequest, tables, dialect: str = "") -> str:
+    """从 `Metric` 生成只读 SQL。所有标识符先过白名单，值先转义。
+
+    两种口径（`source_kind`）：`"table"`（缺省）= 单表聚合；`"sql"` = 整条 SELECT。
+    """
+    if _source_kind(metric) == "sql":
+        return _sql_metric_sql(metric, req, tables, dialect)
+
     table = (metric.default_table or "").strip()
     if not table:
         raise HTTPException(status_code=400, detail="该指标未配置默认表（default_table）")
@@ -306,7 +397,11 @@ def build_metric_sql(metric, req: MetricQueryRequest, tables) -> str:
 #: 调用方该知道「有哪些指标、口径是什么人话」，而不是拿到一段能自己执行/改写的 SQL。
 #: 要数请调 `POST /metrics/query` —— 否则四条红线里的第 1 条（不新开执行路径）名存实亡。
 _LIST_FIELDS = ("id", "name", "aliases", "format", "target", "category",
-                "definition", "owner", "version", "default_table", "published")
+                "definition", "owner", "version", "default_table", "published",
+                # 口径类型要下发（界面据此显示"SQL 口径"、绑定页据此决定能不能挂维度）；
+                # ⛔ `sql_text` **不下发**，理由同 `expr` / `default_filter`：要执行请调
+                # `POST /metrics/query`，否则"不新开执行路径"那条红线名存实亡。
+                "source_kind")
 
 
 def _metric_brief(metric) -> dict:
@@ -315,6 +410,8 @@ def _metric_brief(metric) -> dict:
 
 def _metric_expr_text(metric) -> str:
     """指标会进提示词/执行的那部分文本（列级权限要扫的就是它）。"""
+    if _source_kind(metric) == "sql":
+        return str(getattr(metric, "sql_text", "") or "")
     return f"{getattr(metric, 'expr', '') or ''} {getattr(metric, 'default_filter', '') or ''}"
 
 
@@ -326,7 +423,11 @@ def _metric_columns_visible(metric, *, tenant_id: str, role: str,
     return text_allowed(
         tenant_id, role=role, text=_metric_expr_text(metric),
         datasource_id=datasource_id or "", db_name=db_name or "",
-        table=(getattr(metric, "default_table", "") or "").strip(),
+        # SQL 型指标跨表 ⇒ **不给表名**：`text_allowed` 在无表名时按"同名列并集"取严
+        # （见 `column_acl.text_allowed` 的注释）。代价是可能误拒同名但可见的列 —— 宁可
+        # 多拒，也不给一条跨表 SQL 开后门。
+        table=("" if _source_kind(metric) == "sql"
+               else (getattr(metric, "default_table", "") or "").strip()),
     )
 
 
@@ -374,6 +475,70 @@ async def list_metrics(request: Request, q: str = "", category: str = ""):
     return {"metrics": out, "count": len(out)}
 
 
+async def _run_readonly(sql: str, *, tenant_id: str, username: str, role: str,
+                        request: Request, datasource_id: str = "",
+                        db_name: str = "", db_names: list[str] | None = None) -> dict:
+    """执行一条只读 SQL 的**唯一**实现：RLS 注入 → 执行器 → 出口脱敏。
+
+    🔴 指标取数（`POST /metrics/query`）与「试跑一次」（`POST /metrics/sql/preview`）
+    **共用这一份**。预览另写一条实现的必然结局是分叉：预览说"能跑"、真取数被只读校验
+    或成本闸拦下（或反过来）—— 而用户只会在报告发出去之后才发现。
+
+    返回的 `executed` 是**承重键**：为 False 时下游必须如实回 `error` / `cost_guard`，
+    ⛔ 不能把"没跑"写成"跑了 0 行"。
+    """
+    # ---- 行级权限：与 `pipeline.py` 同一道接缝（执行前注入，拒绝在留痕之前）----
+    _rls = apply_rls(
+        sql=sql, tenant_id=tenant_id, username=username, role=role,
+        datasource_id=datasource_id or "", db_name=db_name or "",
+        audit_ip=request.client.host if request.client else "",
+    )
+    if _rls.blocked:
+        _count(tenant_id, "blocked", request)
+        raise HTTPException(status_code=403, detail=_rls.blocked)
+    exec_sql = _rls.sql if _rls.applied else sql
+
+    # 执行器内部完成：AST 只读校验 + **成本防护** + 行数上限
+    executor = get_executor(tenant_id, datasource_id, db_name, db_names)
+    # 成本闸判形状用**注入前**的 SQL（注入版自带 RLS 谓词 ⇒ `is_filtered` 恒 True）
+    result = await executor.execute_async(exec_sql, guard_sql=sql)
+
+    out = {
+        "sql": exec_sql,
+        "rls_applied": _rls.applied, "rls_rules": _rls.rule_details,
+        # 审计文案用的是规则 **id**（不是 details）。带下划线前缀 = 内部字段，
+        # 调用方拼完文案后 `pop` 掉，⛔ 别让它混进对外 payload（形状被用例钉着）。
+        "_rls_rule_ids": _rls.rule_ids,
+    }
+    if not result.success:
+        return {
+            **out, "executed": False,
+            "error": result.error, "cost_guard": result.cost_guard or None,
+            "columns": [], "rows": [], "row_count": 0, "truncated": False,
+            "masked_columns": [], "masked_rows": 0,
+        }
+
+    columns = list(result.columns)
+    rows = _clean_execute_rows(result)
+    masked_columns: list[str] = []
+    masked_rows = 0
+    if rows:
+        # 出口脱敏：显式规则 + 分级展示闸门（批 1-3），与 NL2SQL 出口同一份引擎
+        try:
+            rows, report = get_masker(tenant_id).apply_with_report(
+                columns, rows, role_level=get_role_level(role))
+            masked_columns, masked_rows = report.masked_columns, report.masked_rows
+        except Exception as e:  # noqa: BLE001 脱敏失败不阻断数据服务，但必须留痕
+            logger.warning("指标服务出口脱敏失败: %s: %s", type(e).__name__, e)
+
+    return {
+        **out, "executed": True,
+        "columns": columns, "rows": rows,
+        "row_count": result.row_count, "truncated": result.truncated,
+        "masked_columns": masked_columns, "masked_rows": masked_rows,
+    }
+
+
 @router.post("/query", dependencies=_GATE)
 async def query_metric(req: MetricQueryRequest, request: Request):
     """按指标取数。返回列 / 行 / 口径 SQL / 行级权限与脱敏命中摘要。"""
@@ -399,7 +564,11 @@ async def query_metric(req: MetricQueryRequest, request: Request):
 
     connector = get_connector(tenant_id, req.datasource_id, req.db_name, req.db_names)
     tables = connector.get_all_tables_info()
-    sql = build_metric_sql(metric, req, tables)
+    # 方言只影响 SQL 型指标的解析/校验（表型指标手拼 SQL，不需要它）。
+    # ⇒ **只在真用得上时问连接器**：表型路径不该因为连接器少个方言方法就 500。
+    sql = build_metric_sql(
+        metric, req, tables,
+        dialect=(connector._get_dialect_name() if _source_kind(metric) == "sql" else ""))
 
     # ---- 结果缓存：键含「谁在问 + 取什么 + 四份策略指纹」（见 `metric_result_cache`）----
     # 🔴 位置在 SQL 生成**之后**、RLS 注入**之前**：`sql` 本身是最精确的"取什么"，
@@ -418,62 +587,108 @@ async def query_metric(req: MetricQueryRequest, request: Request):
         _count(tenant_id, "cache_hit", request)
         return {**cached, "cached": True}
 
-    # ---- 行级权限：与 `pipeline.py` 同一道接缝（执行前注入，拒绝在留痕之前）----
-    _rls = apply_rls(
-        sql=sql, tenant_id=tenant_id, username=username, role=role,
+    # ---- 执行：RLS 注入 → 只读执行 → 出口脱敏（与「试跑一次」共用同一份实现）----
+    out = await _run_readonly(
+        sql, tenant_id=tenant_id, username=username, role=role, request=request,
         datasource_id=req.datasource_id or "", db_name=req.db_name or "",
-        audit_ip=request.client.host if request.client else "",
+        db_names=req.db_names,
     )
-    if _rls.blocked:
-        _count(tenant_id, "blocked", request)
-        raise HTTPException(status_code=403, detail=_rls.blocked)
-    exec_sql = _rls.sql if _rls.applied else sql
-
-    # 执行器内部完成：AST 只读校验 + **成本防护** + 行数上限
-    executor = get_executor(tenant_id, req.datasource_id, req.db_name, req.db_names)
-    # 成本闸判形状用**注入前**的 SQL（注入版自带 RLS 谓词 ⇒ `is_filtered` 恒 True）
-    result = await executor.execute_async(exec_sql, guard_sql=sql)
-
-    if not result.success:
+    rule_ids = out.pop("_rls_rule_ids", [])
+    if not out["executed"]:
         _count(tenant_id, "error", request)
         # 成本防护拦下不是「数据库坏了」：判定摘要如实回给调用方（与 `_audit_detail` 同口径）
-        return {
-            "metric": metric.name, "sql": exec_sql, "executed": False,
-            "error": result.error, "cost_guard": result.cost_guard or None,
-            "columns": [], "rows": [], "row_count": 0, "truncated": False,
-            "rls_applied": _rls.applied, "rls_rules": _rls.rule_details,
-            "masked_columns": [], "masked_rows": 0, "cached": False,
-        }
+        return {"metric": metric.name, **out, "cached": False}
 
-    columns = list(result.columns)
-    rows = _clean_execute_rows(result)
-    masked_columns: list[str] = []
-    masked_rows = 0
-    if rows:
-        # 出口脱敏：显式规则 + 分级展示闸门（批 1-3），与 NL2SQL 出口同一份引擎
-        try:
-            rows, report = get_masker(tenant_id).apply_with_report(
-                columns, rows, role_level=get_role_level(role))
-            masked_columns, masked_rows = report.masked_columns, report.masked_rows
-        except Exception as e:  # noqa: BLE001 脱敏失败不阻断数据服务，但必须留痕
-            logger.warning("指标服务出口脱敏失败: %s: %s", type(e).__name__, e)
-
-    detail = f"指标取数: {metric.name}｜{exec_sql[:120]}｜rows={result.row_count}"
-    if _rls.applied:
-        detail += f"｜行级权限规则 {_rls.rule_ids}"
-    if masked_columns:
-        detail += f"｜脱敏列 {masked_columns}"
+    detail = f"指标取数: {metric.name}｜{out['sql'][:120]}｜rows={out['row_count']}"
+    if out["rls_applied"]:
+        detail += f"｜行级权限规则 {rule_ids}"
+    if out["masked_columns"]:
+        detail += f"｜脱敏列 {out['masked_columns']}"
     audit_action(request, "指标查询", detail)
     _count(tenant_id, "ok", request)
 
-    payload = {
-        "metric": metric.name, "sql": exec_sql, "executed": True,
-        "columns": columns, "rows": rows,
-        "row_count": result.row_count, "truncated": result.truncated,
-        "rls_applied": _rls.applied, "rls_rules": _rls.rule_details,
-        "masked_columns": masked_columns, "masked_rows": masked_rows,
-    }
+    payload = {"metric": metric.name, **out}
     # ⚠️ 存的是**脱敏后**的行（键里有角色与四份策略指纹 ⇒ 不会跨角色复用）；
     # ⛔ 别改成存原始行再"命中时脱敏"：那样命中路径就多了一道必须记得走的工序。
     metric_result_cache.put(cache_key, payload)
     return {**payload, "cached": False}
+
+
+@router.post("/sql/preview", dependencies=_GATE)
+async def preview_sql_metric(req: SqlPreviewRequest, request: Request):
+    """「试跑一次」：把**还没保存**的 SQL 型指标跑一遍，回样例数据。
+
+    权限口径 = 写指标的权限（`semantic`），不是读权限：这条端点存在的意义是
+    **作者在保存前**发现「表名拼错 / 列不存在 / 被成本闸拦下」。谁能写 SQL 指标，
+    谁本来就能"存下来再 `/metrics/query`"，所以它没有多给出任何能力面。
+
+    ⛔ **不是第二条执行路径**：合规判定走 `build_metric_sql`（与保存后取数同一份），
+    执行走 `_run_readonly`（RLS + 成本闸 + 行数上限 + 出口脱敏）。
+    ⚠️ 与真取数的一处**有意差别**：⛔ 不写结果缓存（未保存的 SQL 没有稳定身份，
+    缓存键含 SQL 本身就够、但缓存条目会越攒越多，且"试跑"本来就该看到当下真实结果）。
+    """
+    username = require_permission(request, "semantic")
+    tenant_id = get_tenant(request)
+    role = request.scope.get("role", "viewer")
+
+    if bool(req.start) != bool(req.end):
+        raise HTTPException(status_code=400, detail="试跑的时间窗口要嘛两端都给，要嘛都不给")
+    connector = get_connector(tenant_id, req.datasource_id, req.db_name, req.db_names)
+    tables = connector.get_all_tables_info()
+    # 未保存的指标 = 一个自带 `sql_text` 的临时对象 —— 交给**同一个** `build_metric_sql`，
+    # 而不是在这里另写一份"预览用"的校验（两份必然分叉）。
+    metric = SimpleNamespace(
+        source_kind="sql", sql_text=req.sql_text, name="（未保存）",
+        expr="", default_table="", default_filter="",
+    )
+    query = MetricQueryRequest(
+        metric="preview", limit=req.limit,
+        # `field` 对 SQL 型指标无意义（时间列写在语句里），只借它承载两端日期。
+        time_range=(TimeRange(field="window", start=req.start, end=req.end)
+                    if req.start else None),
+        datasource_id=req.datasource_id, db_name=req.db_name, db_names=req.db_names,
+    )
+    sql = build_metric_sql(metric, query, tables, dialect=connector._get_dialect_name())
+
+    out = await _run_readonly(
+        sql, tenant_id=tenant_id, username=username, role=role, request=request,
+        datasource_id=req.datasource_id or "", db_name=req.db_name or "",
+        db_names=req.db_names,
+    )
+    out.pop("_rls_rule_ids", None)
+    audit_action(request, "指标试跑",
+                 f"SQL 型指标试跑｜{out['sql'][:120]}｜rows={out.get('row_count', 0)}")
+    # ⛔ 不调 `_count`：`api_key_usage` 只有「成功/失败」两档，试跑不是一次"指标取数"，
+    # 给它编第三个桶只会让管理页的「近 7 天调用 / 失败」失真。
+    return {"metric": metric.name, **out}
+
+
+@router.post("/sql/suggest", dependencies=_GATE)
+async def suggest_sql_metric(req: SqlSuggestRequest, request: Request):
+    """「把问答里这条 SQL 存成指标」—— 先看它**能不能按期跑**。
+
+    动机：NL2SQL 生成的 SQL 通常把时间范围写死成字面量。原样存成指标**不会报错**，
+    但定期报告每期都会取同一段（`render()` 里那条 400 挡的正是这个形状）。
+    所以存之前把"能不能换成 `{{start}}` / `{{end}}`"摆到用户眼前，由他确认。
+
+    ⛔ **不执行、不查表、不写库**：纯 AST 分析，返回的只是建议（`rewritten` 为空
+    就是"不建议自动改"，原因在 `notes` 里）。要真数据请调 `/sql/preview`。
+    权限与 `/sql/preview` 同一档（`semantic` = 写指标）：能存指标的人才需要这句建议。
+    """
+    from ..semantic import sql_metric as SM
+
+    require_permission(request, "semantic")
+    tenant_id = get_tenant(request)
+    dialect = ""
+    try:
+        # 只借方言：PG 的 `::date` / `ILIKE` 按 mysql 解析会直接失败，从而**白丢建议**。
+        connector = get_connector(tenant_id, req.datasource_id, req.db_name, req.db_names)
+        dialect = connector._get_dialect_name() or ""
+    except Exception:  # noqa: BLE001 - 拿不到方言不影响给建议，按默认解析
+        dialect = ""
+    try:
+        out = SM.suggest_tokens(req.sql_text, dialect=dialect or "mysql")
+    except SM.SqlMetricError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    # `out["sql"]` 是**剥过注释/结尾分号**的那份 —— 弹窗照它显示、保存也照它存。
+    return {"dialect": dialect or "mysql", **out}

@@ -2981,7 +2981,16 @@ FILE_EXPORT = ToolSpec(
         "`{\"type\":\"bar\",\"title\":\"8 月立案数\",\"x\":\"month\",\"series\":[\"cases\"]}`。\n"
         "🔴 **不要写数据** —— 图里的数字由平台从你**这一次运行里最近一次 `sql_query`** "
         "的结果中按列名取，所以 `x` / `series` 必须**逐字等于**那次结果的列名"
-        "（先查询、再画图）。`type` 可选 bar / line / area / pie。"
+        "（先查询、再画图）。`type` 可选 bar / hbar（横条）/ line / area / "
+        "stack / stack_pct（堆叠 / 百分比堆叠）/ pie / donut（环形）/ funnel（漏斗）/ "
+        "heatmap（热力图）/ waterfall（瀑布）/ scatter / "
+        "map（地图：按 `x` 的区域名匹配离线边界包，必须再写 `map` 地图包键，"
+        "例如 `3301` 是杭州市；不确定包键时别用地图，改用柱状图）；"
+        "散点图要把两根数值列按顺序写进 `series`（第一根是 x、第二根是 y），"
+        "`x` 那一列只当点的标签；热力图要额外写 `group`（第二个分类列，作纵轴），"
+        "`series` 只放 1 列数值，且同一格只能有一个数；"
+        "瀑布图的 `series` 是 1 列**逐行增减量**（按月写净增 / 净减），"
+        "行序就是阶段顺序，平台会自动补最后一根「合计」。"
         "⚠️ 图片地址只支持内联 data URI，⛔ http 链接会被忽略；"
         "xlsx / csv 不出图（要出图请选 docx / pdf / pptx）。"
         "⚠️ 当前部署若未开启图形渲染，Mermaid 会按源码原样保留 —— "
@@ -2990,6 +2999,12 @@ FILE_EXPORT = ToolSpec(
         "要导成 Excel 或 CSV 时尤其注意。\n"
         "⚠️ 这是**写操作**，会先请用户确认；确认后**每次都会产生一个新文件**，"
         "不会覆盖之前导出的。\n"
+        "🔴 **同一轮只在定稿时导一次**：导出前先核对正文里的数字与图表的列名/序列数"
+        "（`series` 最多 4 列，且必须逐字等于最近一次查询的列名）。"
+        "⛔ 不要先导一版、发现问题再导一版 —— 那会让对话里多出两份文件，"
+        "而旧的那份**不会被覆盖**，用户很难判断该用哪一份。"
+        "确有必要再导（用户明确要求，或第一份已经明显不能用）：导之前用一句话说清"
+        "「这次是重导、上一份作废」，别让两份看起来一样新。\n"
         "⚠️ 导出的是**文件**，不是把长内容贴进回答里：内容放进 `content` 参数，"
         "回复里只说一句「文件已生成，可以在『文件』里下载」，⛔ 别把正文再抄一遍。"
     ),
@@ -3145,6 +3160,13 @@ async def _report_generate(args: dict, ctx: ToolCtx) -> str:
     unknown_sources = sorted(set(sources) - result_labels - result_keys)
 
     period = str(args.get("period") or "").strip()
+    if not period:
+        # 🆕 2026-11-04：模型没给期次 ⇒ 按**模板自己的排期**（`periodic_default`）
+        # 推上一完整周期 —— 与计划/定时链路同一个 `derive_from_cron`。
+        # 🔴 模板没写排期 ⇒ 返回空 `Period()` ⇒ 照旧「未识别时间区间」，⛔ 不猜。
+        from ..report.period import derive_from_cron
+
+        period = derive_from_cron(getattr(spec, "periodic_default", ""))
 
     async def _fetch(metric: str, slot) -> dict:
         # 🆕 B1d：请求体与回环调用**唯一实现在 `report/runner.py`** ——
@@ -3177,7 +3199,7 @@ async def _report_generate(args: dict, ctx: ToolCtx) -> str:
         一份没有叙述的报告仍然有用，一份被工具超时掐掉的报告什么都没有。
         """
         from ..config import settings
-        from ..report.narrative import NARRATIVE_TIMEOUT_S, write_narrative
+        from ..report.narrative import narrative_timeout, write_narrative
 
         left = (float(settings.agent_tool_report_timeout) - 15.0
                 - (time.monotonic() - started))
@@ -3185,7 +3207,7 @@ async def _report_generate(args: dict, ctx: ToolCtx) -> str:
             return {}, "本次生成的时间预算不足，没有写叙述"
         return await write_narrative(payload, tenant_id=ctx.tenant_id,
                                      username=ctx.username,
-                                     timeout=min(NARRATIVE_TIMEOUT_S, left))
+                                     timeout=min(narrative_timeout(), left))
 
     built = await build_report(spec, bindings=merged, fetch_metric=_fetch,
                                # 🆕 S1：期次对象接管 `{period}`。空串 ⇒ 「未识别时间区间」，
@@ -3215,6 +3237,21 @@ async def _report_generate(args: dict, ctx: ToolCtx) -> str:
     footnote += f"（详见 report_runs#{run_id}）\n" if run_id else "。\n"
     content = built.markdown + footnote
 
+    # 🆕 2026-11-04：叙述里的示意图（Mermaid）→ PNG，与定期链路**同一份实现**。
+    # 🔴 漏掉这一处 ⇒ 对话里生成的报告里是源码块、定时发的是图（而两边都"成功"）。
+    images = dict(built.images or {})
+    diagram_note = ""
+    if spec.format != "md":
+        from ..utils.mermaid_render import extract_sources, render_all
+
+        sources = extract_sources(content)
+        if sources:
+            rendered = await render_all(content)
+            images.update(rendered)
+            if len(rendered) < len(sources):
+                diagram_note = (f"{len(sources) - len(rendered)} 张示意图没有渲染出来，"
+                                "文档里按源码块保留")
+
     # 🆕 批 C：装帧。对话这条路与定期计划**同一份**入参构造（`cover_payload`），
     # 否则"对话里生成的报告没有封面、定时发的有"会在同一份模板上长成两个样子。
     cover = None
@@ -3224,7 +3261,7 @@ async def _report_generate(args: dict, ctx: ToolCtx) -> str:
         cover = cover_payload(spec, built.title, _sign_off(ctx.tenant_id))
     file_msg = await _file_export(
         {"content": content, "format": spec.format, "title": built.title}, ctx,
-        extra_images=built.images, theme=theme, cover=cover)
+        extra_images=images, theme=theme, cover=cover)
 
     # 🆕 B1i：多指标槽位下 `ok_count + gap_count` 是**指标数**、可能多于槽位数
     # ⇒ 照旧说「3 个数据槽位」会让模型念出「3 个槽位取到 5 个」这种自相矛盾的话。
@@ -3243,6 +3280,9 @@ async def _report_generate(args: dict, ctx: ToolCtx) -> str:
         bits.append("⚠️ 这些槽位的图表**没有画出来**（正文里已写成一行说明）："
                     + "；".join(built.chart_failures)
                     + "。如实告诉用户，⛔ 不要说「图已经画好了」。")
+    if diagram_note:
+        bits.append("⚠️ " + diagram_note + "。如实告诉用户，"
+                    "⛔ 不要说「示意图已经画好了」。")
     # 🆕 B1c：叙述是可选面 —— 没写成就如实说，⛔ 别让用户以为报告里那段是模型写的。
     if built.narrative_error:
         bits.append("⚠️ 这份报告的**叙述段没有写成**（原因：" + built.narrative_error
@@ -3288,6 +3328,11 @@ REPORT_GENERATE = ToolSpec(
         "没绑定、指标不可见或取数失败的槽位，报告里会写「⚠️ 缺数据：<原因>」——"
         "这是正常结果，如实转述即可。\n"
         "⚠️ 这是**写操作**，会先请用户确认；每次生成都会产生一个新文件。\n"
+        "🔴 **同一轮只生成一次**：动手前先把模板槽位、指标名、报告时段都核对好。"
+        "⛔ 不要先生成一版、发现缺数或口径不对再生成一版 —— 用户会收到两份报告，"
+        "旧的那份**不会被覆盖**。槽位缺数是**正常结果**（报告里写「⚠️ 缺数据：<原因>」），"
+        "如实转述即可，⛔ 不必为此重生成一份。"
+        "确有必要再生成（用户明确要求）：说清「这次是重生成、上一份作废」。\n"
         "可用模板：\n" + _report_catalog_text()
     ),
     input_schema={

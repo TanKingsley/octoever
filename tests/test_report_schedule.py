@@ -574,6 +574,74 @@ def test_outgoing_mail_always_carries_date_and_message_id(monkeypatch):
 #  变异装置（`python scripts/mutate.py tests/test_report_schedule.py`）
 # ══════════════════════════════════════════════════════════
 
+# ══════════════════════════════════════════════════════════
+#  🆕 轴 C：计划级文件格式
+# ══════════════════════════════════════════════════════════
+
+def _fmt_spec(*, layout: str = "plain", cover: bool = False,
+              fmt: str = "docx") -> ReportSpec:
+    return ReportSpec(
+        id="fmt_fx", name="夹具周报", description="", visual="business",
+        sections=(SectionSpec(heading="本周概况",
+                              metrics=(MetricSlot(label="起数", metric="起数"),)),),
+        title_template="夹具周报（{period}）", requires_modules=("nl2sql",),
+        format=fmt, layout=layout, cover=cover,
+    )
+
+
+def test_a_plan_format_overrides_the_template_and_empty_follows_it(monkeypatch):
+    """`""` = 跟随模板（⛔ 不是"默认 docx"：模板自己是 md 时留空就该跟它）。"""
+    monkeypatch.setattr(sch, "resolve_for_tenant", lambda *a, **k: (_fmt_spec(fmt="md"), ""))
+
+    picked, err = sch.resolve_plan_spec(_TID, _make_plan(format="pdf"))
+    assert err == "" and picked.format == "pdf", "计划选了格式 ⇒ 运行时必须是它"
+
+    followed, err = sch.resolve_plan_spec(_TID, _make_plan())
+    assert err == "" and followed.format == "md", "计划留空 ⇒ 继承模板（⛔ 别降成 docx）"
+
+
+def test_a_plan_format_conflicting_with_layout_or_cover_is_a_clean_error(monkeypatch):
+    """🔴 在 `resolve_plan_spec` 就成"人话错误"，⛔ 不让它跑到导出层才炸。"""
+    monkeypatch.setattr(sch, "resolve_for_tenant",
+                        lambda *a, **k: (_fmt_spec(layout="official"), ""))
+    spec, err = sch.resolve_plan_spec(_TID, _make_plan(format="pdf"))
+    assert spec is None and "只支持通用版式" in err
+
+    monkeypatch.setattr(sch, "resolve_for_tenant",
+                        lambda *a, **k: (_fmt_spec(cover=True), ""))
+    spec, err = sch.resolve_plan_spec(_TID, _make_plan(format="md"))
+    assert spec is None and "封面" in err
+
+    # 计划显式关掉封面 ⇒ 模板那份 True 被覆盖，非 docx 就合法了（判顺序：先装帧后格式）
+    spec, err = sch.resolve_plan_spec(_TID, _make_plan(format="pdf", cover=False))
+    assert err == "" and spec.format == "pdf"
+
+
+def test_a_plan_range_is_used_as_the_period_and_not_rederived_from_cron():
+    """计划存了统计区间 ⇒ 期次**就是那一段**（`source="manual"`，⛔ 再按 cron 推）。
+
+    🔴 两条腿必须一致：定时与「手工跑一次」都走 `_period_for` ⇒ 同一段。
+    变异：`_period_for` 里丢掉 range 那支 ⇒ 红（标题会变回"上一周"）。
+    """
+    plan = _make_plan(cron="0 8 * * 1",
+                      range_start="2026-10-01", range_end="2026-10-31")
+    per = sch._period_for(plan)
+    assert per.start == "2026-10-01" and per.end == "2026-10-31"
+    assert per.source == "manual", "人工指定的区间⛔ 带「按计划周期推导」"
+    assert per.note() == ""
+
+    # 没配区间 ⇒ 老行为：按 cron 推上一完整周（这里是 9/28~10/4）
+    plain = sch._period_for(_make_plan(cron="0 8 * * 1"))
+    assert plain.source == "plan" and plain.start and plain.end
+
+
+def test_an_unknown_format_stored_on_the_plan_is_a_clean_error(monkeypatch):
+    """老库 / 手改库：不认识的格式不静默当 docx（那会"每期发错文件却不报错"）。"""
+    monkeypatch.setattr(sch, "resolve_for_tenant", lambda *a, **k: (_fmt_spec(), ""))
+    spec, err = sch.resolve_plan_spec(_TID, _make_plan(format="doc"))
+    assert spec is None and "不支持" in err
+
+
 MUTATIONS = [
     (
         "B1d-1 同分钟占坑去掉（跨实例双发）",
@@ -664,6 +732,35 @@ MUTATIONS = [
         '    msg["Date"] = formatdate(localtime=True)\n    msg["Message-ID"] = make_msgid()',
         "    pass",
         "tests/test_report_schedule.py::test_outgoing_mail_always_carries_date_and_message_id",
+    ),
+    # ── 轴 C：计划级文件格式 ──
+    (
+        "C1 计划格式不覆盖模板（用户选了 PDF、每期还是 docx）",
+        "src/octoever/report/scheduler.py",
+        "        spec = dataclasses.replace(spec, format=fmt)",
+        "        pass",
+        "tests/test_report_schedule.py::test_a_plan_format_overrides_the_template_and_empty_follows_it",
+    ),
+    (
+        "C2 格式与版式冲突不拦（每期跑到导出层才失败）",
+        "src/octoever/report/scheduler.py",
+        '        if spec.layout != "plain" and fmt != "docx":',
+        "        if False:",
+        "tests/test_report_schedule.py::test_a_plan_format_conflicting_with_layout_or_cover_is_a_clean_error",
+    ),
+    (
+        "C3 不认识的格式静默当 docx",
+        "src/octoever/report/scheduler.py",
+        "        if fmt not in REPORT_FORMATS:",
+        "        if False:",
+        "tests/test_report_schedule.py::test_an_unknown_format_stored_on_the_plan_is_a_clean_error",
+    ),
+    (
+        "B3d-2 计划配了区间仍按 cron 推（定时报告每期都写「上一周」）",
+        "src/octoever/report/scheduler.py",
+        "    window = _plan_range(plan)\n    if window:",
+        "    window = _plan_range(plan)\n    if False:",
+        "tests/test_report_schedule.py::test_a_plan_range_is_used_as_the_period_and_not_rederived_from_cron",
     ),
 ]
 
@@ -775,3 +872,86 @@ def _cover_fixture():
                               metrics=(MetricSlot(label="起数", metric="起数"),)),),
         title_template="夹具周报（{period}）", requires_modules=("nl2sql",),
     )
+
+
+# ══════════════════════════════════════════════════════════
+#  🆕 批 C②：没跑成时**通知创建者**（不是只通知收件人）
+# ══════════════════════════════════════════════════════════
+
+def _wire_failing_run(monkeypatch, *, status: str = "failed", gaps=None):
+    """取数与送达都换成替身：这条用例只关心**铃铛**里多没多一条。"""
+    monkeypatch.setattr(sch, "resolve_for_tenant",
+                        lambda _tid, rid, ov=None: (_spec(), ""))
+    monkeypatch.setattr(sch, "_creator_available", lambda *a: True)
+
+    async def _gen(spec, **kw):
+        # `ok` 只表示"文件生成出来了"；`partial` 也是 `ok=True`（见 `runner.generate_report`）。
+        return {"ok": status in ("ok", "partial"), "status": status, "run_id": "run-1",
+                "title": "夹具周报", "error": "" if status != "failed" else "取数失败：连接超时",
+                "gaps": list(gaps or []), "attachment_id": ""}
+
+    monkeypatch.setattr(sch, "generate_report", _gen)
+
+    async def _no_deliver(*a, **kw):
+        return None
+
+    monkeypatch.setattr(sch.ReportScheduler, "_deliver", _no_deliver)
+
+
+def _inbox(owner: str) -> list:
+    from octoever.alerts.inbox import NotificationInbox
+
+    return NotificationInbox(_TID, owner).list(page_size=50)["items"]
+
+
+def test_a_failed_run_notifies_the_creator_even_when_not_a_recipient(monkeypatch):
+    """🔴 创建者不在收件人里 ⇒ 今天他**永远不知道**这份计划一直在失败。
+    变异：`_notify_creator` 整个不调 ⇒ 这条变红。"""
+    _wire_failing_run(monkeypatch)
+    plan = _make_plan(recipients=["bob"])
+    asyncio.run(_new_scheduler()._run(plan, "202610300800"))
+
+    items = _inbox("alice")
+    assert len(items) == 1, items
+    assert "没跑成" in items[0]["title"]
+    assert "取数失败：连接超时" in items[0]["body"]
+    assert _inbox("bob") == [], "收件人那条是 `deliver` 的事，这里已替身掉"
+
+
+def test_a_partial_run_also_notifies_and_names_the_gap_count(monkeypatch):
+    """「有槽位缺数据」⛔ 也算失败通知的一档 —— 报告出来了但数不全，收件人照收，
+    创建者更该知道。"""
+    _wire_failing_run(monkeypatch, status="partial",
+                      gaps=[{"section": "总览", "slot": "起数"}])
+    plan = _make_plan(recipients=["bob"])
+    asyncio.run(_new_scheduler()._run(plan, "202610300801"))
+
+    items = _inbox("alice")
+    assert len(items) == 1, items
+    assert "缺数据" in items[0]["title"]
+    assert "缺数据的槽位 1 个" in items[0]["body"]
+
+
+def test_a_successful_run_writes_no_notification(monkeypatch):
+    """成功不打扰：`ok` 还发"失败提醒"就是狼来了。"""
+    _wire_failing_run(monkeypatch, status="ok")
+    plan = _make_plan(recipients=["bob"])
+    asyncio.run(_new_scheduler()._run(plan, "202610300802"))
+    assert _inbox("alice") == []
+
+
+def test_switching_it_off_really_silences_it(monkeypatch):
+    """`notify_on_failure=False` 是**有效值**（变异：判据写成 truthy ⇒ 关不掉）。"""
+    _wire_failing_run(monkeypatch)
+    plan = _make_plan(recipients=["bob"], notify_on_failure=False)
+    asyncio.run(_new_scheduler()._run(plan, "202610300803"))
+    assert _inbox("alice") == []
+
+
+def test_no_second_notification_when_the_creator_is_a_recipient(monkeypatch):
+    """创建者自己在收件人里 ⇒ `deliver` 已经给他写过一条（标题里就有原因），
+    ⛔ 再写一条只是同一个事实在铃铛里出现两次。"""
+    _wire_failing_run(monkeypatch)
+    plan = _make_plan(recipients=["alice"])
+    asyncio.run(_new_scheduler()._run(plan, "202610300804"))
+    assert _inbox("alice") == []

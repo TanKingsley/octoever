@@ -14,6 +14,14 @@
     if (names.length) parts.push('db_names=' + encodeURIComponent(names.join(',')));
     return parts.length ? '?' + parts.join('&') : '';
   },
+  // 与 `_dsQuery` **同源同口径**，只是形态不同：POST 端点要的是 body 里的三个键。
+  // ⚠️ 两处必须一起改 —— 只改一处 = 有个端点按默认数据源跑（不报错，但结果不是当前库的）。
+  Q._dsBody = function() {
+    const ds = (this.opts && this.opts.datasourceId) || '';
+    const db = (this.opts && this.opts.dbName) || '';
+    const names = (this.opts && this.opts.dbNames && this.opts.dbNames.length) ? this.opts.dbNames : [];
+    return { datasource_id: ds || null, db_name: db || null, db_names: names.length ? names : null };
+  },
   Q.loadSchema = async function(datasourceId, dbName, dbNames) {
     const ds = datasourceId !== undefined ? (datasourceId || '') : (this.opts && this.opts.datasourceId) || '';
     const db = dbName !== undefined ? (dbName || '') : (this.opts && this.opts.dbName) || '';

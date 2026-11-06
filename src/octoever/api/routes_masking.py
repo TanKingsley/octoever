@@ -7,7 +7,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 
 from ..utils.data_levels import LEVELS, get_levels_store, get_policy_store
-from ..utils.data_masking import get_masker
+from ..utils.data_masking import MASK_NONE, MASK_RULES, get_masker
 from ..utils.permissions import require_permission
 from .deps import audit_action, get_tenant
 
@@ -37,10 +37,19 @@ async def set_masking_rule(request: Request):
 
     if not table or not column:
         raise HTTPException(status_code=400, detail="table 和 column 不能为空")
+    # 🆕 规则名必须是已知值 / `none`（豁免自动检测）/ 空串（取消）。
+    # 🔴 以前这里**不校验**：拼错的规则名会静默存下、脱敏时查不到函数 ⇒ 一个字节都不改，
+    # 而审计里却写着「配了这条规则」。宁可 400。
+    allowed = {name for name, _, _, _ in MASK_RULES} | {MASK_NONE, ""}
+    if rule not in allowed:
+        raise HTTPException(status_code=400,
+                            detail="rule 必须是 " + "、".join(sorted(allowed - {""}))
+                            + " 或空串（取消）")
 
     masker = get_masker(get_tenant(request))
     masker.set_config(table, column, rule)
-    audit_action(request, "修改脱敏规则", f"{table}.{column} -> {rule or '取消'}")
+    audit_action(request, "修改脱敏规则",
+                 f"{table}.{column} -> {'不脱敏（跳过自动检测）' if rule == MASK_NONE else (rule or '取消')}")
     logger.info(f"脱敏规则: {table}.{column} rule={rule or '取消'}")
     return {"status": "ok"}
 

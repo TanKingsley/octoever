@@ -745,11 +745,11 @@ const CHAT_FNS = CH.fns
      抠那段 `if (…) {…}`（⛔ 别 `flat(CHAT_FNS.tool_result)`：那是 `undefined`，
      整条断言会**恒红**，而红的原因跟被测代码毫无关系）。 */
   {
-    const m = chatScript.match(/if\s*\(\s*p\s*&&\s*p\.tool === 'file_export'\s*&&\s*evt\.ok\s*\)\s*\{([^}]*)\}/)
+    const m = chatScript.match(/if\s*\(\s*p\s*&&\s*isFileTool\(p\.tool\)\s*&&\s*evt\.ok\s*\)\s*\{([^}]*)\}/)
     const body = m ? m[1] : ''
     assert(!!m && /app\.noteExported\(\)/.test(body) && /refreshAtts\(true\)/.test(body)
       && !/filesUnread/.test(body),
-      'Ⓥ19 🔴🔴 提醒挂在 `if (p && p.tool === \'file_export\' && evt.ok)` 上、'
+      'Ⓥ19 🔴🔴 提醒挂在 `if (p && isFileTool(p.tool) && evt.ok)` 上、'
       + '走的是 store 的 `app.noteExported()` —— ⛔ 别就地 `app.filesUnread++`：'
       + '就地那一下把「有没有新文件」变成**客户端自己编的数**，而导出可能**根本没落库**'
       + '（格式不认识 / 写盘失败），角标于是指向一份不存在的文件；'
@@ -773,17 +773,67 @@ const CHAT_FNS = CH.fns
     assert(CHAT_FNS.trackExportGate
       && flat(CHAT_FNS.applyRow).includes('trackExportGate(')
       && flat(CHAT_FNS.onTaskEnd).includes('trackExportGate(')
-      && /pending_decisions[^;]*tool === 'file_export'/.test(g)
+      && /pending_decisions[^;]*isFileTool\(/.test(g)
       && g.includes("status === 'waiting_human'")
       && iTerm >= 0 && iNote > iTerm && iRef > iTerm,
       'Ⓥ20 🔴🔴 「批准之后才落地的那份导出」由 `trackExportGate()` 收口，'
       + '且它**在 `applyRow` 与 `onTaskEnd` 两处都被调到**、'
-      + '判据认的是 `pending_decisions` 里那个 `file_export` **并且等到 `isTerminal`**'
+      + '判据认的是 `pending_decisions` 里那个产出文件的工具（`isFileTool`）**并且等到 `isTerminal`**'
       + '才重算（`app.noteExported()` + `refreshAtts(true)`）—— '
       + '🔴 只认 `tool_result` 那一帧是**接不上的**（见上面那段）；'
       + '而判据若改成"离开 `waiting_human` 的那一刻"，重算发生在工具**还没跑**的时候 ⇒ '
       + '算出来是 0，表现与"这个功能没做"一模一样'
       + `（实得 终态判@${iTerm} / 重算@${iNote} / 刷附件条@${iRef}）`)
+  }
+
+  /* 🆕 2026-11-06：**产出文件的工具是一张表**，两处判据共用它。
+     🔴 这一条答的是用户那一问（「对话里 `report_generate` 出报告，文件页有没有角标」）：
+       · `report_generate` 与 `file_export` 落的是**同一个**附件存储
+         （`agent/tools.py::_report_generate` 最后就把成品交给 `_file_export`）；
+       · 而 `filesUnread` 只有一个写点 `syncFilesUnread()`，它在对话屏的唯一入口
+         就是 `trackExportGate` 与 `HANDLERS.tool_result` 这两处。
+     ⇒ 表里少一个名字 = 那条路的角标**永远不动**（要刷新才动），而且**不报错**。
+     ⚠️ 后半段「⛔ 别再写字面量」是同一件事的另一半：两处各写一份判据，
+     改一处漏一处，同样静默。 */
+  {
+    const tbl = (chatScript.match(/const FILE_TOOLS = \[([^\]]*)\]/) || [])[1] || ''
+    assert(tbl.includes("'file_export'") && tbl.includes("'report_generate'")
+      && /function isFileTool\(name\)/.test(chatScript)
+      && flat(CHAT_FNS.trackExportGate).includes('isFileTool(')
+      && /isFileTool\(p\.tool\)/.test(chatScript)
+      && !/p\.tool === 'file_export'/.test(chatScript)
+      && !/d\.tool === 'file_export'/.test(chatScript),
+      'Ⓥ27 🔴🔴 产出文件的工具是一张表 `FILE_TOOLS`（`file_export` + `report_generate`）、'
+      + '由 `isFileTool()` 统一判，`trackExportGate` 与 `HANDLERS.tool_result` **两处都走它**'
+      + '—— `report_generate` 落的也是同一个附件存储；表里少一个名字 ⇒ 那条路的角标'
+      + '要等刷新才动，而且**不报错**；判据若写字面量 ⇒ 改一处漏一处，同样静默'
+      + `（实得 表=[${tbl}]）`)
+  }
+
+  /* 🆕 2026-11-06：**报告屏也会产出附件** —— 它落进创建者的「定期报告」会话，
+     与对话导出**同一个**附件存储。而角标此前只在对话那条路上重算过
+     （`noteExported` / `trackExportGate`）⇒ 报告屏生成的文件在「文件」里看得见、
+     角标却一直是旧数。用户报障原话：「调度主页生成的文件有角标，报告页面生成的没有」。
+
+     🔴 两个判据缺一不可：
+     ① 收口函数只看 `out.ok` —— `ok=false`（导出失败 / 没能归档）时服务端**没有新行**，
+        重算出来自然是旧数；就地 `filesUnread++` 会指向一份不存在的文件（同 Ⓥ19）。
+     ② **三条**入口都要调：立即生成 / 自由生成真出件 / 计划立即运行。
+        漏一条 = 那条路上角标永远不动，而另外两条看着都好（本仓第 24 条陷阱的形状）。 */
+  {
+    const helper = flat(APP_FNS.noteReportSaved)
+    const callers = ['reportGenerate', 'reportFreeGenerate', 'runReportPlan']
+    const missed = callers.filter(n => !flat(APP_FNS[n]).includes('noteReportSaved('))
+    assert(!!helper && /out\s*&&\s*out\.ok/.test(helper)
+      && helper.includes('syncFilesUnread(') && !helper.includes('filesUnread'),
+      'Ⓢ12 🔴 报告产出的文件走**同一个**收口 `noteReportSaved(out)`：只在 `out.ok` 时'
+      + '拿服务端列表**重算**，⛔ 不就地 `filesUnread++`（后者编得出一份不存在的文件）'
+      + `（实得 取到=${!!helper}）`)
+    assert(missed.length === 0,
+      'Ⓢ13 🔴 三条产出文件的报告入口**都**调了 `noteReportSaved` —— '
+      + '立即生成 / 自由生成真出件 / 计划立即运行；'
+      + '漏一条 = 那条路上角标永远不动，而另外两条看着都好'
+      + `（漏了：${JSON.stringify(missed)}）`)
   }
 
   /* 🔴🆕 2026-10-07：**刚生成的那一份**在条上高亮（用户拍板：「当前对话生成的文件，
@@ -1935,9 +1985,21 @@ const MUTATIONS = [
 
   ['V16 🔴🔴 提醒不判工具名（且丢了 `p &&` 那半句：任何工具成功都去重算一遍）',
    'src/views/ChatView.vue',
-   [["    if (p && p.tool === 'file_export' && evt.ok) {\n      app.noteExported()",
+   [["    if (p && isFileTool(p.tool) && evt.ok) {\n      app.noteExported()",
      "    if (p) {\n      app.noteExported()"]],
    'Ⓥ19 🔴🔴'],
+
+  ['V31 🔴🔴 表里漏掉 `report_generate`（一轮里只调它时，角标永远不刷新、也不报错）',
+   'src/views/ChatView.vue',
+   [["const FILE_TOOLS = ['file_export', 'report_generate']",
+     "const FILE_TOOLS = ['file_export']"]],
+   'Ⓥ27 🔴🔴'],
+
+  ['V32 🔴🔴 `trackExportGate` 退回字面量判据（两处判据各写一份，改一处漏一处）',
+   'src/views/ChatView.vue',
+   [["(row.pending_decisions || []).some(d => d && isFileTool(d.tool))",
+     "(row.pending_decisions || []).some(d => d && d.tool === 'file_export')"]],
+   'Ⓥ27 🔴🔴'],
 
   ['A3 🔴🔴 角标不判是哪一项（侧栏**每一项**都顶着同一个数字）',
    'src/App.vue',
@@ -2276,6 +2338,19 @@ const MUTATIONS = [
    'src/components/DocxPreview.vue',
    [['      useBase64URL: true,\n', '      useBase64URL: false,\n']],
    'Ⓕ36 🔴🔴'],
+
+  ['S12 🔴🔴 自由生成真出件漏了 `noteReportSaved`（那一条路上角标永远不动，'
+   + '而立即生成与计划试跑两条看着都好 —— 本仓第 24 条陷阱的形状）',
+   'src/stores/app.js',
+   [["    noteReportSaved(out)   // 同 `reportGenerate`：产物是附件 ⇒ 角标要重算\n", '']],
+   'Ⓢ13'],
+
+  ['S13 🔴🔴 收口函数就地 `filesUnread.value++`（角标变成客户端自己编的数，'
+   + '指向一份可能根本没落库的文件）',
+   'src/stores/app.js',
+   [["    if (out && out.ok) void syncFilesUnread()",
+     "    if (out && out.ok) filesUnread.value++"]],
+   'Ⓢ12'],
 
   ['F44 🔴🔴 `docbad` 并进 `error`（"排不出原样"被说成"读不到文件"，字节明明取到了）',
    'src/views/FilesView.vue',

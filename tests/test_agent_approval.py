@@ -1012,6 +1012,30 @@ def test_get_task_sends_replayable_per_decision(_api_user, monkeypatch):
     assert all("grant_id" not in d for d in body["pending_decisions"]), body
 
 
+def test_get_task_sends_prior_approved_counts(_api_user, monkeypatch):
+    """🔴 每条待决行带上「本轮这个工具已经批准过几次」—— 审批卡靠它答「这是第几份」。
+
+    用户报障「问一次出两份」：模型先导一版、发现数字/图表问题后又导一版，
+    而两次审批卡的标题都只写工具名，看不出第二次会**再产生**一份新文件。
+
+    判据钉两件事：
+    ① **只数 `approved`** —— 被拒的那次没有产生文件，算进去会把第 2 份说成第 3 份；
+    ② 计数按**任务**（一轮问答及其所有恢复）收口，⛔ 不是按会话/全空间。
+    """
+    _open_the_gate(monkeypatch)
+    st, tid, ids = _task_with_decisions(["file_export", "file_export", "file_export"])
+    assert st.decide(tid, ids[0]["id"], approve=True, username="u") == "ok"
+    assert st.decide(tid, ids[1]["id"], approve=False, username="u") == "ok"
+
+    body = _api().get(f"/api/v1/agent/tasks/{tid}").json()
+
+    pending = body["pending_decisions"]
+    assert len(pending) == 1 and pending[0]["id"] == ids[2]["id"], pending
+    assert pending[0]["prior_approved"] == 1, (
+        "被拒的那一次也被算进了「已生成」—— 卡片会把第 2 份说成第 3 份："
+        f"{pending[0]}")
+
+
 def test_an_unresolvable_tool_name_fails_closed_to_not_replayable(
         _api_user, monkeypatch):
     """🔴 **认不出来 ⇒ `False`**（说更重的那一档）—— 本批最有价值的一个方向。
@@ -1235,6 +1259,21 @@ MUTATIONS = [
      "            if decided == DECISION_APPROVED:\n",
      "            if decided != DECISION_REJECTED:\n",
      "tests/test_agent_approval.py::test_a_pending_or_missing_decision_fails_closed"),
+
+    # 🔴 审批卡靠 `prior_approved` 答「这是本轮第几份文件」。两种改法都会让卡片
+    #    说错数，而且都**不报错**：界面显示「这将是第 1 份」而其实是第 3 份。
+    ("A2 get_task 不送本轮已批准计数（卡片永远说「这是第 1 份」）",
+     "src/octoever/api/routes_agent.py",
+     "    approved = store.approved_tool_counts(task_id)",
+     "    approved = {}",
+     "tests/test_agent_approval.py::test_get_task_sends_prior_approved_counts"),
+    # ⚠️ 只删过滤条件、不动分组：被拒的那次也算进「已生成」。
+    ("A3 被拒的那次也算进已生成（第 2 份被说成第 3 份）",
+     "src/octoever/agent/task_store.py",
+     "                        DecModel.tenant_id == self._tenant_id,\n"
+     "                        DecModel.status == DECISION_APPROVED)",
+     "                        DecModel.tenant_id == self._tenant_id)",
+     "tests/test_agent_approval.py::test_get_task_sends_prior_approved_counts"),
 ]
 
 

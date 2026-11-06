@@ -24,7 +24,7 @@ SECTION_FIELDS = {
     "terms": ("aliases", "definition", "sql_fragment", "tags", "category"),
     "metrics": ("aliases", "expr", "default_table", "default_filter", "format",
                 "target", "category", "definition", "published", "visible_roles",
-                "time_column", "group_columns"),
+                "time_column", "group_columns", "source_kind", "sql_text"),
     "relations": ("join_type", "description"),
 }
 

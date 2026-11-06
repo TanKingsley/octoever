@@ -62,7 +62,7 @@ def test_viewer_can_list_packs(client):
     r = client("pk_viewer").get("/api/v1/skill-packs")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert len(body["packs"]) == 7
+    assert len(body["packs"]) == 6   # 2026-11-01 反诈并入公安，目录少一个包
     assert all(p["installed"] is False for p in body["packs"])
     assert body["installed"] == {}
 
@@ -89,15 +89,17 @@ def test_analyst_can_install(client):
 
 def test_list_reports_installed_version_and_counts(client):
     c = client("pk_admin")
-    assert c.post("/api/v1/skill-packs/anti-fraud/install").status_code == 200
+    # 🆕 2026-11-01：「反诈」包并入「公安」（pack_id 仍是 public-security）
+    assert c.post("/api/v1/skill-packs/public-security/install").status_code == 200
 
     packs = {p["pack_id"]: p for p in c.get("/api/v1/skill-packs").json()["packs"]}
-    af = packs["anti-fraud"]
-    assert af["installed"] is True
-    assert af["installed_version"] == "1.0.0"
-    assert af["updatable"] is False
-    assert af["counts"] == {"terms": 15, "metrics": 8, "relations": 6}
-    assert af["installed_counts"] == {"terms": 15, "metrics": 8, "relations": 6}
+    ps = packs["public-security"]
+    assert ps["installed"] is True
+    assert ps["installed_version"] == "1.1.0"   # 🆕 2026-11-01 并包批次
+    assert ps["updatable"] is False
+    # 🆕 2026-11-01：公安 30 条通用 + 反诈 14 条并入；指标 14 + 战果 6
+    assert ps["counts"] == {"terms": 44, "metrics": 20, "relations": 6}
+    assert ps["installed_counts"] == {"terms": 44, "metrics": 20, "relations": 6}
     # 未装的包不能报实有行数
     assert packs["finance"]["installed_counts"] is None
 
@@ -188,7 +190,7 @@ def test_presets_list_keeps_old_shape_and_adds_installed(client):
     c.post("/api/v1/skill-packs/finance/install")
 
     rows = c.get("/api/v1/semantic/presets").json()
-    assert len(rows) == 7
+    assert len(rows) == 6   # 2026-11-01 反诈并入公安
     fin = next(r for r in rows if r["name"] == "金融")
     assert fin["terms"] == 16 and fin["metrics"] == 6      # 旧键仍在
     assert fin["pack_id"] == "finance"
@@ -199,18 +201,18 @@ def test_presets_list_keeps_old_shape_and_adds_installed(client):
 def test_import_preset_twice_second_changed_zero(client):
     """🔴 旧入口的诚实计数：第二次导入必须报 `changed == 0`。
 
-    沿用旧实现的「循环计数」⇒ 第二次仍报 `imported.terms == 30` ⇒ 红。
+    沿用旧实现的「循环计数」⇒ 第二次仍报 `imported.terms == 44` ⇒ 红。
     """
     c = client("pk_analyst")
     first = c.post("/api/v1/semantic/presets/公安")
     assert first.status_code == 200, first.text
-    assert first.json()["imported"]["terms"] == 30
+    assert first.json()["imported"]["terms"] == 44   # 2026-11-01 反诈并入
 
     second = c.post("/api/v1/semantic/presets/公安")
     assert second.status_code == 200, second.text
     assert second.json()["changed"] == 0
     assert second.json()["imported"] == {"terms": 0, "metrics": 0, "relations": 0}
-    assert second.json()["skipped"]["terms"] == 30
+    assert second.json()["skipped"]["terms"] == 44
 
 
 def test_import_preset_unknown_is_404(client):

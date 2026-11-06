@@ -472,6 +472,29 @@ class Settings(BaseSettings):
     # 120 = 3 波 × 30s + 导出余量。⚠️ 与槽位总数上限（`report/spec.MAX_SLOTS_PER_REPORT`）
     # 是同一个预算的两半 —— 改任意一边都要重算另一边。
     agent_tool_report_timeout: float = 120.0
+    # 🆕 2026-11-05：报告**叙述阶段**是否允许模型按需检索知识库（默认关）。
+    # 关 ⇒ 叙述只写文字，与加这个能力之前逐字节一致；开 ⇒ 模型自己判断要不要查，
+    # 只给它 `kb_search` / `kb_list`（`report/enrich.py`），⛔ 不给任何数据工具。
+    # 本空间可用 `Tenant.config["report_narrative_tools"]`（JSON 布尔）覆盖这一档。
+    # ⚠️ 读点是**每次叙述调用**（`report/enrich.py::tools_enabled`）⇒ 可热改。
+    agent_report_narrative_tools: bool = False
+    # 🆕 2026-11-06：报告链的**四档预算**（平台配置 › 智能调度 › 报告链）。
+    # 全部在**调用时现读**（`utils/chart_render.py::render_timeout`、
+    # `report/narrative.py::narrative_timeout`、`report/enrich.py::max_seconds/max_rounds`、
+    # `report/free_plan.py::planner_timeout`）⇒ 改完即生效，⛔ 不用重启。
+    # 🔴 这四档决定的是**超时与成本**，不是业务口径：
+    #    调大 ⇒ 复杂图 / 长报告 / 更充分的检索能跑完，代价是撞上外层
+    #    `agent_tool_report_timeout`（120s）或反向代理 60s 时**整份产物**一起失败；
+    #    调小 ⇒ 更早降级（图变源码块 / 章节标缺数据 / 规划直接失败）。
+    # ⚠️ 单图预算仍受**总预算剩下的部分**封顶（`render_all` 里 `min(single, left)`）：
+    #    只抬单图、总预算不动 ⇒ 第一张图之后仍会被总预算截住。两档要一起看 ——
+    #    这正是界面把它们放在同一张卡里的原因。
+    agent_chart_render_timeout: float = 10.0
+    agent_chart_render_total_budget: float = 10.0
+    agent_report_narrative_timeout: float = 45.0
+    agent_report_narrative_enrich_seconds: float = 12.0
+    agent_report_narrative_enrich_rounds: int = 2
+    agent_report_planner_timeout: float = 45.0
     # 内部窄令牌的 TTL（秒）。见 `auth/jwt_handler.py::create_task_token`。
     # 🔴 **这是那条风险论证唯一的有效期约束**（一个泄漏的令牌几分钟后自己死掉），
     #    别为了"少签几次"调大它；`create_task_token` 里另有 300s 的硬上限再夹一次。
@@ -884,7 +907,7 @@ class Settings(BaseSettings):
     # 平台配置（`platform_settings`）里**密钥类字段落库加密**的根钥（V4a）。
     # 🔴 与 jwt_secret / email / crawl 三把钥匙**解耦，且不回落任何派生**：
     #    回落 = 换 jwt_secret 会连带把已落库密钥全变成解不开；也避免"加密键事后补"那个坑。
-    # 🔴 缺键时**只有密钥写面不可用**（其余 225 个字段照常），已落库密文 fail-closed。
+    # 🔴 缺键时**只有密钥写面不可用**（其余 239 个字段照常），已落库密文 fail-closed。
     # 🔴 一旦写过密钥就**不能换**（旧密文解不开）——换钥必须先走重加密流程（V4c）。
     platform_secret_key: str = ""
 

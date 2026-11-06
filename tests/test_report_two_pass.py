@@ -192,22 +192,29 @@ def test_numeric_check_ignores_period_numbers():
     assert built.narrative_warnings == ()
 
 
-# ── ④ 叙述 LLM 不绑工具（结构性判据）─────────────────────
+# ── ④ 写正文那一次调用不绑工具（结构性判据）───────────────
 
 
-def test_narrative_llm_is_never_bound_to_tools():
-    """🔴 叙述这一步**只写文字**。绑了工具 ⇒ 模型可能自己再取一次数/再算一次，
-    而那条路径**不经过**报告链路的口径与脱敏闸门。
+def test_narrative_writing_call_is_never_bound_to_tools():
+    """🔴 **写正文**那一次调用只写文字。绑了数据工具 ⇒ 模型可能自己再取一次数、
+    再算一次，而那条路径**不经过**报告链路的口径与脱敏闸门。
 
-    用 AST 判：模块里不许出现 `bind_tools` / `bind` / `with_structured_output`，
-    `_build_llm` 也不许收到 `tools` / `tool_choice` 参数。
+    🆕 2026-11-05 订正：绑工具的**唯一**合法位置是 `_build_narrative_llm` 的
+    `tools=` 形参，且只有 `report/enrich.py` 会传它（第一档只传知识库两个工具，
+    由 `tests/test_report_enrich.py` 钉）。本用例守的是**下面这两条**：
+
+    1. `narrative.py` 里 `bind_tools` 只出现**一次**（在 `_build_narrative_llm` 内），
+       ⛔ 不许在别处另绑一次 —— 写正文那一次的 llm 就是从那里来的。
+    2. 写正文那一次调用**逐字**是 `_build_narrative_llm(tenant_id, username)`，
+       ⛔ 不带 `tools=`。少一个人不小心把工厂那道口子接到写正文的路径上。
     """
     tree = ast.parse(inspect.getsource(narrative_mod))
     banned = {"bind_tools", "bind", "with_structured_output"}
     hits = [n.func.attr for n in ast.walk(tree)
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
             and n.func.attr in banned]
-    assert hits == []
+    assert hits == ["bind_tools"], (
+        f"叙述模块只许有一处 bind_tools（在 _build_narrative_llm 内），实际 {hits}")
 
     build_llm_calls = [n for n in ast.walk(tree)
                        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
@@ -216,6 +223,11 @@ def test_narrative_llm_is_never_bound_to_tools():
     for call in build_llm_calls:
         kwargs = {k.arg for k in call.keywords if k.arg}
         assert not (kwargs & {"tools", "tool_choice", "functions"})
+
+    src = inspect.getsource(narrative_mod)
+    assert "        llm = _build_narrative_llm(tenant_id, username)\n" in src, (
+        "写正文那一次必须是不带 tools 的 _build_narrative_llm 调用")
+    # ⛔ 工具名单只住在 enrich.py（它那边有专门的白名单用例），不在本文件再判一次。
 
 
 # ── ⑤ 出厂模板的 hint 必须**模式中立** ─────────────────────
@@ -292,9 +304,9 @@ MUTATIONS = [
             "    if two_pass and narratives:", "    if narratives:")]),
     ], ["tests/test_report_two_pass.py::test_switch_off_runs_no_numeric_check"]),
 
-    ("T8 叙述 LLM 绑上工具（绕过报告链路的口径闸门）", [
+    ("T8 写正文那一次绑上工具（绕过报告链路的口径闸门）", [
         ("src/octoever/report/narrative.py", [(
             "        resp = await asyncio.wait_for(",
             "        llm = llm.bind_tools([])\n        resp = await asyncio.wait_for(")]),
-    ], ["tests/test_report_two_pass.py::test_narrative_llm_is_never_bound_to_tools"]),
+    ], ["tests/test_report_two_pass.py::test_narrative_writing_call_is_never_bound_to_tools"]),
 ]

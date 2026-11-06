@@ -16,6 +16,15 @@
    前端唯一允许动的键是 `backgroundColor`（见下面「深色主题」）——那是**配色**，
    不是数据。
 
+   ## 🆕 地图（`type:"map"`）
+
+   地图边界（几 MB 的 GeoJSON）**不进 option**：服务端在 option 里只放一个
+   `_octoMap` 说明块（包键、注册用的地图名、未匹配清单）。这里在 `setOption`
+   **之前**按包键去 `GET /api/v1/maps/{key}` 取边界并 `echarts.registerMap()`，
+   再把 `_octoMap` 摘掉。⇒ 与导出那条路（`chart_render` 从磁盘读同一份包）
+   用的是同一份数据，不会出现「对话里能看、PNG 里空白」。
+   ⛔ 别在这边自己拼边界：缺哪个包就如实说缺，不画一张空地图充数。
+
    ## 为什么是"每次重新建"而不是像 mermaid 那样缓存重放
 
    `v-html` 会在**内容变化**时整个重设 `innerHTML`（Vue 对 `innerHTML` 不做语义比较），
@@ -66,6 +75,86 @@ function load() {
     document.head.appendChild(s)
   })
   return _loading
+}
+
+/* ── 地图包 ───────────────────────────────────────────────────────────── */
+
+/** 包键 → Promise<payload>。地图包是只读数据，一张屏上多张同城图只拉一次。 */
+const _packs = new Map()
+/** 已 registerMap 过的地图名（跨多张图复用同一个 echarts 实例）。 */
+const _registered = new Set()
+
+function mapMeta(option) {
+  const m = option && option._octoMap
+  return m && typeof m === 'object' && m.pack ? m : null
+}
+
+/** 交给 setOption 前摘掉说明块（ECharts 不认识 `_octoMap`）。 */
+function chartOption(option) {
+  const out = {}
+  for (const k of Object.keys(option || {})) {
+    if (!k.startsWith('_octo')) out[k] = option[k]
+  }
+  return out
+}
+
+function loadPack(key) {
+  if (_packs.has(key)) return _packs.get(key)
+  const p = fetch('/api/v1/maps/' + encodeURIComponent(key), { credentials: 'include' })
+    .then(r => {
+      if (!r.ok) throw new Error('地图包读取失败（HTTP ' + r.status + '）')
+      return r.json()
+    })
+  _packs.set(key, p)
+  // 失败不缓存：下次重画还有机会成功（与 `load()` 里清 `_loading` 同一个道理）
+  p.catch(() => _packs.delete(key))
+  return p
+}
+
+async function ensureMaps(api, meta) {
+  if (!meta) return
+  const pack = await loadPack(meta.pack)
+  if (pack.towns && !_registered.has(meta.townMap)) {
+    api.registerMap(meta.townMap, pack.towns)
+    _registered.add(meta.townMap)
+  }
+  if (pack.districts && !_registered.has(meta.districtMap)) {
+    api.registerMap(meta.districtMap, pack.districts)
+    _registered.add(meta.districtMap)
+  }
+}
+
+/** 地图图的说明条：未匹配 / 缺边界 / 重名 + ODbL 署名。⛔ 有一项说一项，不说"正常"。 */
+function mapNoteText(meta) {
+  if (!meta) return ''
+  const bits = []
+  if (meta.unmatched_total) {
+    const names = (meta.unmatched || []).slice(0, 8).join('、')
+    const more = meta.unmatched_total > (meta.unmatched || []).length ? ' 等' : ''
+    bits.push('未匹配 ' + meta.unmatched_total + ' 个区域名：' + names + more + '（这些区域没有着色）')
+  }
+  if (meta.noBoundary_total) {
+    const names = (meta.noBoundary || []).map(x => x.name).slice(0, 8).join('、')
+    const more = meta.noBoundary_total > (meta.noBoundary || []).length ? ' 等' : ''
+    bits.push(meta.noBoundary_total + ' 个单元缺少边界数据：' + names + more + '（边界包里没有这些单元）')
+  }
+  if (meta.ambiguous_total) {
+    const names = (meta.ambiguous || []).slice(0, 8).join('、')
+    const more = meta.ambiguous_total > (meta.ambiguous || []).length ? ' 等' : ''
+    bits.push(meta.ambiguous_total + ' 个重名区域无法唯一对应：' + names + more)
+  }
+  if (meta.attribution) bits.push('边界数据 ' + meta.attribution)
+  return bits.join('　')
+}
+
+function addMapNote(host, meta) {
+  const text = mapNoteText(meta)
+  if (!text || !host) return null
+  const p = document.createElement('p')
+  p.className = 'ech-mapnote'
+  p.textContent = text
+  host.appendChild(p)
+  return p
 }
 
 /* ── DOM 换装 ─────────────────────────────────────────────────────────── */
@@ -131,11 +220,26 @@ async function draw(box, option) {
   if (!box.isConnected) return
   const canvas = box.querySelector('.ech-canvas')
   if (!canvas) return
+  const meta = mapMeta(option)
+  if (meta) {
+    box.classList.add('has-map')
+    try {
+      await ensureMaps(api, meta)
+    } catch (e) {
+      // 地图边界没读到：⛔ 不 init 一张空图。空地图看起来像"这块区域没有数据"，
+      // 而事实是"边界数据没装"，两者必须分清。
+      console.warn('[chart] 地图包读取失败：', e)
+      canvas.textContent = '地图数据读取失败：' + e.message
+      return
+    }
+    if (!box.isConnected) return
+  }
   try {
     const inst = api.init(canvas, isDark() ? 'dark' : null, { renderer: 'canvas' })
     // 🔴 唯一允许改写的键：见模块头「深色主题」
-    inst.setOption({ ...option, backgroundColor: 'transparent' })
+    inst.setOption({ ...chartOption(option), backgroundColor: 'transparent' })
     _charts.set(box, inst)
+    if (meta) addMapNote(box, meta)
     // 侧栏折叠 / 窗口缩放都会改变容器宽度，不 resize 就是一张被裁掉的图
     if (!box.__echResize) {
       box.__echResize = () => { const i = _charts.get(box); if (i) i.resize() }
@@ -214,21 +318,29 @@ export const vChart = {
 export function mountOption(el, option) {
   let inst = null
   let onResize = null
-  load().then(api => {
+  let note = null
+  const meta = mapMeta(option)
+  load().then(async api => {
     // 异步回来时弹窗可能已经关了（节点脱离文档）⇒ 别往死节点里画
     if (!el || !el.isConnected || !option) return
+    if (meta) await ensureMaps(api, meta)
+    if (!el.isConnected) return
     inst = api.init(el, isDark() ? 'dark' : null, { renderer: 'canvas' })
-    inst.setOption({ ...option, backgroundColor: 'transparent' })
+    inst.setOption({ ...chartOption(option), backgroundColor: 'transparent' })
     onResize = () => { if (inst) inst.resize() }
     window.addEventListener('resize', onResize)
     // 弹窗刚打开时容器宽度可能是 0（display 切换的同一帧）⇒ 再量一次
     requestAnimationFrame(() => { if (inst) inst.resize() })
+    if (meta && el.parentElement) {
+      note = addMapNote(el.parentElement, meta)
+    }
   }).catch(e => {
     console.warn('[chart]', e.message)
-    if (el) el.textContent = '图表组件加载失败'
+    if (el) el.textContent = meta ? '地图数据读取失败：' + e.message : '图表组件加载失败'
   })
   return () => {
     if (onResize) window.removeEventListener('resize', onResize)
+    if (note && note.parentElement) note.parentElement.removeChild(note)
     if (inst) { inst.dispose(); inst = null }
   }
 }

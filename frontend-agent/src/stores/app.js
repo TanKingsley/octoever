@@ -394,6 +394,28 @@ export const useAppStore = defineStore('app', () => {
       接受（沿用门户的做法），⛔ 别为了保住一个开关把整条会话过期路径绕开。 */
   function forceLogin() { localStorage.clear(); window.location.href = '/login' }
 
+  /** 把服务端的错误 `detail` 变成**人能读的一句**。
+   *  🔴 `detail` 有三种形状：字符串（400/404）、数组（Pydantic 422：`[{loc,msg,type}]`）、
+   *  对象。直接塞进 `new Error(detail)` 时数组会变成 `[object Object]` ——
+   *  用户看到的是一句谁也读不懂的错，等同于"点下去没反应"。 */
+  function humanDetail(detail) {
+    if (!detail) return ''
+    if (typeof detail === 'string') return detail
+    if (Array.isArray(detail)) {
+      const bits = detail.map((x) => {
+        if (!x) return ''
+        if (typeof x === 'string') return x
+        const loc = Array.isArray(x.loc) ? x.loc.slice(1).join('.') : ''
+        return [loc, x.msg || x.message || ''].filter(Boolean).join(' ')
+      }).filter(Boolean)
+      return bits.join('；') || JSON.stringify(detail)
+    }
+    if (typeof detail === 'object') {
+      return detail.msg || detail.message || JSON.stringify(detail)
+    }
+    return String(detail)
+  }
+
   async function api(url, opts = {}) {
     let timer = null
     if (!opts._silent) { timer = setTimeout(() => { busy.value++ }, 200) }
@@ -408,6 +430,10 @@ export const useAppStore = defineStore('app', () => {
       if (!r.ok) {
         let detail = ''
         try { const ej = await r.json(); detail = ej.detail || ej.error || ej.message || '' } catch (e) {}
+        /* 🔴 422 的 `detail` 是**数组**（Pydantic），404/400 是字符串。直接塞进
+           `new Error(detail)` ⇒ 屏上只剩一句 `[object Object]`（这不是"没报错"，
+           是**报了一个谁也读不懂的错**）—— 「另存副本按了没反应」就是这么来的。 */
+        detail = humanDetail(detail)
         const err = new Error(detail || `HTTP ${r.status}`); err.status = r.status; throw err
       }
       return r
@@ -1279,22 +1305,44 @@ export const useAppStore = defineStore('app', () => {
      **例外**是 `reportGenerate` 与计划的写操作 —— 生成要跑指标 + 导出，是秒级动作，
      顶栏那条细线是"别急着点第二次"的唯一反馈。 */
 
+  /** 🆕 2026-11-05：离线地图包清单（`GET /api/v1/maps`）。
+   *  🔴 返回 `{maps: [{key, city, province, towns, missing, ...}]}`；`key` 是城市代码
+   *  （如 `3301`），它是图表配置里 `map` 键唯一合法的取值。读不到时**原样抛**，
+   *  调用方要如实显示"读不到"，⛔ 别当成"一个包都没装"。 */
+  async function listMaps() {
+    const r = await api('/api/v1/maps', { _silent: true })
+    const d = await r.json()
+    return { maps: Array.isArray(d.maps) ? d.maps : [] }
+  }
+
   /** 可用模板（含 `modules_ready`：依赖模块缺的仍**列出**，界面灰显）。
    *  🆕 同一个响应里带**视觉风格清单**（`themes`）：风格是平台常量，⛔ 不新开端点
-   *  —— 用户就在这一屏选。返回 `{templates, themes}`。 */
+   *  —— 用户就在这一屏选。
+   *  🆕 2026-10-31：`domains` 是左栏**分组顺序**的单一真源（服务端 `spec.DOMAINS`）。
+   *  🔴 漏转发它不会报错 —— 界面会静默退回"按第一次出现排序"，插一条模板就换组序。
+   *  返回 `{templates, themes, domains}`。 */
   async function listReportTemplates() {
     const r = await api('/api/v1/reports/templates', { _silent: true })
     const d = await r.json()
-    return { templates: d.templates || [], themes: d.themes || [] }
+    return {
+      templates: d.templates || [],
+      themes: d.themes || [],
+      domains: Array.isArray(d.domains) ? d.domains : [],
+    }
   }
 
   /** 🆕 S4：另存为**自定义模板**（`admin`+）。
    *  `structure` 与计划的 `spec_override` **同形**（`{sections,title_template,…}`）——
    *  ⛔ 别从列表里的 `sections` 反推：它只带 label，存回去会静默丢掉维度/图/口径。 */
   async function createReportTemplate(baseId, name, structure) {
+    /* 🔴 这里⛔ 别再 `JSON.stringify`：`api()` 见到对象**自己会**序列化并补
+       `Content-Type`。提前 stringify 一次，发出去的是一个 JSON **字符串字面量**
+       （`"{\"base_id\":…}"`）⇒ 服务端 Pydantic 报
+       `model_attributes_type` 422，界面只留一句 `[object Object]`。
+       这一条断线让「另存一份可改的副本」从上线起**一次都没成功过**。 */
     const r = await api('/api/v1/reports/templates', {
       method: 'POST',
-      body: JSON.stringify({ base_id: baseId, name, structure }),
+      body: { base_id: baseId, name, structure },
     })
     return await r.json()
   }
@@ -1302,7 +1350,7 @@ export const useAppStore = defineStore('app', () => {
   /** 🆕 S4：改自定义模板（`name` / `structure` 各自可选）。出厂模板服务端 400。 */
   async function updateReportTemplate(templateId, patch) {
     const r = await api('/api/v1/reports/templates/' + encodeURIComponent(templateId),
-      { method: 'PUT', body: JSON.stringify(patch) })
+      { method: 'PUT', body: patch })
     return await r.json()
   }
 
@@ -1338,12 +1386,95 @@ export const useAppStore = defineStore('app', () => {
     return await r.json()
   }
 
+  /** 🆕 2026-11-01：绑定预检 —— 「这条指标能不能挂到这个槽位」。
+   *  `items = [{metric, dimensions}]`，回 `{results: [{metric, ok, reason}]}`。
+   *  🔴 `ok=false` 的 `reason` 要**原样念给用户**（它就是取数时会报的那句）；
+   *  ⛔ 别在这里自己判"维度在不在表里"—— 判定在服务端，与真取数共用同一份。 */
+  async function checkReportBindings(items) {
+    const r = await api('/api/v1/reports/bindings/check',
+      { method: 'POST', body: { items }, _silent: true })
+    return await r.json()
+  }
+
+  /** 🆕 2026-11-05：把一条指标**真跑一次**，回 `{columns, rows, row_count, executed, error}`。
+   *
+   *  报告屏用它回答一个此前只能靠猜的问题：「这条 SQL 到底返回了哪几列？」
+   *  （用户原话：「最好是能基于拿到的数据、或者取出的列，让用户进行选择对应可分组的列」）。
+   *
+   *  🔴 走 `POST /metrics/query` —— 与报告取数**同一条**实现（RLS 注入、出口脱敏、
+   *  结果缓存都在里面）。⛔ 别新开一个"预览"接口：预览和真取数分成两份实现，
+   *  迟早一个能跑、一个报错，而用户是在报告发出去之后才发现。
+   *  ⚠️ `executed=false` 也要回 —— 「没跑起来」和「跑出来 0 行」是两件事。 */
+  async function queryMetricRows(metric, opts = {}) {
+    const body = { metric, dimensions: opts.dimensions || [], limit: opts.limit || 50 }
+    if (opts.datasource_id) body.datasource_id = opts.datasource_id
+    if (opts.db_name) body.db_name = opts.db_name
+    if (opts.time_range) body.time_range = opts.time_range
+    const r = await api('/api/v1/metrics/query', { method: 'POST', body, _silent: true })
+    return await r.json()
+  }
+
+  /** 🆕 2026-11-06：**报告屏产出的文件也是附件**（落进创建者的「定期报告」会话），
+   *  而「文件」角标此前只在**对话导出**那条路上重算过（`noteExported` /
+   *  `trackExportGate`）⇒ 在报告屏生成的文件，「文件」里看得见、角标却一直是旧数。
+   *  用户报障原话：「调度主页生成的文件有角标，报告页面生成的没有」。
+   *
+   *  🔴 与对话那条**同一条纪律**：拿服务端列表**重算**，⛔ 不是本地 `+1` ——
+   *  `ok=false`（导出失败 / 生成了但没能归档）时服务端本来没有新行，重算出来自然是旧数。
+   *  ⚠️ 不 `await`：角标晚一拍出现可以接受，⛔ 不让它拖住「生成完成」的渲染；
+   *  读失败在 `syncFilesUnread` 内部自己吞掉（保持原值），不会外抛。 */
+  function noteReportSaved(out) {
+    if (out && out.ok) void syncFilesUnread()
+  }
+
   /** 立刻生成一份。
    *  🔴 **`ok=false` 也可能是 HTTP 200**（服务端 docstring 明写）：`error` 是给人看的原因
    *  （"导出失败" / "生成了但没能归档"）。⛔ 别只判 HTTP 状态 —— 那会把"没有产物"
    *  当成功展示，而用户去「文件」屏找不到东西。 */
   async function reportGenerate(body) {
     const r = await api('/api/v1/reports/generate', { method: 'POST', body })
+    const out = await r.json()
+    noteReportSaved(out)
+    return out
+  }
+
+  /** 🆕 自由生成：**不选模板**，按目标卡现场规划。`preview=true` 只回规划树。
+   *  🔴 两步是**两颗按钮**：先看规划（`preview`），确认后再真出件 —— 一次直接出件
+   *  的话，用户要等几十秒才知道模型打算写哪些章，而这段时间他改不了任何东西。 */
+  async function reportFreePreview(body) {
+    const r = await api('/api/v1/reports/free', { method: 'POST', body: { ...body, preview: true } })
+    return await r.json()
+  }
+
+  /** 自由生成 · 真出件。返回体与 `reportGenerate` 同形（另带 `plan` / `time_range`）。
+   *  🔴 同样 **`ok=false` 也可能 HTTP 200**。 */
+  async function reportFreeGenerate(body) {
+    const r = await api('/api/v1/reports/free', { method: 'POST', body: { ...body, preview: false } })
+    const out = await r.json()
+    noteReportSaved(out)   // 同 `reportGenerate`：产物是附件 ⇒ 角标要重算
+    return out
+  }
+
+  /** 🆕 2026-11-04 自由生成 · 参考报告：上传一份既有报告 ⇒ 服务端只回**提纲**
+   *  （章节标题 + 每节开头一句，≤6k 字）。
+   *  🔴 原文**不落库、也不回前端**：数字一律不采信（要按本空间数据重算），
+   *  所以存下来只会多出一个"谁能删、谁能看"的问题。界面拿到的是摘要，⛔ 当全文用。
+   *  ⚠️ 字段名是 `file`（单数）：后端形参就是 `File(...)`，⛔ 不是附件的 `files`。
+   *  ⚠️ 400 的 `detail` 是给人看的原因（"这份文件解析不了：…"），由 `api()` 抛出。
+   */
+  async function reportFreeReference(file) {
+    const form = new FormData()
+    form.append('file', file)
+    const r = await api('/api/v1/reports/free/reference', { method: 'POST', body: form })
+    return await r.json()
+  }
+
+  /** 🆕 AI 润色（自由生成目标卡上的魔法棒）。`mode` 决定提示词口径：
+   *  `decision` = 「支撑什么决策」那句 / `prompt` = 补充偏好。
+   *  🔴 只回文本，**不落库、不进历史**（与 `/polish-text` 的既有语义一致）；
+   *  写回哪一格由调用点决定 —— 这里 ⛔ 不碰任何界面状态。 */
+  async function polishReportText(text, mode) {
+    const r = await api('/api/v1/polish-text', { method: 'POST', body: { text, mode } })
     return await r.json()
   }
 
@@ -1389,7 +1520,11 @@ export const useAppStore = defineStore('app', () => {
   async function runReportPlan(planId) {
     const r = await api('/api/v1/reports/plans/' + encodeURIComponent(planId) + '/run',
       { method: 'POST' })
-    return await r.json()
+    const out = await r.json()
+    /* 同上；⚠️ 产物按**创建者**归档 ⇒ 点按钮的人不是创建者时，这次重算只统计
+       他自己看得到的文件（服务端列表本来就是按当前用户取的，不会串号）。 */
+    noteReportSaved(out)
+    return out
   }
 
   /** 改计划。⚠️ `created_by`（执行身份）**改不了** —— 服务端结构上就没这个字段
@@ -1406,38 +1541,19 @@ export const useAppStore = defineStore('app', () => {
     return await r.json()
   }
 
-  /* 🆕 ④ 叙述文风（`/api/v1/reports/prompts`）—— 后端早就有了，这一屏原来"看不见"。
-     🔴 列表回的形状**不含全文**：`_shape()` 只给 `preview = system_prompt[:80]`。
-     所以编辑前必须再走 `getReportPrompt` 拿全文，⛔ 别拿 `preview` 回填 textarea
-     —— 那样一保存就把一条两千字的文风截成 80 字，而服务端不报错。
-     ⚠️ 建/改默认落成**个人**模板（管理员建的直接是空间公共的）—— 规则在服务端，
-     前端只按 `scope` 如实显示，⛔ 别自己按角色猜。 */
+  /* 🆕 ④ 叙述层：**只剩平台红线**（只读）。
 
-  /** 看得见的文风模板 + **平台红线原文** ⇒ `{prompts, redline}`。
-   *  下发布线不是装饰：用户得能看见"哪些话不是我改得动的"。 */
-  async function listReportPrompts() {
-    const r = await api('/api/v1/reports/prompts', { _silent: true })
-    return await r.json()
-  }
+     🔴 2026-10-31（用户：「这个口味就是文风」）：「文风提示词」整层下线 ——
+     原来的 `listReportPrompts` / `getReportPrompt` / `createReportPrompt` /
+     `updateReportPrompt` 与后端 `/api/v1/reports/prompts*` 一并删除，⛔ 别接回来。
+     叙述现在只走「① 合规红线 + ③ 口味」；口味本身是计划上的一个键，不需要模板。
 
-  /** 一条文风模板的**全文**（编辑用）。看不见 / 不存在 ⇒ 404 = 抛错。 */
-  async function getReportPrompt(promptId) {
-    const r = await api('/api/v1/reports/prompts/' + encodeURIComponent(promptId),
-      { _silent: true })
-    return await r.json()
-  }
+     红线**必须由服务端给**：前端写死一份 ⇒ 改了 `report/narrative.py::REDLINE`
+     屏上还是旧的，而屏上正是**用户学习它**的地方。 */
 
-  /** 建一条。任何登录用户都能建（落成自己的）。写操作 ⇒ 不 `_silent`。 */
-  async function createReportPrompt(body) {
-    const r = await api('/api/v1/reports/prompts', { method: 'POST', body })
-    return await r.json()
-  }
-
-  /** 改自己的；空间公共的只有管理员能改（否则 403）。
-   *  🔴 改内容会**升版本**：钉着旧版本的计划因此显示漂移（`prompt_drift`）—— 那是特性。 */
-  async function updateReportPrompt(promptId, patch) {
-    const r = await api('/api/v1/reports/prompts/' + encodeURIComponent(promptId),
-      { method: 'PATCH', body: patch })
+  /** 平台红线原文与口味长度上限 ⇒ `{redline, max_tone_chars}`。 */
+  async function getReportNarrative() {
+    const r = await api('/api/v1/reports/narrative', { _silent: true })
     return await r.json()
   }
 
@@ -1839,13 +1955,14 @@ export const useAppStore = defineStore('app', () => {
           loadAttachmentText, transcribeAudio,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
-           listReportTemplates, listReportRuns, reportGenerate, reportPreview,
+           listReportTemplates, listMaps, listReportRuns, reportGenerate, reportPreview,
+           reportFreePreview, reportFreeGenerate, reportFreeReference, polishReportText,
            createReportTemplate, updateReportTemplate, deleteReportTemplate,
            listReportPlans, createReportPlan, updateReportPlan, deleteReportPlan,
            runReportPlan,
            deliverReport, reportMailStatus,
-           listReportPrompts, getReportPrompt, createReportPrompt, updateReportPrompt,
-           getReportRun, listMetricDictionary,
+           getReportNarrative,
+           getReportRun, listMetricDictionary, checkReportBindings, queryMetricRows,
            reportWizardOptions, reportWizardColumns, reportWizardCandidates,
            reportWizardConfirm,
            evalListSets, evalGetSet, evalCreateSet, evalAddCases, evalRecentQuestions,
