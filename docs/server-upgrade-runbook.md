@@ -9,6 +9,12 @@
 > ② 服务器库是 app「启动自动建表（create_all）」一路建出来的（无 `alembic_version`），
 > `alembic upgrade head` 直接撞 `1050 Table 'xxx' already exists`。
 >
+> 🔴 **2026-11-06 订正 ②**：那台服务器**现在有** `alembic_version` 表，停在 `a1b2c3d4e5f6`
+> （2026-08-25），比真实结构落后约 3 个月 —— 某次 `alembic upgrade` 中途失败留下的。
+> 此后 `create_all` 一直被跳过，而 `ensure_*` 照常补列 ⇒ **列是新的、表是旧的**：
+> 升级后第一次开数据地图就是 `1146 Table 'octoever_meta.data_assets' doesn't exist`。
+> ⇒ **判形态不能只看「有没有版本表」**，要看版本号与真实结构是否一致（§4.1 与 §4.6 末节）。
+>
 > 关联：首次安装见 [deploy.md](deploy.md)；滚动/零停机发布见 [zero-downtime-deploy.md](zero-downtime-deploy.md)；
 > 备份与恢复见 [backup-recovery.md](backup-recovery.md)；爬虫上线清单见 [crawl-production-cutover-checklist.md](archive/crawl-production-cutover-checklist.md)。
 
@@ -239,7 +245,8 @@ BACKUP_HOUR=3
 #### ⑤ 数据库不用手工迁移
 
 这版唯一的结构改动（效果评估的逐条评分三列）由启动时的 `ensure_agent_eval_tables()` 幂等补列
-（列已在就不动）。**⛔ 别跑 `alembic upgrade head`** —— 本服务器是 `create_all` 形态，见 §4.3。
+（列已在就不动）。**⛔ 别直接跑 `alembic upgrade head`** —— 那台服务器（2026-11-06 实测）是
+「有 `alembic_version` 但落后 3 个月」的形态，直接 upgrade 撞 `1050` / `1060`；先按 §4.1 判形态。
 
 ---
 
@@ -514,9 +521,13 @@ PY
 > 版本号更直观的读法（与上面等价）：`docker compose exec octoever sh -c 'cd /app && alembic current'`。
 > 若某次 `upgrade` 中途失败，`alembic_version` 表会存在且停在失败前版本 —— 输出 `True` 不代表库已正常托管。
 
-- 输出 **`alembic_version 表存在: True`** → 库已是 Alembic 托管 → 走 §4.2 正常增量即可。
-- 输出 **`False`**（老部署常见，本次就是）→ 库是 `create_all` 一路建的 → **直接跑 `alembic upgrade head` 必撞 1050**，
-  必须走 §4.3 的「认账」流程。
+- 输出 **`False`** → 库是 `create_all` 一路建的 → **直接跑 `alembic upgrade head` 必撞 1050**，
+  走 §4.3 的「认账」流程。
+- 输出 **`True` 且版本号 == `alembic heads`** → 真托管 → 走 §4.2 正常增量。
+- 输出 **`True` 但版本号落后**（🔴 2026-11-06 事故就是这个形态）→ **`True` 不代表托管正常**。
+  落后期间 `create_all` 一直被跳过、`ensure_*` 却在补列 ⇒ 列新表旧；直接 upgrade 会撞
+  `1050` / `1060`，走 §4.6 末节「版本号落后于实际结构」。
+  ⇒ **判据永远是自省（查目标表/列在不在），不是 `alembic_version` 的值。**
 
 ### 4.2 形态一：Alembic 已托管 → 正常增量升级
 

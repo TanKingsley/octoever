@@ -633,7 +633,7 @@ docker compose up -d                 # 再次启动
 docker compose exec mysql mysql -uroot -p"$(grep '^MYSQL_ROOT_PASSWORD=' .env | cut -d= -f2)" octoever_meta -e "SHOW TABLES LIKE 'alembic_version';"
 ```
 
-**方式 A：无 `alembic_version` 表（create_all 自动建表模式，单机部署默认如此）**
+**方式 A：无 `alembic_version` 表（create_all 自动建表模式）**
 
 无需 alembic，重启即自动补建新表（`init_meta_db()` 的 create_all 只建缺失表，不动已有数据）：
 
@@ -649,7 +649,17 @@ docker compose restart octoever
 > docker compose exec mysql mysql -uroot -p"$(grep '^MYSQL_ROOT_PASSWORD=' .env | cut -d= -f2)" octoever_meta -e "DROP TABLE IF EXISTS alembic_version;"
 > ```
 
+> 🆕 **2026-11-06 起，两种方式都适用**：`data_assets` / `data_lineage_edges` / `api_key_usage` /
+> `semantic_revisions` 四张表也挂进了 `init_meta_db()` 的幂等兜底 —— 缺表会在**启动时自动补建**，
+> 不用再手写 SQL。但这是**逐表挂的**：以后新增的表仍然要么同批加一条 `ensure_*`，要么走方式 B 的迁移。
+> `alembic_version` 存在的库 `create_all` 永远被跳过，这条缝不会自己合上。
+
 **方式 B：有 `alembic_version` 表（alembic 管理 schema）**
+
+> 🔴 **先看版本号是不是真等于 head，别只看「表在不在」**：`alembic current` 落后于
+> `alembic heads` 时，直接 `upgrade head` 会撞 `1050` / `1060`（迁移文件里没有存在性守卫）。
+> 生产服务器 2026-11-06 就是这种「版本表在、但落后 3 个月」的形态，处理见
+> [server-upgrade-runbook.md](server-upgrade-runbook.md) §4.6 末节。
 
 迁移文件在项目根 `alembic/`（不在挂载的 `src/` 里），需先重建镜像把它打进容器，再升级：
 
@@ -663,7 +673,8 @@ docker compose up -d
 
 跑完再访问看板。漏跑不报错，但新功能（看板缓存）会静默失效回退为每次直查。
 
-> ⚠️ 迁移的链尾现在是 **`e8f9a0b1c2d3`**（用 `docker compose run --rm octoever alembic heads` 确认；
+> ⚠️ 迁移的链尾现在是 **`a4d1b7c2e9f3`**（2026-11-06，共 84 条；用
+> `docker compose run --rm octoever alembic heads` 确认，**每次升级都以它为准**；
 > **别按文件名排序猜** —— 迁移是一条图上的链，字典序最大的 `f6a7b8c9d0e1` 并不是链尾），中间包含
 > 智能调度（agent）的一批表：`agent_turns` / `agent_tasks` / `agent_attachments` /
 > `agent_eval_sets` / `agent_eval_cases` / `agent_eval_runs` / `agent_eval_items` 等。

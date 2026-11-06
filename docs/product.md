@@ -230,7 +230,7 @@
 
 | 类型 | 位置 | 说明 |
 |---|---|---|
-| 元数据库 | 关系库（用户服务器是 MySQL），以 ORM `models/` + Alembic 定义为准 | 表数约 47。用户服务器是 `create_all` 模式，**没有 `alembic_version`** |
+| 元数据库 | 关系库（用户服务器是 MySQL），以 ORM `models/` + Alembic 定义为准 | 表数约 47。用户服务器（2026-11-06 实测）**有** `alembic_version`，但停在 `a1b2c3d4e5f6`、落后真实结构约 3 个月 ⇒ `create_all` 一直被跳过，新表靠运行期 `ensure_*` 兜底 |
 | 向量库 | `data/chroma/chroma.sqlite3` | 语料、记忆、文档分块 |
 | 租户配置 | `data/{tenant}/*.json` | `data_levels.json`、`column_annotations.json`、`rls_policies.json`、`masking.json`、`docs.json`、`semantic_stats.json` 等 |
 | 上传文件 | `data/{tenant}/docs/{doc_id}.{ext}` | 业务文档管理器 |

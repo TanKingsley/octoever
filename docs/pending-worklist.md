@@ -217,7 +217,8 @@ HEAD = 最新提交（写这份基线时是 `b9bee6a3`，**未推**；判当前�
 模板 CRUD 已有，缺版本号、历史与回滚。落点 `prompt/store.py` + 模板屏。⛔ 不改生成链路（已验证：只动 store/路由/模板屏）。
 
 - **独立表 `prompt_template_history`**（`models/nl2sql.py`）：`template_id / tenant_id / version / 四段内容 / author / created_at`。
-  ⛔ 不给 `prompt_templates` 加 `version` 列 —— 用户部署是 **create_all 模式**（只建缺失的表、不加列），
+  ⛔ 不给 `prompt_templates` 加 `version` 列 —— 用户服务器**不跑迁移**（`alembic_version` 在、
+  但 `create_all` 被跳过），
   而版本号本来就是历史序列的属性，不需要第二个真值源。⛔ **没有 FK**：历史是审计物证，删模板时不跟着消失。
 - 🔴 **存的是旧值**：`update()` 先读库里的当前内容（`_read_snapshot`，⛔ 不用内存镜像）→ `history.record()` → 再写新值。
   反过来（先写后记）若写成功而留档失败 ⇒ 旧值**永久丢失**，而它正是回滚唯一的往返回路。
@@ -1571,7 +1572,7 @@ A3 覆盖不上、A4 提示词忽略角色。
 - **文案耦合是有意的**：两条判据用例**喂真 `SQLValidator` 输出**，
   改校验器错误措辞会让归因用例变红，而不是静默退化成 `unknown`。
 - 落库三列（迁移 `e9f0a1b2c3d4`，幂等）：`cause` / `cause_detail` / `semantic_terms`；
-  `models/utilities.py::ensure_nl2sql_eval_tables` 同步补列（create_all 模式的服务器
+  `models/utilities.py::ensure_nl2sql_eval_tables` 同步补列（服务器不跑迁移，
   只走这一条，V8 守）。三列全可空 ⇒ 旧批次是 NULL，⛔ 别当 `''`/`0`。
 - **输入端**：`semantic_terms` 由 pipeline 响应带出（`0` = 匹配不到，`None` = 语义解析
   失败，V7 守）；降级态读 `out["schema_degraded"]`（V5 守）。
