@@ -228,3 +228,49 @@ def ensure_semantic_pack_columns(engine) -> list[str]:
     for table in ("semantic_terms", "semantic_metrics", "semantic_relations"):
         added += [f"{table}.{c}" for c in _ensure_columns(engine, table, _PACK_COLS)]
     return added
+
+
+def ensure_semantic_revisions_table(engine) -> bool:
+    """缺 `semantic_revisions` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    防的是「重启新代码但迁移没 upgrade」。这张表是语义层**草稿 / 审核 / 快照**的唯一载体
+    （`status=pending` 的改动只活在它里面，正式三表刻意没有 `status` 列）。
+
+    🔴 缺表的失败形态是**语义库整页 500**，而且报错指不到这里：`GET /semantic` 会顺带
+    查 `revisions.pending_count()`，那句 `.count()` **没有兜底**（计数是审核面的判据，
+    吞掉就变成「看起来没有待审」）⇒ `Table ... doesn't exist` 直接把语义库首屏打死。
+    界面上看起来是「语义库坏了」，不是「少一张表」。
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "semantic_revisions" in inspector.get_table_names():
+        return False
+    SemanticRevision.__table__.create(engine)  # type: ignore[attr-defined]
+    logger.info("🕓 semantic_revisions 表已创建（幂等兜底：语义草稿/审核/快照）")
+    return True
+
+
+#: 指标字典两列（`d6e7f8a9b0c1`）。`definition` 走**可空**（与迁移一致）：
+#: 迁移那条腿写的就是 `nullable=True`，而 MySQL 的 TEXT 在老 8.0 补丁级上不能带普通 DEFAULT
+#: ⇒ 这里加 `NOT NULL DEFAULT ''` 会在部分版本上直接 ALTER 失败。NULL 与 '' 在读侧等价：
+#: `store.py` 装载时 `definition=r.definition or ""` 已归一。
+#: 🔴 `published` **必须 DEFAULT 1**：补列前存量指标对业务字典是可见的，补成 0 等于
+#: 一次没人要求的全量下架。
+_METRIC_DICT_COLS = [("definition", "TEXT"),
+                     ("published", "BOOLEAN NOT NULL DEFAULT 1")]
+
+
+def ensure_semantic_metric_dict_columns(engine) -> list[str]:
+    """给已有 `semantic_metrics` 表补指标字典两列（`definition` / `published`，幂等）。
+
+    🔴 与 `ensure_semantic_metric_standard_columns` 同一个挂载点、同一个理由：
+    用户服务器是 create_all 模式，迁移在那边不跑，这条是**唯一会生效**的加列路径。
+    缺列的形态同样是**语义库整页 500**（映射列必定进 SELECT ⇒ 1054 Unknown column）——
+    而 1054 的文案里只有列名，没有任何线索指向「升级没跑完」。
+    """
+    from .utilities import _ensure_columns
+
+    return [f"semantic_metrics.{c}" for c in
+            _ensure_columns(engine, "semantic_metrics", _METRIC_DICT_COLS)]

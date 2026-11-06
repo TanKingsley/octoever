@@ -610,6 +610,109 @@ def ensure_alert_rule_owner_column(engine) -> list[str]:
     return _ensure_columns(engine, "alert_rules", [_OWNER_DDL])
 
 
+def ensure_alert_channels_scope(engine) -> list[str]:
+    """`alert_channels` 主键 `type` → `id`，并补 `owner_user_id`（幂等，仅 MySQL 生效）。
+
+    迁移 `b1c2d3e4f5a6` 的运行期同构腿。🔴 旧形状 `PRIMARY KEY (type)` 意味着
+    **全库每种渠道只能存在一行**：第二个租户建同类型渠道 → `IntegrityError`（生产真发生过）。
+    而"迁移没跑过"的库，靠 `alembic upgrade` 已经补不动了（它前面的老迁移没有幂等守卫，
+    一跑就撞 `Duplicate column`）⇒ 这条腿是那类库**唯一**能拿到的修复路径。
+
+    ⚠️ 仅在非 SQLite 上执行：`DROP PRIMARY KEY` 是 MySQL 语法。SQLite 的测试库由
+    `create_all` 从模型建表（本来就是 `id` 主键）⇒ 跳过是安全的。
+
+    🔴 回填口径必须与 `alerts/store._channel_id` **逐字节一致**，否则存量行与新行
+    算出两种 id，同一条渠道会分裂成两条。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    table = "alert_channels"
+    if engine.dialect.name == "sqlite":
+        return []
+    if table not in sa_inspect(engine).get_table_names():
+        return []
+
+    actions: list[str] = []
+    cols = {c["name"] for c in sa_inspect(engine).get_columns(table)}
+    with engine.begin() as conn:
+        if "id" not in cols:
+            conn.execute(sa_text(
+                f"ALTER TABLE {table} ADD COLUMN id VARCHAR(16) NOT NULL DEFAULT ''"))
+            actions.append("add:id")
+        if "owner_user_id" not in cols:
+            conn.execute(sa_text(
+                f"ALTER TABLE {table} ADD COLUMN owner_user_id VARCHAR(64) NOT NULL DEFAULT ''"))
+            actions.append("add:owner_user_id")
+        # 只填空串行（幂等）。旧主键是 type 单列 ⇒ (tenant_id, type) 必唯一，不会撞。
+        pending = conn.execute(sa_text(
+            f"SELECT COUNT(*) FROM {table} WHERE id IS NULL OR id = ''")).scalar() or 0
+        if pending:
+            conn.execute(sa_text(
+                f"UPDATE {table} SET id = SUBSTRING(MD5(CONCAT(tenant_id, '|', type, "
+                f"'|', owner_user_id)), 1, 12) WHERE id IS NULL OR id = ''"))
+            actions.append(f"backfill:{pending}")
+
+    if list(sa_inspect(engine).get_pk_constraint(table).get("constrained_columns") or []) != ["id"]:
+        with engine.begin() as conn:
+            conn.execute(sa_text(f"ALTER TABLE {table} DROP PRIMARY KEY, ADD PRIMARY KEY (id)"))
+        actions.append("pk:id")
+
+    insp = sa_inspect(engine)
+    names = {c["name"] for c in insp.get_unique_constraints(table)}
+    # MySQL 把 UNIQUE 实现为唯一索引，`get_unique_constraints` 可能漏报 ⇒ 并上索引名
+    names |= {ix["name"] for ix in insp.get_indexes(table) if ix.get("unique")}
+    if "uq_alert_channels_scope" not in names:
+        with engine.begin() as conn:
+            conn.execute(sa_text(
+                f"ALTER TABLE {table} ADD CONSTRAINT uq_alert_channels_scope "
+                f"UNIQUE (tenant_id, owner_user_id, type)"))
+        actions.append("uq:scope")
+
+    # server_default 只在回填期需要；去掉以与模型（Python 侧 default）对齐
+    defaults = {c["name"]: c.get("default")
+                for c in sa_inspect(engine).get_columns(table)}
+    for col in ("id", "owner_user_id"):
+        if defaults.get(col) is not None:
+            with engine.begin() as conn:
+                conn.execute(sa_text(
+                    f"ALTER TABLE {table} ALTER COLUMN {col} DROP DEFAULT"))
+            actions.append(f"default:{col}")
+
+    if actions:
+        logger.info(f"📋 {table} 渠道主键升级（幂等兜底）：{', '.join(actions)}")
+    return actions
+
+
+def ensure_alert_history_rule_id_width(engine) -> list[str]:
+    """`alert_history.rule_id` 12 → 64（幂等，仅 MySQL 生效）。
+
+    迁移 `a7b8c9d0e1f2` 的运行期同构腿。🔴 存量库这一列还是 `VARCHAR(12)`，
+    而 `alerts/task_notice.py::_NOTE_RULE_ID = "agent_task_done"` 是 **15 个字符**
+    ⇒ MySQL 严格模式下写告警历史直接 1406 `Data too long`；那条写失败是被吞掉的
+    （通知是支线）⇒ 表现为「站内信收到了、告警历史里查不到这一条」。
+
+    ⚠️ SQLite 不强制 VARCHAR 长度且不支持 `MODIFY` ⇒ 跳过（同 `ensure_share_columns`）。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    if engine.dialect.name == "sqlite":
+        return []
+    insp = sa_inspect(engine)
+    if "alert_history" not in insp.get_table_names():
+        return []
+    col = next((c for c in insp.get_columns("alert_history") if c["name"] == "rule_id"), None)
+    if col is None:
+        return []
+    length = getattr(col["type"], "length", None)
+    if length is None or length >= 64:
+        return []
+    with engine.begin() as conn:
+        conn.execute(sa_text(
+            "ALTER TABLE alert_history MODIFY COLUMN rule_id VARCHAR(64) NOT NULL"))
+    logger.info(f"📋 alert_history.rule_id 已加宽 {length} → 64")
+    return ["alert_history.rule_id:64"]
+
+
 def ensure_cost_model_audience_column(engine) -> list[str]:
     """cost_models 补 audience —— 缺列会让成本模型列表/预算接口缺列报错。"""
     return _ensure_columns(engine, "cost_models", [_AUDIENCE_DDL])
@@ -709,6 +812,30 @@ def ensure_api_keys_table(engine) -> bool:
         return False
     ApiKey.__table__.create(engine)
     logger.info("🔑 api_keys 表已创建（幂等兜底）")
+    return True
+
+
+def ensure_api_key_usage_table(engine) -> bool:
+    """缺 `api_key_usage` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    防的是「重启新代码但迁移没 upgrade」。失败形态**只在统计侧、且完全静默**：
+    `api/routes_metrics.py::_count()` 的写失败是刻意吞掉的（计数是支线，不能带崩
+    指标查询）⇒ 管理页「近 7 天调用 / 失败」恒为 0，而「这把 key 真的没人用」
+    长得一模一样，日志里也只有一条 warning。
+
+    🔴 **单独一个函数，不并进 `ensure_api_keys_table`**：两张表的失败形态完全相反
+    （`api_keys` 缺了是鉴权路径 500，很吵；这张缺了是静默归零），日志必须能分开读。
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .core import ApiKeyUsage
+
+    inspector = sa_inspect(engine)
+    if "api_key_usage" in inspector.get_table_names():
+        return False
+    ApiKeyUsage.__table__.create(engine)  # type: ignore[attr-defined]
+    logger.info("📈 api_key_usage 表已创建（幂等兜底：API Key 按天调用计数）")
     return True
 
 
@@ -1329,6 +1456,36 @@ def ensure_agent_attachment_columns(engine) -> list[str]:
     `NoSuchTableError`）—— `base.py::init_meta_db` 里两条腿的**先后顺序**就是这个约束。
     """
     return _ensure_columns(engine, "agent_attachments", [_ATT_DETACHED_DDL])
+
+
+def ensure_catalog_tables(engine) -> list[str]:
+    """缺 `data_assets` / `data_lineage_edges` 时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    防的是「重启新代码但迁移没 upgrade」。这两张表是资产台账（数据地图）的落点，
+    也是本仓**唯二没有运行期兜底**的台账表 —— 缺表的失败形态是数据地图首屏直接
+    `Table ... doesn't exist`（ORM 的映射列必定进 SELECT），而那条报错里
+    没有任何线索指向「升级没跑完」，用户看到的是「数据地图坏了」。
+
+    ⚠️ 两张表之间**没有外键**，逐表 `create` 不需要拓扑排序。
+    🔴 **必须排在 `ensure_lineage_ref_key` 之前**：那条腿自省这张表补 `ref_key`
+    并建唯一索引；表不存在时它直接返回（`create_all` 那条腿会建成完整形状）。
+    先建表 ⇒ 那条腿退化成 no-op，索引随模型一起建好。
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    from .catalog import DataAsset, DataLineageEdge
+
+    created: list[str] = []
+    existing = set(sa_inspect(engine).get_table_names())
+    for model in (DataAsset, DataLineageEdge):
+        if model.__tablename__ in existing:
+            continue
+        model.__table__.create(engine)  # type: ignore[attr-defined]
+        created.append(model.__tablename__)
+    if created:
+        logger.info(f"🗂 资产台账表已创建（幂等兜底）：{', '.join(created)}")
+    return created
 
 
 # ── 🆕 2026-10-25：`data_lineage_edges` 补 `ref_key`（唯一索引从五列搬到哈希上）──

@@ -147,6 +147,23 @@ def init_meta_db() -> None:
         ensure_semantic_metric_source_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ semantic_metrics 补口径类型列失败（不影响启动，SQL 型指标不可用）：{e}")
+    # semantic_metrics 补 definition / published（指标字典两列）。
+    # 🔴 缺列的形态是**语义库整页 500**（映射列必定进 SELECT ⇒ 1054），且文案里只有列名。
+    try:
+        from .semantic import ensure_semantic_metric_dict_columns
+        ensure_semantic_metric_dict_columns(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ semantic_metrics 补指标字典列失败（不影响启动，语义库首屏会 1054）：{e}")
+    # semantic_revisions 建表（语义草稿 / 审核 / 快照的唯一载体）。
+    # 🔴 缺表 ⇒ `GET /semantic` 里的 `pending_count()` 直接抛 ⇒ **语义库整页 500**，
+    #    而报错只有 `Table ... doesn't exist`，指不到「升级没跑完」。
+    try:
+        from .semantic import ensure_semantic_revisions_table
+        ensure_semantic_revisions_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ semantic_revisions 建表失败（不影响启动；但**语义库整页 500**："
+            f"GET /semantic 会顺带查待审计数，那句 count 没有兜底）: {e}")
     # 三张语义表补 pack_id / pack_version（④ 技能包来源列；缺列会让装载/卸载两处都炸）
     try:
         from .semantic import ensure_semantic_pack_columns
@@ -172,6 +189,25 @@ def init_meta_db() -> None:
         ensure_alert_rule_owner_column(engine)
     except Exception as e:
         logger.warning(f"⚠️ alert_rules 补 owner_user_id 列失败（不影响启动，后续告警规则接口可能缺列）: {e}")
+    # alert_channels 主键 type → id + owner_user_id（通知渠道多租户；仅 MySQL）。
+    # 🔴 旧形状 `PRIMARY KEY (type)` = **全库每种渠道只能有一行** ⇒ 第二个租户建同类渠道
+    #    直接 IntegrityError。这条腿是「迁移已经补不动」的库（前面的老迁移无幂等守卫）唯一的路。
+    try:
+        from .utilities import ensure_alert_channels_scope
+        ensure_alert_channels_scope(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ alert_channels 主键升级失败（不影响启动；但**同一类型的渠道全库只能有一条**，"
+            f"第二个租户建同类渠道会 IntegrityError）: {e}")
+    # alert_history.rule_id 12 → 64（仅 MySQL）。缺这条 ⇒ 写告警历史 1406 Data too long，
+    # 而那条写失败被吞 ⇒ 「站内信收到了、告警历史查不到」。
+    try:
+        from .utilities import ensure_alert_history_rule_id_width
+        ensure_alert_history_rule_id_width(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ alert_history.rule_id 加宽失败（不影响启动；但长规则 id（如 agent_task_done）"
+            f"写历史时会 1406，且失败被吞 ⇒ 告警历史静默少行）: {e}")
     # alert_subscriptions 建表（告警订阅：**读与写两侧都会炸**，缺表时规则星标静默失效）
     try:
         from .utilities import ensure_alert_subscriptions_table
@@ -216,6 +252,28 @@ def init_meta_db() -> None:
         ensure_api_keys_table(engine)
     except Exception as e:
         logger.warning(f"⚠️ api_keys 建表失败（不影响启动，后续密钥管理不可用）: {e}")
+    # api_key_usage 建表（API Key 按天调用计数）。
+    # 🔴 失败形态与上一条**相反**：`api_keys` 缺表是鉴权路径 500（很吵），这张缺表
+    #    是**完全静默**（写侧计数 fail-quiet、读侧只是列不出东西）⇒ 界面就是「这把 key
+    #    没人用过」，而「没建表」和「没被调用」长得一模一样。
+    try:
+        from .utilities import ensure_api_key_usage_table
+        ensure_api_key_usage_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ api_key_usage 建表失败（不影响启动；但**管理页「近 7 天调用」恒为 0**，"
+            f"与「这把 key 真没人用」分不出来）: {e}")
+    # 资产台账两张表（数据地图的落点）。
+    # 🔴 **必须排在下面 `ensure_lineage_ref_key` 之前**（见该函数 docstring）。
+    #    缺表的失败形态是数据地图首屏 `Table ... doesn't exist`（映射列必定进 SELECT），
+    #    而报错里没有任何线索指向「升级没跑完」。
+    try:
+        from .utilities import ensure_catalog_tables
+        ensure_catalog_tables(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ data_assets / data_lineage_edges 建表失败（不影响启动；但**数据地图首屏"
+            f"直接报 Table doesn't exist**，看起来像功能坏了而不是库没升级）: {e}")
     # data_lineage_edges 补 ref_key + 回填 + 唯一索引（旧五列唯一索引在 MySQL 上建不出来）
     # 🔴 缺这一列 ⇒ ORM 的每条 SELECT 都带它 ⇒ 血缘接口 500，且报错文案不提缺列。
     try:
