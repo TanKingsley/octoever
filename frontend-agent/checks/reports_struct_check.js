@@ -68,7 +68,11 @@ const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
   'src/components/ReportExportDialog.vue', 'src/components/ReportPlansTable.vue',
   'src/components/ReportActionsBar.vue', 'src/components/ReportMetricPicker.vue',
   'src/components/ReportPreviewDialog.vue', 'src/components/ReportTemplateRail.vue',
-  'src/components/ReportWizard.vue', 'src/components/ReportAside.vue']
+  'src/components/ReportWizard.vue', 'src/components/ReportAside.vue',
+  /* 🧩 2026-11-07 拆壳第十块：生成回执（含产物下载 / 三腿发送回执）搬出去了。
+     ⚠️ 加进这张表 = 模板节点与脚本常量自动合并（`nodes` / `script` / `tplSrc`）——
+     不加的话 `tplSrc.match(...).length === 2` 那条会变 1，而 `some(...)` 那类**静默放过**。 */
+  'src/components/ReportGenerateReceipt.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 /** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
 const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
@@ -3200,7 +3204,7 @@ const MUTATIONS = [
    '「统计区间对哪些指标不生效」必须两处都显示'],
 
   ['OUT16 🆕🔴 生成回执不再点名"区间对这些指标不生效"（试跑时配的区间静默失效）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportGenerateReceipt.vue',
    [['            <div v-if="genOut.range_unapplied && genOut.range_unapplied.length" class="rpt-gaps">',
      '            <div v-if="false" class="rpt-gaps">']],
    '「统计区间对哪些指标不生效」必须两处都显示'],
@@ -3503,13 +3507,13 @@ const MUTATIONS = [
    '回车要能当场收一颗'],
 
   ['RT9 🔴 试跑回执丢 `download`（点一下是导航不是存盘）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportGenerateReceipt.vue',
    [['<a class="tk-btn" :href="app.reportRunFileUrl(genOut.run_id)" download',
      '<a class="tk-btn" :href="app.reportRunFileUrl(genOut.run_id)"']],
    '试跑回执要能**当场下载这一份**'],
 
   ['RT10 🔴 回执的「去文件屏预览」指错屏（点了落在对话屏）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportGenerateReceipt.vue',
    [["@click=\"app.activeTab = 'files'\"", "@click=\"app.activeTab = 'chat'\""]],
    '回执要有一个直接去「文件」屏的入口'],
 

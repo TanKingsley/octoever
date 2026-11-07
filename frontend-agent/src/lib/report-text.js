@@ -51,3 +51,22 @@ export function nextFireText(p) {
   if (!p || !p.enabled) return '已停用'
   return p.next_fire_at || '算不出来'
 }
+
+/* 🔴 「发了没有」**必须分三条腿**：`ok` 只回答"这个收件人送到没有"，回答不了
+   "走的是哪条腿"。用户名收件人没填邮箱时 `ok=true` 其实**只写了站内铃铛**，
+   旧文案把它算进「已发送 N 位」⇒ 2026-10-28 用户看着「已发送 1 位」却一封邮件
+   都没收到。`channel` 由 `report/delivery.py::deliver` 逐人回。
+   后端未重启（旧响应没有 `channel`）时按原因串兜底 —— 那句「站内通知（该用户
+   没填邮箱）」是唯一的"只写了铃铛"信号。
+   ⚠️ 两处共用：本屏的 `sendTally`（父屏）与生成回执（`ReportGenerateReceipt.vue`）。
+   ⛔ 别在任一侧再写一份 —— 两份判定漂移的形态是"同一封回执里两个数对不上"。 */
+export function channelOf(r) {
+  if (!r) return 'none'
+  if (r.channel) return r.channel
+  if (!r.ok) return 'none'
+  return /站内通知/.test(String(r.reason || '')) ? 'inbox' : 'email'
+}
+
+/* 邮件配置控制台（门户的 SMTP 页）。⚠️ 路径带 `?open=`，⛔ 别改成门户首页 ——
+   落在首页的人还得自己找到那一栏。两处共用：SMTP 未配的提示（父屏）与生成回执。 */
+export const SMTP_CONSOLE_URL = '/?open=email-smtp'
