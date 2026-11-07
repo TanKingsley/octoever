@@ -67,7 +67,7 @@ const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
   'src/components/ReportFreeDrawer.vue', 'src/components/ReportRunsTable.vue',
   'src/components/ReportExportDialog.vue', 'src/components/ReportPlansTable.vue',
   'src/components/ReportActionsBar.vue', 'src/components/ReportMetricPicker.vue',
-  'src/components/ReportPreviewDialog.vue']
+  'src/components/ReportPreviewDialog.vue', 'src/components/ReportTemplateRail.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 /** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
 const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
@@ -2964,13 +2964,13 @@ const MUTATIONS = [
 
 
   ['RM2 🔴🔴 缺模块的模板改成隐藏（用户不知道为什么没有他要的那份）',
-   'src/views/ReportsView.vue',
-   [['                    class="rpt-item" :class="{ sel: picked === t.id, off: !tplReady(t) }"\n',
-     '                    v-if="t.modules_ready" class="rpt-item" :class="{ sel: picked === t.id, off: !tplReady(t) }"\n']],
+   'src/components/ReportTemplateRail.vue',
+   [['          class="rpt-item" :class="{ sel: picked === t.id, off: !tplReady(t) }"\n',
+     '          v-if="t.modules_ready" class="rpt-item" :class="{ sel: picked === t.id, off: !tplReady(t) }"\n']],
    '模板行⛔ 不能加 `v-if`'],
 
   ['RS4-1 🆕 左栏不再区分来源（自定义模板与出厂长得一样）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportTemplateRail.vue',
    [['v-if="t.custom" class="rpt-item-badge mine"',
      'v-if="false" class="rpt-item-badge mine"']],
    '自定义模板在左栏要带来源角标'],
@@ -3966,8 +3966,8 @@ const MUTATIONS = [
    '自己的私有模板一律进「我的模板」'],
 
   ['GRP2 🔴🔴 组头调成右栏那个 `toggleGroup`（左栏点了纹丝不动）',
-   'src/views/ReportsView.vue',
-   [['@click="toggleRailGroup(grp.domain)"', '@click="toggleGroup(grp.domain)"']],
+   'src/components/ReportTemplateRail.vue',
+   [['@click="toggleRailGroup(grp.domain)">', '@click="toggleGroup(grp.domain)">']],
    '左栏组头必须是**折叠开关**'],
 
   ['GRP3 🔴 搜索时不再展开（搜到了却看见组头下面一片空白）',
@@ -4266,7 +4266,7 @@ const MUTATIONS = [
    '卡片底部⛔ 再抄一遍底栏'],
 
   ['RI1 🔴 「可用 / 缺模块」两档又加回筛选行（用户已明确删掉）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportTemplateRail.vue',
    [['<span v-if="tplState === \'ok\'" class="rpt-filter on">全部<b>{{ visibleTemplates.length }}</b></span>',
      '<span v-if="tplState === \'ok\'" class="rpt-filter on">全部<b>{{ visibleTemplates.length }}</b></span>\n'
      + '              <button type="button" class="rpt-filter">可用</button>\n'
@@ -4632,8 +4632,8 @@ const MUTATIONS = [
    '字色是 `--rp-ink-2`'],
 
   ['SR5 🔴 搜索框里的放大镜被删（框又变回一条没有任何提示的空框）',
-   'src/views/ReportsView.vue',
-   [['<span class="rpt-search-ico" aria-hidden="true" v-html="Icons.search"></span>\n              ', '']],
+   'src/components/ReportTemplateRail.vue',
+   [['<span class="rpt-search-ico" aria-hidden="true" v-html="Icons.search"></span>\n    ', '']],
    '搜索框里有**放大镜**'],
 
   ['SR6 🔴 「指标向导」又加粗到 700（次要入口比搜索框还重）',
@@ -4869,20 +4869,20 @@ const MUTATIONS = [
    '槽位要标「必选 / 可选」'],
 
   ['SR3 🔴 「指标向导 · 配计划」退回非按钮形状（`<button>` → `<div>`，键盘点不到）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportTemplateRail.vue',
    [['<button v-if="canPlan" type="button" class="tk-btn rpt-wizard-btn" @click="openWizard">',
      '<div v-if="canPlan" class="tk-btn rpt-wizard-btn" @click="openWizard">'],
-    ['</span>指标向导 · 配计划\n            </button>', '</span>指标向导 · 配计划\n            </div>']],
+    ['</span>指标向导 · 配计划\n  </button>', '</span>指标向导 · 配计划\n  </div>']],
    '紧挨在搜索框**正下方**'],
 
   ['SR3b 🆕🔴 向导按钮去掉 `canPlan` 门（普通用户看到一个存不了计划的入口）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportTemplateRail.vue',
    [['<button v-if="canPlan" type="button" class="tk-btn rpt-wizard-btn" @click="openWizard">',
      '<button type="button" class="tk-btn rpt-wizard-btn" @click="openWizard">']],
    '且只给 `canPlan` 看'],
 
   ['NB1 🆕🔴 「新建空白模板」又挂回 `canPlan`（服务端对所有登录用户开放，屏幕上只有管理员找得到）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportTemplateRail.vue',
    [['<button type="button" class="rpt-newtpl" :class="{ on: newTplOpen }"',
      '<button v-if="canPlan" type="button" class="rpt-newtpl" :class="{ on: newTplOpen }"']],
    '不挂 `v-if`'],
