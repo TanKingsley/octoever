@@ -1853,141 +1853,18 @@
     </template>
 
     <!-- ══════════════════════════════════════════════════════════════ 计划 -->
-    <section v-else-if="tab === 'plans'" class="rpt-sec">
-      <div class="rpt-sechead">
-        <h3 class="rpt-h3">定期计划</h3>
-        <button v-if="canPlan" class="tk-btn" @click="startNewPlan">＋ 新建计划</button>
-      </div>
-
-      <div v-if="planState === 'loading'" class="tk-dim">正在读取计划…</div>
-      <div v-else-if="planState === 'error'" class="chat-banner err" style="margin:0;">
-        <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
-        <div><b>计划读取失败</b><br>{{ planErr }}</div>
-        <button class="tk-btn" @click="loadPlans">重试</button>
-      </div>
-      <div v-else-if="!plans.length" class="tk-dim">
-        还没有定期计划{{ canPlan ? ' —— 在「模板库」里选一份模板、填好绑定与周期后保存。' : '。' }}
-      </div>
-      <!-- 🆕 R3：计划 = **表格**（一行看完：哪份、什么状态、什么时候再来、发给谁）。
-           展开行才放收件人逐个 / 创建者 / 失败原因 / 绑定与视觉 —— 这些是"要处理时"才看的，
-           ⛔ 不在默认视野里铺四行字。 -->
-      <div v-else class="rpt-tablewrap">
-        <!-- 🆕 批 A：四张统计卡。数全部从 `GET /plans` 现算 ⇒ ⛔ 别把"通过率 / 耗时"
-             这种没有落库的指标画上来（运行记录与计划表都没有这两个字段）。 -->
-        <div class="rpt-stats">
-          <div class="rpt-stat"><b>{{ planStats.total }}</b><span>计划总数</span></div>
-          <div class="rpt-stat"><b>{{ planStats.on }}</b><span>运行中</span></div>
-          <div class="rpt-stat"><b>{{ planStats.off }}</b><span>已停用</span></div>
-          <div class="rpt-stat" :class="{ bad: planStats.failed > 0 }">
-            <b>{{ planStats.failed }}</b><span>上次失败</span>
-          </div>
-        </div>
-        <div class="rpt-tablecard">
-        <table class="rpt-table rpt-plans">
-          <thead>
-            <tr>
-              <th>名称</th><th>模板</th><th>状态</th><th>周期</th>
-              <th>下次执行</th><th>收件人</th><th class="rpt-th-act">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <template v-for="p in plans" :key="p.id">
-              <tr class="rpt-tr" :class="{ open: openPlanId === p.id }"
-                  tabindex="0" @click="togglePlanRow(p)"
-                  @keydown.enter.prevent="togglePlanRow(p)">
-                <td class="rpt-td-name">
-                  <span class="rpt-caret" aria-hidden="true">▸</span>{{ p.name || p.report_id }}
-                  <!-- 失败过的计划在名称后留一个标记：不展开也看得出"这条出过事"。 -->
-                  <span v-if="p.last_error" class="rpt-flag"
-                        :title="p.last_status === 'failed' ? '上次执行失败' : '上次执行有问题'">!</span>
-                </td>
-                <td>{{ templateName(p.report_id) }}</td>
-                <td><span class="rpt-st" :class="planStateCls(p)">{{ planStateText(p) }}</span></td>
-                <td><code>{{ p.cron }}</code></td>
-                <td>{{ nextFireText(p) }}</td>
-                <td>{{ (p.recipients || []).length ? (p.recipients || []).length + ' 人' : '—' }}</td>
-                <!-- 操作列挂 `@click.stop`：点按钮⛔ 不该顺手把行展开/收起。 -->
-                <td class="rpt-td-act" @click.stop>
-                  <!-- 🆕 7c「立即跑一次」：让人**先看见**这份长什么样，再决定要不要留着定时。
-                       🔴 它不发信、也不写计划行（服务端 `run_plan_once` 的三条纪律）；
-                       回执落在**展开行**里，所以点完必须顺手把行展开。 -->
-                  <button class="tk-btn" :disabled="runningPlan === p.id" @click="runPlanNow(p)"
-                          title="按这条计划立刻生成一份（不发邮件、不改动「上次执行」那些状态）">
-                    {{ runningPlan === p.id ? '正在跑…' : '跑一次' }}
-                  </button>
-                  <button class="tk-btn" :disabled="busyPlan === p.id" @click="togglePlan(p)">
-                    {{ p.enabled ? '停用' : '启用' }}
-                  </button>
-                  <button class="tk-btn" @click="editPlan(p)">编辑</button>
-                  <!-- 🆕 7c「复制为新计划」：同一份模板/绑定/收件人，换个周期再来一条。
-                       它**不落库**，只是把表单填好（⛔ 别做成"点一下就多出一条计划"：
-                       多出来的那条会立刻开始按原周期发信）。 -->
-                  <button class="tk-btn" @click="copyPlan(p)"
-                          title="按这条计划填好一份新的（不会立刻保存，也不会立刻发信）">复制</button>
-                  <!-- 🔴 删除是**武装态**（第一次点只换字），与文件屏同一条纪律：
-                       定时计划删掉就没了，而误点一下的代价是「以后每周都不再来了」。
-                       ⚠️ 样式必须同时写 `.armed` 与 `.armed:hover`（见 `agent.css` 那段）。 -->
-                  <button class="tk-btn danger" :class="{ armed: armedDel === p.id }"
-                          :disabled="busyPlan === p.id" @click="delPlan(p)">
-                    {{ busyPlan === p.id ? '删除中…' : (armedDel === p.id ? '再点一次确认删除' : '删除') }}
-                  </button>
-                </td>
-              </tr>
-
-              <tr v-if="openPlanId === p.id" class="rpt-tr-detail">
-                <td colspan="7">
-                  <div class="rpt-row-head">
-                    <span class="tk-dim">收件人：</span>
-                    <span v-for="who in (p.recipients || [])" :key="who" class="rpt-chip">{{ who }}</span>
-                    <span v-if="!(p.recipients || []).length" class="tk-dim">（无）</span>
-                    <span class="tk-dim">创建者：{{ p.created_by }}</span>
-                    <span v-if="p.last_run_at" class="tk-dim">上次跑：{{ relTime(p.last_run_at) }}</span>
-                  </div>
-                  <!-- 失败原因原样显示：定时任务最坏的形态是「每周静默不出」，
-                       而这条错误是用户唯一能看到的失败证据。 -->
-                  <div v-if="p.last_error" class="rpt-gaps">
-                    <b>{{ p.last_status === 'failed' ? '上次失败' : '上次的问题' }}</b>：{{ p.last_error }}
-                  </div>
-                  <!-- 🆕 7c：手工试跑的回执。🔴 `ok=false` 也可能 HTTP 200（同 `/generate`）
-                       ⇒ 判据是这个布尔，⛔ 不是请求有没有报错。 -->
-                  <div v-if="runOut && runOut.planId === p.id && !runOut.ok" class="rpt-gaps">
-                    <b>这次没有生成</b>：{{ runOut.error || '原因不明（服务端没给）' }}
-                  </div>
-                  <div v-else-if="runOut && runOut.planId === p.id" class="rpt-row-head">
-                    <span class="tk-dim">已生成：</span>
-                    <span>{{ runOut.title }}</span>
-                    <span v-if="runOut.run_id" class="tk-dim">· 运行记录 #{{ runOut.run_id }}</span>
-                    <span v-if="runOut.gaps && runOut.gaps.length" class="tk-dim">
-                      · {{ runOut.gaps.length }} 个槽位缺数据（明细在运行记录里）
-                    </span>
-                    <!-- 🔴 附件按**创建者**作用域列 ⇒ 点按钮的人不是创建者时，
-                         他能在运行记录里看到这条，但文件不在他的「文件」屏里。
-                         ⛔ 别说成"下载一下就有"。 -->
-                    <span class="tk-dim">· 产物归档在 {{ runOut.owner }} 的「文件」里</span>
-                  </div>
-                  <div class="rpt-row-head">
-                    <span class="tk-dim">槽位绑定：</span>
-                    <span class="tk-dim">{{ bindingSummary(p.bindings) }}</span>
-                  </div>
-                  <div class="rpt-row-head">
-                    <span class="tk-dim">视觉：{{ p.visual || '跟随模板' }}</span>
-                    <span class="tk-dim">· 封面：{{ coverText(p.cover) }}</span>
-                    <span class="tk-dim">· 格式：{{ p.format || '跟随模板' }}</span>
-                    <!-- 🆕 S4：二态用**服务端**判据 `follows_template`（后端按
-                         `spec_override` 空不空算）。⛔ 别在前端自己数键：两处各算一遍，
-                         迟早一处改了一处没改 —— 那时屏幕上写"跟随"，跑的却是 fork。 -->
-                    <span class="tk-dim">· 结构：{{ p.follows_template === false
-                      ? '自定义（fork，不随模板变）' : '跟随模板' }}</span>
-                    <span class="tk-dim">· 文风：{{ p.tone || '标准' }}</span>
-                  </div>
-                </td>
-              </tr>
-            </template>
-          </tbody>
-        </table>
-        </div><!-- /.rpt-tablecard -->
-      </div>
-    </section>
+    <!-- 🧩 拆壳（2026-11-07）第三块：计划表搬进 `components/ReportPlansTable.vue`。
+         🔴 留下的是**写**：启停/删除/编辑/复制/跑一次的实现与武装态、`openPlanId`
+         都在本文件；子件只有同名薄壳转发事件。
+         ⚠️ 回执 `runOut` 是整份传进去的（带 `planId`），只画在它自己那一行里。 -->
+    <ReportPlansTable v-else-if="tab === 'plans'"
+                      :state="planState" :err="planErr" :plans="plans" :stats="planStats"
+                      :can-plan="canPlan" :busy-plan="busyPlan" :running-plan="runningPlan"
+                      :armed-del="armedDel" :open-plan-id="openPlanId" :run-out="runOut"
+                      :templates="templates"
+                      @retry="loadPlans" @new="startNewPlan" @toggle-row="togglePlanRow"
+                      @run="runPlanNow" @toggle="togglePlan" @edit="editPlan"
+                      @copy="copyPlan" @del="delPlan" />
 
     <!-- ══════════════════════════════════════════════════════════ 运行记录 -->
     <!-- 🧩 拆壳（2026-11-07）：这一节整体搬进 `components/ReportRunsTable.vue`。
@@ -2240,6 +2117,7 @@ import ReportAuditDialog from '../components/ReportAuditDialog.vue'
 import ReportFreeDrawer from '../components/ReportFreeDrawer.vue'
 import ReportRunsTable from '../components/ReportRunsTable.vue'
 import ReportExportDialog from '../components/ReportExportDialog.vue'
+import ReportPlansTable from '../components/ReportPlansTable.vue'
 import { relTime } from '../lib/reltime.js'
 /* 🆕 批 B：预览弹窗的「图表」Tab。🔴 只用 `mountOption` 把**服务端给的** option 画出来，
    ⛔ 这里（或任何前端）都不建 option —— 见 `lib/chart.js` 模块头那条红线。 */
@@ -2613,29 +2491,6 @@ function _scrollPaneIntoView() {
   }, 0)
 }
 
-
-/* 展开行里的绑定概览。`display_bindings` 已把 metric id 换成**当前名字**，
-   这里只做"填了几个、叫什么"的摘要（多指标槽位值是逗号串）。 */
-function bindingSummary(b) {
-  const names = []
-  for (const v of Object.values(b || {})) {
-    const s = String(Array.isArray(v) ? v.join(',') : v || '').trim()
-    if (!s) continue
-    for (const x of s.split(/[,，;；]/)) {
-      const t = x.trim()
-      if (t) names.push(t)
-    }
-  }
-  if (!names.length) return '还没有绑定 —— 运行时每个槽位都会显示「⚠️ 缺数据」'
-  const head = names.slice(0, 8).join('、')
-  return names.length > 8 ? `${head} 等 ${names.length} 个` : `${head}（${names.length} 个）`
-}
-
-/* 计划的 `cover` 是三态：`null` = 跟随模板。⛔ 别把 null 说成"不加封面"。 */
-function coverText(v) {
-  if (v === null || v === undefined) return '跟随模板'
-  return v ? '加封面' : '不加封面'
-}
 
 /* 🆕 批 C③：叙述口味三档。`key` 与后端 `report/narrative.py::TONES` 的**键**一一对应
    （`''` = 标准 ⇒ 只走红线，与加三档之前逐字节一致）。
@@ -4294,21 +4149,6 @@ function bindingText(key) {
 }
 
 function templateName(id) { return templateNameOf(templates.value, id) }
-
-function planStateText(p) {
-  if (!p.enabled) return '已停用'
-  if (p.last_status === 'failed') return '上次失败'
-  if (p.last_status === 'partial') return '上次有缺口'
-  if (!p.last_run_at) return '等首次执行'
-  return '正常'
-}
-
-function planStateCls(p) {
-  if (!p.enabled) return 'off'
-  if (p.last_status === 'failed') return 'failed'
-  if (p.last_status === 'partial') return 'warn'
-  return 'ok'
-}
 
 /* 🆕 批 A：计划页四张统计卡的数 —— 全部从 `GET /plans` 现算，⛔ 不新增请求。
    🔴 「上次失败」只数 `last_status === 'failed'`；`partial`（有槽位缺数据但整份出来了）

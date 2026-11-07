@@ -65,7 +65,7 @@ const strip = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm
    跨文件比先后没有意义（拼接口处会得到假结论）。 */
 const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
   'src/components/ReportFreeDrawer.vue', 'src/components/ReportRunsTable.vue',
-  'src/components/ReportExportDialog.vue']
+  'src/components/ReportExportDialog.vue', 'src/components/ReportPlansTable.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 /** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
 const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
@@ -1693,8 +1693,12 @@ assert(/v-if="metricMeta\(n\)"/.test(tplSrc) && /function metricMeta\(value\)/.t
 assert(/v-if="_bindingDefs\(r\.key\)\.length"/.test(tplSrc) && /function _bindingDefs\(key\)/.test(script),
   '🔴 批 A：口径一行只在**查到 ≥1 条**时才渲染 —— ⛔ 写「口径：—」'
   + '（那是在说"口径是空的"，而实际是字典里没有这个指标）')
-assert(byCls('rpt-stats').length === 1 && /\{\{ planStats\.failed \}\}/.test(tplSrc),
-  '🔴 批 A：计划页四张统计卡要渲出来，且「上次失败」读 `planStats.failed`')
+/* 🧩 2026-11-07 拆壳：计划表搬进 `ReportPlansTable.vue` ⇒ 卡片里读的是 `stats.failed`，
+   它是父屏 `planStats` 这个**唯一派生**的投影。⇒ 判据分成两半（元件读投影 + 父屏传派生），
+   ⛔ 别只留前半 —�� 那样父屏改成自己另算一份照样绿，而"两处各算一遍"正是这条守的事。 */
+assert(byCls('rpt-stats').length === 1 && /\{\{ stats\.failed \}\}/.test(tplSrc)
+  && /:stats="planStats"/.test(tplSrc),
+  '🔴 批 A：计划页四张统计卡要渲出来，且「上次失败」读 `planStats.failed`（经 `:stats` 传进去）')
 /* 统计卡那一段（`.rpt-stats` 到计划表头之间）⛔ 出现这两个词：它们没有落库字段。 */
 const statsBlock = (tplSrc.match(/<div class="rpt-stats">[\s\S]*?<table class="rpt-table rpt-plans">/) || [''])[0]
 assert(!!statsBlock && !/耗时|通过率/.test(statsBlock),
@@ -2967,10 +2971,15 @@ const MUTATIONS = [
    '坏掉的自定义模板也必须算'],
 
   ['RS4-3 🔴🔴 计划行回到前端自己数键（屏幕写"跟随"、跑的却是 fork）',
-   'src/views/ReportsView.vue',
-   [['{{ p.follows_template === false\n                      ? \'自定义（fork，不随模板变）\' : \'跟随模板\' }}',
+   'src/components/ReportPlansTable.vue',
+   [['{{ p.follows_template === false\n                    ? \'自定义（fork，不随模板变）\' : \'跟随模板\' }}',
      "{{ Object.keys(p.spec_override || {}).length ? '自定义' : '出厂' }}"]],
    '计划行必须读服务端的 `follows_template`'],
+
+  ['RS4-6 🔴 计划页统计卡不再吃父屏那一份派生（屏上四个数与计划表各算各的）',
+   'src/views/ReportsView.vue',
+   [[':stats="planStats"', ':stats="{ total: plans.length, on: 0, off: 0, failed: 0 }"']],
+   '统计卡要渲出来，且「上次失败」读 `planStats.failed`（经 `:stats` 传进去）'],
 
   ['RS4-4 🔴🔴 存进模板后不清本地覆盖（下一次保存顺手存成 fork）',
    'src/views/ReportsView.vue',
@@ -2987,12 +2996,12 @@ const MUTATIONS = [
    '另存完要切到新的那一份'],
 
   ['RM3 🔴 操作列去掉 `@click.stop`（点「编辑 / 删除」顺手展开行）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPlansTable.vue',
    [['<td class="rpt-td-act" @click.stop>', '<td class="rpt-td-act">']],
    '操作列必须 `@click.stop`'],
 
   ['RM4 🔴🔴 表格里的删除按钮不再挂 `armed`（只剩文字变化，红底不见）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPlansTable.vue',
    [[':class="{ armed: armedDel === p.id }"', ':class="{}"']],
    '`:class` 里要有 `armed`'],
 
@@ -3401,7 +3410,7 @@ const MUTATIONS = [
    '必须先展开那一行'],
 
   ['RP2 🔴🔴 成败改看"请求报没报错"（`ok=false` 也是 200 ⇒ 失败被画成「已生成」）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPlansTable.vue',
    [['runOut.planId === p.id && !runOut.ok', 'runOut.planId === p.id && false']],
    '失败回执的判据必须是 `!runOut.ok`'],
 
@@ -3572,7 +3581,7 @@ const MUTATIONS = [
    '打开已存计划要把格式回填'],
 
   ['RFT6 🆕🔴 计划卡片不写格式（"跟随"与显式 PDF 在屏上没区别）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPlansTable.vue',
    [["{{ p.format || '跟随模板' }}", "{{ '跟随模板' }}"]],
    '计划卡片要写明格式'],
 
