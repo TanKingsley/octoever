@@ -546,6 +546,20 @@
  *    `onMounted` 并换掉它"，仍要求命中（没命中照红）。
  *    ⚠️ 本批**没有 `.py` 改动**（不用重启）；改了 `.vue` / 新增了 `docx-preview` 依赖
  *    ⇒ **产物已重建**（`js/docx-preview.<hash>.js` 175.01 kB / gzip 51.31 kB，单独一块）。
+ *
+ *    🆕 2026-11-07（F-1：报告屏**拆壳**第一、二块）：
+ *    `reports_struct_check.js` 的 `SOURCES` 多读两份 —— `components/ReportRunsTable.vue`
+ *    （运行记录那一节）与 `components/ReportExportDialog.vue`（导出配置弹窗）。
+ *    断言 **438 不变**（拆壳是**搬家**，⛔ 不是加判据：一条判据都不该因为文件换了主人而消失）。
+ *    🔴 这份检查本来就是**为拆文件设计的**（`SOURCES` 合并读多个 SFC）——
+ *    拆出去的组件**同批**加进去，否则 `byCls(...)` 返回 0 条：
+ *    "恰好 1 条"那类会红，`some(...)` 那类**静默放过**（拆文件 = 悄悄取消判据）。
+ *    变异 `reports_struct_check` 本份 380→**382**（新增 RZ7 = 弹窗不再由 `expOpen` 开 /
+ *    RZ8 = Teleport 改目标），另**重指 6 条**随迁的锚点（RB6/RB7/RB8/RM7/RU9/RZ2）
+ *    并修好 3 条被字号令牌改坏的旧锚点（RB8 缩进 / WI14 / RF3）。
+ *    ⇒ `--preflight` **382/382 恰好命中 1 次**；上面 9 条逐条 `--only` 实测如期红、
+ *    逐字节还原、还原后复跑全绿。⚠️ 全局变异总数**未重算**（⛔ 别在 824 上加减）。
+ *    ⚠️ 本批**没有 `.py` 改动**（不用重启）；改了 `.vue` ⇒ **产物已重建**。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')

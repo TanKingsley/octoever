@@ -2178,104 +2178,19 @@
        · 文末审计摘要 —— 文档侧没有这块渲染（审计摘要在「审计详情」里看）；
        · 保存为计划 —— 写计划全仓只有右栏那一份载荷（`save()`），这里再存一次就是第二份。
        ⛔ 不要"点了没反应"或者"点了悄悄不生效"：灰着那颗旁边就把原因写出来。 -->
-  <Teleport to="body">
-    <div v-if="expOpen" class="rpt-exp-mask" role="dialog" aria-modal="true"
-         aria-label="导出配置">
-      <div class="rpt-exp">
-        <div class="rpt-exp-head">
-          <b>导出配置</b>
-          <span class="tk-dim">这次导出用；不改模板</span>
-          <button type="button" class="tk-btn rpt-pv-x" aria-label="关闭导出配置"
-                  @click="expOpen = false">×</button>
-        </div>
-
-        <div class="rpt-exp-body">
-          <div class="rpt-exp-grp">
-            <label class="rpt-exp-lb">版式</label>
-            <div class="rpt-exp-row">
-              <label v-for="o in EXP_LAYOUTS" :key="o.key" class="rpt-exp-opt">
-                <input type="radio" name="rpt-exp-lay" :value="o.key"
-                       v-model="expLayout" :disabled="expBusy" />
-                {{ o.label }}
-              </label>
-            </div>
-            <p class="rpt-exp-note">
-              brief / official 只在 docx 里完整生效（字体、编号、落款）；选它们时 PDF 会灰掉。
-            </p>
-          </div>
-
-          <div class="rpt-exp-grp">
-            <label class="rpt-exp-lb">格式</label>
-            <div class="rpt-exp-row">
-              <label v-for="o in EXP_FORMATS" :key="o.key" class="rpt-exp-opt">
-                <input type="radio" name="rpt-exp-fmt" :value="o.key"
-                       v-model="expFmt" :disabled="expBusy || !expFmtOk(o.key)" />
-                {{ o.label }}
-              </label>
-            </div>
-            <p v-if="expFmtWhy" class="rpt-exp-note warn">{{ expFmtWhy }}</p>
-          </div>
-
-          <div class="rpt-exp-grp">
-            <label class="rpt-exp-lb">文档附属</label>
-            <label class="rpt-exp-opt">
-              <input type="checkbox" checked disabled /> 自动目录
-              <span class="tk-dim">— 全仓没有目录域（TOC），勾了也只会得到一份没有目录的文档</span>
-            </label>
-            <label class="rpt-exp-opt">
-              <input type="checkbox" v-model="expRange" /> 每章追加数据区间
-            </label>
-            <label class="rpt-exp-opt">
-              <input type="checkbox" disabled /> 文末审计摘要
-              <span class="tk-dim">— 文档侧没有这块渲染，审计摘要在「审计详情」里看</span>
-            </label>
-          </div>
-
-          <div class="rpt-exp-grp">
-            <label class="rpt-exp-lb">落款（brief / official 才出现）</label>
-            <div class="rpt-exp-row">
-              <input class="rpt-in" v-model="expUnit" maxlength="40"
-                     placeholder="出具单位（留空 = 空间名）" aria-label="出具单位" />
-              <span class="tk-dim">报告日期：运行时刻自动写，不可改</span>
-            </div>
-          </div>
-
-          <div class="rpt-exp-grp">
-            <label class="rpt-exp-lb">告警输出策略</label>
-            <div class="rpt-exp-row">
-              <label class="rpt-exp-opt">
-                <input type="radio" name="rpt-exp-warn" value="1" v-model="expWarnDoc" />
-                文档内追加
-              </label>
-              <label class="rpt-exp-opt">
-                <input type="radio" name="rpt-exp-warn" value="0" v-model="expWarnDoc" />
-                仅页面
-              </label>
-            </div>
-          </div>
-
-          <div class="rpt-exp-grp">
-            <label class="rpt-exp-opt">
-              <input type="checkbox" disabled /> 保存为计划
-              <span class="tk-dim">
-                — 写计划的路径只有右栏那一份载荷；在这里再存一次 = 第二份要各自维护的载荷
-              </span>
-            </label>
-          </div>
-        </div>
-
-        <div class="rpt-exp-foot">
-          <span class="tk-dim rpt-exp-sum">{{ expSummary }}</span>
-          <button type="button" class="tk-btn" @click="expOpen = false">取消</button>
-          <button type="button" class="tk-btn" :disabled="expBusy" @click="expPreview">
-            预览生成
-          </button>
-          <button type="button" class="tk-btn rpt-pv-pick" :disabled="expBusy"
-                  @click="expConfirm">确认导出</button>
-        </div>
-      </div>
-    </div>
-  </Teleport>
+  <!-- 🧩 拆壳（2026-11-07）第二块：弹窗本体搬进 `components/ReportExportDialog.vue`。
+       🔴 留下的是**决定发什么**的那三个东西 —— `expTouched` 与两条发送路径
+       （`expPreview` → `previewNow()`、`expConfirm` → `runNow()`）：它们管的是
+       "请求里带不带版式/格式"，与弹窗长什么样无关。`Teleport` 也跟着搬了
+       （`.rpt-view` 是滚动容器，浮层必须挂 body）。 -->
+  <ReportExportDialog v-if="expOpen"
+                      v-model:layout="expLayout" v-model:fmt="expFmt"
+                      v-model:range="expRange" v-model:warn-doc="expWarnDoc"
+                      v-model:unit="expUnit"
+                      :layouts="EXP_LAYOUTS" :formats="EXP_FORMATS"
+                      :busy="expBusy" :fmt-ok="expFmtOk" :fmt-why="expFmtWhy"
+                      :summary="expSummary"
+                      @close="expOpen = false" @preview="expPreview" @confirm="expConfirm" />
 
   <!-- 审计详情（🆕 2026-10-30 拆成组件 `components/ReportAuditDialog.vue`）：
        取数仍在本文件（`openAudit` 要把新行补进运行记录），组件只负责画。 -->
@@ -2324,6 +2239,7 @@ import { Icons } from '../components/icons.js'
 import ReportAuditDialog from '../components/ReportAuditDialog.vue'
 import ReportFreeDrawer from '../components/ReportFreeDrawer.vue'
 import ReportRunsTable from '../components/ReportRunsTable.vue'
+import ReportExportDialog from '../components/ReportExportDialog.vue'
 import { relTime } from '../lib/reltime.js'
 /* 🆕 批 B：预览弹窗的「图表」Tab。🔴 只用 `mountOption` 把**服务端给的** option 画出来，
    ⛔ 这里（或任何前端）都不建 option —— 见 `lib/chart.js` 模块头那条红线。 */

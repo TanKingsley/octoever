@@ -64,8 +64,11 @@ const strip = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm
    ⚠️ 顺序有意义：`tplSrc.indexOf(A) < tplSrc.indexOf(B)` 这类"先后"断言只在同一份文件内比较；
    跨文件比先后没有意义（拼接口处会得到假结论）。 */
 const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
-  'src/components/ReportFreeDrawer.vue', 'src/components/ReportRunsTable.vue']
+  'src/components/ReportFreeDrawer.vue', 'src/components/ReportRunsTable.vue',
+  'src/components/ReportExportDialog.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
+/** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
+const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
 const descs = sources.map((s) => ({ ...s, desc: sfc.parse(s.src, { filename: s.rel }).descriptor }))
 const src = sources[0].src
 /* 🔴 SFC 模板 AST 的根是**容器**（`type:0`），⛔ 不是那个根元素 ——
@@ -1574,10 +1577,14 @@ const inputIn = (n) => {
   return r
 }
 const expMask = byCls('rpt-exp-mask')
-assert(expMask.length === 1 && exp(expMask[0], 'if') === 'expOpen'
-  && !dir(expMask[0], 'on', 'click'),
-  '🔴 导出配置弹窗：`v-if="expOpen"`，且遮罩上⛔ 挂 @click（规格红线 1：点遮罩不关）')
-assert(/<Teleport to="body">\s*<div v-if="expOpen"/.test(tplSrc),
+/* 🧩 2026-11-07 拆壳：弹窗本体搬进 `ReportExportDialog.vue`，`v-if` 留在父屏
+   （挂在组件上）⇒ 判据改成**两处各判一半**：父屏仍然是 `expOpen` 开的，
+   遮罩本身仍然不许挂 `@click`。⛔ 别因为"读不到 `v-if`"就删掉前一半。 */
+assert(expMask.length === 1 && !dir(expMask[0], 'on', 'click')
+  && /<ReportExportDialog v-if="expOpen"/.test(tplSrc),
+  '🔴 导出配置弹窗：由 `expOpen` 开（`<ReportExportDialog v-if="expOpen">`），'
+  + '且遮罩上⛔ 挂 @click（规格红线 1：点遮罩不关）')
+assert(/<Teleport to="body">\s*<div class="rpt-exp-mask"/.test(srcOf('src/components/ReportExportDialog.vue')),
   '🔴 弹窗必须 Teleport 到 body —— `.rpt-view` 是滚动容器，absolute/fixed 浮层会被它裁掉')
 
 const runB = fnBody('runNow')
@@ -3714,7 +3721,7 @@ const MUTATIONS = [
    '没碰过导出配置 ⇒ **版式**必须是空串'],
 
   ['RZ2 🔴 自动目录不再灰（点上去以为能出目录，拿到的文件里没有）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportExportDialog.vue',
    [['<input type="checkbox" checked disabled /> 自动目录',
      '<input type="checkbox" checked /> 自动目录']],
    '自动目录必须灰着并写明原因'],
@@ -3740,6 +3747,16 @@ const MUTATIONS = [
    'src/views/ReportsView.vue',
    [["warnings_in_doc: expWarnDoc.value === '1',", 'warnings_in_doc: true,']],
    '数据区间 / 告警策略 / 出具单位三个键必须真的发出去'],
+
+  ['RZ7 🔴 导出弹窗不再由 `expOpen` 开（挂上就显示 ⇒ 进报告屏先弹出配置框）',
+   'src/views/ReportsView.vue',
+   [['<ReportExportDialog v-if="expOpen"', '<ReportExportDialog v-if="true"']],
+   '导出配置弹窗：由 `expOpen` 开'],
+
+  ['RZ8 🔴 导出弹窗的 Teleport 改了目标（挂回滚动容器里 ⇒ 浮层被裁）',
+   'src/components/ReportExportDialog.vue',
+   [['<Teleport to="body">', '<Teleport to="#app">']],
+   '弹窗必须 Teleport 到 body'],
 
   ['RY1 🔴🔴 普通「预览」直接绑函数（事件对象当参数 ⇒ 每次看数都调一次模型）',
    'src/views/ReportsView.vue',
