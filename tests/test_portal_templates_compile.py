@@ -458,8 +458,24 @@ def test_全局大屏的挂载片编得过():
     # ── 资产治理视图（2026-10-25）：同一个页面壳，靠 `?view=assets` 切数据面 ──
     # ⚠️ 同样只是**接线自证**：`view` 忘了 return 时模板照样编得过，运行时那一整块是空的。
     assert "const view = ref(readView());" in raw, "视图状态没接 URL（投屏链接进不去资产屏）"
-    assert "      view, switchView,\n" in raw, "`view` / `switchView` 没 return（模板拿不到）"
+    assert "      view, switchView, viewTitle, viewScope, viewTag,\n" in raw, \
+        "`view` / `switchView` / 页头标题没 return（模板拿不到）"
     assert "/stats/assetscreen" in raw, "资产视图没接自己的数据面"
+
+    # ── 受害人地域分布（2026-11-07）：第三个视图，同一个页面壳 `?view=geo` ──
+    # ⚠️ 仍是**接线自证**（编译闸门对"模板引用了 setup 没 return 的名字"失明）。
+    assert "view === 'geo'" in mount, "第三视图没进模板（页头点了也不换屏）"
+    assert "/stats/bigscreen/geo" in raw, "地域视图没接自己的数据面"
+    assert "      geoOk, geoWhy, geoCityName, geoDistricts, geoCovered, geoTotal, geoUnmatched,\n" in raw, \
+        "geo 的名字没 return（编译得过，运行时整块空白）"
+    # ⚠️ `fmt` 是**全局函数**，原先模板里一个都没用（数字都在 computed 里拼好了）；
+    # 地域屏直接在模板里格式化 ⇒ 漏 return 时编译照样绿、数字位置是空白。
+    assert "      geoTop, geoWindowText, barWidth, moneyShort, fmt,\n" in raw, \
+        "geo 模板用到的 fmt 没 return（编译得过，运行时渲染成空）"
+    # 🔴 这条是**口径**不是样式：地图只画地址能匹配到区县的人，匹配不上的必须单列，
+    # 否则 13 个区都有色块 ⇒ 看起来"覆盖了全市"，是假的。
+    assert 'v-if="geoOk && geoUnmatched.victims > 0"' in mount, \
+        "模板里没摆「未归入区县」那条 —— 地图会显得覆盖全市"
 
 
 def test_every_template_literal_is_sliced_out():
@@ -1316,10 +1332,28 @@ MUTATIONS = [
      "      <div class=\"empty\" v-if=\"!okOf('cost')\">{{ whyOf('cost') }}",
      "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
 
-    ("M20 资产视图的 view/switchView 没 return（编译得过，运行时整块空白）",
+    ("M20 视图的 view/switchView 没 return（编译得过，运行时整块空白）",
      "src/octoever/static/bigscreen.html",
-     "      view, switchView,\n",
+     "      view, switchView, viewTitle, viewScope, viewTag,\n",
      "      page, rotateIn,\n",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M21 geo 视图的名字没 return（编译得过，运行时整块空白）",
+     "src/octoever/static/bigscreen.html",
+     "      geoOk, geoWhy, geoCityName, geoDistricts, geoCovered, geoTotal, geoUnmatched,\n",
+     "      geoCityName,\n",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M23 geo 模板用到的 fmt 没 return（编译得过，数字位置空白）",
+     "src/octoever/static/bigscreen.html",
+     "      geoTop, geoWindowText, barWidth, moneyShort, fmt,\n",
+     "      geoTop, geoWindowText, barWidth, moneyShort,\n",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M22 地域地图不摆未匹配人数（地图看起来覆盖全市，是假的）",
+     "src/octoever/static/bigscreen.html",
+     'v-if="geoOk && geoUnmatched.victims > 0"',
+     'v-if="false"',
      "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
 
     ("M8 computed 当函数调用（渲染期 TypeError ⇒ 弹层整块消失）",

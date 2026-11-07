@@ -102,6 +102,36 @@
   .alert-row .a-st { width: 40px; text-align: right; }
   .alert-row .a-at { color: #6f87a3; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
+  /* 受害人地域分布（`?view=geo`）：左地图 + 右指标/榜单。
+     ⛔ 别复用 `.panels` 的 4×3 网格 —— 这块是「一大图 + 一窄栏」，行高分配完全不同。 */
+  .geo { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 2.15fr) minmax(0, 1fr); gap: 12px; }
+  .geo-main, .geo-side {
+    background: #111c2e; border: 1px solid #1e3350; border-radius: 10px;
+    padding: 11px 14px 13px; display: flex; flex-direction: column; min-height: 0;
+  }
+  .geo-side { gap: 10px; }
+  .geo-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-shrink: 0; }
+  .geo-head h3 { margin: 0 0 6px; font-size: 12.5px; font-weight: 550; color: #9fb3cc; }
+  .geo-head .muted { font-size: 10.5px; color: #6f87a3; }
+  .geo-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; flex-shrink: 0; }
+  .geo-kpi { background: #0e1930; border: 1px solid #1e3350; border-radius: 8px; padding: 8px 10px; min-width: 0; }
+  .geo-kpi .v { font-size: 21px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; color: #e6edf7; }
+  .geo-kpi .l { font-size: 10.5px; color: #8aa0bd; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .geo-rank { flex: 1 1 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+  .geo-rank-title { font-size: 11.5px; color: #8aa0bd; margin-bottom: 6px; flex-shrink: 0; }
+  .geo-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid #17263b; font-size: 12px; }
+  .geo-row:last-child { border-bottom: none; }
+  .geo-row .i { width: 14px; color: #6f87a3; font-variant-numeric: tabular-nums; }
+  .geo-row .n { flex: 0 0 62px; color: #cfe0f4; white-space: nowrap; }
+  .geo-row .bar { flex: 1 1 auto; height: 6px; border-radius: 3px; background: #17263b; overflow: hidden; }
+  .geo-row .bar > i { display: block; height: 100%; background: linear-gradient(90deg, #0e7490, #38bdf8); border-radius: 3px; }
+  .geo-row .v { width: 48px; text-align: right; font-variant-numeric: tabular-nums; color: #e6edf7; }
+  /* 未匹配提示：🔴 这条**必须存在**（人数 > 0 时）—— 地图只画匹配上的，不摆出来就是骗人。 */
+  .geo-warn {
+    flex-shrink: 0; font-size: 10.5px; line-height: 1.5; color: #fbbf24;
+    background: #2a2213; border: 1px solid #5c4614; border-radius: 7px; padding: 6px 9px;
+  }
+
   @media (max-width: 1180px) {
     body { overflow: auto; }
     #bigscreen-app { height: auto; min-height: 100vh; }
@@ -113,6 +143,8 @@
     /* 轮播模式在窄屏也只放一页 ⇒ 行数跟页内块数走，别留 10 条空轨道。 */
     .panels.rot { grid-template-columns: 1fr; grid-template-rows: repeat(5, 280px); }
     .panels.rot .panel, .panels.rot .panel.wide, .panels.rot .panel.tail { grid-column: auto; }
+    /* 地域分布窄屏：地图在上、榜单在下（横向两栏会把地图压成一条缝）。 */
+    .geo { grid-template-columns: 1fr; grid-template-rows: 360px auto; }
   }
   @media (max-width: 760px) {
     .kpis, .kpis.modules { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -129,8 +161,8 @@
            两处同形会让人以为点进了同一个页面。 -->
       <span class="logo" v-html="icons.monitor"></span>
       <div>
-        <h1>{{ view === 'assets' ? '数据资产大屏' : '全局运行大屏' }}</h1>
-        <div class="sub">{{ view === 'assets' ? '资产与治理' : '当前空间' }} · {{ data ? data.tenant_id : '—' }}</div>
+        <h1>{{ viewTitle }}</h1>
+        <div class="sub">{{ viewScope }} · {{ viewTag }}</div>
       </div>
     </div>
     <div class="hd-right">
@@ -140,6 +172,7 @@
       <div class="seg">
         <button class="btn" :class="{ on: view === 'ops' }" @click="switchView('ops')">运行</button>
         <button class="btn" :class="{ on: view === 'assets' }" @click="switchView('assets')">资产治理</button>
+        <button class="btn" :class="{ on: view === 'geo' }" @click="switchView('geo')">受害人分布</button>
       </div>
       <span class="pill" :class="error ? 'st-error' : ''">{{ error ? error : '数据时间 ' + (asOf || '—') }}</span>
       <button class="btn" @click="refresh(true)" :disabled="loading">{{ loading ? '刷新中…' : '刷新' }}</button>
@@ -290,6 +323,43 @@
       <div class="pn-note" v-if="dsNote">{{ dsNote }}</div>
     </div>
   </section>
+
+  <!-- ══ 受害人地域分布（`?view=geo`）════════════════════════════════
+       数据：`GET /api/v1/stats/bigscreen/geo`（业务库 `case_victim.address` 按区县聚合）。
+       🔴 地图只画「地址匹配到区县」的那部分 ⇒ 匹配不上的**必须单列摆出来**
+       （`.geo-warn`），⛔ 不能只显示 13 个区 —— 那样看起来像"覆盖了全市"，是假的。
+       🔴 不可用（disabled / denied / error）各有原因，⛔ 一律不许画成 0 人。 -->
+  <section class="geo" v-show="view === 'geo'">
+    <div class="geo-main">
+      <div class="geo-head">
+        <h3>{{ geoCityName }} · 受害人地域分布</h3>
+        <span class="muted">{{ geoWindowText }}</span>
+      </div>
+      <div id="c-geo" class="chart" v-show="geoOk"></div>
+      <div class="empty" v-if="!geoOk">{{ geoWhy }}</div>
+    </div>
+    <div class="geo-side">
+      <div class="geo-kpis">
+        <div class="geo-kpi"><div class="v">{{ fmt(geoTotal.victims) }}</div><div class="l">受害人（人）</div></div>
+        <div class="geo-kpi"><div class="v">{{ moneyShort(geoTotal.amount) }}</div><div class="l">涉案金额（元）</div></div>
+        <div class="geo-kpi"><div class="v">{{ geoCovered }} / {{ geoDistricts.length }}</div><div class="l">有数据的区县</div></div>
+      </div>
+      <div class="geo-rank">
+        <div class="geo-rank-title">区县排行 · 按人数</div>
+        <div class="geo-row" v-for="(d, i) in geoTop" :key="d.name">
+          <span class="i">{{ i + 1 }}</span>
+          <span class="n">{{ d.name }}</span>
+          <span class="bar"><i :style="{ width: barWidth(d.victims) }"></i></span>
+          <span class="v">{{ fmt(d.victims) }}</span>
+        </div>
+        <div class="empty small" v-if="geoOk && !geoTop.length">已接通，但还没有可归属到区县的受害人</div>
+      </div>
+      <div class="geo-warn" v-if="geoOk && geoUnmatched.victims > 0">
+        未归入任何区县：{{ fmt(geoUnmatched.victims) }} 人（{{ moneyShort(geoUnmatched.amount) }} 元）
+        —— 地址里没有可识别的杭州区县名，未计入地图
+      </div>
+    </div>
+  </section>
 </div>
 <!-- bigscreen-mount-end -->
 
@@ -318,11 +388,17 @@ function loadRotateSeconds() {
   }
 }
 
-/** 视图：`ops` 全局运行 / `assets` 数据资产治理。
- *  从 URL 读（`/bigscreen?view=assets` 可直接投屏）；非法值一律回运行视图。 */
+//: 三个视图：`ops` 全局运行 / `assets` 数据资产治理 / `geo` 受害人地域分布。
+//: 三个都是**同一个页面壳**（`/bigscreen`），只是数据面与主体不同。
+const VIEWS = ['ops', 'assets', 'geo'];
+const VIEW_TITLE = { ops: '全局运行大屏', assets: '数据资产大屏', geo: '受害人地域分布大屏' };
+const VIEW_SCOPE = { ops: '当前空间', assets: '资产与治理', geo: '按常住地址归区县' };
+
+/** 视图：从 URL 读（`/bigscreen?view=assets` 可直接投屏）；非法值一律回运行视图。 */
 function readView() {
   try {
-    return new URLSearchParams(location.search).get('view') === 'assets' ? 'assets' : 'ops';
+    const v = new URLSearchParams(location.search).get('view');
+    return VIEWS.includes(v) ? v : 'ops';
   } catch (e) {
     return 'ops';
   }
@@ -344,6 +420,13 @@ const RECORD_LABELS = {
 const fmt = v => (v === null || v === undefined || Number.isNaN(Number(v)))
   ? '—' : Number(v).toLocaleString('zh-CN');
 const money = v => (v === null || v === undefined) ? '—' : '¥' + Number(v).toFixed(2);
+/** 大屏 KPI 用的金额：压成「万 / 亿」，否则 22px 的数字一行放不下会被截断。 */
+const moneyShort = v => {
+  const n = Number(v || 0);
+  if (n >= 1e8) return (n / 1e8).toFixed(2) + ' 亿';
+  if (n >= 1e4) return (n / 1e4).toFixed(1) + ' 万';
+  return n.toFixed(0);
+};
 const pct = v => (v === null || v === undefined) ? '—' : (Number(v) * 100).toFixed(1) + '%';
 
 createApp({
@@ -645,7 +728,160 @@ createApp({
       return charts[id];
     }
 
+    // ── 受害人地域分布（`?view=geo`）────────────────────────────────────
+    // 🔴 与其它块不同：这一屏的数据**不叫 blocks**，它是整屏一个数据集
+    // （`districts` / `unmatched` / `total`），所以状态直接看顶层 `status`。
+    const GEO_VIEW = 'geo';
+    const GEO_MAP_NAME = 'octoever-city';
+    let geoPack = null;      // 地图包只拉一次（写死缓存头 1h，进程内也没必要重复拉）
+    let geoInited = false;   // 第一次要 notMerge，之后 let 它合并 ⇒ 数据变化是过渡而不是重画
+
+    const viewTitle = computed(() => VIEW_TITLE[view.value] || VIEW_TITLE.ops);
+    const viewScope = computed(() => VIEW_SCOPE[view.value] || VIEW_SCOPE.ops);
+
+    const geoData = computed(() => (
+      view.value === GEO_VIEW && data.value && data.value.status === 'ok' ? data.value : null
+    ));
+    const geoOk = computed(() => !!geoData.value);
+    // 🔴 四态原因必须原样说出来：`disabled` = 没这套数据，`denied` = 权限，
+    // `error` = 取数挂了。一律画成 0 就是把「不知道」说成「零」，是这屏最容易骗人的地方。
+    const geoWhy = computed(() => {
+      if (view.value !== GEO_VIEW) return '';
+      if (!data.value) return loading.value ? '加载中…' : '暂无数据';
+      return data.value.detail || STATUS_TEXT[data.value.status] || '取数失败';
+    });
+    const geoCityName = computed(() => (
+      (data.value && data.value.city && data.value.city.city) || '杭州市'
+    ));
+    const geoDistricts = computed(() => (geoData.value ? (geoData.value.districts || []) : []));
+    const geoCovered = computed(() => geoDistricts.value.filter(d => Number(d.victims) > 0).length);
+    const geoTotal = computed(() => (geoData.value ? geoData.value.total : { victims: 0, amount: 0 }));
+    const geoUnmatched = computed(() => (
+      geoData.value ? geoData.value.unmatched : { victims: 0, amount: 0 }
+    ));
+    const geoTop = computed(() => geoDistricts.value
+      .filter(d => Number(d.victims) > 0)
+      .slice()
+      .sort((a, b) => Number(b.victims) - Number(a.victims))
+      .slice(0, 8));
+    const geoMax = computed(() => Math.max(1, ...geoDistricts.value.map(d => Number(d.victims) || 0)));
+    const geoWindowText = computed(() => {
+      const n = geoData.value ? Number(geoData.value.window_days || 0) : 0;
+      return n > 0 ? ('近 ' + n + ' 天') : '全部时间';
+    });
+    function barWidth(v) { return Math.round((Number(v || 0) / geoMax.value) * 100) + '%'; }
+
+    /** 页头第三段：运行/资产是空间 id；地域屏没有空间字段，改显数据来源表
+     *  （投屏时能一眼看出这块在数哪张表）。 */
+    const viewTag = computed(() => {
+      if (data.value && data.value.tenant_id) return data.value.tenant_id;
+      if (geoData.value && geoData.value.source) return geoData.value.source.table;
+      return '—';
+    });
+
+    /** 面的重心：外环各点的算术平均。区县面是行政边界，够用；
+     *  ⛔ 别引 `echarts/extension` 那套 —— 这个页面只加载了一个 echarts.min.js。 */
+    function centroid(feature) {
+      const g = (feature && feature.geometry) || {};
+      const polys = g.type === 'Polygon' ? [g.coordinates]
+        : g.type === 'MultiPolygon' ? (g.coordinates || []) : [];
+      let sx = 0, sy = 0, n = 0;
+      polys.forEach(rings => {
+        const ring = (rings && rings[0]) || [];
+        ring.forEach(pt => { sx += pt[0]; sy += pt[1]; n += 1; });
+      });
+      return n ? [sx / n, sy / n] : null;
+    }
+
+    async function ensureGeoMap(key) {
+      if (geoPack && geoPack.key === key) return geoPack;
+      const r = await fetch(API + '/maps/' + encodeURIComponent(key), { credentials: 'same-origin' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const pack = await r.json();
+      if (!pack || !pack.districts) throw new Error('地图包里没有区县面');
+      echarts.registerMap(GEO_MAP_NAME, pack.districts);
+      geoPack = pack;
+      return pack;
+    }
+
+    async function renderGeo() {
+      const d = geoData.value;
+      if (!d) return;
+      const c = chart('c-geo');
+      if (!c) return;   // 被 v-show 藏着（宽高 0）⇒ 等 `redraw()` 再进来
+      const key = (d.city && d.city.key) || '3301';
+      try {
+        await ensureGeoMap(key);
+      } catch (e) {
+        error.value = '地图包加载失败：' + (e && e.message ? e.message : e);
+        return;
+      }
+      const max = Math.max(1, ...(d.districts || []).map(x => Number(x.victims) || 0));
+      const mapData = (d.districts || []).map(x => ({
+        name: x.name, value: Number(x.victims) || 0, amount: Number(x.amount) || 0,
+      }));
+      // 涟漪点只标「有人」的区：0 人的区画个点在屏上会被读成"这里出事了"。
+      const points = [];
+      ((geoPack && geoPack.districts && geoPack.districts.features) || []).forEach(f => {
+        const name = ((f.properties || {}).name) || '';
+        const hit = mapData.find(x => x.name === name);
+        if (!hit || hit.value <= 0) return;
+        const pos = centroid(f);
+        if (pos) points.push({ name, value: [pos[0], pos[1], hit.value] });
+      });
+
+      c.setOption({
+        tooltip: {
+          trigger: 'item',
+          backgroundColor: 'rgba(14,25,48,.94)', borderColor: '#1e3350',
+          textStyle: { color: '#e6edf7', fontSize: 11 },
+          formatter: p => {
+            // 涟漪点的值是 `[lng, lat, 人数]`，色块的值是数字 ⇒ 两种都要认
+            const raw = Array.isArray(p.value) ? p.value[2] : p.value;
+            return (p.name || '') + '<br/>受害人：' + fmt(raw === undefined ? 0 : raw);
+          },
+        },
+        visualMap: {
+          // 🔴 只给色块（series[0]）上色：不带 `seriesIndex` 会把涟漪点也染成同一套色阶，
+          // 那两点在屏上就分不清"哪个区人多"和"哪里亮了"。
+          seriesIndex: 0,
+          min: 0, max, calculable: false, left: 10, bottom: 8,
+          text: ['多', '少'], itemWidth: 10, itemHeight: 62,
+          textStyle: { color: '#6f87a3', fontSize: 10 },
+          inRange: { color: ['#132a44', '#0e7490', '#38bdf8', '#7dd3fc'] },
+        },
+        geo: {
+          map: GEO_MAP_NAME, roam: false, zoom: 1.02,
+          label: { show: true, color: '#8aa0bd', fontSize: 9 },
+          itemStyle: { areaColor: '#0f1b2d', borderColor: '#2a4767', borderWidth: 1 },
+          emphasis: {
+            itemStyle: { areaColor: '#1b3455' },
+            label: { color: '#e6edf7' },
+          },
+        },
+        series: [
+          {
+            // `geoIndex` ⇒ 与上面的 geo 组件共用一套投影，色阶才能对得上
+            type: 'map', map: GEO_MAP_NAME, geoIndex: 0, selectedMode: false,
+            data: mapData,
+          },
+          {
+            type: 'effectScatter', coordinateSystem: 'geo', zlevel: 2,
+            data: points,
+            symbolSize: v => 6 + 9 * Math.sqrt(Number(v[2] || 0) / max),
+            rippleEffect: { brushType: 'stroke', scale: 2.8, period: 4 },
+            itemStyle: { color: '#fbbf24', shadowBlur: 8, shadowColor: 'rgba(251,191,36,.6)' },
+            label: { show: false },
+          },
+        ],
+      }, !geoInited);
+      geoInited = true;
+    }
+
     function renderCharts() {
+      // 地域屏只有一张地图 + 一份榜单（榜单是 DOM，不用画）⇒ 单独一条路，
+      // ⛔ 别让它落进下面那串 `blockOf(...)` 里（geo 载荷里没有 `blocks`）。
+      if (view.value === GEO_VIEW) { renderGeo(); return; }
       const nl = blockOf('nl2sql');
       if (nl.status === 'ok') {
         const trend = (nl.data && nl.data.trend) || [];
@@ -1074,10 +1310,11 @@ createApp({
       const seq = ++reqSeq;
       loading.value = true;
       error.value = '';
-      const isAssets = view.value === 'assets';
+      const path = view.value === 'assets' ? '/stats/assetscreen'
+        : view.value === 'geo' ? '/stats/bigscreen/geo'
+          : '/stats/bigscreen';
       try {
         const qs = fresh ? '?fresh=true' : '';
-        const path = isAssets ? '/stats/assetscreen' : '/stats/bigscreen';
         const r = await fetch(API + path + qs, { credentials: 'same-origin' });
         if (seq !== reqSeq) return;   // 已被更新的请求取代：⛔ 不许把旧视图的数写进来
         if (!r.ok) {
@@ -1128,10 +1365,10 @@ createApp({
       rotateIn.value = rotateSeconds.value;
       redraw();
     }
-    // 视图切换（运行 ↔ 资产治理）。URL 不跟着改：投屏链接由人显式带 `?view=assets`，
-    // ⛔ 别在切换时 replaceState —— 投屏机上误点一下就会把默认视图永久改掉。
+    // 视图切换（运行 / 资产治理 / 受害人分布）。URL 不跟着改：投屏链接由人显式带
+    // `?view=assets|geo`，⛔ 别在切换时 replaceState —— 投屏机上误点一下就会把默认视图永久改掉。
     function switchView(next) {
-      if (next !== 'ops' && next !== 'assets') return;
+      if (!VIEWS.includes(next)) return;
       if (next === view.value) return;
       view.value = next;
     }
@@ -1191,9 +1428,11 @@ createApp({
 
     return {
       data, error, loading, auto, countdown, isFull, icons, rotate, page, rotateIn,
-      view, switchView,
+      view, switchView, viewTitle, viewScope, viewTag,
       rotateSeconds, rotateOptions: ROTATE_OPTIONS,
       asOf, cards, moduleCards, infraCards, alertRows, alertTotal, extractNote, agentNote,
+      geoOk, geoWhy, geoCityName, geoDistricts, geoCovered, geoTotal, geoUnmatched,
+      geoTop, geoWindowText, barWidth, moneyShort, fmt,
       assetCards, growthNote, levelsNote, annotNote, lineageNote, dsNote,
       okOf, whyOf, statusLabel, refresh, toggleFull,
     };

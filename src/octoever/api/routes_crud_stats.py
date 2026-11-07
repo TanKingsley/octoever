@@ -705,6 +705,113 @@ async def stats_bigscreen(request: Request, fresh: bool = False):
     return payload
 
 
+#: 地域分布缓存。🔴 键里**必须有身份**（用户名 + 角色）——
+#: 行级规则按人裁行，同一租户下两个人看到的行不一样，⛔ 不能像 `_bigscreen_cache`
+#: 那样只按 `(tenant_id, is_admin)` 做键（那会把 A 能看的行漏给 B）。
+_geo_cache: dict[tuple, tuple[float, dict]] = {}
+
+
+@router.get("/stats/bigscreen/geo")
+async def stats_bigscreen_geo(request: Request, city: str = "3301",
+                              days: int = 0, fresh: bool = False):
+    """大屏「受害人地域分布」—— 杭州市按区县聚合（人数 / 涉案金额）。
+
+    ## 口径
+
+    - 数据：业务库 `case_victim.address`（**常住详细地址**，自由文本）；
+    - 区县名单**从地图包取**（`utils/map_registry`）⇒ 换城市只换包、不改代码；
+    - 地址匹配不上 / 空地址 ⇒ **单列 `unmatched`**，⛔ 不丢、⛔ 不并进某个区
+      （并进去地图会显得"覆盖全市"，是假的）；
+    - 旧区名按 `victim_geo.LEGACY_ALIASES` 归并（2021 年杭州区划调整过的名字）。
+
+    ## 状态口径（与大屏其它块一致）
+
+    `ok` 才带数据；`disabled` = 这套数据不可用（模块没开 / 地图包没装 /
+    业务库没这张表）；`denied` = 行级或列级权限拒绝；`error` = 真出故障。
+    🔴 四者**结构上分开**，⛔ 不许把不可用画成 0 —— 那正是大屏最容易骗人的地方。
+
+    `fresh=true` 跳服务端缓存（页面的手动刷新）。
+    """
+    tenant_id = get_tenant(request)
+    username = request.scope.get("username", "")
+    role = request.scope.get("role", "")
+
+    days = max(0, min(int(days or 0), 3650))
+    cache_key = (tenant_id, username, role, city, days)
+    if not fresh:
+        hit = _geo_cache.get(cache_key)
+        if hit and hit[0] > time.monotonic():
+            return hit[1]
+
+    def _done(payload: dict) -> dict:
+        payload["as_of"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _geo_cache[cache_key] = (time.monotonic() + _BIGSCREEN_TTL, payload)
+        return payload
+
+    from ..utils.module_gate import MODULE_LABELS
+    from ..utils.tenant_features import is_enabled
+
+    # 地图只在智能调度/报告里出现 ⇒ 与 `/api/v1/maps` 同一道门。
+    if not is_enabled(tenant_id, "agent"):
+        return {"status": "disabled",
+                "detail": f"模块未开通：{MODULE_LABELS.get('agent', 'agent')}"}
+
+    from ..utils import curated_exec, map_registry, victim_geo
+
+    pack = map_registry.get_pack(city)
+    if pack is None:
+        return {"status": "disabled", "detail": f"地图包 `{city}` 没有安装"}
+
+    names = victim_geo.district_names(pack)
+    if not names:
+        return {"status": "disabled", "detail": f"地图包 `{city}` 里没有区县面"}
+
+    # 🔴 身份必须是真的：`run_sql` 按它算行级规则，空串等于「谁都能看」。
+    if not username:
+        return {"status": "denied", "detail": "取不到调用者身份，拒绝取数"}
+
+    # 列级权限：地址 / 金额被裁掉的角色，连聚合也不该看到。
+    from ..utils.column_acl import hidden_columns_any_table
+
+    hidden = hidden_columns_any_table(tenant_id, role=role, datasource_id="", db_name="")
+    blocked_cols = [c for c in (victim_geo.DEFAULT_REGION_COL,
+                                victim_geo.DEFAULT_AMOUNT_COL) if c.lower() in hidden]
+    if blocked_cols:
+        return {"status": "denied",
+                "detail": "列级权限不允许：" + "、".join(blocked_cols)}
+
+    sql = victim_geo.build_sql(names, days=days)
+    res = await curated_exec.run_sql(
+        tenant_id, username, role, sql,
+        question="大屏受害人地域分布", source_label="bigscreen:geo",
+        purpose="大屏统计",
+    )
+
+    if not res.get("ok"):
+        err = res.get("execution_error") or ""
+        detail = res.get("detail") or ""
+        if res.get("status") == 403:
+            return {"status": "denied", "detail": detail or "行级权限拒绝"}
+        if victim_geo.is_missing_object(err) or victim_geo.is_missing_object(detail):
+            # 表/列不存在 = 这套数据还没有，⛔ 不是 0 人
+            return {"status": "disabled",
+                    "detail": f"业务库没有 {victim_geo.DEFAULT_TABLE}."
+                              f"{victim_geo.DEFAULT_REGION_COL}（地域分布不可用）"}
+        return {"status": "error", "detail": (err or detail or "取数失败")[:160]}
+
+    data = victim_geo.summarize(res.get("rows") or [], names)
+    return _done({
+        "status": "ok",
+        "city": {"key": pack.get("key") or city,
+                 "city": pack.get("city") or "",
+                 "province": pack.get("province") or ""},
+        "window_days": days,
+        "source": {"table": victim_geo.DEFAULT_TABLE,
+                   "region": victim_geo.DEFAULT_REGION_COL},
+        **data,
+    })
+
+
 @router.get("/stats/assetscreen")
 async def stats_assetscreen(request: Request, fresh: bool = False):
     """数据资产大屏（**空间内登录用户**；只看调用者自己的空间）。
