@@ -2250,7 +2250,7 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   TaskCard/ConversationList 的 empty）来自关键词粗扫，**逐屏读代码后全数撤回** ——
   五屏的三态都在。真缺口只有一处：定时计划删除在两击武装后到行消失之间界面一字不变
   （网络慢 ⇒ 再点 ⇒ 第二发 DELETE 404 ⇒ 提示"删除失败"，而它其实已删）。已补「删除中」档。
-- 🟡 **第 4 刀（拆壳）· 十块已落**（`ReportsView.vue` 6517 → **5240 行**）：
+- 🟡 **第 4 刀（拆壳）· 十一块已落**（`ReportsView.vue` 6517 → **5098 行**）：
   1. 运行记录 → `components/ReportRunsTable.vue`
   2. 导出配置弹窗 → `components/ReportExportDialog.vue`（六个 `defineModel`，模板逐字未改）
   3. 定期计划（三态 + 四张统计卡 + 表格 + 展开行）→ `components/ReportPlansTable.vue`
@@ -2302,6 +2302,22 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
       会让两条判据静默失效。变异 OUT16 / RT9 / RT10 目标文件重定向（锚点原文一字未动）。
       ⚠️ 与第 9 块同款陷阱：断言里 `nodes` / `tplSrc` 是**多源合并**的，不加进 `SOURCES`
       时 `tplSrc.match(...).length === 2` 会变 1，而 `some(...)` 那类会静默放过。
+  11. **预览面板**（三态数值校验 / 缺数据·图表·区间三类说明 / 逐章叙述与示意图 / 逐槽位表格与图 /
+      **列映射编辑器** / 上期对比 / 底部两个出口）→ `components/ReportPreviewPanel.vue`
+      （2026-11-07）。子件只画：`previewOut` / `blocks`（父屏 `previewBlocks`）/ `previewing` /
+      `lastRunId` / `colEditKey` / `colDraft` / `mapOptions` / `slotKindOptions` 全从父屏进；
+      七个动作走同名薄壳（`previewNow` / `openColEdit` / `onColKind` / `toggleColSeries` /
+      `applyColEdit` / `openExportCfg` / `openAuditById` → emit）。
+      🔴 **列映射的状态机与写路径刻意留在父屏**：`openColEdit` / `toggleColSeries` /
+      `applyColEdit` / `saveBlockChart` 写的是 `planCharts` / `wizSlotMeta`，且
+      「改完立刻 `await previewNow(false)` 重查」那条判据钉在 `applyColEdit` 函数体里。
+      🔴 **七个只读函数走函数 props**（`colKeyOf` / `colMapHintOf` / `numColsOf` /
+      `maxSeriesOf` / `cmpNum` / `mmdHtml` / `previewWarnOf`）：`colMapHintOf` 依赖父屏的
+      `struct` / `planCharts` / `wizSlotMeta` / `cur`，拷一份进子件必与父屏漂开。
+      ⚠️ 子件里那个 `const` 改名了（`SLOT_KIND_OPTIONS` → prop `slotKindOptions`）——
+      父屏的 `const SLOT_KIND_OPTIONS = [` 一字未动（检查按它抠清单比对图型集合）。
+      变异 **8 条**目标文件重定向（DGF5 / OUT15 / RY2 / RY3 / RV14 / RC2 / RC3 / CK13；
+      OUT15 的锚点原文随正文缩进 10 → 4 空格同步改），`--only` 8 条逐条如期红。
   ⛔ **别把四组整块搬进一个 `ReportEditor.vue`**：那是把同一团东西换个文件，接缝一个没少；
   拆的价值在"一组能独立改"，不在行数。
 
@@ -2315,7 +2331,7 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   先看屏（登记在 `tests/test_agent_css_scale.py` 的注释里，⛔ 别为了闸门好看去改）。
   同批修了两条既有假绿（B20 / B23 的锚点已对不上源码）、补一条 B29 —— 此前报告屏那半边
   **没有间距变异**。pytest 侧变异 28 → 29（`scripts/mutate.py` 另一套账，⛔ 不进前端 1218）。
-- ⚠️ **仍欠**：拆壳剩预览 + ④ 运行设置 + ② 结构 + ① 绑定（回执已落，见第 10 块）。
+- ⚠️ **仍欠**：拆壳剩 ④ 运行设置 + ② 结构 + ① 绑定（回执 / 预览已落，见第 10、11 块）。
 - 📄 全局方向（四条，含拆壳/五态/性能键盘）与实测数据：**`docs/agent-ui-global-optimization.md`**。
 
 _以下为立项时的原始判断（2026-11-06，保留作对照）_

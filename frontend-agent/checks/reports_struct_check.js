@@ -72,7 +72,11 @@ const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
   /* 🧩 2026-11-07 拆壳第十块：生成回执（含产物下载 / 三腿发送回执）搬出去了。
      ⚠️ 加进这张表 = 模板节点与脚本常量自动合并（`nodes` / `script` / `tplSrc`）——
      不加的话 `tplSrc.match(...).length === 2` 那条会变 1，而 `some(...)` 那类**静默放过**。 */
-  'src/components/ReportGenerateReceipt.vue']
+  'src/components/ReportGenerateReceipt.vue',
+  /* 🧩 2026-11-07 拆壳第十一块：预览面板（含列映射编辑器 / 上期对比 / 示意图）搬出去了。
+     列映射的**状态机与写路径**仍在 `ReportsView.vue`（`applyColEdit` 里那条
+     「改完立刻 `await previewNow(false)` 重查」是本表的判据），子件只画 + 回调。 */
+  'src/components/ReportPreviewPanel.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 /** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
 const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
@@ -3146,7 +3150,7 @@ const MUTATIONS = [
    '打开已存计划要读回'],
 
   ['DGF5 🔴🔴 预览里的示意图不再就地渲染（用户看到一段源码，导出件里是图）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewPanel.vue',
    [['v-html="mmdHtml(sec.diagram)" v-mermaid>', 'v-html="mmdHtml(sec.diagram)">']],
    '就地画成图'],
 
@@ -3198,9 +3202,9 @@ const MUTATIONS = [
    '统计区间要另起一张卡'],
 
   ['OUT15 🆕🔴 屏上预览不再点名"区间对这些指标不生效"（用户以为数落在那一段里）',
-   'src/views/ReportsView.vue',
-   [['          <div v-if="previewOut.range_unapplied && previewOut.range_unapplied.length" class="rpt-gaps">',
-     '          <div v-if="false" class="rpt-gaps">']],
+   'src/components/ReportPreviewPanel.vue',
+   [['    <div v-if="previewOut.range_unapplied && previewOut.range_unapplied.length" class="rpt-gaps">',
+     '    <div v-if="false" class="rpt-gaps">']],
    '「统计区间对哪些指标不生效」必须两处都显示'],
 
   ['OUT16 🆕🔴 生成回执不再点名"区间对这些指标不生效"（试跑时配的区间静默失效）',
@@ -3581,7 +3585,7 @@ const MUTATIONS = [
    '预览里选的图型要记回候选'],
 
   ['RV14 🆕🔴 预览不认输出形式（只出图仍画表 ⇒ 预览与出件是两回事）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewPanel.vue',
    [["!(b.output === 'chart' && b.chart_key)", "true"]],
    '预览里「只出图」的槽位不能再画表'],
 
@@ -3816,12 +3820,12 @@ const MUTATIONS = [
    '普通「预览」必须 `previewNow(false)`'],
 
   ['RY2 🔴🔴「连叙述一起预览」被改成普通预览（那个入口永远跑不出数值核对）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewPanel.vue',
    [['@click="previewNow(true)"', '@click="previewNow(false)"']],
    '没跑」那一态要给一个**当场跑一次**的入口'],
 
   ['RY3 🔴 章内告警不再显示可疑数字（只剩一个全局条 ⇒ 人不知道该看哪一章）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewPanel.vue',
    [['本章叙述里有数字在数据里找不到出处：{{ previewWarnOf(sec.heading) }}',
      '本章叙述里有数字在数据里找不到出处']],
    '告警要**行内**贴在那一章'],
@@ -3845,13 +3849,13 @@ const MUTATIONS = [
    'compare` **透传**'],
 
   ['RC2 🔴 上期为 0 也直接算百分比（渲染成 NaN%）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewPanel.vue',
    [['<span v-if="b.compare.delta === null">上期为 0，不计算变化率</span>',
      '<span v-if="false">上期为 0，不计算变化率</span>']],
    '第三态'],
 
   ['RC3 🔴 那一行不写列名（读者不知道比的是哪一列）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewPanel.vue',
    [['上期对比 ·「{{ b.compare.column }}」：',
      '上期对比：']],
    '比的是哪一列'],
@@ -5142,7 +5146,7 @@ const MUTATIONS = [
    '地图包清单必须来自'],
 
   ['CK13 🆕🔴🔴 列映射入口对所有槽位都开（多指标槽位的「指标 / 值」也让人选列，净是误导）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewPanel.vue',
    [['v-if="!b.parts && b.ok && b.columns && b.columns.length"', 'v-if="b.ok"']],
    '只对**单指标且取到数**'],
 

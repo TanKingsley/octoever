@@ -1015,166 +1015,23 @@
 
 
         <!-- 预览面板：章节 → 槽位表格 + 图。⛔ 不写叙述（那是一次模型调用）。 -->
-        <div v-if="previewOut" class="rpt-prev">
-          <div class="rpt-prev-head">
-            <b>{{ previewOut.title || '预览' }}</b>
-            <span class="tk-dim">{{ previewOut.narrative_note
-              || '只核对数与图；不生成文件、不发信，文字叙述在生成报告时写。' }}</span>
-          </div>
-          <!-- 🆕 批 4（规格 S4-1）：数值校验是**三态**，⛔ 别合并成一句。
-               ① 跑了、有告警 ⇒ 橙色条（不阻断：正文照原样，导出不被拦）；
-               ② 跑了、没写出来 ⇒ 说清原因 + 说清"核对没做"；
-               ③ 没跑 ⇒ 明说"核对没执行"，并给一个当场跑一次的入口。 -->
-          <div v-if="previewOut.narrative_ran && (previewOut.narrative_warnings || []).length"
-               class="rpt-gaps">
-            <b>数值校验：{{ previewOut.narrative_warnings.length }} 章有可疑数字</b>
-            <div>{{ previewOut.narrative_warnings.join('；') }}</div>
-            <div class="tk-dim">只是提示：正文照原样保留、导出不被拦 —— 以表格里的数为准。</div>
-          </div>
-          <div v-else-if="previewOut.narrative_ran && previewOut.narrative_error" class="rpt-gaps">
-            <b>叙述没写成</b>：{{ previewOut.narrative_error }} —— 因此<b>数值核对没有做</b>。
-          </div>
-          <div v-else-if="previewOut.narrative_ran" class="rpt-hint">
-            叙述已写；逐章数值核对<b>通过</b>（没有"在本章数据里找不到出处"的数字）。
-          </div>
-          <div v-else class="rpt-hint">
-            ⓘ 这一跑<b>没有写叙述</b> ⇒ <b>数值核对没有执行</b>。
-            <button type="button" class="tk-btn rpt-prev-narrbtn" :disabled="previewing"
-                    @click="previewNow(true)">连叙述一起预览（调一次模型，约 20~45s）</button>
-          </div>
-          <div v-if="previewOut.gaps && previewOut.gaps.length" class="rpt-gaps">
-            <b>缺数据（{{ previewOut.gaps.length }} 处）</b>：{{ previewOut.gaps.join('；') }}
-          </div>
-          <div v-if="previewOut.chart_failures && previewOut.chart_failures.length" class="rpt-gaps">
-            <b>图表没画出来</b>：{{ previewOut.chart_failures.join('；') }}
-            <br /><span class="tk-dim">可在下面那个槽位点「指定画图用哪几列」自己点名，不必等生成完再看。</span>
-          </div>
-          <!-- 🆕 2026-11-04：填了统计区间、但这些指标没声明时间列 ⇒ 区间对它们不生效。
-               🔴 不说就是"我配了区间，报告还是全量"，而两处都不报错。 -->
-          <div v-if="previewOut.range_unapplied && previewOut.range_unapplied.length" class="rpt-gaps">
-            <b>统计区间对这些指标不生效</b>（没有声明时间列，仍按各自的默认口径取数）：{{ previewOut.range_unapplied.join('、') }}
-          </div>
-          <div v-for="(sec, si) in previewBlocks" :key="'pv' + si" class="rpt-prev-sec">
-            <div class="rpt-prev-h">{{ sec.heading }}</div>
-            <!-- 🆕 批 4（规格 S4-2）：告警**行内**贴在那一章下面，⛔ 不删原文、⛔ 不整块抹掉。 -->
-            <div v-if="previewWarnOf(sec.heading)" class="rpt-prev-warn">
-              本章叙述里有数字在数据里找不到出处：{{ previewWarnOf(sec.heading) }}
-            </div>
-            <div v-if="sec.narrative" class="rpt-prev-narr">{{ sec.narrative }}</div>
-            <!-- 🆕 2026-11-04：示意图就地画出来（与对话屏同一份 `v-mermaid`）。
-                 🔴 渲染失败时它**保留代码块**，不换成红色报错图 —— 那份指令的
-                 既有降级行为，这里⛔ 别自己另写一套。 -->
-            <div v-if="sec.diagram" class="rpt-prev-narr rpt-prev-mmd"
-                 v-html="mmdHtml(sec.diagram)" v-mermaid></div>
-            <div v-for="(b, bi) in sec.blocks" :key="'pvb' + si + '-' + bi" class="rpt-prev-slot">
-              <div class="rpt-prev-label">
-                {{ b.label }}<span v-if="b.metric" class="tk-dim"> · {{ b.metric }}</span>
-              </div>
-              <div v-if="!b.ok" class="rpt-prev-gap">缺数据：{{ b.reason }}</div>
-              <template v-else>
-                <!-- 🆕 BR-6：上期对比。🔴 只在**真比得了**时后端才给这个键
-                     （签名不同 / 上期是文本 / 同一期跑两遍 ⇒ 没有这行），
-                     ⛔ 前端不许自己拿两列数去凑一个"变化"。 -->
-                <div v-if="b.compare" class="rpt-prev-cmp">
-                  上期对比 ·「{{ b.compare.column }}」：{{ b.compare.prev_period || '上一次' }}
-                  {{ cmpNum(b.compare.prev) }} → 本次 {{ cmpNum(b.compare.cur) }}，
-                  <span v-if="b.compare.delta === null">上期为 0，不计算变化率</span>
-                  <span v-else>变化 {{ (b.compare.delta > 0 ? '+' : '') + Number(b.compare.delta).toFixed(1) }}%</span>
-                </div>
-                <!-- 🆕 批 3：**只出图**且图画出来了 ⇒ 预览不画这张表（与出件同口径）。
-                     图没画出来时 `chart_key` 是空串，仍显示表 —— 服务端也是这么回落的。 -->
-                <table v-if="b.columns && b.columns.length && !(b.output === 'chart' && b.chart_key)"
-                       class="rpt-prev-tbl">
-                  <thead><tr><th v-for="(c, ci) in b.columns" :key="ci">{{ c }}</th></tr></thead>
-                  <tbody>
-                    <tr v-for="(row, ri) in b.rows" :key="ri">
-                      <td v-for="(cell, ci) in row" :key="ci">
-                        {{ cell === null || cell === '' ? '—' : cell }}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-                <div v-if="b.row_count > (b.rows || []).length" class="tk-dim">
-                  只显示前 {{ (b.rows || []).length }} 行（执行器返回 {{ b.row_count }} 行）
-                </div>
-                <img v-if="b.chart_key && previewOut.images[b.chart_key]"
-                     class="rpt-prev-img" :src="previewOut.images[b.chart_key]"
-                     :alt="b.label + ' 图表'" />
-                <!-- 🔴 没图就说"没有图"：⛔ 沉默会让用户以为是没加载完。 -->
-                <div v-else class="tk-dim rpt-prev-nochart">这个槽位没有图（没声明维度或推不出轴）。</div>
-                <!-- 🆕 2026-11-05：**先查数、再指定列**。用户原话：「能不能先去查询，
-                     然后让用户先去指定好对应的列……不能说是生成报告之后再去暴露问题」。
-                     🔴 只对单指标槽位开放：多指标槽位的数据集固定是「指标 / 值」两列。 -->
-                <div v-if="!b.parts && b.ok && b.columns && b.columns.length" class="rpt-colmap">
-                  <button type="button" class="tk-btn" @click.stop="openColEdit(b)">
-                    {{ colEditKey === colKeyOf(b) ? '收起列映射' : '指定画图用哪几列' }}
-                  </button>
-                  <span v-if="colMapHintOf(b)" class="tk-dim rpt-colmap-cur">{{ colMapHintOf(b) }}</span>
-                  <div v-if="colEditKey === colKeyOf(b)" class="rpt-colmap-box">
-                    <label>图型
-                      <select :value="colDraft.kind" @change="onColKind($event.target.value)">
-                        <option v-for="o in SLOT_KIND_OPTIONS" :key="o.value" :value="o.value">
-                          {{ o.label }}
-                        </option>
-                      </select>
-                    </label>
-                    <label>横轴 / 分类列
-                      <select v-model="colDraft.x">
-                        <option value="">（请选择）</option>
-                        <option v-for="c in b.columns" :key="'x' + c" :value="c">{{ c }}</option>
-                      </select>
-                    </label>
-                    <label v-if="colDraft.kind === 'heatmap'">纵轴分类列
-                      <select v-model="colDraft.group">
-                        <option value="">（请选择）</option>
-                        <option v-for="c in b.columns" :key="'g' + c" :value="c">{{ c }}</option>
-                      </select>
-                    </label>
-                    <label v-if="colDraft.kind === 'map'">地图包
-                      <select v-model="colDraft.map">
-                        <option value="">（请选择）</option>
-                        <option v-for="m in mapOptions" :key="m.key" :value="m.key">
-                          {{ m.city }}（{{ m.key }}）
-                        </option>
-                      </select>
-                    </label>
-                    <div class="rpt-colmap-series">
-                      <span class="tk-dim">数值列（最多 {{ maxSeriesOf(colDraft.kind) }} 个）</span>
-                      <label v-for="c in numColsOf(b)" :key="'s' + c" class="rpt-colmap-chk">
-                        <input type="checkbox"
-                               :checked="(colDraft.series || []).indexOf(c) >= 0"
-                               :disabled="(colDraft.series || []).indexOf(c) < 0
-                                 && (colDraft.series || []).length >= maxSeriesOf(colDraft.kind)"
-                               @change="toggleColSeries(c)" /> {{ c }}
-                      </label>
-                      <span v-if="!numColsOf(b).length" class="tk-dim">
-                        结果集里没有识别到数值列，先确认指标口径。
-                      </span>
-                    </div>
-                    <div class="rpt-colmap-act">
-                      <button type="button" class="tk-btn primary" @click="applyColEdit(b)">
-                        用这些列重画
-                      </button>
-                      <span class="tk-dim">改完会立刻重新取一次数并预览。</span>
-                    </div>
-                  </div>
-                </div>
-              </template>
-            </div>
-          </div>
-
-          <!-- 🆕 批 5（规格 S4-4）：预览页底部两个出口。
-               🔴 审计详情是**已有**那个弹窗（批 D），⛔ 不另开一份"预览版审计"：
-               它读的就是运行记录，而一次没生成的预览根本没有运行记录。 -->
-          <div class="rpt-prev-foot">
-            <button type="button" class="tk-btn" @click="openExportCfg">导出配置</button>
-            <button type="button" class="tk-btn" :disabled="!lastRunId"
-                    @click="lastRunId && openAuditById(lastRunId)">审计详情</button>
-            <span v-if="!lastRunId" class="tk-dim">
-              先「先试一次」生成一次，才有运行记录可审计
-            </span>
-          </div>
-        </div>
+        <!-- 🔴 拆壳（2026-11-07）第十一块：整段预览搬进 `ReportPreviewPanel.vue`。
+             ⚠️ 挂载开关仍在这里（`v-if="previewOut"`），子件只管画。
+             🔴 列映射的**状态机与写路径**留在本屏（`openColEdit` / `applyColEdit` 等）：
+             它写 `planCharts` / `wizSlotMeta`，且「改完立刻 `await previewNow(false)` 重查」
+             那条判据钉在 `applyColEdit` 函数体里。子件按事件回调上来。 -->
+        <ReportPreviewPanel v-if="previewOut" :preview-out="previewOut" :blocks="previewBlocks"
+                            :previewing="previewing" :last-run-id="lastRunId"
+                            :col-edit-key="colEditKey" :col-draft="colDraft"
+                            :map-options="mapOptions" :slot-kind-options="SLOT_KIND_OPTIONS"
+                            :col-key-of="colKeyOf" :col-map-hint-of="colMapHintOf"
+                            :num-cols-of="numColsOf" :max-series-of="maxSeriesOf"
+                            :cmp-num="cmpNum" :mmd-html="mmdHtml"
+                            :preview-warn-of="previewWarnOf"
+                            @preview="previewNow" @open-col-edit="openColEdit"
+                            @col-kind="onColKind" @toggle-series="toggleColSeries"
+                            @apply-col-edit="applyColEdit" @export-cfg="openExportCfg"
+                            @audit="openAuditById" />
 
         <!-- 🔴 拆壳（2026-11-07）第十块：整段回执搬进 `ReportGenerateReceipt.vue`。
              ⚠️ 挂载开关仍在这里（`v-if="genOut"`），子件只管画。 -->
@@ -1330,6 +1187,7 @@ import ReportTemplateRail from '../components/ReportTemplateRail.vue'
 import ReportWizard from '../components/ReportWizard.vue'
 import ReportAside from '../components/ReportAside.vue'
 import ReportGenerateReceipt from '../components/ReportGenerateReceipt.vue'
+import ReportPreviewPanel from '../components/ReportPreviewPanel.vue'
 import { relTime } from '../lib/reltime.js'
 /* 🆕 批 B：预览弹窗的「图表」Tab。🔴 只用 `mountOption` 把**服务端给的** option 画出来，
    ⛔ 这里（或任何前端）都不建 option —— 见 `lib/chart.js` 模块头那条红线。 */
