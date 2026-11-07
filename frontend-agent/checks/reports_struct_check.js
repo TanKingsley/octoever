@@ -203,9 +203,9 @@ assert(!/<summary/.test(tplSrc.slice(0, tplSrc.indexOf('rpt-tabs'))),
 assert(/\.rpt-item\{[^}]*padding:9px 11px 9px 13px[^}]*min-height:0/.test(css),
   '🆕 左栏模板行按原型 `tpl` 收一档（`9px 11px 9px 13px`、不设最小高）——'
   + '退回 64px 的大卡会让左栏比右栏正文还重（用户这一轮的原话是「太丑了」）')
-assert(/\.rpt-item-name\{display:flex;align-items:center;gap:6px;font-size:var\(--rpt-fs-item\);font-weight:600;/.test(css)
+assert(/\.rpt-item-name\{display:flex;align-items:center;gap:var\(--space-2\);font-size:var\(--rpt-fs-item\);font-weight:600;/.test(css)
   && /\.rpt-item-name\{[^}]*line-height:1\.3[;}]/.test(css),
-  '🆕 模板标题 **13.5px / 600**（原型 `tpl-name`，行高 1.3）—— '
+  '🆕 模板标题 **13.5px / 600**（原型 `tpl-name`，行高 1.3；行内间距 6px=`--space-2`）—— '
   + '退回 18px/700 就比右栏组的正文还大，整栏读起来像一摞标题')
 assert(/\.rpt-item-meta\{font-size:11px;line-height:1\.4/.test(css),
   '🆕 模板元信息（docx · 版本 · 章数）**11px**（原型 `tpl-meta`）—— '
@@ -218,8 +218,8 @@ assert(/\.rpt-item-meta\{font-size:11px;line-height:1\.4/.test(css),
    每条再画一圈边就变成"卡套卡"（本仓踩过）。 */
 assert(/\.rpt-item\{[^}]*border:1px solid transparent/.test(css)
   && /\.rpt-item\{[^}]*transition:background \.15s/.test(css)
-  && /\.rpt-rail-list\{[^}]*gap:6px/.test(css),
-  '🆕 左栏模板行按原型：**透明描边** + 6px 行距 + 状态过渡 ——'
+  && /\.rpt-rail-list\{[^}]*gap:var\(--space-2\)/.test(css),
+  '🆕 左栏模板行按原型：**透明描边** + 6px 行距（`--space-2`）+ 状态过渡 ——'
   + '每行都画一圈边会变成"卡套卡"（左栏本身已经是一张卡），层级反而糊')
 assert(byCls('rpt-item-go').length === 1 && /class="rpt-item-go"/.test(tplSrc)
   && /\.rpt-item-go\{[^}]*opacity:0/.test(css)
@@ -3289,13 +3289,13 @@ const MUTATIONS = [
 
   ['COL7 🆕🔴 补图控件不独占一行（挤在「图型」旁边 ⇒ 看着像图型的附属开关）',
    '../src/octoever/static/css/agent.css',
-   [['.rpt-colpick{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex:1 1 100%;',
+   [['.rpt-colpick{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);flex:1 1 100%;',
      '.rpt-colpick{display:flex;flex-wrap:wrap;align-items:center;gap:6px;']],
    '补图控件独占一行'],
 
   ['DIM7 🆕🔴 分组列下拉不独占一行（挤在「图型」旁边 ⇒ 看着像图型的附属开关）',
    '../src/octoever/static/css/agent.css',
-   [['.rpt-dimpick{display:flex;flex-wrap:wrap;align-items:center;gap:6px;flex:1 1 100%;',
+   [['.rpt-dimpick{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);flex:1 1 100%;',
      '.rpt-dimpick{display:flex;flex-wrap:wrap;align-items:center;gap:6px;']],
    '控件独占一行'],
 
@@ -4043,8 +4043,8 @@ const MUTATIONS = [
 
   ['GRP10 🔴 卡片区又缩进并画引导线（一张卡里再套一层）',
    '../src/octoever/static/css/agent.css',
-   [['.rpt-group-body{display:flex;flex-direction:column;gap:6px;margin:2px 0 0;padding:0}',
-     '.rpt-group-body{display:flex;flex-direction:column;gap:6px;'
+   [['.rpt-group-body{display:flex;flex-direction:column;gap:var(--space-2);margin:2px 0 0;padding:0}',
+     '.rpt-group-body{display:flex;flex-direction:column;gap:var(--space-2);'
      + 'margin:2px 0 0 7px;padding-left:9px;border-left:1px solid var(--c-border-light)}']],
    '卡片区**不缩进、无引导线**'],
 
@@ -4502,7 +4502,7 @@ const MUTATIONS = [
 
   ['SR12 🔴 模板标题退回 12px（比元信息还小，左栏读不出主次）',
    '../src/octoever/static/css/agent.css',
-   [['.rpt-item-name{display:flex;align-items:center;gap:6px;font-size:var(--rpt-fs-item);font-weight:600;',
+   [['.rpt-item-name{display:flex;align-items:center;gap:var(--space-2);font-size:var(--rpt-fs-item);font-weight:600;',
      '.rpt-item-name{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;']],
    '模板标题 **13.5px / 600**'],
 

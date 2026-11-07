@@ -112,10 +112,13 @@ _RPT_ONLY_LINE_HEIGHTS = {
     "15px", "16px", "18px",   # 固定高度的小胶囊（要与 height 对齐）
 }
 _RPT_ONLY_GAP = {
-    "2px", "4px", "5px", "6px", "7px", "8px", "9px", "10px", "12px", "16px",
-    "20px", "22px",
-    # 简写两值：横竖不同（原型的行内标签就是 2px 8px）
-    "2px 8px", "2px var(--space-3)", "4px 14px", "6px 12px", "6px 14px",
+    # 🆕 2026-11-07：与共享壳**取值正好重合**的那五档（4 / 6 / 8 / 12 / 16px）
+    # 已就地换成 `var(--space-1..5)`（49 处，**值一个没改** ⇒ 视觉零变化）。
+    # 理由：两套尺度并存时，"6px 到底该写 token 还是写数字"没有答案；
+    # 重合的那几档本就不该有第二个写法，⛔ 别再把它们加回来。
+    "2px", "5px", "7px", "9px", "10px", "20px", "22px",
+    # 简写两值：横竖不同（原型自己调的，不在 `--space` 台阶上）
+    "2px var(--space-3)", "4px 14px", "6px 12px", "6px 14px",
     "8px 12px", "var(--space-2) var(--space-3)",
 }
 _RPT_ONLY_RADII = {
@@ -1209,8 +1212,13 @@ MUTATIONS = [
     # ── 🆕 2026-11-07（F-1 第 1 刀）：按作用域分两档 + 三个"静默失效"闸门 ────────
     # B20 是**成对**的（与 B17 同理）：光把 `.nav-badge` 改成 13.5px 的话，
     # `test_font_size_scale_是闭集` 会先红，那条作用域闸门就永远没被单独证明过。
-    # 所以先把 13.5px **加进** `_FONT_SIZES`（= 最常见的"修闸门"手法），让闭集那条过，
+    # 所以先把那个档**加进** `_FONT_SIZES`（= 最常见的"修闸门"手法），让闭集那条过，
     # 于是能红的只剩"它不该出现在共享壳里"。
+    #
+    # 🔴 2026-11-07（字号起名那批的尾巴）：原来写的是裸 `13.5px` —— 起名之后
+    # `_RPT_ONLY_FONT_SIZES` 里放的是 `var(--rpt-fs-*)`，裸值不再属于"报告屏的档"，
+    # 于是这条变异**两头都不红**（闭集被自己加的白名单放了、作用域那条根本认不出它）。
+    # 实测：它静默变成空操作。现在改成"把报告屏的 token 抄进共享壳"，正是它要守的那件事。
     ("B20 共享壳用了报告屏的档位（且顺手把它加进了共享白名单）",
      [
          # ⚠️ 这两段字面量**必须分行写**：本文件里那行定义与这条变异是同一个字符串，
@@ -1219,11 +1227,11 @@ MUTATIONS = [
          ("tests/test_agent_css_scale.py",
           [('_FONT_SIZES = {"9px", "11px", "12px", "13px", '
             '"15px", "17px", "20px", "22px", "0"}',
-            '_FONT_SIZES = {"9px", "11px", "12px", "13px", "13.5px", '
+            '_FONT_SIZES = {"9px", "11px", "12px", "13px", "var(--rpt-fs-item)", '
             '"15px", "17px", "20px", "22px", "0"}')]),
          ("src/octoever/static/css/agent.css",
           [("  font-size:11px;font-weight:600;line-height:1;display:inline-flex;align-items:center;",
-            "  font-size:13.5px;font-weight:600;line-height:1;display:inline-flex;align-items:center;")]),
+            "  font-size:var(--rpt-fs-item);font-weight:600;line-height:1;display:inline-flex;align-items:center;")]),
      ],
      "tests/test_agent_css_scale.py::test_报告屏的档位不许漏到共享壳"),
 
@@ -1239,10 +1247,22 @@ MUTATIONS = [
      ".att-chip{display:inline-flex;align-items:center;gap:5px;max-width:260px;",
      "tests/test_agent_css_scale.py::test_gap_必须走_spacing_token"),
 
-    ("B23 报告屏多出半档字号（12.5px → 12.75px）",
+    # 🆕 2026-11-07（间距那批）：报告屏那半边原来**没有**变异 —— B22 只证了共享壳。
+    # 而这一批刚把 49 处重合值换成 `var(--space-1..5)`、`_RPT_ONLY_GAP` 缩了一半，
+    # 正是"闸门缩了有没有缩过头"要当场证一次的时候。
+    ("B29 报告屏的间距就地发明（`--space-3` 改回 13px）",
      "src/octoever/static/css/agent.css",
-     ".rpt-lede{margin:7px 0 0;font-size:12.5px;line-height:1.65;color:var(--rp-ink-3);",
-     ".rpt-lede{margin:7px 0 0;font-size:12.75px;line-height:1.65;color:var(--rp-ink-3);",
+     ".rpt-pagebar-actions{display:flex;align-items:center;gap:var(--space-3);",
+     ".rpt-pagebar-actions{display:flex;align-items:center;gap:13px;",
+     "tests/test_agent_css_scale.py::test_gap_必须走_spacing_token"),
+
+    # 🔴 2026-11-07：`12.5px` 起名成 `var(--rpt-fs-lede)` 之后，原锚点**一次都命中不到**
+    # ⇒ 这条变异静默变成空操作（实测两个文件都没被改）。改成直接把一处报告屏规则
+    # 写成半档裸值 —— 闭集那条仍然会红，守的还是"档位是闭集"。
+    ("B23 报告屏多出半档字号（var(--rpt-fs-lede) → 12.75px）",
+     "src/octoever/static/css/agent.css",
+     ".rpt-lede{margin:7px 0 0;font-size:var(--rpt-fs-lede);",
+     ".rpt-lede{margin:7px 0 0;font-size:12.75px;",
      "tests/test_agent_css_scale.py::test_font_size_scale_是闭集"),
 
     ("B24 报告屏的洗色借用了语义色相（品牌蓝 → danger）",
