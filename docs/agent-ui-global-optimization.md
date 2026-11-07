@@ -156,7 +156,7 @@
 
 **代价**：3~5 人日，**收益主要给后续改动**，不给当前用户。⇒ 排在方向 2 之后。
 
-**进度（2026-11-07）· 六块已落**（`ReportsView.vue` 6517 → **6016 行**）：
+**进度（2026-11-07）· 七块已落**（`ReportsView.vue` 6517 → **5878 行**）：
 
 | 块 | 去向 | props / emit |
 |---|---|---|
@@ -166,6 +166,7 @@
 | 4 右栏操作条 | `components/ReportActionsBar.vue` | 7 / 4 |
 | 5 指标候选浮层 | `components/ReportMetricPicker.vue` | 7 + `defineModel` / 1 |
 | 6 指标预览弹窗 | `components/ReportPreviewDialog.vue` | 17 / 6（+ `defineExpose` 两个方法） |
+| 7 模板库左栏 | `components/ReportTemplateRail.vue` | 19（+ 3 个 `defineModel`）/ 11 |
 
 三条**必须记住**的接缝：
 
@@ -184,7 +185,9 @@
 `npm run test` **438 条全绿**。⚠️ 本次 `--preflight` 还顺带查出 5 条**早已空转**的旧锚点
 （不是本批引入）：`--only` 只验指定的那几条，**不 preflight 就不知道有锚点已经空转**。
 
-**还剩**：模板库（1790 行，最大也最纠缠）—— 单独一批。
+**还剩**：模板库**右栏** —— 指标向导（~318 行）与编辑器表单（~1250 行），分批做。
+左栏那块（第七块）的价值判断：接口宽（19 props）但**深度浅** —— 它不碰 `form`，
+所有判据都留在父屏，子件只画。宽而浅比窄而深安全：搬错也只是少传一个 prop，不会改口径。
 
 第 6 块印证了一刀切法：**状态留在父屏、图表实例搬进子件**。ECharts 的 `ref` 必须跟着模板走，
 所以子件持有 `pvChartEl` + dispose，父屏只经 `defineExpose` 的 `mount(opt)` / `unmount()` 遥控；

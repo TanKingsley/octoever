@@ -593,6 +593,15 @@
  *    （断言 924/925 读的是**合并后**的 `script`，所以仍然有效）。
  *    ⚠️ **图表的运行时行为没有自动判据**（结构检查只管"用的是服务端那份 option"）：
  *    "换类型不残留旧实例 / 关掉再开不叠加 / 宽高不是 0"三条全靠目验 ⇒ 已进未验清单。
+ *
+ *    🆕 2026-11-07（F-1：报告屏**拆壳**第七块）：模板库左栏 → `components/ReportTemplateRail.vue`
+ *    （`ReportsView.vue` 6016 → **5878 行**）。断言仍 **438**。左栏**不碰 `form`**，逻辑全留父屏；
+ *    `isGroupOpen` / `tplReady` / `canEditRow` / `setRenameInput` 当**只读函数 prop** 传下去，
+ *    模板里按原名调用 —— ⛔ 别在子件抄一份判据（两份会漂，而漂的那份不报错）。
+ *    变异 8 条改指子件（RM2/RS4-1/GRP2/RI1/SR5/SR3/SR3b/NB1）：
+ *    ⚠️ 其中 4 条因**去缩进**（原文 20 空格 → 子件 10 空格）必须重写锚点；
+ *    GRP2 又一次撞上"注释里复述被钉表达式"（本次是子件 docstring 引用了 `@click="toggleRailGroup(...)"`）
+ *    ⇒ 锚点补 `>` 唯一化。**这已经是第三块连续踩到同一个坑**。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')
