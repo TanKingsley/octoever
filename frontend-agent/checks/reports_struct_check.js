@@ -65,7 +65,8 @@ const strip = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm
    跨文件比先后没有意义（拼接口处会得到假结论）。 */
 const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
   'src/components/ReportFreeDrawer.vue', 'src/components/ReportRunsTable.vue',
-  'src/components/ReportExportDialog.vue', 'src/components/ReportPlansTable.vue']
+  'src/components/ReportExportDialog.vue', 'src/components/ReportPlansTable.vue',
+  'src/components/ReportActionsBar.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 /** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
 const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
@@ -368,6 +369,10 @@ assert(/class="rpt-tpl-title"/.test(tplSrc) && /font-weight:700/.test(
   && tplTitlePx >= 20 && railFsPx > 0 && tplTitlePx >= railFsPx + 6,
   `🔴 模板标题要**明显大于左栏模板行的字**（左栏 ${railFsPx}px ⇒ 标题 ${tplTitlePx}px，须 ≥ 左栏+6）——`
   + '只大一两像素时屏上看不出层级，用户会以为"标题和列表一样大"')
+/* 🧩 2026-11-07 拆壳：操作条本体搬进 `ReportActionsBar.vue` ⇒ 它的父链在**子件内部**，
+   "不在 `.rpt-editor-main` 里"这一半恒真。**位置**那一半不在这里判 —— 它与"分属两个区域"
+   是同一件事，统一由下面 `scrollWrap` 那条（SR27）在**父屏**判，免得两处各判一半、各自失效。
+   这里只管**形状**：横跨整个右栏的那条类名在、按钮组靠右。 */
 const actionBar = byCls('rpt-actions-bar')
 assert(actionBar.length === 1
   && !parentsOf(actionBar[0]).some((n) => hasCls(n, 'rpt-editor-main'))
@@ -1970,10 +1975,15 @@ assert(!/position:sticky/.test(barRule)
    操作条是它的**兄弟**、留在外面，靠 `margin-top` 撑出一段与滚动位置无关的空白。 */
 const scrollWrap = byCls('rpt-editor-scroll')
 const barEls = byCls('rpt-actions-bar')
+/* 🧩 拆壳后"操作条不是滚动区的孩子"在 AST 里**恒真**（两者已不在同一棵树）⇒ 改判**父屏的
+   写法**：`<ReportActionsBar>` 必须写在 `<!-- /.rpt-editor-scroll -->` **之后**（＝滚动区的
+   兄弟）。⚠️ 标记本身先要求**存在**：`indexOf` 为 -1 时"在它之后"恒真，删掉注释就能骗过。 */
+const scrollCloseAt = src.indexOf('<!-- /.rpt-editor-scroll -->')
 assert(scrollWrap.length === 1 && scrollWrap[0].tag === 'div'
   && barEls.length === 1
   && parentsOf(scrollWrap[0]).some((n) => hasCls(n, 'rpt-editor'))
-  && !parentsOf(barEls[0]).includes(scrollWrap[0])
+  && scrollCloseAt > 0
+  && src.indexOf('<ReportActionsBar') > scrollCloseAt
   && /\.rpt-editor-scroll\{[^}]*overflow-y:auto/.test(css)
   && /\.rpt-editor > \.rpt-actions-bar\{margin-top:calc\(var\(--space-5\) \+ var\(--space-3\)\);flex:none\}/.test(css),
   '🔴 展开后的编辑卡片与底部操作条要**分属两个区域**（恒定留白）——'
@@ -3768,8 +3778,8 @@ const MUTATIONS = [
    '弹窗必须 Teleport 到 body'],
 
   ['RY1 🔴🔴 普通「预览」直接绑函数（事件对象当参数 ⇒ 每次看数都调一次模型）',
-   'src/views/ReportsView.vue',
-   [['@click="previewNow(false)"', '@click="previewNow"']],
+   'src/components/ReportActionsBar.vue',
+   [['@click="previewNow(false)">', '@click="previewNow">']],
    '普通「预览」必须 `previewNow(false)`'],
 
   ['RY2 🔴🔴「连叙述一起预览」被改成普通预览（那个入口永远跑不出数值核对）',
@@ -4224,7 +4234,7 @@ const MUTATIONS = [
    '模板标题要**明显大于左栏模板行的字**'],
 
   ['RF4 🔴🔴 底部操作条丢掉 `.rpt-actions-bar`（不再 sticky/不透明，滚起来按钮跟着走）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportActionsBar.vue',
    [['<div class="rpt-actions rpt-actions-bar">', '<div class="rpt-actions">']],
    '底部操作条要**横跨整个右栏**'],
 
@@ -4268,7 +4278,7 @@ const MUTATIONS = [
    '界面文案里⛔ 再出现表情图标'],
 
   ['RI3 🔴 保存按钮退回"只挡结构"（周期没填也让人点，等 400 再反推）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportActionsBar.vue',
    [[':disabled="saving || checkBlocked"', ':disabled="saving || !!structErr"']],
    '保存按钮在**阻断时直接禁用**'],
 
@@ -4358,12 +4368,12 @@ const MUTATIONS = [
 
   /* ── 🆕 第二十轮：底部操作条（状态药丸 + 三颗带图标的键）── */
   ['AB1 🆕🔴 底栏药丸的图标不跟状态走（红底配绿勾，两处各说各的）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportActionsBar.vue',
    [['v-html="precheck.tone === \'ok\' ? Icons.check : Icons.alert"', 'v-html="Icons.info"']],
    '图标必须由 `precheck.tone` 驱动'],
 
   ['AB4 🆕🔴 底栏药丸退回两档（黄档并进红档：「选不选」被说成「故障」）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportActionsBar.vue',
    [[":class=\"precheck.tone\"", ':class="{ bad: precheck.tone === \'bad\' }"']],
    '三档颜色由 `precheck.tone` 决定'],
 
@@ -4379,13 +4389,13 @@ const MUTATIONS = [
    '保存后的提示要带「下次运行'],
 
   ['AB2 🆕🔴 预览键改回纯文字（在按钮组里像一句标签，用户以为点不动）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportActionsBar.vue',
    [['<button class="tk-btn" :disabled="running || previewing"',
      '<button class="tk-btn rpt-btn-text" :disabled="running || previewing"']],
    '把某颗做成"纯文字"'],
 
   ['AB3 🆕🔴 预览键丢掉图标（三颗里只有它没字形，看着不像同一组）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportActionsBar.vue',
    [['<span v-html="Icons.doc"></span> {{ previewing', '{{ previewing']],
    '各带一枚图标'],
 
@@ -4564,11 +4574,17 @@ const MUTATIONS = [
      ".rpt-tplmeta-i + .rpt-tplmeta-i::before{content:'';margin-right:0;\n"]],
    '项间用 `·` 分隔'],
 
+  /* 🧩 拆壳后这条必须**改写法**：原来靠"`</div>` 多一层"制造嵌套，现在操作条是一枚
+     组件标签，判据是"它在 `<!-- /.rpt-editor-scroll -->` 之后"⇒ 变异就是**把收尾的
+     `</div>` 挪到组件后面**（＝把操作条关进滚动区里，正是要防的那一版）。
+     🔴 别退化成"删掉标记注释" —— 那条被 `scrollCloseAt > 0` 单独挡着。 */
   ['SR27 🔴 操作条塞回滚动区（＝退回 sticky 那一版：滚到哪按钮正上方都是卡片正文）',
    'src/views/ReportsView.vue',
-   [['        </div><!-- /.rpt-editor-scroll -->\n', ''],
-    ['        </div>\n      </section>\n\n      <!-- 没选模板时的右栏',
-     '        </div>\n        </div>\n      </section>\n\n      <!-- 没选模板时的右栏']],
+   [['        </div><!-- /.rpt-editor-cols -->\n        </div><!-- /.rpt-editor-scroll -->\n',
+     '        </div><!-- /.rpt-editor-cols -->\n'],
+    ['                          @cancel-edit="cancelEdit" @save="save" />\n      </section>',
+     '        </div><!-- /.rpt-editor-scroll -->\n'
+     + '                          @cancel-edit="cancelEdit" @save="save" />\n      </section>']],
    '分属两个区域'],
 
   ['SR28 🔴 右栏退回"自己滚"（`overflow-y:auto`），滚动归属判据失效',
