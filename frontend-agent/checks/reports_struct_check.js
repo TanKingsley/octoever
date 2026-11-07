@@ -66,7 +66,8 @@ const strip = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm
 const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
   'src/components/ReportFreeDrawer.vue', 'src/components/ReportRunsTable.vue',
   'src/components/ReportExportDialog.vue', 'src/components/ReportPlansTable.vue',
-  'src/components/ReportActionsBar.vue', 'src/components/ReportMetricPicker.vue']
+  'src/components/ReportActionsBar.vue', 'src/components/ReportMetricPicker.vue',
+  'src/components/ReportPreviewDialog.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 /** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
 const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
@@ -3279,13 +3280,13 @@ const MUTATIONS = [
    '控件独占一行'],
 
   ['RB2 🔴🔴 点遮罩就关弹窗（PRD 明写"不关闭"：数字多，手一抖就把正在看的东西关了）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewDialog.vue',
    [['<div v-if="pvCand" class="rpt-pv-mask" role="dialog" aria-modal="true"',
      '<div v-if="pvCand" class="rpt-pv-mask" @click.self="closePreview" role="dialog" aria-modal="true"']],
    '点遮罩⛔ 不关闭'],
 
   ['RB3 🔴🔴 图表 Tab 不再用服务端那份 option（弹窗的图与报告里的图会漂）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewDialog.vue',
    [["import { mountOption } from '../lib/chart.js'",
      'const mountOption = (el) => { el.textContent = "" }']],
    '只能用**服务端给的** option'],
@@ -3311,7 +3312,7 @@ const MUTATIONS = [
    '结构里有指标槽位却一个都没绑'],
 
   ['RB5 🔴 未脱敏那句被删（留白 ⇒ 人以为这条路径处理过脱敏）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewDialog.vue',
    [['未脱敏（这条路径直接取原始值；报告导出走的是另一条）', '']],
    '必须显式写「未脱敏」'],
 
@@ -3490,13 +3491,13 @@ const MUTATIONS = [
    '两处回执**都要带'],
 
   ['RV1 🔴 弹窗标题退化成一个裸名称（人分不清这是预览还是编辑器）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewDialog.vue',
    [['<b class="rpt-pv-name">指标预览｜{{ pvCand.name }}</b>',
      '<b class="rpt-pv-name">{{ pvCand.name }}</b>']],
    '标题必须是「指标预览｜'],
 
   ['RV2 🔴🔴 跑不通的横幅反过来只在跑得通时显示（默认那一页看着像"这条没问题"）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewDialog.vue',
    [['<div v-if="!pvCand.preview.ok" class="rpt-pv-alert">',
      '<div v-if="pvCand.preview.ok" class="rpt-pv-alert">']],
    '跑不通的横幅必须'],
@@ -3508,7 +3509,7 @@ const MUTATIONS = [
    '默认 Tab 必须是第一个'],
 
   ['RV4 🔴 口径说明少了「统计粒度」（规格 M2 的两行之一）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewDialog.vue',
    [['<span class="tk-dim">统计粒度</span><span>{{ pvGrain }}</span>',
      '<span class="tk-dim">粒度</span><span>{{ pvGrain }}</span>']],
    '「统计粒度 / 时间窗口」两行'],
@@ -3520,7 +3521,7 @@ const MUTATIONS = [
    '时间窗口⛔ 掺入'],
 
   ['RV6 🔴 「复制 SQL」按钮被改成关弹窗（规格 M3 的操作没了，且判据只看文案会漏）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewDialog.vue',
    [['<button type="button" class="tk-btn" @click="copyPvSql">复制 SQL</button>',
      '<button type="button" class="tk-btn" @click="closePreview">复制 SQL</button>']],
    '要有「复制 SQL」'],
@@ -5143,12 +5144,12 @@ const MUTATIONS = [
    '必须取服务端 `default_kind`'],
 
   ['CK9 🆕🔴 模板钉住的档也写成「推荐」（用户会以为还有更合适的一档没选）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewDialog.vue',
    [["? '推荐' : '已指定'", "? '推荐' : '推荐'"]],
    '冒充「推荐」'],
 
   ['CK10 🆕🔴 下拉列表里那一档丢了「· 推荐」文字标记（展开列表时看不出是哪一档）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportPreviewDialog.vue',
    [["? ' · 推荐' : ''", "? '' : ''"]],
    '带文字标记'],
 ]
