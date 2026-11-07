@@ -812,6 +812,46 @@ async def stats_bigscreen_geo(request: Request, city: str = "3301",
     })
 
 
+@router.get("/stats/bigscreen/layout")
+async def get_bigscreen_layout(request: Request):
+    """大屏的可配置布局（**空间级**：同一空间所有投屏看到同一份）。
+
+    - 读面对**空间内登录用户**开放（看到的是别人配好的布局，包括非管理员）；
+    - 写面仅管理员（见下面的 PUT）—— 布局是全空间共用的，不能让任何人随手改掉
+      别人屏上的东西；
+    - 缺键 / 畸形 / 空表 / 库读失败 ⇒ **默认布局**（fail-open），⛔ 不让布局坏掉
+      变成一屏空白。
+
+    组件目录（`catalog`）由服务端下发 —— 前端 ⛔ 不另抄一份组件名单。
+    """
+    from ..utils.bigscreen_layout_store import SIZE_LABELS, SIZE_ORDER, load_layout, widget_catalog
+
+    return {
+        "widgets": load_layout(get_tenant(request)),
+        "can_edit": request.scope.get("role", "") in ("admin", "super_admin"),
+        "catalog": widget_catalog(),
+        "sizes": [{"key": k, "label": SIZE_LABELS[k]} for k in SIZE_ORDER],
+    }
+
+
+@router.put("/stats/bigscreen/layout")
+async def set_bigscreen_layout(req: dict, request: Request):
+    """保存大屏布局（**仅管理员**）。校验不过一律 400，⛔ 不"尽量修好再存"。"""
+    from ..utils.audit_log import audit
+    from ..utils.bigscreen_layout_store import save_layout
+
+    username, tenant_id, _ = _require_admin(request)
+    try:
+        widgets = save_layout(tenant_id, (req or {}).get("widgets"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if widgets is None:
+        raise HTTPException(status_code=404, detail="空间不存在")
+    audit(username or "匿名", "全局大屏", "更新大屏布局：" + "、".join(w["key"] for w in widgets),
+          request.client.host if request.client else "")
+    return {"widgets": widgets}
+
+
 @router.get("/stats/assetscreen")
 async def stats_assetscreen(request: Request, fresh: bool = False):
     """数据资产大屏（**空间内登录用户**；只看调用者自己的空间）。

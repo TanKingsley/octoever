@@ -441,41 +441,123 @@ def test_全局大屏的挂载片编得过():
         "而 `node --check` 与裸标识符规则都看不见：\n"
         + "\n".join(f"  {k}: {m}" for k, m in bad))
 
-    # ── 轮播的默认值与「每页秒数」可配置（2026-10-25 用户要求：默认开 + 默认 15s + 页头可选） ──
-    # ⚠️ 这几条只是**接线/默认值自证**：编译闸门对「模板引用了 setup 没 return 的名字」是失明的
-    #    （Vue 编得出，运行时才空）。⛔ 别把它们当成「选择器能用」的验收 —— 那仍是浏览器债。
+    # ── 一屏（2026-11-07 用户两轮要求：去掉低频块 + 地图并入主屏，不分多块）──
+    # ⚠️ 以下只是**接线自证**：编译闸门对「模板引用了 setup 没 return 的名字」失明
+    #    （Vue 编得出，运行时才空白）。⛔ 别把它们当成「屏上好看」的验收。
     mount = _bigscreen_mount()
     raw = _BIGSCREEN_HTML.read_text(encoding="utf-8")
-    assert 'v-model.number="rotateSeconds"' in mount, "页头没接上每页秒数选择器"
-    assert 'v-for="s in rotateOptions"' in mount, "选择器没有档位来源（会渲染成空下拉）"
-    assert "const ROTATE_SECONDS = 15;" in raw, "轮播默认时长不是 15s"
-    assert "rotateOptions: ROTATE_OPTIONS," in raw, "档位表没 return 出去（模板拿不到）"
-    # 默认勾选是用户拍板（投屏用）；⛔ 别再按批 6 的旧默认改回 false。
-    assert "const rotate = ref(true);" in raw, "轮播不是默认勾选（用户拍板要求默认开）"
     # 页头图标是 monitor（投屏=一块屏幕）；chart 是「监控大盘」的图标，用户明确要求区分开。
     assert 'v-html="icons.monitor"' in mount, "大屏页头又用回 chart（与监控大盘撞图标）"
 
-    # ── 资产治理视图（2026-10-25）：同一个页面壳，靠 `?view=assets` 切数据面 ──
-    # ⚠️ 同样只是**接线自证**：`view` 忘了 return 时模板照样编得过，运行时那一整块是空的。
-    assert "const view = ref(readView());" in raw, "视图状态没接 URL（投屏链接进不去资产屏）"
-    assert "      view, switchView, viewTitle, viewScope, viewTag,\n" in raw, \
-        "`view` / `switchView` / 页头标题没 return（模板拿不到）"
-    assert "/stats/assetscreen" in raw, "资产视图没接自己的数据面"
+    # 地图是主屏的**主角**：地图与合计行在**同一张卡**里，⛔ 不再拆成右栏 KPI + 榜单。
+    # 2026-11-07 起这屏是**可配置网格**（组件顺序 / 尺寸 / 有无都由布局决定），
+    # 但地图仍是默认布局的第一块 —— 这条断的是「地图没被拆出运行视图」。
+    assert '<section class="wall" v-show="view === \'ops\' && !focusView">' in mount, \
+        "地图没并入运行主屏（又被拆成独立视图/多块了）"
+    assert 'id="c-geo"' in mount, "主屏没有地图容器"
 
-    # ── 受害人地域分布（2026-11-07）：第三个视图，同一个页面壳 `?view=geo` ──
-    # ⚠️ 仍是**接线自证**（编译闸门对"模板引用了 setup 没 return 的名字"失明）。
-    assert "view === 'geo'" in mount, "第三视图没进模板（页头点了也不换屏）"
-    assert "/stats/bigscreen/geo" in raw, "地域视图没接自己的数据面"
-    assert "      geoOk, geoWhy, geoCityName, geoDistricts, geoCovered, geoTotal, geoUnmatched,\n" in raw, \
+    # 状态条（Tier 0）：异常优先，一屏最该先回答「有没有事」。
+    assert '{{ health.text }}' in mount, "页头没有状态条"
+    assert "      asOf, nums, health, foot, alertRows, alertTotal,\n" in raw, \
+        "状态条 / 4 个数字 / 页脚的名字没 return（编译得过，运行时空白）"
+
+    # 右栏 4 个数字 + 页脚三项。数量本身就是判据：**一屏最多 4 个数字 + 1 张主图**。
+    assert 'v-for="n in nums"' in mount, "右栏 4 个运行数字没进模板"
+    assert '{{ foot.cost }}' in mount, "页脚缺成本"
+    assert '{{ foot.semantic }}' in mount, "页脚缺语义库"
+    assert '{{ foot.assets }}' in mount, "页脚缺资产台账"
+
+    # 🔴 轮播与「地域独立视图」是**有意移除**的（用户明确要求一屏）。这里断的是「没有」：
+    # 谁把它们加回来这条就红 —— 那不是样式问题，是把一屏又拆回去。
+    assert 'rotateSeconds' not in mount and 'ROTATE_OPTIONS' not in raw, \
+        "轮播又被加回来了（一屏放得下）"
+    assert "view === 'geo'" not in mount, "受害人分布又被拆成独立视图了"
+    # 但 `?view=geo` 这个**历史投屏链接**必须仍然可用（映射到主屏，⛔ 不是空白页）。
+    assert "if (v === 'geo') return 'ops';" in raw, "老投屏链接 `?view=geo` 会变成空白页"
+
+    # ── 可配置网格（2026-11-07 用户要求：组件可选、位置可拖、点数字卡能放大）────
+    # ⚠️ 以下仍是**接线自证**：编译闸门对「模板引用了 setup 没 return 的名字」失明。
+    assert 'v-for="(w, i) in layoutWidgets"' in mount, "组件不是按布局渲染的（又写死成一张屏了）"
+    assert ':draggable="editing ? \'true\' : \'false\'"' in mount, \
+        "组件没有拖拽开关（编辑态下才能拖）"
+    assert '@dragenter.prevent="onDragEnter(i, $event)"' in mount, "拖动时没有就地重排"
+    assert 'v-for="c in addableWidgets"' in mount, "没有「添加组件」入口"
+    assert 'widgetTitle(w.key)' in mount, "组件标题没走服务端目录"
+    # 点运行数字卡 → 临时放大成主图；⛔ 不改保存的布局（返回布局那条按钮必须在）。
+    assert '@click="openFocus(n.key)"' in mount, "数字卡点了没反应（用户明确要求的展开）"
+    assert 'id="c-focus"' in mount, "放大态没有图容器"
+    assert '← 返回布局' in mount, "放大后回不去原布局"
+    # 布局是**空间级**、写面仅管理员 ⇒ 编辑入口按 `canEdit` 显示。
+    assert 'v-if="view === \'ops\' && canEdit"' in mount, "自定义入口没有按权限显示"
+    assert "      layoutWidgets, catalog, sizes, canEdit, editing, saveNote, saveError, saveSaved,\n" in raw, \
+        "布局 / 编辑态的名字没 return（编译得过，运行时整块空白）"
+    assert "      focusView, addableWidgets, widgetTitle, widgetOk, widgetWhy, widgetNote,\n" in raw, \
+        "组件标题 / 空态的名字没 return（编译得过，运行时整块空白）"
+    assert "      onDragStart, onDragEnter, onDrop, onDragEnd, openFocus, closeFocus,\n" in raw, \
+        "拖拽 / 放大的处理函数没 return（拖不动、点不开）"
+    # 布局取数 / 保存：读面谁都行、写面 PUT 且只发 component 表。
+    assert "getJson('/stats/bigscreen/layout', '')" in raw, "没有取布局（屏上永远是默认布局）"
+    assert "method: 'PUT'" in raw, "布局保存没走 PUT"
+    # 尺寸档必须有对应网格类，否则「改尺寸」在屏上没有任何变化。
+    for cls in ('w-sm', 'w-md', 'w-lg', 'w-xl', 'w-wide'):
+        assert '.' + cls + ' { grid-column: span' in raw, f"尺寸档 {cls} 没有网格规则"
+
+    # 🔴 初始页是**左右分布**（地图左列通高、其余在右列），⛔ 不是上下分布：
+    #    「主图」必须半宽**三行高**；写成 `span 12` 就退回用户否掉的那种上下堆叠。
+    assert '.w-xl { grid-column: span 6; grid-row: span 3; }' in raw, \
+        "主图档不是半宽通高 ⇒ 地图又被压成一行、回到上下分布"
+
+    # 🔴🔴 地图的区县名必须由 **map 系列**画出来。绑 `geoIndex` 之后 ECharts 会把渲染
+    #    交给 geo 组件并**忽略系列上的 label** ⇒ 整张图一个区县名都没有（SSR 实测：
+    #    有 geoIndex 时文字节点 0 个）。⛔ 别"顺手"把 geo 组件加回来。
+    assert 'geoIndex: 0' not in raw, \
+        "地图绑回了 geo 组件 + geoIndex ⇒ 区县名会被整层忽略"
+
+    # 前端兜底布局必须与服务端默认**逐项相等**（顺序 + 尺寸）：兜底只在接口挂掉时用，
+    # 漂了就会「接口正常时左右分、挂掉时上下分」，而且没有任何报错。
+    from octoever.utils.bigscreen_layout_store import default_layout as _default_layout
+    for w in _default_layout():
+        assert "{ key: '" + w["key"] + "', size: '" + w["size"] + "' }" in raw, \
+            f"前端兜底布局的 {w['key']} 与服务端默认不一致（应为 {w['size']}）"
+
+    # 🔴 组件目录是**服务端唯一真值**（`utils/bigscreen_layout_store.py::WIDGETS`）：
+    #    JS 里那份只是离线兜底，但两份的 **key 集合必须相等** —— 少一个 ⇒ 布局接口
+    #    挂掉时那个组件永远画不出（而且没有任何报错）。
+    from octoever.utils.bigscreen_layout_store import WIDGETS
+    fb = raw[raw.index("const WIDGET_FALLBACK = ["):]
+    fb = fb[:fb.index("];")]
+    for w in WIDGETS:
+        assert "key: '" + w["key"] + "'" in fb, \
+            f"前端兜底目录缺 {w['key']}（布局接口挂掉时那个组件画不出）"
+
+    # ── 两个数据面并行取（缓存键与权限裁剪都不同：geo 带 days、按人裁行）────────
+    assert "getJson('/stats/bigscreen', qs)" in raw, "主屏没接自己的数据面"
+    assert "getJson('/stats/bigscreen/geo'," in raw, "地图没接自己的数据面"
+    # 🔴 时间窗必须**进请求**：后端按 `days` 进缓存键，前端不传就永远「全部时间」
+    # —— 这曾是本屏的真缺陷（选择器加了但不生效）。
+    assert " + 'days=' + geoDays.value" in raw, "时间窗没有进取数请求（永远「全部时间」）"
+    assert "      geoOk, geoWhy, geoCityName, geoDistricts, geoCovered, geoTotal, geoUnmatched, geoPercap,\n" in raw, \
         "geo 的名字没 return（编译得过，运行时整块空白）"
-    # ⚠️ `fmt` 是**全局函数**，原先模板里一个都没用（数字都在 computed 里拼好了）；
-    # 地域屏直接在模板里格式化 ⇒ 漏 return 时编译照样绿、数字位置是空白。
-    assert "      geoTop, geoWindowText, barWidth, moneyShort, fmt,\n" in raw, \
-        "geo 模板用到的 fmt 没 return（编译得过，运行时渲染成空）"
+    # ⚠️ `fmt` 是**全局函数**，模板里直接用 ⇒ 漏 return 时编译照样绿、数字位置空白。
+    assert "      geoMetricLabel, fmtRank, moneyShort, fmt,\n" in raw, \
+        "geo 模板用到的 fmt / moneyShort 没 return（编译得过，运行时渲染成空）"
+    # 🔴 着色口径与时间窗都必须是**模板里真绑了**的：漏一个，屏上就没有那组药丸，
+    # 而编译闸门对「模板引用了 setup 没 return 的名字」失明（按钮组渲染成空也行）。
+    assert 'v-for="m in GEO_METRICS"' in mount, "着色口径那组按钮没进模板"
+    assert 'v-for="d in GEO_DAYS"' in mount, "时间窗那组按钮没进模板"
+    assert "      geoMetric, geoDays, GEO_METRICS, GEO_DAYS, setGeoMetric, setGeoDays,\n" in raw, \
+        "屏上可选的名字没 return（药丸组渲染成空、点了没反应）"
+    # 🔴 取不到数时三格必须是「—」：`geoTotal` 的兜底是 0，直接渲染就是「把不知道说成零」。
+    assert "{{ geoOk ? fmt(geoTotal.victims) : '—' }}" in mount, "合计行在无数据时会画成 0"
     # 🔴 这条是**口径**不是样式：地图只画地址能匹配到区县的人，匹配不上的必须单列，
     # 否则 13 个区都有色块 ⇒ 看起来"覆盖了全市"，是假的。
     assert 'v-if="geoOk && geoUnmatched.victims > 0"' in mount, \
         "模板里没摆「未归入区县」那条 —— 地图会显得覆盖全市"
+
+    # ── 资产治理视图（2026-10-25）：同一个页面壳，靠 `?view=assets` 切数据面 ──
+    # ⚠️ 同样只是**接线自证**：`view` 忘了 return 时模板照样编得过，运行时那一整块是空的。
+    assert "const view = ref(readView());" in raw, "视图状态没接 URL（投屏链接进不去资产屏）"
+    assert "/stats/assetscreen" in raw, "资产视图没接自己的数据面"
 
 
 def test_every_template_literal_is_sliced_out():
@@ -1320,40 +1402,106 @@ def test_computed_绝不能当函数调用():
 
 
 MUTATIONS = [
-    ("M19 轮播秒数选择器绑到不存在的名字（编译照样绿 ⇒ 选择器静默失效）",
-     "src/octoever/static/bigscreen.html",
-     'v-model.number="rotateSeconds"',
-     'v-model.number="rotateSecondsX"',
-     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
-
     ("M18 全局大屏挂载片少一个 </div>（整块空白，node --check 与表达式闸门都看不见）",
      "src/octoever/static/bigscreen.html",
-     "      <div class=\"empty\" v-if=\"!okOf('cost')\">{{ whyOf('cost') }}</div>",
-     "      <div class=\"empty\" v-if=\"!okOf('cost')\">{{ whyOf('cost') }}",
+     "          <span class=\"note\" v-if=\"geoOk\">地图按「{{ geoMetricLabel }}」着色</span>\n        </div>\n        <div class=\"geo-warn\" v-if=\"geoOk && geoUnmatched.victims > 0\">\n",
+     "          <span class=\"note\" v-if=\"geoOk\">地图按「{{ geoMetricLabel }}」着色</span>\n        <div class=\"geo-warn\" v-if=\"geoOk && geoUnmatched.victims > 0\">\n",
      "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
 
-    ("M20 视图的 view/switchView 没 return（编译得过，运行时整块空白）",
+    ("M19 状态条 health 没 return（编译得过，运行时状态位空白）",
      "src/octoever/static/bigscreen.html",
-     "      view, switchView, viewTitle, viewScope, viewTag,\n",
-     "      page, rotateIn,\n",
+     "      asOf, nums, health, foot, alertRows, alertTotal,\n",
+     "      asOf, nums, foot, alertRows, alertTotal,\n",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M20 右栏数字绑到不存在的名字（编译照样绿 ⇒ 四个数字全空白）",
+     "src/octoever/static/bigscreen.html",
+     'v-for="n in nums"',
+     'v-for="n in numsX"',
      "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
 
     ("M21 geo 视图的名字没 return（编译得过，运行时整块空白）",
      "src/octoever/static/bigscreen.html",
-     "      geoOk, geoWhy, geoCityName, geoDistricts, geoCovered, geoTotal, geoUnmatched,\n",
+     "      geoOk, geoWhy, geoCityName, geoDistricts, geoCovered, geoTotal, geoUnmatched, geoPercap,\n",
      "      geoCityName,\n",
-     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
-
-    ("M23 geo 模板用到的 fmt 没 return（编译得过，数字位置空白）",
-     "src/octoever/static/bigscreen.html",
-     "      geoTop, geoWindowText, barWidth, moneyShort, fmt,\n",
-     "      geoTop, geoWindowText, barWidth, moneyShort,\n",
      "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
 
     ("M22 地域地图不摆未匹配人数（地图看起来覆盖全市，是假的）",
      "src/octoever/static/bigscreen.html",
      'v-if="geoOk && geoUnmatched.victims > 0"',
      'v-if="false"',
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M23 geo 模板用到的 fmt 没 return（编译得过，数字位置空白）",
+     "src/octoever/static/bigscreen.html",
+     "      geoMetricLabel, fmtRank, moneyShort, fmt,\n",
+     "      geoMetricLabel, fmtRank, moneyShort,\n",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M24 时间窗没进取数请求（选择器在，屏上永远「全部时间」）",
+     "src/octoever/static/bigscreen.html",
+     "qs + (qs ? '&' : '?') + 'days=' + geoDays.value",
+     "qs",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M25 合计行在无数据时画成 0（把「不知道」说成「零」）",
+     "src/octoever/static/bigscreen.html",
+     "{{ geoOk ? fmt(geoTotal.victims) : '—' }}",
+     "{{ fmt(geoTotal.victims) }}",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M26 地图绑到已不存在的 geo 视图（主屏整块空白）",
+     "src/octoever/static/bigscreen.html",
+     '  <section class="wall" v-show="view === \'ops\' && !focusView">',
+     '  <section class="wall" v-show="view === \'geo\' && !focusView">',
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M27 运行数字卡点了没反应（用户明确要求：点开要看对应的图）",
+     "src/octoever/static/bigscreen.html",
+     '@click="openFocus(n.key)"',
+     '@click="void 0"',
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M28 拖动时不再就地重排（拖完顺序没变，且会直接落库旧顺序）",
+     "src/octoever/static/bigscreen.html",
+     '@dragenter.prevent="onDragEnter(i, $event)"',
+     '@dragenter.prevent="void 0"',
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M29 放大态的名字没 return（点数字卡后整屏空白，编译照样绿）",
+     "src/octoever/static/bigscreen.html",
+     "      focusView, addableWidgets, widgetTitle, widgetOk, widgetWhy, widgetNote,\n",
+     "      addableWidgets, widgetTitle, widgetOk, widgetWhy, widgetNote,\n",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M30 布局保存没走 PUT（点保存打 405，屏上布局永远存不下）",
+     "src/octoever/static/bigscreen.html",
+     "          method: 'PUT',",
+     "          method: 'POST',",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M31 前端兜底目录少一个组件（服务端配了它 ⇒ 屏上画不出、没有任何报错）",
+     "src/octoever/static/bigscreen.html",
+     "      { key: 'audit_category', label: '今日操作', desc: '今日操作按板块归类' },\n",
+     "",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M32 地图绑回 geo 组件 + geoIndex（区县名被整层忽略，屏上一个名字都没有）",
+     "src/octoever/static/bigscreen.html",
+     "            type: 'map', map: GEO_MAP_NAME, selectedMode: false,",
+     "            type: 'map', map: GEO_MAP_NAME, geoIndex: 0, selectedMode: false,",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M33 主图档退回通栏（地图又变成压在其它图表上面 = 用户否掉的上下分布）",
+     "src/octoever/static/bigscreen.html",
+     "  .w-xl { grid-column: span 6; grid-row: span 3; }",
+     "  .w-xl { grid-column: span 12; grid-row: span 3; }",
+     "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
+
+    ("M34 服务端默认布局把右列改窄（前端兜底跟不上 ⇒ 两种口径，且不报错）",
+     "src/octoever/utils/bigscreen_layout_store.py",
+     '"desc": "问答 / 采集 / 提取 / 智能体（点开看趋势）", "default_size": "lg"}',
+     '"desc": "问答 / 采集 / 提取 / 智能体（点开看趋势）", "default_size": "md"}',
      "tests/test_portal_templates_compile.py::test_全局大屏的挂载片编得过"),
 
     ("M8 computed 当函数调用（渲染期 TypeError ⇒ 弹层整块消失）",

@@ -468,6 +468,99 @@ def test_智能体块转发未完成原因且只聚本租户():
             session.close()
 
 
+
+# ══ 可配置布局（2026-11-07，空间级）══════════════════════════════════════════════
+# 🔴 三条判据：① 缺键 / 畸形 ⇒ 默认布局（fail-open，布局坏掉不该一屏空白）；
+#             ② 读面谁都能看，写面仅管理员（布局是全空间共享的）；
+#             ③ 写面严格（400），⛔ 不"尽量修好再存"。
+
+
+def _ensure_tenant(tenant_id: str) -> None:
+    from octoever.models.base import get_meta_session
+    from octoever.models.core import Tenant
+
+    session = get_meta_session()
+    try:
+        if not session.query(Tenant).filter(Tenant.tenant_id == tenant_id).first():
+            session.add(Tenant(tenant_id=tenant_id, name=tenant_id, database_url=""))
+            session.commit()
+    finally:
+        session.close()
+
+
+def test_大屏布局_缺键回落默认_普通用户只读():
+    from octoever.utils.bigscreen_layout_store import WIDGETS, default_layout
+
+    tid = "bs_layout_default"
+    _ensure_tenant(tid)
+    c = _client("user", tid)
+    r = c.get("/api/v1/stats/bigscreen/layout")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["widgets"] == default_layout()
+    assert body["can_edit"] is False
+    # 组件目录由服务端下发 —— 前端 ⛔ 不另抄一份名单。
+    assert [w["key"] for w in body["catalog"]] == [w["key"] for w in WIDGETS]
+    # 写面仅管理员：普通用户点保存必须被拒（⛔ 不是悄悄只对自己生效）。
+    r = c.put("/api/v1/stats/bigscreen/layout",
+              json={"widgets": [{"key": "numbers", "size": "md"}]})
+    assert r.status_code == 403
+
+
+def test_大屏布局_管理员可保存_顺序与尺寸都落库():
+    from octoever.utils.bigscreen_layout_store import default_layout
+
+    tid = "bs_layout_admin"
+    _ensure_tenant(tid)
+    c = _client("admin", tid)
+    assert c.get("/api/v1/stats/bigscreen/layout").json()["widgets"] == default_layout()
+
+    widgets = [{"key": "crawl_trend", "size": "xl"}, {"key": "numbers", "size": "sm"}]
+    r = c.put("/api/v1/stats/bigscreen/layout", json={"widgets": widgets})
+    assert r.status_code == 200, r.text
+    assert r.json()["widgets"] == widgets
+    # 再读一遍（**换一台屏也读到同一份** ⇒ 这就是「空间级」而不是本机缓存）。
+    body = c.get("/api/v1/stats/bigscreen/layout").json()
+    assert body["widgets"] == widgets
+    assert body["can_edit"] is True
+
+
+def test_大屏布局_写面严格校验_畸形一律400且不落库():
+    from octoever.utils.bigscreen_layout_store import default_layout
+
+    tid = "bs_layout_bad"
+    _ensure_tenant(tid)
+    c = _client("admin", tid)
+    bad = [
+        [],                                                      # 空屏不是合法意图
+        [{"key": "not_a_widget", "size": "md"}],                 # 白名单外
+        [{"key": "numbers", "size": "huge"}],                    # 尺寸档外
+        [{"key": "numbers"}, {"key": "numbers", "size": "lg"}],  # 重复
+        [{"key": "numbers"}],                                    # 缺 size（读面回落默认 ≠ 写面放行）
+        "not-a-list",
+    ]
+    for widgets in bad:
+        r = c.put("/api/v1/stats/bigscreen/layout", json={"widgets": widgets})
+        assert r.status_code == 400, (widgets, r.text)
+    # 被拒的那几次没有留下半份布局。
+    assert c.get("/api/v1/stats/bigscreen/layout").json()["widgets"] == default_layout()
+
+
+def test_大屏布局_读面逐元素归一_畸形元素不拖垮整屏():
+    from octoever.utils.bigscreen_layout_store import normalize_layout
+
+    assert normalize_layout(None) is None
+    assert normalize_layout({"widgets": "x"}) is None
+    got = normalize_layout({"widgets": [
+        {"key": "numbers", "size": "md"},
+        {"key": "nope", "size": "md"},           # 白名单外 ⇒ 跳过
+        {"key": "numbers", "size": "xl"},        # 重复 ⇒ 只留第一次
+        {"key": "geo", "size": "gigantic"},      # 尺寸坏 ⇒ 回落该组件默认档（xl）
+        "junk",                                   # 非 dict ⇒ 跳过
+    ]})
+    assert got == [{"key": "numbers", "size": "md"},
+                   {"key": "geo", "size": "xl"}]
+
 MUTATIONS = [
     ("M5 页面壳没登记进 _PUBLIC_EXACT（匿名访问 401 白屏）",
      "src/octoever/middleware/tenant.py",
@@ -562,4 +655,24 @@ MUTATIONS = [
      '                "status": "ok",\n'
      '                "detail": f"仅管理员可查看：{_BIGSCREEN_BLOCK_LABELS[key]}",',
      "tests/test_bigscreen_stats.py::test_普通角色能看大屏但三块_denied"),
+
+    ("M15 缺键 / 坏配置不再回落默认（新空间打开大屏是一块空白网格）",
+     "src/octoever/utils/bigscreen_layout_store.py",
+     "        return normalize_layout(cfg.get(_CONFIG_KEY)) or default_layout()",
+     "        return normalize_layout(cfg.get(_CONFIG_KEY)) or []",
+     "tests/test_bigscreen_stats.py::test_大屏布局_缺键回落默认_普通用户只读"),
+
+    ("M16 写面放行白名单外的组件 key（存进一份屏上画不出来的布局，还回 200）",
+     "src/octoever/utils/bigscreen_layout_store.py",
+     '        if not isinstance(key, str) or key not in _BY_KEY:\n'
+     '            raise ValueError(f"不认识的组件：{key!r}")',
+     '        if not isinstance(key, str):\n'
+     '            raise ValueError(f"不认识的组件：{key!r}")',
+     "tests/test_bigscreen_stats.py::test_大屏布局_写面严格校验_畸形一律400且不落库"),
+
+    ("M17 写面放行非法尺寸（屏上按未知档渲染 ⇒ 组件塌成一栏或溢出）",
+     "src/octoever/utils/bigscreen_layout_store.py",
+     "        if size not in SIZE_ORDER:\n            raise ValueError",
+     "        if size not in SIZE_ORDER:\n            pass  # ",
+     "tests/test_bigscreen_stats.py::test_大屏布局_写面严格校验_畸形一律400且不落库"),
 ]

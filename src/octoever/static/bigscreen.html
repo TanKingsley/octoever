@@ -32,19 +32,26 @@
   }
   .btn:hover:not(:disabled) { border-color: #38bdf8; color: #fff; }
   .btn:disabled { opacity: .55; cursor: default; }
-  /* 视图切换（运行 / 资产治理）：选中的那个常亮，⛔ 不要只靠文字顺序。 */
+  /* 药丸组（地图的着色口径 / 时间窗）：选中的那个常亮，⛔ 不要只靠文字顺序。 */
   .seg { display: inline-flex; gap: 6px; }
   .btn.on { border-color: #38bdf8; color: #fff; background: #17324d; }
   .auto { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: #8aa0bd; white-space: nowrap; }
   .auto input { accent-color: #38bdf8; }
-  /* 轮播「每页秒数」选择器：原生 select 在深色页头里默认是浅底黑字，必须显式收色。 */
-  .auto select {
-    font-size: 11.5px; color: #cfe0f4; background: #142338; border: 1px solid #24405f;
-    border-radius: 6px; padding: 2px 3px; cursor: pointer;
+  /* 状态条：这是**一屏里唯一允许用红/黄**的地方（动效与颜色只给异常）。
+     ⛔ 别把这块做成第二排卡片 —— 它的作用是一眼判生死，不是陈列数字。 */
+  .health {
+    display: inline-flex; align-items: center; gap: 7px; font-size: 11.5px;
+    border-radius: 999px; padding: 5px 11px; white-space: nowrap;
+    border: 1px solid #1e3350; background: #111c2e; color: #9fb3cc;
   }
-  .auto select:focus { outline: none; border-color: #38bdf8; }
+  .health .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
+  .health.warn { color: #fbbf24; border-color: #5c4614; background: #2a2213; }
+  .health.warn .dot { background: #fbbf24; }
+  .health.bad { color: #fca5a5; border-color: #7f1d1d; background: #2a1214; }
+  .health.bad .dot { background: #ef4444; }
 
-  /* 两行卡：业务模块 6 张（6 列）/ 治理与运行 5 张（5 列）。
+  /* 资产治理视图的 6 张卡（`?view=assets`）。运行视图已改成一屏（见 `.wall`），
+     ⛔ 别再往这里加运行数字 —— 「一屏最多 4 个数字 + 1 张主图」是这屏的上限。
      ⚠️ 媒体查询里必须同时写 `.kpis.modules` —— 它的特异性是两个类，
      ⛔ 只写 `.kpis` 会被基础规则压住，窄屏下第一行仍是 6 列。 */
   .kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; flex-shrink: 0; }
@@ -64,16 +71,8 @@
   .kpi.k-disabled .kpi-value { font-size: 18px; color: #94a3b8; }
   .kpi-hint { margin-top: 3px; font-size: 10.5px; color: #8aa0bd; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  /* 10 个面板 = 4 列 × 3 行：第一行业务量、第二行成本与治理、第三行两个宽面板（运行与通知）。 */
-  .panels { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); gap: 12px; }
-  /* 轮播模式（显式开关，默认关）：一次只显示一页 5 块 —— 页内 3 块并排 + 2 块横跨，
-     每块约是静态模式下的 1.5 倍高，投屏远看才读得清。⛔ 别把默认改成轮播：
-     一屏放得下时，轮播等于每时每刻都藏起一半数据。 */
-  .panels.rot { grid-template-columns: repeat(6, minmax(0, 1fr)); grid-template-rows: 1fr 1fr; }
-  .panels.rot .panel { grid-column: span 2; }
-  .panels.rot .panel.wide, .panels.rot .panel.tail { grid-column: span 3; }
-  /* 资产治理视图：6 块 = 3 列 × 2 行。⛔ 与运行视图共用行数会让每块被压扁一半。 */
-  .panels.assets { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+  /* 资产治理视图：6 块 = 3 列 × 2 行。运行视图不是网格（见 `.wall`）。 */
+  .panels { flex: 1 1 0; min-height: 0; display: grid; gap: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
   .panel {
     background: #111c2e; border: 1px solid #1e3350; border-radius: 10px;
     padding: 11px 14px 13px; display: flex; flex-direction: column; min-height: 0;
@@ -102,49 +101,109 @@
   .alert-row .a-st { width: 40px; text-align: right; }
   .alert-row .a-at { color: #6f87a3; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-  /* 受害人地域分布（`?view=geo`）：左地图 + 右指标/榜单。
-     ⛔ 别复用 `.panels` 的 4×3 网格 —— 这块是「一大图 + 一窄栏」，行高分配完全不同。 */
-  .geo { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 2.15fr) minmax(0, 1fr); gap: 12px; }
-  .geo-main, .geo-side {
+  /* ══ 运行视图：可配置网格（2026-11-07 用户要求「可配置 + 拖拽」）══════════
+     12 栏网格；组件顺序 = 屏上顺序，尺寸档决定占几栏（小 3 / 中 4 / 大 6 / 主图 6×3 行 / 通栏 12）。
+     默认布局是**左右分**：地图占左列整列通高，4 个运行数字 + 两张趋势在右列自上而下
+     （2026-11-07 用户：「地图与其他的图表不要上下分布，左右分布比较好」）。
+     🔴 组件目录由 `GET /stats/bigscreen/layout` 下发（服务端唯一真值），
+        ⛔ 别在前端另抄一份名单 —— 抄了就会有「目录里有、屏上画不出」的静默空卡。
+     🔴 一条组件读不到数时，**这一张卡**写原因；⛔ 不画 0，也不拖垮整屏。 */
+  .wall {
+    flex: 1 1 0; min-height: 0; overflow: auto; display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: minmax(150px, 1fr);
+    /* `dense`：删掉主图后右列三块会回填左列的空洞，⛔ 不留一条整列空白。 */
+    grid-auto-flow: row dense;
+    gap: 12px; align-content: start; padding-right: 2px;
+  }
+  .wcard { grid-row: span 1; }
+  .w-sm { grid-column: span 3; }
+  .w-md { grid-column: span 4; }
+  .w-lg { grid-column: span 6; }
+  /* 🔴 「主图」= 半宽 + **三行高**。高度是它与「大」的唯一差别：默认布局里地图先占
+     左侧三行，后面三块 6 栏卡依次落进右列 ⇒ 地图与右列**左右并排且等高**。
+     ⛔ 别改成 `grid-column: span 12`：那就是用户否掉的上下分布。 */
+  .w-xl { grid-column: span 6; grid-row: span 3; }
+  .w-wide { grid-column: span 12; grid-row: span 3; }
+  .wcard.editing { border-style: dashed; border-color: #2f4d70; cursor: grab; }
+  .wcard.dragging { opacity: .45; }
+  .wctl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .wctl .btn { font-size: 10.5px; padding: 2px 7px; }
+  .wctl .btn.danger { color: #fca5a5; border-color: #5c1f24; }
+  .wctl .btn.danger:hover:not(:disabled) { border-color: #ef4444; color: #fff; }
+  /* 编辑条：添组件 / 恢复默认 / 保存结果。⛔ 不用 toast —— 页内一行字就够。 */
+  .cfgbar {
+    flex-shrink: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-size: 11.5px; color: #8aa0bd; background: #0e1930;
+    border: 1px dashed #24405f; border-radius: 10px; padding: 8px 12px;
+  }
+  .cfgbar .btn { font-size: 11px; padding: 3px 9px; }
+  .cfgbar .sn { margin-left: auto; }
+  .cfgbar .sn.bad { color: #fca5a5; }
+  .cfgbar .sn.ok { color: #4ade80; }
+  .w-note { flex-shrink: 0; margin-top: 4px; font-size: 10.5px; color: #6f87a3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 点数字卡临时放大成主图：不改布局，一条「返回布局」回去。 */
+  .focus-wall { flex: 1 1 0; min-height: 0; display: flex; }
+  .focus-wall .card { flex: 1 1 0; }
+  .card {
     background: #111c2e; border: 1px solid #1e3350; border-radius: 10px;
     padding: 11px 14px 13px; display: flex; flex-direction: column; min-height: 0;
   }
-  .geo-side { gap: 10px; }
-  .geo-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-shrink: 0; }
-  .geo-head h3 { margin: 0 0 6px; font-size: 12.5px; font-weight: 550; color: #9fb3cc; }
-  .geo-head .muted { font-size: 10.5px; color: #6f87a3; }
-  .geo-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; flex-shrink: 0; }
-  .geo-kpi { background: #0e1930; border: 1px solid #1e3350; border-radius: 8px; padding: 8px 10px; min-width: 0; }
-  .geo-kpi .v { font-size: 21px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; color: #e6edf7; }
-  .geo-kpi .l { font-size: 10.5px; color: #8aa0bd; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .geo-rank { flex: 1 1 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
-  .geo-rank-title { font-size: 11.5px; color: #8aa0bd; margin-bottom: 6px; flex-shrink: 0; }
-  .geo-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid #17263b; font-size: 12px; }
-  .geo-row:last-child { border-bottom: none; }
-  .geo-row .i { width: 14px; color: #6f87a3; font-variant-numeric: tabular-nums; }
-  .geo-row .n { flex: 0 0 62px; color: #cfe0f4; white-space: nowrap; }
-  .geo-row .bar { flex: 1 1 auto; height: 6px; border-radius: 3px; background: #17263b; overflow: hidden; }
-  .geo-row .bar > i { display: block; height: 100%; background: linear-gradient(90deg, #0e7490, #38bdf8); border-radius: 3px; }
-  .geo-row .v { width: 48px; text-align: right; font-variant-numeric: tabular-nums; color: #e6edf7; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; flex-shrink: 0; }
+  .card-head h3 { margin: 0 0 6px; font-size: 13.5px; font-weight: 550; color: #b9cbe2; }
+  .card-head .muted { font-size: 10.5px; color: #6f87a3; }
+  /* 两组小药丸（着色口径 / 时间窗），窄屏允许换行。
+     ⛔ 别用下拉框：投屏机上没有鼠标悬停，点一下就能看见全部选项的只有这种。 */
+  .geo-ctl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .geo-ctl .btn { font-size: 11px; padding: 3px 9px; }
+  /* 合计行：三个总数 + 覆盖情况，**都在同一张卡里**（以前是右栏三颗 KPI 卡）。
+     🔴 取不到数（disabled/denied/error/加载中）时三格都必须显示「—」：
+     `geoTotal` 的兜底是 0，直接渲染就是「把不知道说成零」。 */
+  .geo-sum {
+    flex-shrink: 0; display: flex; align-items: baseline; gap: 26px; flex-wrap: wrap;
+    padding-top: 9px; margin-top: 7px; border-top: 1px solid #17263b;
+  }
+  .geo-sum .m { display: flex; align-items: baseline; gap: 6px; }
+  .geo-sum .v { font-size: 22px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; color: #e6edf7; }
+  .geo-sum .l { font-size: 10.5px; color: #8aa0bd; }
+  /* 当前着色口径的那一格提亮：三个总数都在屏上，不标会让人以为地图按另一个算。 */
+  .geo-sum .m.on .v { color: #7dd3fc; }
+  .geo-sum .note { margin-left: auto; font-size: 10.5px; color: #6f87a3; }
   /* 未匹配提示：🔴 这条**必须存在**（人数 > 0 时）—— 地图只画匹配上的，不摆出来就是骗人。 */
   .geo-warn {
-    flex-shrink: 0; font-size: 10.5px; line-height: 1.5; color: #fbbf24;
+    flex-shrink: 0; margin-top: 8px; font-size: 10.5px; line-height: 1.5; color: #fbbf24;
     background: #2a2213; border: 1px solid #5c4614; border-radius: 7px; padding: 6px 9px;
   }
+  /* 4 个运行数字：2×2。只要这四个 —— 它们各自对应一条用户动作（问、采、提、AI）。
+     🆕 每张卡可点：临时把对应的趋势 / 原因图放大成主图（⛔ 不改保存的布局）。 */
+  .nums { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 1 1 0; min-height: 0; align-content: center; }
+  .num.click { cursor: pointer; }
+  .num.click:hover { border-color: #38bdf8; }
+  .num .l .go { margin-left: auto; font-size: 9.5px; color: #38bdf8; opacity: .75; white-space: nowrap; }
+  .num { background: #0e1930; border: 1px solid #1e3350; border-radius: 8px; padding: 8px 10px; min-width: 0; }
+  .num .l { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: #8aa0bd; white-space: nowrap; }
+  .num .l svg { width: 12px !important; height: 12px !important; }
+  .num .v { margin-top: 3px; font-size: 24px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; color: #e6edf7; }
+  .num .h { margin-top: 2px; font-size: 10px; color: #6f87a3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 数字块非 ok（未开通 / 无权 / 取数失败）：数字位显示「—」+ 原因，⛔ 不画 0。 */
+  .num.off .v { font-size: 16px; color: #94a3b8; }
+  .num .h.bad { color: #fca5a5; }
+  /* 页脚：成本 / 语义 / 资产这类「累计与库存」，投屏时不值得占正屏，但又必须能查。 */
+  .wall-foot { flex-shrink: 0; display: flex; align-items: center; gap: 20px; flex-wrap: wrap; font-size: 11px; color: #6f87a3; }
+  .wall-foot .v { color: #9fb3cc; font-variant-numeric: tabular-nums; }
+  .wall-foot .sp { margin-left: auto; }
 
   @media (max-width: 1180px) {
     body { overflow: auto; }
     #bigscreen-app { height: auto; min-height: 100vh; }
     .kpis, .kpis.modules { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .panels { grid-template-columns: 1fr; grid-template-rows: repeat(10, 280px); }
+    /* 窄屏单列：12 栏网格收成 1 栏，⛔ 别让组件按 span 3/4 挤成一条缝。
+       组件必须给最小高度：行高跟随内容时，chart 的 `flex:1` 会算出 0 高。 */
+    .wall { grid-template-columns: 1fr; grid-auto-rows: auto; }
+    .wcard, .w-xl, .w-wide { grid-column: 1 / -1; grid-row: auto; min-height: 300px; }
+    .w-xl, .w-wide { min-height: 420px; }
+    .focus-wall .card { min-height: 420px; }
+    .panels { grid-template-columns: 1fr; grid-template-rows: repeat(6, 280px); }
     .panel.wide { grid-column: auto; }
-    /* 资产视图窄屏：6 块单列，别留 10 条空轨道。 */
-    .panels.assets { grid-template-columns: 1fr; grid-template-rows: repeat(6, 280px); }
-    /* 轮播模式在窄屏也只放一页 ⇒ 行数跟页内块数走，别留 10 条空轨道。 */
-    .panels.rot { grid-template-columns: 1fr; grid-template-rows: repeat(5, 280px); }
-    .panels.rot .panel, .panels.rot .panel.wide, .panels.rot .panel.tail { grid-column: auto; }
-    /* 地域分布窄屏：地图在上、榜单在下（横向两栏会把地图压成一条缝）。 */
-    .geo { grid-template-columns: 1fr; grid-template-rows: 360px auto; }
   }
   @media (max-width: 760px) {
     .kpis, .kpis.modules { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -166,118 +225,159 @@
       </div>
     </div>
     <div class="hd-right">
-      <!-- 视图切换：同一个页面壳（/bigscreen），换的是数据面与主体。
-           🔴 资产视图可直接投屏：/bigscreen?view=assets（⛔ 别另开一个页面壳
-           —— 那样还要在两处登记，漏一处就是 401 白屏）。 -->
-      <div class="seg">
-        <button class="btn" :class="{ on: view === 'ops' }" @click="switchView('ops')">运行</button>
-        <button class="btn" :class="{ on: view === 'assets' }" @click="switchView('assets')">资产治理</button>
-        <button class="btn" :class="{ on: view === 'geo' }" @click="switchView('geo')">受害人分布</button>
-      </div>
+      <!-- Tier 0：状态条。异常优先 —— 投屏时第一眼要回答的是「有没有事」。
+           🔴 `denied`（成本/通知/审计，非管理员）**不进这条**：它既不表示健康
+           也不表示故障（见页脚那句「仅管理员可见」）。
+           ⛔ 别把这里做成第二排卡片；它只有一个药丸。 -->
+      <span class="health" :class="health.level" :title="health.detail">
+        <span class="dot"></span>{{ health.text }}
+      </span>
       <span class="pill" :class="error ? 'st-error' : ''">{{ error ? error : '数据时间 ' + (asOf || '—') }}</span>
+      <button class="btn" v-if="view === 'ops' && canEdit" @click="toggleEdit">{{ editing ? '完成' : '自定义' }}</button>
       <button class="btn" @click="refresh(true)" :disabled="loading">{{ loading ? '刷新中…' : '刷新' }}</button>
       <label class="auto"><input type="checkbox" v-model="auto" /> 自动刷新 {{ countdown }}s</label>
-      <label class="auto" v-if="view === 'ops'" title="投屏时开启：两页轮换，每块更大"><input type="checkbox" v-model="rotate" /> 轮播<span v-if="rotate"> · {{ page === 'a' ? '业务' : '治理与运行' }} {{ rotateIn }}s</span></label>
-      <!-- 每页停留秒数：只在轮播开着时出现（关着时不占页头宽度）。选择记在本机浏览器上。 -->
-      <label class="auto" v-if="rotate && view === 'ops'" title="每页停留的秒数（改完立刻生效；记在这台机器的浏览器里）">每页
-        <select v-model.number="rotateSeconds">
-          <option v-for="s in rotateOptions" :key="s" :value="s">{{ s }} 秒</option>
-        </select>
-      </label>
       <button class="btn" @click="toggleFull">{{ isFull ? '退出全屏' : '全屏' }}</button>
       <a class="btn" href="/">← 工作台</a>
     </div>
   </header>
 
-  <!-- 两行卡：第一行业务模块（6 列），第二行治理与运行（5 列）。
-       ⚠️ 两段卡片标记是**同一份形状**，改一处必须同改另一处（无构建步骤，别引入组件）。 -->
-  <section class="kpis modules" v-show="view === 'ops'">
-    <div v-for="c in moduleCards" :key="c.key" class="kpi" :class="'k-' + c.status">
-      <a v-if="c.href" class="kpi-link" :href="c.href" title="查看模块详情">→</a>
-      <div class="kpi-label"><span v-html="c.icon"></span> {{ c.label }}</div>
-      <div class="kpi-value">{{ c.text }}</div>
-      <div class="kpi-hint">{{ c.hint }}</div>
-    </div>
-  </section>
+  <!-- ══ 运行视图：可配置网格（`?view=ops`，默认）══════════════════════════
+       2026-11-07 用户要求：组件可自定义、位置可拖拽、点运行数字卡要能放大成图。
+       ⚠️ 组件名单与尺寸档由服务端 `GET /stats/bigscreen/layout` 下发；
+          ⛔ 前端不另抄一份名单 —— 抄了就会有「目录里有、屏上画不出」的静默空卡。
+       🔴 编辑态只有管理员能进（PUT 收管理员门）；普通用户看别人配好的布局。
+       🔴 一屏仍是「地图主角 + 4 个数字」，趋势图是**用户自己选择**加上去的。 -->
+  <!-- 编辑条（仅管理员、点「自定义」后出现）。保存失败写在**这一行**，⛔ 不用 toast。
+       ⚠️ 它必须在 `.wall` **外面**：网格的自动行是 180px，放进去会变成一条 180px 高的色带。 -->
+  <div class="cfgbar" v-if="editing" v-show="view === 'ops'">
+    <span>添加组件</span>
+    <button v-for="c in addableWidgets" :key="c.key" class="btn"
+            @click="addWidget(c.key)" :title="c.desc">+ {{ c.label }}</button>
+    <span v-if="!addableWidgets.length">全部组件已在屏上</span>
+    <button class="btn" @click="resetLayout">恢复默认</button>
+    <span class="sn" :class="saveError ? 'bad' : (saveSaved ? 'ok' : '')">
+      {{ saveNote || '拖动卡片排序 · 每张卡右上可改尺寸 / 移除' }}
+    </span>
+  </div>
 
-  <section class="kpis" v-show="view === 'ops'">
-    <div v-for="c in infraCards" :key="c.key" class="kpi" :class="'k-' + c.status">
-      <a v-if="c.href" class="kpi-link" :href="c.href" title="查看模块详情">→</a>
-      <div class="kpi-label"><span v-html="c.icon"></span> {{ c.label }}</div>
-      <div class="kpi-value">{{ c.text }}</div>
-      <div class="kpi-hint">{{ c.hint }}</div>
-    </div>
-  </section>
-
-  <!-- 每 5 块一页：pg-a = 业务，pg-b = 治理与运行。静态模式下两页都显示（10 块全见），
-       开启轮播后一次只显示一页。⚠️ 组内顺序同时决定静态布局的换行位置，⛔ 别随手挪。 -->
-  <section class="panels" :class="(rotate && view === 'ops') ? 'rot' : ''" v-show="view === 'ops'">
-    <div class="panel pg-a" v-show="!rotate || page === 'a'">
-      <h3>问答量 · 近 7 天（次）</h3>
-      <div id="c-query" class="chart" v-show="okOf('nl2sql')"></div>
-      <div class="empty" v-if="!okOf('nl2sql')">{{ whyOf('nl2sql') }}</div>
-    </div>
-    <div class="panel pg-a" v-show="!rotate || page === 'a'">
-      <h3>问答正确率 · 最近批次（%）</h3>
-      <div id="c-quality" class="chart" v-show="okOf('quality')"></div>
-      <div class="empty" v-if="!okOf('quality')">{{ whyOf('quality') }}</div>
-    </div>
-    <div class="panel pg-a" v-show="!rotate || page === 'a'">
-      <h3>采集执行 · 近 7 天（次）</h3>
-      <div id="c-crawl" class="chart" v-show="okOf('crawl')"></div>
-      <div class="empty" v-if="!okOf('crawl')">{{ whyOf('crawl') }}</div>
-    </div>
-    <div class="panel pg-a tail" v-show="!rotate || page === 'a'">
-      <h3>提取任务 · 状态分布（个）</h3>
-      <div id="c-extract" class="chart" v-show="okOf('extraction')"></div>
-      <div class="empty" v-if="!okOf('extraction')">{{ whyOf('extraction') }}</div>
-      <div class="pn-note" v-if="extractNote">{{ extractNote }}</div>
-    </div>
-    <div class="panel pg-a tail" v-show="!rotate || page === 'a'">
-      <h3>成本按模块 · 近 7 天（元）</h3>
-      <div id="c-cost" class="chart" v-show="okOf('cost')"></div>
-      <div class="empty" v-if="!okOf('cost')">{{ whyOf('cost') }}</div>
-    </div>
-    <div class="panel pg-b" v-show="!rotate || page === 'b'">
-      <h3>语义命中 · Top 指标（累计次数）</h3>
-      <div id="c-semantic" class="chart" v-show="okOf('semantic')"></div>
-      <div class="empty" v-if="!okOf('semantic')">{{ whyOf('semantic') }}</div>
-    </div>
-    <div class="panel pg-b" v-show="!rotate || page === 'b'">
-      <h3>资产治理 · 缺项（条）</h3>
-      <div id="c-governance" class="chart" v-show="okOf('governance')"></div>
-      <div class="empty" v-if="!okOf('governance')">{{ whyOf('governance') }}</div>
-    </div>
-    <div class="panel pg-b" v-show="!rotate || page === 'b'">
-      <h3>智能体未完成原因 · 近 24h（轮）</h3>
-      <div id="c-agent" class="chart" v-show="okOf('agent')"></div>
-      <div class="empty" v-if="!okOf('agent')">{{ whyOf('agent') }}</div>
-      <div class="pn-note" v-if="agentNote">{{ agentNote }}</div>
-    </div>
-    <div class="panel pg-b wide" v-show="!rotate || page === 'b'">
-      <h3>今日操作 · 按板块（次）</h3>
-      <div id="c-audit" class="chart" v-show="okOf('audit')"></div>
-      <div class="empty" v-if="!okOf('audit')">{{ whyOf('audit') }}</div>
-    </div>
-    <div class="panel pg-b wide" v-show="!rotate || page === 'b'">
-      <h3>最近通知 <span class="muted" v-if="okOf('alerts')">今日 {{ alertTotal }} 条</span></h3>
-      <div class="alerts" v-if="okOf('alerts')">
-        <div class="alert-row" v-for="(a, i) in alertRows" :key="i">
-          <span class="dot" :class="'d-' + a.status"></span>
-          <span class="a-name">{{ a.rule_name || '（未命名规则）' }}</span>
-          <span class="a-ch">{{ a.channel || '—' }}</span>
-          <span class="a-st">{{ statusLabel(a.status) }}</span>
-          <span class="a-at">{{ a.at || '—' }}</span>
+  <section class="wall" v-show="view === 'ops' && !focusView">
+    <div v-for="(w, i) in layoutWidgets" :key="w.key" class="card wcard"
+         :class="['w-' + w.size, { editing: editing }]"
+         :draggable="editing ? 'true' : 'false'"
+         @dragstart="onDragStart(i, $event)" @dragenter.prevent="onDragEnter(i, $event)"
+         @dragover.prevent @drop.prevent="onDrop" @dragend="onDragEnd">
+      <div class="card-head">
+        <h3>{{ (w.key === 'geo' ? geoCityName + ' · ' : '') + widgetTitle(w.key) }}</h3>
+        <div class="wctl" v-if="editing">
+          <div class="seg">
+            <button v-for="s in sizes" :key="s.key" class="btn" :class="{ on: w.size === s.key }"
+                    @click.stop="setSize(w.key, s.key)">{{ s.label }}</button>
+          </div>
+          <button class="btn danger" @click.stop="removeWidget(w.key)">移除</button>
         </div>
-        <div class="empty small" v-if="!alertRows.length">今日暂无通知</div>
       </div>
-      <div class="empty" v-else>{{ whyOf('alerts') }}</div>
+
+      <!-- 地图：口径与时间窗都在卡里；合计行与地图同一张卡（⛔ 不拆成 KPI 卡）。 -->
+      <template v-if="w.key === 'geo'">
+        <div class="geo-ctl">
+          <div class="seg">
+            <button v-for="m in GEO_METRICS" :key="m.key" class="btn"
+                    :class="{ on: geoMetric === m.key }" @click="setGeoMetric(m.key)">{{ m.label }}</button>
+          </div>
+          <div class="seg">
+            <button v-for="d in GEO_DAYS" :key="d.v" class="btn"
+                    :class="{ on: geoDays === d.v }" @click="setGeoDays(d.v)">{{ d.label }}</button>
+          </div>
+          <span class="muted" v-if="geoOk">{{ geoCovered }}/{{ geoDistricts.length }} 个区县有数据</span>
+        </div>
+        <div id="c-geo" class="chart" v-show="geoOk"></div>
+        <div class="empty" v-if="!geoOk">{{ geoWhy }}</div>
+        <div class="geo-sum">
+          <div class="m" :class="{ on: geoMetric === 'victims' }">
+            <span class="v">{{ geoOk ? fmt(geoTotal.victims) : '—' }}</span><span class="l">受害人（人）</span>
+          </div>
+          <div class="m" :class="{ on: geoMetric === 'amount' }">
+            <span class="v">{{ geoOk ? moneyShort(geoTotal.amount) : '—' }}</span><span class="l">涉案金额（元）</span>
+          </div>
+          <div class="m" :class="{ on: geoMetric === 'percap' }">
+            <span class="v">{{ (geoOk && geoPercap !== null) ? moneyShort(geoPercap) : '—' }}</span><span class="l">人均涉案（元）</span>
+          </div>
+          <span class="note" v-if="geoOk">地图按「{{ geoMetricLabel }}」着色</span>
+        </div>
+        <div class="geo-warn" v-if="geoOk && geoUnmatched.victims > 0">
+          未归入任何区县：{{ fmt(geoUnmatched.victims) }} 人（{{ moneyShort(geoUnmatched.amount) }} 元）
+          —— 地址里没有可识别的杭州区县名，未计入地图
+        </div>
+      </template>
+
+      <!-- 4 个运行数字：点任意一张 → 临时放大成主图（⛔ 不改保存的布局）。 -->
+      <template v-else-if="w.key === 'numbers'">
+        <div class="nums">
+          <div v-for="n in nums" :key="n.key" class="num click"
+               :class="{ off: n.status !== 'ok' }"
+               :title="n.status === 'ok' ? '点开看' + n.focusTitle : n.hint"
+               @click="openFocus(n.key)">
+            <div class="l"><span v-html="n.icon"></span>{{ n.label }}<span class="go">展开</span></div>
+            <div class="v">{{ n.text }}</div>
+            <div class="h" :class="{ bad: n.status !== 'ok' }">{{ n.hint }}</div>
+          </div>
+        </div>
+        <div class="w-note">点数字卡临时放大成主图，布局不变</div>
+      </template>
+
+      <!-- 最近通知：唯一一个「列表」形态的组件。 -->
+      <template v-else-if="w.key === 'alerts_recent'">
+        <div class="alerts" v-if="okOf('alerts')">
+          <div class="alert-row" v-for="(a, i) in alertRows" :key="i">
+            <span class="dot" :class="'d-' + a.status"></span>
+            <span class="a-name">{{ a.rule_name || '（未命名规则）' }}</span>
+            <span class="a-ch">{{ a.channel || '—' }}</span>
+            <span class="a-st">{{ statusLabel(a.status) }}</span>
+            <span class="a-at">{{ a.at || '—' }}</span>
+          </div>
+          <div class="empty small" v-if="!alertRows.length">今日暂无通知</div>
+        </div>
+        <div class="empty" v-else>{{ widgetWhy(w.key) }}</div>
+        <div class="w-note" v-if="okOf('alerts')">{{ widgetNote(w.key) }}</div>
+      </template>
+
+      <!-- 其余组件都是「一张图 + 一行补充」；读不到数时卡里写原因，⛔ 不画 0。 -->
+      <template v-else>
+        <div class="chart" :id="'c-' + w.key" v-show="widgetOk(w.key)"></div>
+        <div class="empty" v-if="!widgetOk(w.key)">{{ widgetWhy(w.key) }}</div>
+        <div class="w-note" v-if="widgetOk(w.key) && widgetNote(w.key)">{{ widgetNote(w.key) }}</div>
+      </template>
     </div>
   </section>
 
-  <!-- ══ 资产治理视图（`?view=assets`）══
+  <!-- ══ 临时放大（点运行数字卡）══════════════════════════════════════════
+       🔴 这是**临时态**，⛔ 不写回布局：返回后还是原来那一屏。
+       它存在的理由：用户说「视觉中心想放在抓取 / 提取上，点右上角卡片却展不开图」。 -->
+  <section class="focus-wall" v-show="view === 'ops' && !!focusView">
+    <div class="card">
+      <div class="card-head">
+        <h3>{{ focusView ? focusView.title : '' }}</h3>
+        <button class="btn" @click="closeFocus">← 返回布局</button>
+      </div>
+      <div id="c-focus" class="chart" v-show="focusView && focusView.ok"></div>
+      <div class="empty" v-if="focusView && !focusView.ok">{{ focusView.why }}</div>
+      <div class="w-note" v-if="focusView && focusView.ok">{{ focusView.note }}</div>
+    </div>
+  </section>
+
+  <!-- 页脚：成本 / 语义 / 资产这类「累计与库存」。投屏时不该占正屏，但又必须能查。
+       🔴 `denied` 在这里说明 —— 它既不表示健康也不表示故障，⛔ 别混进状态条的绿灯。 -->
+  <footer class="wall-foot" v-show="view === 'ops'">
+    <span>近 7 天成本 <span class="v">{{ foot.cost }}</span></span>
+    <span>语义库 <span class="v">{{ foot.semantic }}</span></span>
+    <span>资产台账 <span class="v">{{ foot.assets }}</span></span>
+    <span class="sp" v-if="foot.denied">{{ foot.denied }}</span>
+  </footer>
+
+  <!-- ══ 资产治理视图（`?view=assets`，6 卡 + 6 图）══
        同一套块级四态：`ok` 才带数；`disabled` / `error` 显示原因，⛔ 绝不画成 0。
-       轮播只属于运行视图（治理屏一页放得下 6 块），所以这里没有 pg-a / pg-b 之分。 -->
+       🔴 这个视图**没有页头入口**（投屏频次低），只能带 `?view=assets` 直投；
+       ⛔ 别另开页面壳 —— 那样要在两处登记，漏一处就是 401 白屏。 -->
   <section class="kpis modules" v-show="view === 'assets'">
     <div v-for="c in assetCards" :key="c.key" class="kpi" :class="'k-' + c.status">
       <div class="kpi-label"><span v-html="c.icon"></span> {{ c.label }}</div>
@@ -324,42 +424,6 @@
     </div>
   </section>
 
-  <!-- ══ 受害人地域分布（`?view=geo`）════════════════════════════════
-       数据：`GET /api/v1/stats/bigscreen/geo`（业务库 `case_victim.address` 按区县聚合）。
-       🔴 地图只画「地址匹配到区县」的那部分 ⇒ 匹配不上的**必须单列摆出来**
-       （`.geo-warn`），⛔ 不能只显示 13 个区 —— 那样看起来像"覆盖了全市"，是假的。
-       🔴 不可用（disabled / denied / error）各有原因，⛔ 一律不许画成 0 人。 -->
-  <section class="geo" v-show="view === 'geo'">
-    <div class="geo-main">
-      <div class="geo-head">
-        <h3>{{ geoCityName }} · 受害人地域分布</h3>
-        <span class="muted">{{ geoWindowText }}</span>
-      </div>
-      <div id="c-geo" class="chart" v-show="geoOk"></div>
-      <div class="empty" v-if="!geoOk">{{ geoWhy }}</div>
-    </div>
-    <div class="geo-side">
-      <div class="geo-kpis">
-        <div class="geo-kpi"><div class="v">{{ fmt(geoTotal.victims) }}</div><div class="l">受害人（人）</div></div>
-        <div class="geo-kpi"><div class="v">{{ moneyShort(geoTotal.amount) }}</div><div class="l">涉案金额（元）</div></div>
-        <div class="geo-kpi"><div class="v">{{ geoCovered }} / {{ geoDistricts.length }}</div><div class="l">有数据的区县</div></div>
-      </div>
-      <div class="geo-rank">
-        <div class="geo-rank-title">区县排行 · 按人数</div>
-        <div class="geo-row" v-for="(d, i) in geoTop" :key="d.name">
-          <span class="i">{{ i + 1 }}</span>
-          <span class="n">{{ d.name }}</span>
-          <span class="bar"><i :style="{ width: barWidth(d.victims) }"></i></span>
-          <span class="v">{{ fmt(d.victims) }}</span>
-        </div>
-        <div class="empty small" v-if="geoOk && !geoTop.length">已接通，但还没有可归属到区县的受害人</div>
-      </div>
-      <div class="geo-warn" v-if="geoOk && geoUnmatched.victims > 0">
-        未归入任何区县：{{ fmt(geoUnmatched.victims) }} 人（{{ moneyShort(geoUnmatched.amount) }} 元）
-        —— 地址里没有可识别的杭州区县名，未计入地图
-      </div>
-    </div>
-  </section>
 </div>
 <!-- bigscreen-mount-end -->
 
@@ -370,34 +434,20 @@
 const { createApp, ref, computed, watch, onMounted, onBeforeUnmount, nextTick } = Vue;
 const API = '/api/v1';
 const REFRESH_SECONDS = 30;
-//: 轮播翻页间隔的**默认值**（秒）。页头可改（`ROTATE_OPTIONS`），选择存在本机浏览器。
-//: 2026-10-25 用户拍板 15s（当天先从 30 → 10，再定 15）—— ⛔ 别再当「随手可调的字面量」改。
-const ROTATE_SECONDS = 15;
-//: 可选档位。⛔ 默认值必须在里面 —— 读取本地存储时的合法性判据也用它。
-const ROTATE_OPTIONS = [5, 10, 15, 20, 30, 60];
-//: 存本机（localStorage）：投屏机通常固定，设一次就不想每次重设。
-const ROTATE_STORE_KEY = 'octoever.bigscreen.rotateSeconds';
 
-/** 读回上次选的档位；存储不可用 / 值非法一律回默认（隐私模式、被清掉都走这里）。 */
-function loadRotateSeconds() {
-  try {
-    const v = Number(localStorage.getItem(ROTATE_STORE_KEY));
-    return ROTATE_OPTIONS.includes(v) ? v : ROTATE_SECONDS;
-  } catch (e) {
-    return ROTATE_SECONDS;
-  }
-}
+//: 两个视图：`ops` 全局运行（受害人地图就在这一屏里）/ `assets` 数据资产治理。
+//: 同一个页面壳（`/bigscreen`），只是数据面与主体不同。
+const VIEWS = ['ops', 'assets'];
+const VIEW_TITLE = { ops: '全局运行大屏', assets: '数据资产大屏' };
+const VIEW_SCOPE = { ops: '当前空间 · 受害人分布按常住地址归区县', assets: '资产与治理' };
 
-//: 三个视图：`ops` 全局运行 / `assets` 数据资产治理 / `geo` 受害人地域分布。
-//: 三个都是**同一个页面壳**（`/bigscreen`），只是数据面与主体不同。
-const VIEWS = ['ops', 'assets', 'geo'];
-const VIEW_TITLE = { ops: '全局运行大屏', assets: '数据资产大屏', geo: '受害人地域分布大屏' };
-const VIEW_SCOPE = { ops: '当前空间', assets: '资产与治理', geo: '按常住地址归区县' };
-
-/** 视图：从 URL 读（`/bigscreen?view=assets` 可直接投屏）；非法值一律回运行视图。 */
+/** 视图：从 URL 读（`/bigscreen?view=assets` 可直接投屏）；非法值一律回运行视图。
+ *  🔴 `?view=geo` 是**历史深链**（地图当时是独立一屏）：映射到 `ops` —— 地图现在
+ *  就在主屏里，⛔ 别让老投屏链接变成空白页。 */
 function readView() {
   try {
     const v = new URLSearchParams(location.search).get('view');
+    if (v === 'geo') return 'ops';
     return VIEWS.includes(v) ? v : 'ops';
   } catch (e) {
     return 'ops';
@@ -437,19 +487,65 @@ createApp({
     const auto = ref(true);
     const countdown = ref(REFRESH_SECONDS);
     const isFull = ref(false);
-    // 轮播开关。**默认开**（2026-10-25 用户拍板）：投屏场景要大字大图，一屏只放 5 块；
-    // 关着时两页都显示（与批 5 的 10 块一屏一致），静态查看时手动取消。
-    const rotate = ref(true);
-    // 视图：'ops' 运行 / 'assets' 资产治理。**轮播只属于运行视图**（治理屏一页放得下）。
+    // 视图：'ops' 运行 / 'assets' 资产治理。两个都在同一个页面壳里。
     const view = ref(readView());
-    const page = ref('a'); // 'a' 业务 / 'b' 治理与运行
-    // 🔴 倒计时用 `rotateSeconds` 而不是常量：改档位后必须**立刻**按新值重新计时，
-    // 否则要等当前这一页走完旧时长（用户会以为选择器没生效）。
-    const rotateSeconds = ref(loadRotateSeconds());
-    const rotateIn = ref(rotateSeconds.value);
     const icons = window.Icons || {};
     const charts = {};
     let timer = null;
+
+    // ── 可配置布局（空间级，服务端存 `Tenant.config["bigscreen_layout"]`）──────
+    // ⚠️ 这份是**离线兜底**（布局接口挂了屏还能用）；拿到服务端响应后一律以它为准。
+    //    组件 key 必须与 `utils/bigscreen_layout_store.py::WIDGETS` 逐个一致 ——
+    //    测试会比对，漏一个的表现是「目录里有、屏上画不出」的静默空卡。
+    const WIDGET_FALLBACK = [
+      { key: 'geo', label: '受害人地域分布', desc: '按区县着色的人 / 金额地图' },
+      { key: 'numbers', label: '运行数字', desc: '问答 / 采集 / 提取 / 智能体（点开看趋势）' },
+      { key: 'nl2sql_trend', label: '问答趋势', desc: '近 7 天每日问答量与错误数' },
+      { key: 'crawl_trend', label: '采集趋势', desc: '近 7 天每日采集次数与失败数' },
+      { key: 'extraction_status', label: '提取状态', desc: '任务状态分布与今日处理量' },
+      { key: 'semantic_top', label: '语义命中榜', desc: '累计命中 Top（无时间维度）' },
+      { key: 'agent_reasons', label: '智能体未完成原因', desc: '近 24 小时未完成轮次的原文归因' },
+      { key: 'cost_module', label: '成本按模块', desc: '近 7 天各模块消耗' },
+      { key: 'governance', label: '治理缺项', desc: '缺责任人 / 缺描述 / 已下线 / 已失联' },
+      { key: 'audit_category', label: '今日操作', desc: '今日操作按板块归类' },
+      { key: 'alerts_recent', label: '最近通知', desc: '今日通知与最近几条' },
+    ];
+    const catalog = ref(WIDGET_FALLBACK);
+    const sizes = ref([
+      { key: 'sm', label: '小' }, { key: 'md', label: '中' },
+      { key: 'lg', label: '大' }, { key: 'xl', label: '主图' },
+      { key: 'wide', label: '通栏' },
+    ]);
+    //: 默认布局 = 服务端 `DEFAULT_KEYS` 的等价物：**地图左列通高、其余在右列**（左右分）。
+    const DEFAULT_LAYOUT = [
+      { key: 'geo', size: 'xl' },
+      { key: 'numbers', size: 'lg' },
+      { key: 'nl2sql_trend', size: 'lg' },
+      { key: 'crawl_trend', size: 'lg' },
+    ];
+    const layoutWidgets = ref(DEFAULT_LAYOUT.map(w => ({ ...w })));
+    const canEdit = ref(false);
+    const editing = ref(false);
+    const saveNote = ref('');
+    const saveError = ref('');
+    //: 「已保存」才亮绿；默认提示与读取失败提示都保持中性色（绿色 = 真的存下了）。
+    const saveSaved = computed(() => !!saveNote.value && saveNote.value.indexOf('已保存') === 0);
+    //: 临时放大（点运行数字卡）。空串 = 不在放大态。🔴 它**不进布局**。
+    const focusKey = ref('');
+
+    const FOCUS_SPEC = {
+      nl2sql: { widget: 'nl2sql_trend', title: '问答趋势 · 近 7 天', block: 'nl2sql', note: '每日问答量与错误数；这是临时放大，不改保存的布局' },
+      crawl: { widget: 'crawl_trend', title: '采集趋势 · 近 7 天', block: 'crawl', note: '每日采集次数与失败数；这是临时放大，不改保存的布局' },
+      extraction: { widget: 'extraction_status', title: '提取状态', block: 'extraction', note: '任务状态分布与今日处理量；这是临时放大，不改保存的布局' },
+      agent: { widget: 'agent_reasons', title: '智能体未完成原因 · 近 24 小时', block: 'agent', note: '未完成轮次的原文归因；这是临时放大，不改保存的布局' },
+    };
+    const focusView = computed(() => {
+      const k = focusKey.value;
+      const s = k && FOCUS_SPEC[k];
+      if (!s) return null;
+      const ok = blockOf(s.block).status === 'ok';
+      return { key: k, widget: s.widget, title: s.title, note: s.note, ok, why: ok ? '' : whyOf(s.block) };
+    });
 
     const asOf = computed(() => (data.value && data.value.as_of) || '');
 
@@ -471,114 +567,135 @@ createApp({
 
     const ASSET_TYPE_LABELS = { table: '表', view: '视图', generated: '生成' };
 
-    const cards = computed(() => {
+    // ── 右栏 4 个运行数字 ────────────────────────────────────────────────
+    // 只要四个，各自对应一条用户动作（问 / 采 / 提 / AI）。🔴 「一屏最多 4 个数字
+    // + 1 张主图」—— 以前那 11 颗卡里的正确率 / 语义 / 成本 / 资产都退到别处
+    // （语义与资产在页脚，成本在页脚，正确率留在模块屏）。
+    // ⚠️ 今日为 0 时**不加戏**：只在 hint 里如实补「近 7 天」或「累计」，⛔ 别把
+    //   「近 7 天 1 次」写进大数字位 —— 那会把窗口偷换掉。
+    const nums = computed(() => {
       const nl = blockOf('nl2sql');
       const cr = blockOf('crawl');
       const ex = blockOf('extraction');
       const ag = blockOf('agent');
-      const co = blockOf('cost');
-      const qu = blockOf('quality');
-      const as = blockOf('assets');
-      const ds = blockOf('datasource');
-      const se = blockOf('semantic');
-      const au = blockOf('audit');
-      const al = blockOf('alerts');
-
       const nld = (nl.data && nl.data.overview) || {};
       const crd = (cr.data && cr.data.today) || {};
+      // 采集的「近 7 天」由后端 `daily` 直接给出（`_bs_crawl` 已截 7 天）——
+      // ⛔ 别在前端按「今日 × 7」拍脑袋。
+      const cr7 = ((cr.data && cr.data.daily) || [])
+        .reduce((s, x) => s + Number(x.runs || 0), 0);
       const exd = ex.data || {};
       const agd = (ag.data && ag.data.totals) || {};
-      const cod = co.data || {};
-      const qud = qu.data || {};
-      const asd = as.data || {};
-      const dsd = ds.data || {};
-      const sed = se.data || {};
-      const aud = au.data || {};
-      const ald = al.data || {};
-
-      const asTypes = asd.by_type || {};
-      const asBreak = Object.keys(ASSET_TYPE_LABELS)
-        .filter(k => asTypes[k])
-        .map(k => ASSET_TYPE_LABELS[k] + ' ' + fmt(asTypes[k]))
-        .join(' · ');
-
       return [
         {
-          key: 'nl2sql', label: '今日问答', icon: icons.search, href: '/dashboard',
+          key: 'nl2sql', label: '今日问答', icon: icons.search, focusTitle: '问答趋势',
           text: nl.status === 'ok' ? fmt(nld.today_queries) : '—',
-          hint: hintOf(nl, '累计 ' + fmt(nld.total_queries) + ' · 缓存命中 ' + (nld.cache_hit_rate ?? 0) + '% · 错误率 ' + (nld.error_rate ?? 0) + '%'),
+          hint: hintOf(nl, '累计 ' + fmt(nld.total_queries) + ' · 错误率 ' + (nld.error_rate ?? 0) + '%'),
           status: nl.status,
         },
         {
-          key: 'quality', label: '问答正确率', icon: icons.verified, href: '/dashboard',
-          text: qu.status === 'ok' ? pct(qud.accuracy) : '—',
-          hint: hintOf(qu, '可判定 ' + fmt(qud.judged) + ' · 命中 ' + fmt(qud.matched) + ' · 用例 ' + fmt(qud.case_count)),
-          status: qu.status,
-        },
-        {
-          key: 'crawl', label: '今日采集', icon: icons.database, href: '/crawl',
+          key: 'crawl', label: '今日采集', icon: icons.database, focusTitle: '采集趋势',
           text: cr.status === 'ok' ? fmt(crd.runs) : '—',
-          hint: hintOf(cr, '产出 ' + fmt(crd.produced) + ' · 成功 ' + fmt(crd.success) + ' · 失败 ' + fmt(crd.error)),
+          hint: hintOf(cr, '近 7 天 ' + fmt(cr7) + ' 次 · 失败 ' + fmt(crd.error)),
           status: cr.status,
         },
         {
-          key: 'extraction', label: '今日提取', icon: icons.sparkle, href: '/extraction',
+          key: 'extraction', label: '今日提取', icon: icons.sparkle, focusTitle: '提取状态',
           text: ex.status === 'ok' ? fmt(exd.today) : '—',
-          hint: hintOf(ex, '运行中 ' + fmt(exd.running) + ' · 今日处理 ' + fmt(exd.today_processed)),
+          // 提取没有 7 天窗口（`extraction_stats_overview` 只给 today / total）⇒
+          // 兜底用「累计任务 + 今日处理条数」，⛔ 别编一个 7 天口径。
+          hint: hintOf(ex, '累计 ' + fmt(exd.total) + ' 个任务 · 今日处理 ' + fmt(exd.today_processed) + ' 条'),
           status: ex.status,
         },
         {
-          key: 'agent', label: '近 24h 智能体', icon: icons.robot, href: '/agent',
+          key: 'agent', label: '智能体', icon: icons.robot, focusTitle: '未完成原因',
           text: ag.status === 'ok' ? fmt(agd.turns) : '—',
-          hint: hintOf(ag, '未完成 ' + fmt(agd.unfinished) + '（' + pct(agd.unfinished_ratio) + '）· 平均 ' + (agd.avg_iters ?? 0) + ' 轮'),
+          hint: hintOf(ag, '近 24h · 未完成 ' + fmt(agd.unfinished) + ' 轮（' + pct(agd.unfinished_ratio) + '）'),
           status: ag.status,
-        },
-        {
-          key: 'cost', label: '近 7 天成本', icon: icons.wallet, href: '/user?tab=cost',
-          text: co.status === 'ok' ? money(cod.total_cost) : '—',
-          hint: hintOf(co, '今日调用 ' + fmt(cod.today_calls) + ' · 总调用 ' + fmt(cod.total_calls)),
-          status: co.status,
-        },
-        {
-          // 语义层的命中统计是**累计计数器**（无时间戳）⇒ 文案必须写「累计」。
-          key: 'semantic', label: '语义层', icon: icons.nodes,
-          text: se.status === 'ok' ? fmt(sed.metrics) : '—',
-          hint: hintOf(se, '已发布 ' + fmt(sed.published) + ' · 术语 ' + fmt(sed.terms) + ' · 累计命中 ' + fmt(sed.hit_total) + ' 次'),
-          status: se.status,
-        },
-        {
-          // 资产台账的入口是「数据地图」里的弹层，没有可直接深链的地址 ⇒ 不给 href。
-          key: 'assets', label: '资产总数', icon: icons.cube,
-          text: as.status === 'ok' ? fmt(asd.total) : '—',
-          hint: hintOf(as, (asBreak ? asBreak + ' · ' : '') + '责任人 ' + (asd.owner_rate ?? 0) + '% · 数据源 ' + fmt(asd.datasource_count)),
-          status: as.status,
-        },
-        {
-          // 数据源条目也在设置弹层里，同样不给深链。
-          key: 'datasource', label: '数据源', icon: icons.connection,
-          text: ds.status === 'ok' ? fmt(dsd.total) : '—',
-          hint: hintOf(ds, '正常 ' + fmt(dsd.ok) + ' · 异常 ' + fmt(dsd.failed) + ' · 未探 ' + fmt(dsd.unchecked)),
-          status: ds.status,
-        },
-        {
-          key: 'audit', label: '今日操作', icon: icons.audit, href: '/user?tab=audit',
-          text: au.status === 'ok' ? fmt(aud.today_total) : '—',
-          hint: hintOf(au, '活跃用户 ' + fmt(aud.active_users) + ' · 板块 ' + fmt(Object.keys(aud.by_category || {}).length)),
-          status: au.status,
-        },
-        {
-          key: 'alerts', label: '今日通知', icon: icons.alert, href: '/user?tab=channels',
-          text: al.status === 'ok' ? fmt(ald.today_total) : '—',
-          hint: hintOf(al, '成功 ' + fmt((ald.by_status || {}).success) + ' · 失败 ' + fmt((ald.by_status || {}).failed) + ' · 跳过 ' + fmt((ald.by_status || {}).skipped) + ' · 抑制 ' + fmt((ald.by_status || {}).suppressed)),
-          status: al.status,
         },
       ];
     });
 
-    // 前 6 张 = 业务模块（6 列），后 5 张 = 治理与运行（5 列）。
-    // ⚠️ 切分点与模板里的 `.kpis.modules` 是同一件事 —— 改卡片顺序时两处一起看。
-    const moduleCards = computed(() => cards.value.slice(0, 6));
-    const infraCards = computed(() => cards.value.slice(6));
+    // ── 页头状态条（Tier 0）─────────────────────────────────────────────
+    // 🔴 异常优先：有异常就只报异常；全正常才给绿灯。
+    // 🔴 `denied`（成本 / 通知 / 审计对非管理员）**不进这条** —— 它既不表示健康
+    //    也不表示故障，混进绿灯就是谎报，混进黄灯就是误报。它只出现在页脚。
+    // ⛔ 每个异常都读服务端已有的计数（未完成轮数 / 失败条数 / 异常源数），
+    //    别自己加阈值或新口径 —— 大屏只做汇总，不做判断。
+    const health = computed(() => {
+      const bad = [];
+      // 🔴 主屏载荷没到 = **不知道**，⛔ 不是「运行正常」。加载中说加载中，
+      // 取数失败说状态未知 —— 绿点必须在真有数之后才亮。
+      if (!data.value) {
+        return error.value
+          ? { level: 'warn', text: '状态未知', detail: error.value }
+          : { level: '', text: '加载中…', detail: '正在取数' };
+      }
+      // 任一模块自己取数失败：绿灯不成立（`disabled` / `denied` 另算，见下）。
+      [['nl2sql', '问答'], ['crawl', '采集'], ['extraction', '提取'], ['agent', '智能体'],
+        ['datasource', '数据源'], ['alerts', '通知'], ['semantic', '语义库'], ['assets', '资产'],
+        ['cost', '成本'], ['quality', '效果评估'], ['audit', '操作日志']]
+        .forEach(([k, name]) => {
+          if (blockOf(k).status === 'error') bad.push(name + '取数失败');
+        });
+      const ag = blockOf('agent');
+      if (ag.status === 'ok') {
+        const t = (ag.data && ag.data.totals) || {};
+        if (Number(t.unfinished || 0) > 0) bad.push('智能体未完成 ' + fmt(t.unfinished) + ' 轮');
+      }
+      const al = blockOf('alerts');
+      if (al.status === 'ok') {
+        const n = Number(((al.data && al.data.by_status) || {}).failed || 0);
+        if (n > 0) bad.push('通知失败 ' + fmt(n) + ' 条');
+      }
+      const ds = blockOf('datasource');
+      if (ds.status === 'ok') {
+        const n = Number((ds.data || {}).failed || 0);
+        if (n > 0) bad.push('数据源异常 ' + fmt(n) + ' 个');
+      }
+      const cr = blockOf('crawl');
+      if (cr.status === 'ok') {
+        const n = Number(((cr.data || {}).today || {}).error || 0);
+        if (n > 0) bad.push('采集失败 ' + fmt(n) + ' 次');
+      }
+      const ex = blockOf('extraction');
+      if (ex.status === 'ok') {
+        const n = Number((ex.data || {}).failed || 0);
+        if (n > 0) bad.push('提取失败 ' + fmt(n) + ' 个任务');
+      }
+      if (bad.length) {
+        return { level: 'warn', text: bad.length + ' 项待处理：' + bad.join(' · '), detail: bad.join('\n') };
+      }
+      const off = [['crawl', '采集'], ['extraction', '提取'], ['agent', '智能体']]
+        .filter(([k]) => blockOf(k).status === 'disabled').map(([, name]) => name);
+      if (off.length) {
+        return { level: '', text: '运行正常 · ' + off.join('/') + ' 未开通', detail: '未开通：' + off.join('、') };
+      }
+      return { level: '', text: '运行正常', detail: '各模块取数正常' };
+    });
+
+    // ── 页脚：累计与库存 ────────────────────────────────────────────────
+    // 这三项投屏时不值得占正屏（它们是**库存**，不是**事件**），但又必须能查。
+    const foot = computed(() => {
+      const co = blockOf('cost');
+      const se = blockOf('semantic');
+      const as = blockOf('assets');
+      const cod = co.data || {};
+      const sed = se.data || {};
+      const asd = as.data || {};
+      return {
+        cost: co.status === 'ok' ? money(cod.total_cost) : whyOf('cost'),
+        semantic: se.status === 'ok'
+          ? fmt(sed.metrics) + ' 指标 · ' + fmt(sed.terms) + ' 术语 · 累计命中 ' + fmt(sed.hit_total) + ' 次'
+          : whyOf('semantic'),
+        assets: as.status === 'ok'
+          ? fmt(asd.total) + ' 个 · 责任人 ' + (asd.owner_rate ?? 0) + '%'
+          : whyOf('assets'),
+        // 只有这三块带超管门（`_BIGSCREEN_ADMIN_ONLY`）⇒ 非管理员看不到是设计，不是故障。
+        denied: ['cost', 'alerts', 'audit'].some(k => blockOf(k).status === 'denied')
+          ? '成本与通知仅管理员可见' : '',
+      };
+    });
 
     // 资产治理视图的 6 张卡（一屏一行，不拆两排）。
     // ⚠️ 「已分级 / 已标注」只数**已填**的 —— 未分级 ≠ 公开、未标注 ≠ 不需要，
@@ -693,83 +810,320 @@ createApp({
     const alertRows = computed(() => ((blockOf('alerts').data || {}).recent) || []);
     const alertTotal = computed(() => ((blockOf('alerts').data || {}).today_total) ?? 0);
 
-    // 面板脚注：图里画的只是**一个维度**，这些数补上同块的其他维度。
-    // 块不是 ok 或**确实一条都没有**时返回空串 —— 与图上的空态文案各说各的，
-    // ⛔ 别让「0 个任务」下面再挂一行「今日新增 0 · 定时 0」。
-    const extractNote = computed(() => {
-      const b = blockOf('extraction');
-      if (b.status !== 'ok') return '';
-      const d = b.data || {};
-      if (!Number(d.total || 0)) return '';
-      return '今日新增 ' + fmt(d.today) + ' · 定时任务 ' + fmt(d.scheduled)
-        + ' · 今日处理 ' + fmt(d.today_processed) + ' 条';
+    // ── 组件 → 数据块 ─────────────────────────────────────────────────────
+    // `numbers` 四张卡各自带状态，组件本身不判；`geo` 用自己那份载荷（见 `geoOk`）。
+    const WIDGET_BLOCK = {
+      alerts_recent: 'alerts', nl2sql_trend: 'nl2sql', crawl_trend: 'crawl',
+      extraction_status: 'extraction', semantic_top: 'semantic', agent_reasons: 'agent',
+      cost_module: 'cost', governance: 'governance', audit_category: 'audit',
+    };
+    function widgetTitle(key) {
+      const w = catalog.value.find(x => x.key === key);
+      return w ? w.label : key;
+    }
+    function widgetOk(key) {
+      if (key === 'geo') return geoOk.value;
+      if (key === 'numbers') return true;
+      return okOf(WIDGET_BLOCK[key] || '');
+    }
+    function widgetWhy(key) {
+      if (key === 'geo') return geoWhy.value;
+      const b = WIDGET_BLOCK[key];
+      return b ? whyOf(b) : '未知组件';
+    }
+    /** 卡片底部那行补充。🔴 只在块 ok 时给；全部读服务端已有字段，⛔ 不新造口径。 */
+    function widgetNote(key) {
+      const d = k => (blockOf(k).data || {});
+      if (key === 'nl2sql_trend') {
+        const o = d('nl2sql').overview || {};
+        return '今日 ' + fmt(o.today_queries) + ' 次 · 累计 ' + fmt(o.total_queries)
+          + ' 次 · 错误率 ' + (o.error_rate ?? 0) + '%';
+      }
+      if (key === 'crawl_trend') {
+        const daily = d('crawl').daily || [];
+        const runs = daily.reduce((s, x) => s + Number(x.runs || 0), 0);
+        const err = daily.reduce((s, x) => s + Number(x.error || 0), 0);
+        return '近 7 天 ' + fmt(runs) + ' 次 · 失败 ' + fmt(err) + ' 次';
+      }
+      if (key === 'extraction_status') {
+        const x = d('extraction');
+        return '今日 ' + fmt(x.today) + ' 个任务 · 处理 ' + fmt(x.today_processed)
+          + ' 条 · 累计 ' + fmt(x.total) + ' 个';
+      }
+      if (key === 'semantic_top') {
+        const x = d('semantic');
+        return fmt(x.metrics) + ' 指标 · ' + fmt(x.terms) + ' 术语 · 累计命中 ' + fmt(x.hit_total) + ' 次';
+      }
+      if (key === 'agent_reasons') {
+        const t = d('agent').totals || {};
+        return '近 24h 轮次 ' + fmt(t.turns) + ' · 未完成 ' + fmt(t.unfinished);
+      }
+      if (key === 'cost_module') return '近 7 天合计 ' + money(d('cost').total_cost);
+      if (key === 'governance') return '资产台账 ' + fmt(d('governance').total) + ' 个';
+      if (key === 'audit_category') {
+        const x = d('audit');
+        return '今日 ' + fmt(x.today_total) + ' 条 · 活跃用户 ' + fmt(x.active_users) + ' 人';
+      }
+      if (key === 'alerts_recent') return '今日 ' + fmt(d('alerts').today_total) + ' 条';
+      return '';
+    }
+
+    const addableWidgets = computed(() => {
+      const have = new Set(layoutWidgets.value.map(w => w.key));
+      return catalog.value.filter(c => !have.has(c.key));
     });
-    const agentNote = computed(() => {
-      const b = blockOf('agent');
-      if (b.status !== 'ok') return '';
-      const d = b.data || {};
-      const t = d.totals || {};
-      if (!Number(t.turns || 0)) return '';
-      const tools = d.tools || {};
-      return '未完成 ' + fmt(t.unfinished) + ' 轮（' + pct(t.unfinished_ratio) + '）'
-        + ' · 工具调用 ' + fmt(tools.calls) + ' · 失败率 ' + pct(tools.fail_ratio);
-    });
+
+    // ── 布局动作（只有管理员能进编辑态；保存失败把屏退回最后成功的那份）──────
+    function toggleEdit() {
+      editing.value = !editing.value;
+      saveError.value = '';
+      saveNote.value = '';
+      nextTick(() => redraw());
+    }
+    function setSize(key, size) {
+      const w = layoutWidgets.value.find(x => x.key === key);
+      if (!w || w.size === size) return;
+      w.size = size;
+      // ref 里是同一批对象 ⇒ 整表替换一次，确保模板按新尺寸重排。
+      layoutWidgets.value = layoutWidgets.value.slice();
+      saveLayout();
+      nextTick(() => redraw());
+    }
+    function addWidget(key) {
+      if (!catalog.value.some(c => c.key === key)) return;
+      if (layoutWidgets.value.some(w => w.key === key)) return;
+      const meta = catalog.value.find(c => c.key === key);
+      layoutWidgets.value = layoutWidgets.value.concat([{ key, size: meta.default_size || 'md' }]);
+      saveLayout();
+      nextTick(() => redraw());
+    }
+    function removeWidget(key) {
+      if (layoutWidgets.value.length <= 1) {
+        saveError.value = '至少保留一个组件';
+        saveNote.value = '';
+        return;
+      }
+      // 图实例跟着 DOM 一起收掉：组件被移除后 el 不在了，留着实例只是内存垃圾。
+      if (charts['c-' + key]) { charts['c-' + key].dispose(); delete charts['c-' + key]; }
+      layoutWidgets.value = layoutWidgets.value.filter(w => w.key !== key);
+      saveLayout();
+      nextTick(() => redraw());
+    }
+    function resetLayout() {
+      layoutWidgets.value = DEFAULT_LAYOUT.map(w => ({ ...w }));
+      saveLayout();
+      nextTick(() => redraw());
+    }
+    async function refreshLayout() {
+      try {
+        const r = await getJson('/stats/bigscreen/layout', '');
+        if (Array.isArray(r.widgets) && r.widgets.length) layoutWidgets.value = r.widgets;
+        if (Array.isArray(r.catalog) && r.catalog.length) catalog.value = r.catalog;
+        if (Array.isArray(r.sizes) && r.sizes.length) sizes.value = r.sizes;
+        canEdit.value = !!r.can_edit;
+      } catch (e) {
+        canEdit.value = false;
+        saveNote.value = '布局读取失败，当前为默认布局';
+      }
+      await nextTick();
+      redraw();
+    }
+    async function saveLayout() {
+      if (!canEdit.value) return;
+      saveNote.value = '保存中…';
+      saveError.value = '';
+      try {
+        const r = await fetch(API + '/stats/bigscreen/layout', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            widgets: layoutWidgets.value.map(w => ({ key: w.key, size: w.size })),
+          }),
+        });
+        let body = null;
+        try { body = await r.json(); } catch (e) { /* 非 JSON 错误体：保留状态码 */ }
+        if (!r.ok) throw new Error((body && body.detail) || ('HTTP ' + r.status));
+        if (body && Array.isArray(body.widgets) && body.widgets.length) {
+          layoutWidgets.value = body.widgets;
+        }
+        saveNote.value = '已保存 · 本空间所有投屏一致';
+      } catch (e) {
+        saveError.value = '保存失败：' + ((e && e.message) || e);
+        saveNote.value = '';
+        // 服务端拒了 / 网络断了 ⇒ 屏上不能留一份没存下的布局（下次刷新就"自己变回去"）。
+        await refreshLayout();
+      }
+    }
+
+    // ── 拖拽排序（原生 HTML5，和 `board.html` 同一套；不引第三方库）──────────
+    // 拖过 `dragenter` 就先就地重排（所见即所得），`dragend` 才落库 ——
+    // 拖动过程中不发请求，避免一次拖动打十几次 PUT。
+    const dragFrom = ref(-1);
+    let dragMoved = false;
+    function onDragStart(i, e) {
+      if (!editing.value) return;
+      dragFrom.value = i;
+      dragMoved = false;
+      try {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(i));
+      } catch (err) { /* 某些浏览器不给 dataTransfer；排序仍能走 */ }
+    }
+    function onDragEnter(i) {
+      if (dragFrom.value < 0 || dragFrom.value === i) return;
+      const arr = layoutWidgets.value.slice();
+      const [it] = arr.splice(dragFrom.value, 1);
+      arr.splice(i, 0, it);
+      layoutWidgets.value = arr;
+      dragFrom.value = i;
+      dragMoved = true;
+    }
+    function onDrop(e) { if (e) e.preventDefault(); }
+    function onDragEnd() {
+      dragFrom.value = -1;
+      if (!dragMoved) return;
+      dragMoved = false;
+      saveLayout();
+      nextTick(() => redraw());
+    }
+
+    // ── 点数字卡 → 临时放大（⛔ 不写布局）──────────────────────────────
+    function openFocus(key) {
+      if (editing.value || !FOCUS_SPEC[key]) return;
+      focusKey.value = key;
+      nextTick(() => renderCharts());
+    }
+    function closeFocus() {
+      focusKey.value = '';
+      nextTick(() => renderCharts());
+    }
 
     const AXIS = { axisLine: { lineStyle: { color: '#24405f' } }, axisLabel: { color: '#8aa0bd', fontSize: 10 }, splitLine: { lineStyle: { color: '#17263b' } } };
 
     function chart(id) {
       const el = document.getElementById(id);
       if (!el) return null;
-      // 🔴 轮播默认开 ⇒ 每次加载都有一整页（5 块）是 `v-show` 藏着的，宽高为 0。
-      // 这时候 init 只会得到 0×0 画布并在 console 刷警告；等那一页真显示出来，
-      // `redraw()` 会带着真实尺寸再调这里（此时 `charts[id]` 还不存在，照常 init）。
+      // 🔴 视图是 `v-show` 切的 ⇒ 藏起来的那一半宽高为 0。这时候 init 只会得到
+      // 0×0 画布并在 console 刷警告；等视图真显示出来，`redraw()` 会带着真实尺寸
+      // 再调这里（此时 `charts[id]` 还不存在，照常 init）。
       if (el.offsetParent === null) return null;
       if (!charts[id]) charts[id] = echarts.init(el, null, { renderer: 'canvas' });
       return charts[id];
     }
 
-    // ── 受害人地域分布（`?view=geo`）────────────────────────────────────
-    // 🔴 与其它块不同：这一屏的数据**不叫 blocks**，它是整屏一个数据集
-    // （`districts` / `unmatched` / `total`），所以状态直接看顶层 `status`。
-    const GEO_VIEW = 'geo';
+    // ── 受害人地域分布（现在就在主屏里）─────────────────────────────────
+    // 🔴 它**不叫 blocks**：整块一个数据集（`districts` / `unmatched` / `total`），
+    // 状态直接看顶层 `status`。它与主屏的 `/stats/bigscreen` 是**两个端点、两个
+    // 缓存键**（geo 带 `days` 与按人裁行）⇒ 分两次取、各自失败各自说原因。
     const GEO_MAP_NAME = 'octoever-city';
     let geoPack = null;      // 地图包只拉一次（写死缓存头 1h，进程内也没必要重复拉）
     let geoInited = false;   // 第一次要 notMerge，之后 let 它合并 ⇒ 数据变化是过渡而不是重画
 
+    //: 着色口径三档。⛔ 别加第四档「未匹配」—— 它没有区县，地图上画不出来，
+    //: 它本来就单列在 `.geo-warn` 里。
+    const GEO_METRICS = [
+      { key: 'victims', label: '按人数' },
+      { key: 'amount', label: '按金额' },
+      { key: 'percap', label: '按人均' },
+    ];
+    //: 时间窗档位。`0` = 全部时间（与后端 `days=0` 同义，也是默认值 ⇒ 与旧屏一致）。
+    const GEO_DAYS = [
+      { v: 7, label: '7 天' }, { v: 30, label: '30 天' },
+      { v: 90, label: '90 天' }, { v: 0, label: '全部' },
+    ];
+    const GEO_METRIC_STORE_KEY = 'octoever.bigscreen.geoMetric';
+    const GEO_DAYS_STORE_KEY = 'octoever.bigscreen.geoDays';
+    /** 读回上次选的口径；存储不可用 / 值非法一律回默认（人数 + 全部时间）。 */
+    function loadGeoMetric() {
+      try {
+        const v = localStorage.getItem(GEO_METRIC_STORE_KEY);
+        return GEO_METRICS.some(m => m.key === v) ? v : 'victims';
+      } catch (e) { return 'victims'; }
+    }
+    function loadGeoDays() {
+      try {
+        const v = Number(localStorage.getItem(GEO_DAYS_STORE_KEY));
+        return GEO_DAYS.some(d => d.v === v) ? v : 0;
+      } catch (e) { return 0; }
+    }
+    const geoMetric = ref(loadGeoMetric());
+    const geoDays = ref(loadGeoDays());
+
     const viewTitle = computed(() => VIEW_TITLE[view.value] || VIEW_TITLE.ops);
     const viewScope = computed(() => VIEW_SCOPE[view.value] || VIEW_SCOPE.ops);
 
-    const geoData = computed(() => (
-      view.value === GEO_VIEW && data.value && data.value.status === 'ok' ? data.value : null
-    ));
+    //: 地图**自己的**载荷与状态。⛔ 别复用 `data`（那是 `/stats/bigscreen` 的
+    //: blocks 载荷）—— 两个端点、两个缓存键，混用会让地图在切视图时整块消失。
+    const geoPayload = ref(null);
+    const geoBusy = ref(false);
+    const geoData = computed(() => {
+      const p = geoPayload.value;
+      return p && p.status === 'ok' ? p : null;
+    });
     const geoOk = computed(() => !!geoData.value);
     // 🔴 四态原因必须原样说出来：`disabled` = 没这套数据，`denied` = 权限，
     // `error` = 取数挂了。一律画成 0 就是把「不知道」说成「零」，是这屏最容易骗人的地方。
     const geoWhy = computed(() => {
-      if (view.value !== GEO_VIEW) return '';
-      if (!data.value) return loading.value ? '加载中…' : '暂无数据';
-      return data.value.detail || STATUS_TEXT[data.value.status] || '取数失败';
+      const p = geoPayload.value;
+      if (!p) return (geoBusy.value || loading.value) ? '加载中…' : '暂无数据';
+      return p.detail || STATUS_TEXT[p.status] || '取数失败';
     });
     const geoCityName = computed(() => (
-      (data.value && data.value.city && data.value.city.city) || '杭州市'
+      (geoData.value && geoData.value.city && geoData.value.city.city) || '杭州市'
     ));
     const geoDistricts = computed(() => (geoData.value ? (geoData.value.districts || []) : []));
+    // 🔴 「有数据」永远按**人数**判，不跟着着色口径变：着色只是换一个看的角度，
+    // 不能用它来回答「哪些区县根本没案子」。
     const geoCovered = computed(() => geoDistricts.value.filter(d => Number(d.victims) > 0).length);
     const geoTotal = computed(() => (geoData.value ? geoData.value.total : { victims: 0, amount: 0 }));
     const geoUnmatched = computed(() => (
       geoData.value ? geoData.value.unmatched : { victims: 0, amount: 0 }
     ));
-    const geoTop = computed(() => geoDistricts.value
-      .filter(d => Number(d.victims) > 0)
-      .slice()
-      .sort((a, b) => Number(b.victims) - Number(a.victims))
-      .slice(0, 8));
-    const geoMax = computed(() => Math.max(1, ...geoDistricts.value.map(d => Number(d.victims) || 0)));
-    const geoWindowText = computed(() => {
-      const n = geoData.value ? Number(geoData.value.window_days || 0) : 0;
-      return n > 0 ? ('近 ' + n + ' 天') : '全部时间';
+    // 🔴 三个总数都在屏上、只有一个被着色口径用到 ⇒ 用描边标出来，否则看的人会以为
+    // 「按金额」着色的榜是照着受害人数的那个数排的。
+    const geoPercap = computed(() => {
+      const v = Number((geoTotal.value || {}).victims) || 0;
+      if (v <= 0) return null;   // 没人 ⇒ 人均**未知**，⛔ 不是 0 元
+      return (Number(geoTotal.value.amount) || 0) / v;
     });
-    function barWidth(v) { return Math.round((Number(v || 0) / geoMax.value) * 100) + '%'; }
+    const geoMetricLabel = computed(() => (
+      (GEO_METRICS.find(m => m.key === geoMetric.value) || GEO_METRICS[0]).label
+    ));
+
+    /** 当前口径下一个区县的取值。人均在人数 0 时返回 `null`（未知 ≠ 0）。 */
+    function geoValueOf(d) {
+      const victims = Number(d.victims) || 0;
+      const amount = Number(d.amount) || 0;
+      if (geoMetric.value === 'amount') return amount;
+      if (geoMetric.value === 'percap') return victims > 0 ? amount / victims : null;
+      return victims;
+    }
+
+    /** 当前口径的屏上文案：人数「1,234」/ 金额与人均「1.2 万」。 */
+    function fmtRank(v) {
+      if (v === null || v === undefined) return '—';
+      return geoMetric.value === 'victims' ? fmt(v) : moneyShort(v);
+    }
+
+    // ── 屏上口径开关（2026-11-07 用户要求：受害人分布要能「在屏上选」）──────
+    // 🔴 选完之后色阶 / **图上每个区县的数值** / 合计行高亮**一起变**；
+    // 只改地图不改合计，就会出现「图说西湖最多、数说另一个口径」。
+    // 两个都存本机：投屏机是固定的，不希望刷新一次又回到默认口径。
+    function setGeoMetric(key) {
+      if (geoMetric.value === key) return;
+      geoMetric.value = key;
+      try { localStorage.setItem(GEO_METRIC_STORE_KEY, key); } catch (e) { /* 存不了就只对本次生效 */ }
+      // 榜单是 computed，自己会重排；地图要显式重画（它的色阶与涟漪点尺寸都在 renderGeo 里）。
+      nextTick(() => renderGeo());
+    }
+    function setGeoDays(d) {
+      if (geoDays.value === d) return;
+      geoDays.value = d;
+      try { localStorage.setItem(GEO_DAYS_STORE_KEY, String(d)); } catch (e) { /* 同上 */ }
+      // 换时间窗 = 换一次取数（后端按 days 重新聚合），不是前端过滤。
+      load(false, true);
+    }
 
     /** 页头第三段：运行/资产是空间 id；地域屏没有空间字段，改显数据来源表
      *  （投屏时能一眼看出这块在数哪张表）。 */
@@ -778,20 +1132,6 @@ createApp({
       if (geoData.value && geoData.value.source) return geoData.value.source.table;
       return '—';
     });
-
-    /** 面的重心：外环各点的算术平均。区县面是行政边界，够用；
-     *  ⛔ 别引 `echarts/extension` 那套 —— 这个页面只加载了一个 echarts.min.js。 */
-    function centroid(feature) {
-      const g = (feature && feature.geometry) || {};
-      const polys = g.type === 'Polygon' ? [g.coordinates]
-        : g.type === 'MultiPolygon' ? (g.coordinates || []) : [];
-      let sx = 0, sy = 0, n = 0;
-      polys.forEach(rings => {
-        const ring = (rings && rings[0]) || [];
-        ring.forEach(pt => { sx += pt[0]; sy += pt[1]; n += 1; });
-      });
-      return n ? [sx / n, sy / n] : null;
-    }
 
     async function ensureGeoMap(key) {
       if (geoPack && geoPack.key === key) return geoPack;
@@ -816,19 +1156,20 @@ createApp({
         error.value = '地图包加载失败：' + (e && e.message ? e.message : e);
         return;
       }
-      const max = Math.max(1, ...(d.districts || []).map(x => Number(x.victims) || 0));
-      const mapData = (d.districts || []).map(x => ({
-        name: x.name, value: Number(x.victims) || 0, amount: Number(x.amount) || 0,
+      // ── 色阶归一 ──────────────────────────────────────────────────────
+      // 人数：线性（同一屏里量级接近）。金额 / 人均：**开方**压一下 —— 金额跨区县
+      // 能差三个数量级（一个区几百元、一个区上千万），线性色阶会把除头部以外的区
+      // 全压成最低色，看起来像"全市只有一个区有案子"。
+      // 🔴 归一只进 `visualMap` 的数值，⛔ 不进 tooltip：`calculable:false` + `text:['多','少']`
+      // 本来就不显示刻度数字，所以这层归一在屏上是看不见的；tooltip 一律读原始值。
+      const linear = geoMetric.value === 'victims';
+      const norm = v => (v === null ? null : (linear ? v : Math.sqrt(Math.max(0, v))));
+      const raws = (d.districts || []).map(geoValueOf);
+      const maxRaw = Math.max(1, ...raws.filter(v => v !== null && v > 0));
+      const max = norm(maxRaw);
+      const mapData = (d.districts || []).map((x, i) => ({
+        name: x.name, value: norm(raws[i]), raw: raws[i],
       }));
-      // 涟漪点只标「有人」的区：0 人的区画个点在屏上会被读成"这里出事了"。
-      const points = [];
-      ((geoPack && geoPack.districts && geoPack.districts.features) || []).forEach(f => {
-        const name = ((f.properties || {}).name) || '';
-        const hit = mapData.find(x => x.name === name);
-        if (!hit || hit.value <= 0) return;
-        const pos = centroid(f);
-        if (pos) points.push({ name, value: [pos[0], pos[1], hit.value] });
-      });
 
       c.setOption({
         tooltip: {
@@ -836,303 +1177,230 @@ createApp({
           backgroundColor: 'rgba(14,25,48,.94)', borderColor: '#1e3350',
           textStyle: { color: '#e6edf7', fontSize: 11 },
           formatter: p => {
-            // 涟漪点的值是 `[lng, lat, 人数]`，色块的值是数字 ⇒ 两种都要认
-            const raw = Array.isArray(p.value) ? p.value[2] : p.value;
-            return (p.name || '') + '<br/>受害人：' + fmt(raw === undefined ? 0 : raw);
+            // 色块的值是归一的数字（`p.data.raw` 才是原值）。
+            const raw = (p.data && p.data.raw !== undefined) ? p.data.raw : p.value;
+            const unit = geoMetric.value === 'victims' ? ' 人' : ' 元';
+            return (p.name || '') + '<br/>' + geoMetricLabel.value + '：'
+              + (raw === null || raw === undefined ? '—' : fmtRank(raw) + unit);
           },
         },
         visualMap: {
-          // 🔴 只给色块（series[0]）上色：不带 `seriesIndex` 会把涟漪点也染成同一套色阶，
-          // 那两点在屏上就分不清"哪个区人多"和"哪里亮了"。
           seriesIndex: 0,
           min: 0, max, calculable: false, left: 10, bottom: 8,
           text: ['多', '少'], itemWidth: 10, itemHeight: 62,
           textStyle: { color: '#6f87a3', fontSize: 10 },
           inRange: { color: ['#132a44', '#0e7490', '#38bdf8', '#7dd3fc'] },
         },
-        geo: {
-          map: GEO_MAP_NAME, roam: false, zoom: 1.02,
-          label: { show: true, color: '#8aa0bd', fontSize: 9 },
-          itemStyle: { areaColor: '#0f1b2d', borderColor: '#2a4767', borderWidth: 1 },
-          emphasis: {
-            itemStyle: { areaColor: '#1b3455' },
-            label: { color: '#e6edf7' },
-          },
-        },
         series: [
           {
-            // `geoIndex` ⇒ 与上面的 geo 组件共用一套投影，色阶才能对得上
-            type: 'map', map: GEO_MAP_NAME, geoIndex: 0, selectedMode: false,
+            // 🔴🔴 **必须只用 map 系列，⛔ 不要写成 `geo` 组件 + `geoIndex`**：
+            //    绑了 `geoIndex` 之后 ECharts 把渲染交给 geo 组件、**忽略系列上的 `label`**
+            //    ⇒ 整张图上**一个区县名都不出现**（2026-11-07 用 SSR 实测：有 geoIndex
+            //    时文字节点 0 个，去掉后名字与数值都在）。只有一个系列，本来也不需要
+            //    第二个组件来对齐投影；色阶靠 `visualMap.seriesIndex` 指向本系列。
+            type: 'map', map: GEO_MAP_NAME, selectedMode: false,
+            zoom: 1.02, roam: false,
+            itemStyle: { areaColor: '#0f1b2d', borderColor: '#2a4767', borderWidth: 1 },
+            emphasis: {
+              itemStyle: { areaColor: '#1b3455' },
+              label: { color: '#fff' },
+            },
             data: mapData,
-          },
-          {
-            type: 'effectScatter', coordinateSystem: 'geo', zlevel: 2,
-            data: points,
-            symbolSize: v => 6 + 9 * Math.sqrt(Number(v[2] || 0) / max),
-            rippleEffect: { brushType: 'stroke', scale: 2.8, period: 4 },
-            itemStyle: { color: '#fbbf24', shadowBlur: 8, shadowColor: 'rgba(251,191,36,.6)' },
-            label: { show: false },
+            // 区县名 + 当前口径数值直接画在图上。🔴 这是取消右侧榜单后的替代：
+            // 投屏没人会去悬停，数值必须**在图上**。人均未知（人数 0）时只画名字，
+            // ⛔ 不写 0 —— 与合计行的「—」同一口径。
+            label: {
+              show: true, color: '#cfe0f4', fontSize: 9, lineHeight: 12,
+              formatter: p => {
+                const raw = p.data ? p.data.raw : null;
+                return (raw === null || raw === undefined)
+                  ? p.name : p.name + '\n' + fmtRank(raw);
+              },
+            },
           },
         ],
       }, !geoInited);
       geoInited = true;
     }
 
+    // ── 运行视图：组件图（数据全部来自 `/stats/bigscreen` 的 blocks）──────────
+    /** 横向条：`rows=[{name,value,color?}]`；空表给一句空态文案（⛔ 不画一排 0 条）。 */
+    function drawBars(id, rows, color, emptyText) {
+      const c = chart(id);
+      if (!c) return;
+      c.setOption({
+        grid: { left: 78, right: 20, top: 16, bottom: 22 },
+        tooltip: { trigger: 'axis' },
+        xAxis: { type: 'value', minInterval: 1, ...AXIS },
+        yAxis: {
+          type: 'category', data: rows.map(r => r.name), ...AXIS,
+          axisLabel: { color: '#8aa0bd', fontSize: 10, width: 66, overflow: 'truncate' },
+        },
+        series: [{
+          type: 'bar', barMaxWidth: 22,
+          data: rows.map(r => ({
+            value: r.value,
+            itemStyle: { color: r.color || color, borderRadius: [0, 3, 3, 0] },
+          })),
+        }],
+        graphic: rows.length ? [] : [{
+          type: 'text', left: 'center', top: 'middle',
+          style: { text: emptyText, fill: '#6f87a3', fontSize: 12 },
+        }],
+      }, true);
+    }
+
+    function drawNl2sql(id) {
+      const b = blockOf('nl2sql');
+      if (b.status !== 'ok') return;
+      const trend = (b.data && b.data.trend) || [];
+      const c = chart(id);
+      if (!c) return;
+      c.setOption({
+        grid: { left: 38, right: 16, top: 28, bottom: 22 },
+        tooltip: { trigger: 'axis' },
+        legend: { right: 6, top: 0, itemWidth: 10, itemHeight: 8, textStyle: { color: '#8aa0bd', fontSize: 10 } },
+        xAxis: { type: 'category', data: trend.map(x => (x.date || '').slice(5)), ...AXIS },
+        yAxis: { type: 'value', minInterval: 1, ...AXIS },
+        series: [
+          {
+            name: '问答量', type: 'bar', barMaxWidth: 16,
+            data: trend.map(x => Number(x.total || 0)),
+            itemStyle: { color: '#38bdf8', borderRadius: [3, 3, 0, 0] },
+          },
+          {
+            name: '错误', type: 'line', smooth: true, symbol: 'none',
+            data: trend.map(x => Number(x.errors || 0)),
+            itemStyle: { color: '#f87171' }, lineStyle: { color: '#f87171', width: 1.5 },
+          },
+        ],
+        graphic: trend.length ? [] : [{
+          type: 'text', left: 'center', top: 'middle',
+          style: { text: '近 7 天还没有问答', fill: '#6f87a3', fontSize: 12 },
+        }],
+      }, true);
+    }
+
+    function drawCrawl(id) {
+      const b = blockOf('crawl');
+      if (b.status !== 'ok') return;
+      const daily = (b.data && b.data.daily) || [];
+      const c = chart(id);
+      if (!c) return;
+      c.setOption({
+        grid: { left: 38, right: 16, top: 28, bottom: 22 },
+        tooltip: { trigger: 'axis' },
+        legend: { right: 6, top: 0, itemWidth: 10, itemHeight: 8, textStyle: { color: '#8aa0bd', fontSize: 10 } },
+        xAxis: { type: 'category', data: daily.map(x => (x.date || '').slice(5)), ...AXIS },
+        yAxis: { type: 'value', minInterval: 1, ...AXIS },
+        series: [
+          {
+            name: '采集次数', type: 'bar', barMaxWidth: 16,
+            data: daily.map(x => Number(x.runs || 0)),
+            itemStyle: { color: '#38bdf8', borderRadius: [3, 3, 0, 0] },
+          },
+          {
+            name: '失败', type: 'line', smooth: true, symbol: 'none',
+            data: daily.map(x => Number(x.error || 0)),
+            itemStyle: { color: '#f87171' }, lineStyle: { color: '#f87171', width: 1.5 },
+          },
+        ],
+        graphic: daily.length ? [] : [{
+          type: 'text', left: 'center', top: 'middle',
+          style: { text: '近 7 天还没有采集', fill: '#6f87a3', fontSize: 12 },
+        }],
+      }, true);
+    }
+
+    function drawExtraction(id) {
+      const b = blockOf('extraction');
+      if (b.status !== 'ok') return;
+      const d = b.data || {};
+      drawBars(id, [
+        { name: '已完成', value: Number(d.success || 0), color: '#22c55e' },
+        { name: '失败', value: Number(d.failed || 0), color: '#ef4444' },
+        { name: '运行中', value: Number(d.running || 0), color: '#38bdf8' },
+        { name: '定时', value: Number(d.scheduled || 0), color: '#a78bfa' },
+      ], '#38bdf8', '还没有提取任务');
+    }
+
+    function drawSemantic(id) {
+      const b = blockOf('semantic');
+      if (b.status !== 'ok') return;
+      const top = (b.data && b.data.top) || [];
+      drawBars(id, top.map(x => ({ name: x.name || '—', value: Number(x.count || 0) })),
+        '#a78bfa', '还没有命中记录');
+    }
+
+    function drawAgent(id) {
+      const b = blockOf('agent');
+      if (b.status !== 'ok') return;
+      // 原因为**原文**（后端只截 6 条、不重新归类）⇒ 图上再截一次，完整原文在 tooltip。
+      const reasons = (b.data && b.data.reasons) || [];
+      drawBars(id, reasons.map(x => ({
+        name: (x.text || '（无原文）').slice(0, 10), value: Number(x.count || 0),
+      })), '#f59e0b', '近 24 小时没有未完成轮次');
+    }
+
+    function drawCost(id) {
+      const b = blockOf('cost');
+      if (b.status !== 'ok') return;
+      const d = b.data || {};
+      const labels = d.record_type_labels || RECORD_LABELS;
+      const pm = d.per_module || {};
+      const rows = Object.keys(pm)
+        .map(k => ({ name: labels[k] || k, value: Number((pm[k] || {}).cost || 0) }))
+        .filter(r => r.value > 0)
+        .sort((a, b2) => b2.value - a.value);
+      drawBars(id, rows, '#38bdf8', '近 7 天没有成本记录');
+    }
+
+    function drawGovernance(id) {
+      const b = blockOf('governance');
+      if (b.status !== 'ok') return;
+      const d = b.data || {};
+      drawBars(id, [
+        { name: '缺责任人', value: Number(d.no_owner || 0) },
+        { name: '缺描述', value: Number(d.no_description || 0) },
+        { name: '已下线', value: Number(d.deprecated || 0) },
+        { name: '已失联', value: Number(d.missing || 0) },
+      ], '#f59e0b', '台账无缺项');
+    }
+
+    function drawAudit(id) {
+      const b = blockOf('audit');
+      if (b.status !== 'ok') return;
+      const bc = (b.data && b.data.by_category) || {};
+      const rows = Object.keys(bc)
+        .map(k => ({ name: k, value: Number(bc[k] || 0) }))
+        .sort((a, b2) => b2.value - a.value);
+      drawBars(id, rows, '#38bdf8', '今日还没有操作');
+    }
+
+    function drawWidget(key, id) {
+      if (key === 'nl2sql_trend') return drawNl2sql(id);
+      if (key === 'crawl_trend') return drawCrawl(id);
+      if (key === 'extraction_status') return drawExtraction(id);
+      if (key === 'semantic_top') return drawSemantic(id);
+      if (key === 'agent_reasons') return drawAgent(id);
+      if (key === 'cost_module') return drawCost(id);
+      if (key === 'governance') return drawGovernance(id);
+      if (key === 'audit_category') return drawAudit(id);
+    }
+
     function renderCharts() {
-      // 地域屏只有一张地图 + 一份榜单（榜单是 DOM，不用画）⇒ 单独一条路，
-      // ⛔ 别让它落进下面那串 `blockOf(...)` 里（geo 载荷里没有 `blocks`）。
-      if (view.value === GEO_VIEW) { renderGeo(); return; }
-      const nl = blockOf('nl2sql');
-      if (nl.status === 'ok') {
-        const trend = (nl.data && nl.data.trend) || [];
-        const c = chart('c-query');
-        if (c) {
-          c.setOption({
-            grid: { left: 38, right: 14, top: 16, bottom: 24 },
-            tooltip: { trigger: 'axis' },
-            xAxis: { type: 'category', data: trend.map(x => (x.date || '').slice(5)), ...AXIS },
-            yAxis: { type: 'value', minInterval: 1, ...AXIS },
-            series: [{
-              type: 'line', smooth: true, symbolSize: 5,
-              data: trend.map(x => x.total || 0),
-              lineStyle: { color: '#38bdf8', width: 2 },
-              itemStyle: { color: '#38bdf8' },
-              areaStyle: { color: 'rgba(56,189,248,.12)' },
-            }],
-          }, true);
-        }
+      // ⛔ 别把运行视图的图塞进 `renderAssetCharts` —— geo 载荷里没有 `blocks`。
+      if (view.value === 'assets') { renderAssetCharts(); return; }
+      if (focusKey.value) {
+        const fv = focusView.value;
+        if (fv) drawWidget(fv.widget, 'c-focus');
+        return;
       }
-
-      const cr = blockOf('crawl');
-      if (cr.status === 'ok') {
-        const daily = (cr.data && cr.data.daily) || [];
-        const c = chart('c-crawl');
-        if (c) {
-          c.setOption({
-            grid: { left: 38, right: 14, top: 16, bottom: 24 },
-            tooltip: { trigger: 'axis' },
-            xAxis: { type: 'category', data: daily.map(x => (x.date || '').slice(5)), ...AXIS },
-            yAxis: { type: 'value', minInterval: 1, ...AXIS },
-            series: [{
-              type: 'bar', barMaxWidth: 26,
-              data: daily.map(x => x.runs || 0),
-              itemStyle: { color: '#22c55e', borderRadius: [3, 3, 0, 0] },
-            }],
-          }, true);
-        }
-      }
-
-      const ex = blockOf('extraction');
-      if (ex.status === 'ok') {
-        const d = ex.data || {};
-        const total = Number(d.total || 0);
-        const success = Number(d.success || 0);
-        const failed = Number(d.failed || 0);
-        const running = Number(d.running || 0);
-        const rows = [
-          { name: '成功', value: success, color: '#22c55e' },
-          { name: '失败', value: failed, color: '#ef4444' },
-          { name: '运行中', value: running, color: '#38bdf8' },
-          // ⚠️ 「其他」= 总数减去三种已知状态，**按差算**而不是列 status 字面量：
-          // 提取模块以后再加状态（待执行 / 暂停…）时这里不用跟着改，
-          // 也不会出现「四个数加起来不等于总数」而不报错。
-          { name: '其他', value: Math.max(0, total - success - failed - running), color: '#94a3b8' },
-        ];
-        const c = chart('c-extract');
-        if (c) {
-          c.setOption({
-            grid: { left: 38, right: 14, top: 22, bottom: 22 },
-            tooltip: { trigger: 'axis' },
-            xAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
-            yAxis: { type: 'value', minInterval: 1, ...AXIS },
-            series: [{
-              type: 'bar', barMaxWidth: 34,
-              data: rows.map(r => ({ value: r.value, itemStyle: { color: r.color, borderRadius: [3, 3, 0, 0] } })),
-              label: { show: true, position: 'top', color: '#9fb3cc', fontSize: 10 },
-            }],
-            graphic: total > 0 ? [] : [{
-              type: 'text', left: 'center', top: 'middle',
-              style: { text: '还没有提取任务', fill: '#6f87a3', fontSize: 12 },
-            }],
-          }, true);
-        }
-      }
-
-      const co = blockOf('cost');
-      if (co.status === 'ok') {
-        const per = (co.data && co.data.per_module) || {};
-        const labels = (co.data && co.data.record_type_labels) || {};
-        const rows = Object.keys(per)
-          .map(k => ({
-            name: labels[k] || RECORD_LABELS[k] || k,
-            value: Number(per[k].cost || 0),
-          }))
-          .sort((a, b) => b.value - a.value);
-        const total = rows.reduce((s, r) => s + r.value, 0);
-        const c = chart('c-cost');
-        if (c) {
-          c.setOption({
-            grid: { left: 74, right: 20, top: 16, bottom: 22 },
-            tooltip: { trigger: 'axis', valueFormatter: v => '¥' + Number(v).toFixed(2) },
-            xAxis: { type: 'value', ...AXIS },
-            yAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
-            series: [{
-              type: 'bar', barMaxWidth: 22,
-              data: rows.map(r => r.value),
-              itemStyle: { color: '#f59e0b', borderRadius: [0, 3, 3, 0] },
-            }],
-            graphic: total > 0 ? [] : [{
-              type: 'text', left: 'center', top: 'middle',
-              style: { text: '近 7 天暂无成本记录', fill: '#6f87a3', fontSize: 12 },
-            }],
-          }, true);
-        }
-      }
-
-      const qu = blockOf('quality');
-      if (qu.status === 'ok') {
-        const trend = (qu.data && qu.data.trend) || [];
-        // `accuracy` 是**分数**（0~1）且可能是 null（该批次没有可判定条目）
-        // ⇒ 乘 100 画，null 保持 null（ECharts 断线），⛔ 不拿 0 顶替。
-        const c = chart('c-quality');
-        if (c) {
-          c.setOption({
-            grid: { left: 38, right: 14, top: 16, bottom: 24 },
-            tooltip: { trigger: 'axis', valueFormatter: v => (v === null || v === undefined) ? '无可判定条目' : Number(v).toFixed(1) + '%' },
-            xAxis: { type: 'category', data: trend.map(x => x.label || ''), ...AXIS },
-            yAxis: { ...AXIS, type: 'value', max: 100, min: 0, axisLabel: { ...AXIS.axisLabel, formatter: '{value}%' } },
-            series: [{
-              type: 'line', smooth: true, symbolSize: 5, connectNulls: false,
-              data: trend.map(x => (x.accuracy === null || x.accuracy === undefined) ? null : Number(x.accuracy) * 100),
-              lineStyle: { color: '#a78bfa', width: 2 },
-              itemStyle: { color: '#a78bfa' },
-            }],
-            graphic: trend.length ? [] : [{
-              type: 'text', left: 'center', top: 'middle',
-              style: { text: '还没有跑过评估批次', fill: '#6f87a3', fontSize: 12 },
-            }],
-          }, true);
-        }
-      }
-
-      const se = blockOf('semantic');
-      if (se.status === 'ok') {
-        const rows = ((se.data && se.data.top) || [])
-          .map(x => ({ name: x.name || '—', value: Number(x.count || 0) }));
-        const c = chart('c-semantic');
-        if (c) {
-          c.setOption({
-            grid: { left: 96, right: 20, top: 16, bottom: 22 },
-            tooltip: { trigger: 'axis' },
-            xAxis: { type: 'value', minInterval: 1, ...AXIS },
-            yAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
-            series: [{
-              type: 'bar', barMaxWidth: 22,
-              data: rows.map(r => r.value),
-              itemStyle: { color: '#a78bfa', borderRadius: [0, 3, 3, 0] },
-            }],
-            graphic: rows.length ? [] : [{
-              type: 'text', left: 'center', top: 'middle',
-              style: { text: '还没有命中记录', fill: '#6f87a3', fontSize: 12 },
-            }],
-          }, true);
-        }
-      }
-
-      const gv = blockOf('governance');
-      if (gv.status === 'ok') {
-        const d = gv.data || {};
-        const rows = [
-          { name: '缺责任人', value: Number(d.no_owner || 0) },
-          { name: '缺描述', value: Number(d.no_description || 0) },
-          { name: '已下线', value: Number(d.deprecated || 0) },
-          { name: '已失联', value: Number(d.missing || 0) },
-        ];
-        const c = chart('c-governance');
-        if (c) {
-          c.setOption({
-            grid: { left: 74, right: 20, top: 16, bottom: 22 },
-            tooltip: { trigger: 'axis' },
-            xAxis: { type: 'value', minInterval: 1, ...AXIS },
-            yAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
-            series: [{
-              type: 'bar', barMaxWidth: 22,
-              data: rows.map(r => r.value),
-              itemStyle: { color: '#f59e0b', borderRadius: [0, 3, 3, 0] },
-            }],
-            graphic: rows.some(r => r.value > 0) ? [] : [{
-              type: 'text', left: 'center', top: 'middle',
-              style: { text: '台账无缺项', fill: '#6f87a3', fontSize: 12 },
-            }],
-          }, true);
-        }
-      }
-
-      const ag = blockOf('agent');
-      if (ag.status === 'ok') {
-        const d = ag.data || {};
-        // 文案原文由服务端（`agent/stats.py` 的同一份分类表）给出 ⇒ 这里只截断显示，
-        // ⛔ 不在前端按前缀再分类一次（那就是第二份分类表，改文案时不会报错）。
-        const rows = (d.reasons || [])
-          .map(r => ({ name: r.text || '—', value: Number(r.count || 0) }));
-        const turns = Number((d.totals || {}).turns || 0);
-        const c = chart('c-agent');
-        if (c) {
-          c.setOption({
-            grid: { left: 96, right: 20, top: 16, bottom: 22 },
-            tooltip: { trigger: 'axis' },
-            xAxis: { type: 'value', minInterval: 1, ...AXIS },
-            yAxis: {
-              type: 'category', data: rows.map(r => r.name), ...AXIS,
-              axisLabel: { ...AXIS.axisLabel, width: 88, overflow: 'truncate' },
-            },
-            series: [{
-              type: 'bar', barMaxWidth: 22,
-              data: rows.map(r => r.value),
-              itemStyle: { color: '#ef4444', borderRadius: [0, 3, 3, 0] },
-            }],
-            graphic: rows.length ? [] : [{
-              type: 'text', left: 'center', top: 'middle',
-              // 两种「空」形状不同：有轮次但都完成了 ≠ 近 24h 根本没跑过。
-              style: {
-                text: turns ? '近 24h 没有未完成的轮次' : '近 24h 没有智能体轮次',
-                fill: '#6f87a3', fontSize: 12,
-              },
-            }],
-          }, true);
-        }
-      }
-
-      const au = blockOf('audit');
-      if (au.status === 'ok') {
-        const byCat = (au.data && au.data.by_category) || {};
-        const rows = Object.keys(byCat)
-          .map(k => ({ name: k, value: Number(byCat[k] || 0) }))
-          .sort((a, b) => b.value - a.value)
-          .slice(0, 7);
-        const c = chart('c-audit');
-        if (c) {
-          c.setOption({
-            grid: { left: 74, right: 20, top: 16, bottom: 22 },
-            tooltip: { trigger: 'axis' },
-            xAxis: { type: 'value', minInterval: 1, ...AXIS },
-            yAxis: { type: 'category', data: rows.map(r => r.name), ...AXIS },
-            series: [{
-              type: 'bar', barMaxWidth: 22,
-              data: rows.map(r => r.value),
-              itemStyle: { color: '#38bdf8', borderRadius: [0, 3, 3, 0] },
-            }],
-            graphic: rows.length ? [] : [{
-              type: 'text', left: 'center', top: 'middle',
-              style: { text: '今日暂无操作记录', fill: '#6f87a3', fontSize: 12 },
-            }],
-          }, true);
-        }
-      }
-
-      // 资产视图的图：被 `v-show` 藏起来时 `chart()` 直接返回 null ⇒ 换视图后
-      // 由 `redraw()` 再进来一次（与轮播同一条纪律，⛔ 别在这里自己 init）。
-      renderAssetCharts();
+      layoutWidgets.value.forEach(w => {
+        if (w.key === 'geo') { renderGeo(); return; }   // 地图要地图包，单独一条路
+        if (w.key === 'numbers' || w.key === 'alerts_recent') return;   // 没有图
+        drawWidget(w.key, 'c-' + w.key);
+      });
     }
 
     function renderAssetCharts() {
@@ -1302,52 +1570,79 @@ createApp({
       }
     }
 
-    // 请求序号：换视图时新请求要能**抢占**旧请求。否则旧视图那次还在路上时切过去，
-    // 会被 `loading` 挡掉 ⇒ 新视图一直空着；而旧响应迟到后又会覆盖新视图的数。
+    // 请求序号：`force` 刷新与自动刷新可能叠在一起，旧响应迟到不能覆盖新数。
     let reqSeq = 0;
+
+    /** 取一个 JSON；失败时把状态码挂在异常上，交给 `explain()` 统一讲原因。 */
+    async function getJson(path, qs) {
+      const r = await fetch(API + path + qs, { credentials: 'same-origin' });
+      if (r.ok) return r.json();
+      let detail = 'HTTP ' + r.status;
+      try {
+        const body = await r.json();
+        detail = body.detail || detail;
+      } catch (e) { /* 非 JSON 错误体：保留状态码 */ }
+      const err = new Error(detail);
+      err.status = r.status;
+      throw err;
+    }
+    function explain(e) {
+      const detail = (e && e.message) || String(e);
+      if (!e || !e.status) return '网络异常：' + detail;
+      if (e.status === 401) return '登录已失效，请重新登录';
+      if (e.status === 403) return '无权查看：' + detail;
+      return '取数失败：' + detail;
+    }
+
     async function load(fresh, force) {
       if (loading.value && !force) return;
       const seq = ++reqSeq;
       loading.value = true;
       error.value = '';
-      const path = view.value === 'assets' ? '/stats/assetscreen'
-        : view.value === 'geo' ? '/stats/bigscreen/geo'
-          : '/stats/bigscreen';
+      const qp = new URLSearchParams();
+      if (fresh) qp.set('fresh', 'true');
+      const qs = qp.toString() ? '?' + qp.toString() : '';
+      const assets = view.value === 'assets';
+      // 🔴 两个数据面**并行**取：`/stats/bigscreen`（状态 / 4 个数字 / 通知）与
+      // `/stats/bigscreen/geo`（地图，带 `days`）。缓存键与权限裁剪都不同（geo 按人
+      // 裁行）⇒ 谁挂了谁自己说，⛔ 不让地图失败拖垮整屏。
+      // `days` 只属于 geo：另一个端点没有这个形参，⛔ 别给它多造一种缓存键。
+      const jobs = assets
+        ? [getJson('/stats/assetscreen', qs)]
+        : [
+          getJson('/stats/bigscreen', qs),
+          getJson('/stats/bigscreen/geo', qs + (qs ? '&' : '?') + 'days=' + geoDays.value),
+        ];
+      geoBusy.value = !assets;
       try {
-        const qs = fresh ? '?fresh=true' : '';
-        const r = await fetch(API + path + qs, { credentials: 'same-origin' });
-        if (seq !== reqSeq) return;   // 已被更新的请求取代：⛔ 不许把旧视图的数写进来
-        if (!r.ok) {
-          let detail = 'HTTP ' + r.status;
-          try {
-            const body = await r.json();
-            detail = body.detail || detail;
-          } catch (e) { /* 非 JSON 错误体：保留状态码 */ }
+        const res = await Promise.allSettled(jobs);
+        if (seq !== reqSeq) return;   // 已被更新的请求取代：⛔ 不许把旧数据写进来
+        if (res[0].status === 'rejected') {
           // 运行视图整屏不按角色拒（敏感三块各自回 denied）⇒ 403 只可能来自更外层的门
           // （如 API key 作用域），原因以服务端 detail 为准，⛔ 别自己编。
-          error.value = r.status === 401 ? '登录已失效，请重新登录'
-            : r.status === 403 ? ('无权查看：' + detail)
-              : ('取数失败：' + detail);
-          return;
+          error.value = explain(res[0].reason);
+        } else {
+          data.value = res[0].value;
         }
-        const payload = await r.json();
-        if (seq !== reqSeq) return;
-        data.value = payload;
+        if (!assets) {
+          // 地图自己的失败**写进卡片**（`geoWhy`），⛔ 不占用页头那条整屏错误。
+          geoPayload.value = res[1].status === 'fulfilled'
+            ? res[1].value
+            : { status: 'error', detail: explain(res[1].reason) };
+        }
         countdown.value = REFRESH_SECONDS;
         await nextTick();
         renderCharts();
-      } catch (e) {
-        if (seq === reqSeq) error.value = '网络异常：' + (e && e.message ? e.message : e);
       } finally {
         // 只有「当前那一次」能收尾；被抢占的请求把 loading 留给继任者。
-        if (seq === reqSeq) loading.value = false;
+        if (seq === reqSeq) { loading.value = false; geoBusy.value = false; }
       }
     }
 
     function refresh(fresh) { load(!!fresh); }
 
-    // 换页 / 开关轮播后必须重新量一次：被 `v-show` 藏起来的容器宽高是 0，
-    // ⛔ 只 `setOption` 不 `resize` 的话，那半页的图会停在 0×0 的画布上（一片空白）。
+    // 换视图后必须重新量一次：被 `v-show` 藏起来的容器宽高是 0，
+    // ⛔ 只 `setOption` 不 `resize` 的话，图会停在 0×0 的画布上（一片空白）。
     function redraw() {
       nextTick(() => {
         renderCharts();
@@ -1360,41 +1655,20 @@ createApp({
         });
       });
     }
-    function switchPage(next) {
-      page.value = next || (page.value === 'a' ? 'b' : 'a');
-      rotateIn.value = rotateSeconds.value;
-      redraw();
-    }
-    // 视图切换（运行 / 资产治理 / 受害人分布）。URL 不跟着改：投屏链接由人显式带
-    // `?view=assets|geo`，⛔ 别在切换时 replaceState —— 投屏机上误点一下就会把默认视图永久改掉。
-    function switchView(next) {
-      if (!VIEWS.includes(next)) return;
-      if (next === view.value) return;
-      view.value = next;
-    }
     watch(view, () => {
       // 换视图 = 换数据面：先清掉旧视图的数（⛔ 别让资产卡显示运行屏的数字）。
+      // 地图载荷**不清**：它是租户级的，切回来时先看旧图比先看空白好。
+      // 临时放大与编辑态都是运行视图的东西 ⇒ 切走时收掉（切回来看的是布局本身）。
+      focusKey.value = '';
+      editing.value = false;
       data.value = null;
       error.value = '';
-      rotateIn.value = rotateSeconds.value;
       redraw();
       load(false, true);
-    });
-    watch(rotate, () => { rotateIn.value = rotateSeconds.value; redraw(); });
-    watch(rotateSeconds, (s) => {
-      rotateIn.value = s;   // 改完当场按新时长重新计时
-      try { localStorage.setItem(ROTATE_STORE_KEY, String(s)); } catch (e) { /* 存不了就只对本次生效 */ }
     });
 
     function tick() {
       if (document.hidden) return;
-      // 轮播与自动刷新是**两个独立开关** ⇒ 先翻页，再判自动刷新，
-      // ⛔ 别把轮播塞进 `if (!auto.value) return;` 下面（关掉自动刷新就没轮播了）。
-      // 轮播只属于运行视图：资产视图一页放得下，⛔ 别让它跟着翻页。
-      if (view.value === 'ops' && rotate.value) {
-        rotateIn.value -= 1;
-        if (rotateIn.value <= 0) switchPage();
-      }
       if (!auto.value) return;
       countdown.value -= 1;
       if (countdown.value <= 0) {
@@ -1415,6 +1689,8 @@ createApp({
 
     onMounted(() => {
       load(false);
+      // 布局与数据面**分开取**：布局挂了屏仍能用默认布局，⛔ 不拖垮整屏。
+      refreshLayout();
       timer = setInterval(tick, 1000);
       window.addEventListener('resize', onResize);
       document.addEventListener('fullscreenchange', onFullChange);
@@ -1427,14 +1703,19 @@ createApp({
     });
 
     return {
-      data, error, loading, auto, countdown, isFull, icons, rotate, page, rotateIn,
-      view, switchView, viewTitle, viewScope, viewTag,
-      rotateSeconds, rotateOptions: ROTATE_OPTIONS,
-      asOf, cards, moduleCards, infraCards, alertRows, alertTotal, extractNote, agentNote,
-      geoOk, geoWhy, geoCityName, geoDistricts, geoCovered, geoTotal, geoUnmatched,
-      geoTop, geoWindowText, barWidth, moneyShort, fmt,
+      data, error, loading, auto, countdown, isFull, icons,
+      view, viewTitle, viewScope, viewTag,
+      asOf, nums, health, foot, alertRows, alertTotal,
+      geoOk, geoWhy, geoCityName, geoDistricts, geoCovered, geoTotal, geoUnmatched, geoPercap,
+      geoMetricLabel, fmtRank, moneyShort, fmt,
+      geoMetric, geoDays, GEO_METRICS, GEO_DAYS, setGeoMetric, setGeoDays,
       assetCards, growthNote, levelsNote, annotNote, lineageNote, dsNote,
       okOf, whyOf, statusLabel, refresh, toggleFull,
+      // 可配置布局 / 编辑 / 拖拽 / 临时放大（漏一个 ⇒ 编译过、运行时那一块空白）
+      layoutWidgets, catalog, sizes, canEdit, editing, saveNote, saveError, saveSaved,
+      focusView, addableWidgets, widgetTitle, widgetOk, widgetWhy, widgetNote,
+      toggleEdit, setSize, addWidget, removeWidget, resetLayout,
+      onDragStart, onDragEnter, onDrop, onDragEnd, openFocus, closeFocus,
     };
   },
 }).mount('#bigscreen-app');
