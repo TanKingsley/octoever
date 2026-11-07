@@ -48,6 +48,19 @@ MD = """# 公文样本
 """
 
 
+#: 三级标题齐全的样本（`MD` 只有两级，判不了 brief 的 h3）。
+_MD_LEVELS = """# 层级样本
+
+## 第一章
+
+正文一。
+
+### 第一节
+
+正文二。
+"""
+
+
 def _doc(data: bytes):
     import docx
 
@@ -158,6 +171,93 @@ def test_official_title_and_body_typography():
     # 🔴 中文的必做一步：`w:eastAsia` 不挂上，正文会走西文字体那条线。
     assert run.element.get_or_add_rPr().get_or_add_rFonts().get(
         qn("w:eastAsia")) == "仿宋"
+
+
+def test_official_headings_are_hierarchical_and_spaced():
+    """🔴 「文字没有结构、混乱」的**根因**（2026-11-07 实测）：
+
+    改动前 brief / official 两档里 H1/H2/H3 **全是 16pt**，且每一段的
+    `space_before` / `space_after` 都是 `None`（Word 按 0 处理）⇒ 标题紧贴正文、
+    三级标题一样大。那不是"缺颜色"，是把结构信息全丢了。
+
+    公文（official）的字号**必须仍是三号**（GB/T 9704：层级靠字体区分），
+    所以这里断言的是**字重 + 段距 + 字体**三者有层级，而不是字号变大。
+    """
+    from octoever.utils.doc_export import export
+
+    d = _doc(export(_MD_LEVELS, "docx", title="层级样本", layout="official"))
+    paras = {p.text: p for p in d.paragraphs}
+
+    h1, h2 = paras["一、第一章"], paras["（一）第一节"]
+    assert h1.runs[0].font.size == Pt(16)          # ⛔ 不许放大成二号冒充层级
+    assert h1.runs[0].font.name == "黑体"
+    assert h1.runs[0].bold is True                  # 改动前是 False（只有字体差）
+    assert h1.paragraph_format.space_before == Pt(24)
+    assert h1.paragraph_format.space_after == Pt(12)
+
+    assert h2.runs[0].font.name == "楷体"
+    assert h2.runs[0].bold is True
+    assert h2.paragraph_format.space_before == Pt(12)
+    # 两级之间必须**不同**，否则"有段距"了但读者仍分不出层级
+    assert h1.paragraph_format.space_before > h2.paragraph_format.space_before
+
+    # 正文自己不加段前段后（中文段距靠首行缩进，不靠空行）
+    body = paras["正文一。"]
+    assert body.paragraph_format.space_before == Pt(0)
+    assert body.paragraph_format.space_after == Pt(0)
+
+
+def test_headings_are_spaced_and_never_orphaned():
+    """横跨两档：标题后必须 `keep_with_next`（一页最后一行是标题、正文全在下一页，
+    是"没结构"最典型的观感）。图题在**图下方** ⇒ 它自己不 keep。"""
+    from octoever.utils.doc_export import export
+
+    for layout in ("brief", "official"):
+        d = _doc(export(_MD_LEVELS, "docx", layout=layout))
+        head = next(p for p in d.paragraphs if p.text.endswith("第一章"))
+        assert head.paragraph_format.keep_with_next is True, layout
+        body = next(p for p in d.paragraphs if p.text == "正文一。")
+        assert not body.paragraph_format.keep_with_next, layout
+
+
+def test_brief_has_a_real_size_hierarchy():
+    """`brief` 的全部卖点就是"把默认排版收紧" ⇒ 三级标题一样大等于没做。"""
+    from octoever.utils.doc_export import export
+
+    d = _doc(export(_MD_LEVELS, "docx", title="层级样本", layout="brief"))
+    paras = {p.text: p for p in d.paragraphs}
+    # 改动前三者**全是 16pt**（`brief` 与 `official` 共用一套字号）
+    assert paras["第一章"].runs[0].font.size == Pt(20)
+    assert paras["第一节"].runs[0].font.size == Pt(16)
+    assert paras["正文一。"].runs[0].font.size == Pt(16)
+
+
+def test_plain_gains_no_typography():
+    """🔴 `plain` 是历史行为 ⇒ 一个字节都不许变：没有段距、没有 keep。"""
+    from octoever.utils.doc_export import export
+
+    d = _doc(export(_MD_LEVELS, "docx", layout="plain"))
+    head = next(p for p in d.paragraphs if p.text.endswith("第一章"))
+    assert head.paragraph_format.space_before is None
+    assert head.paragraph_format.keep_with_next is None
+    # 表格也不许被加上表头重复（`MD` 才有表格）
+    t = _doc(export(MD, "docx", layout="plain")).tables[0]
+    assert t._tbl.findall(qn("w:tr"))[0].find(qn("w:trPr")) is None
+
+
+def test_long_table_repeats_header_and_rows_never_split():
+    """长表翻页后没有表头 ⇒ 第二页起是一堆没有列名的数字。"""
+    from octoever.utils.doc_export import export
+
+    d = _doc(export(MD, "docx", layout="official"))
+    trs = d.tables[0]._tbl.findall(qn("w:tr"))
+    assert len(trs) >= 3
+    for tr in trs:
+        trPr = tr.find(qn("w:trPr"))
+        assert trPr is not None and trPr.find(qn("w:cantSplit")) is not None
+    # 只有第一行是表头行
+    assert trs[0].find(qn("w:trPr")).find(qn("w:tblHeader")) is not None
+    assert all(tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is None for tr in trs[1:])
 
 
 def test_official_page_margins_follow_gbt9704():
@@ -369,4 +469,36 @@ MUTATIONS = [
             '    unit = str(unit_override or "").strip()[:MAX_SIGN_UNIT_CHARS]',
             '    unit = ""')]),
     ], ["tests/test_report_layout.py::test_custom_sign_off_unit_wins_over_the_tenant_name"]),
+
+    ("L2 标题不再 `keep_with_next`（一页最后一行是标题、正文全在下一页）", [
+        ("src/octoever/utils/doc_export.py", [(
+            "        _text(_para(st=st, keep=True), text,",
+            "        _text(_para(st=st), text,")]),
+    ], ["tests/test_report_layout.py::test_headings_are_spaced_and_never_orphaned"]),
+
+    ("L3 表头不跨页重复（第二页起是没有列名的数字）", [
+        ("src/octoever/utils/doc_export.py", [(
+            '        if ri == 0 and trPr.find(qn("w:tblHeader")) is None:',
+            "        if ri == 0 and False:")]),
+    ], ["tests/test_report_layout.py::test_long_table_repeats_header_and_rows_never_split"]),
+
+    ("L4 公文一级标题的段前距归零（层级只剩字体差）", [
+        ("src/octoever/utils/doc_export.py", [(
+            '        "h1": TextStyle(OFFICIAL_H1_FONT, 16, True, 24, 12),',
+            '        "h1": TextStyle(OFFICIAL_H1_FONT, 16, True, 0, 0),')]),
+    ], ["tests/test_report_layout.py::test_official_headings_are_hierarchical_and_spaced"]),
+
+    ("L5 brief 一级标题退回 16pt（brief 的全部卖点就是收排版）", [
+        ("src/octoever/utils/doc_export.py", [(
+            '        "h1": TextStyle(OFFICIAL_H1_FONT, 20, True, 18, 10),',
+            '        "h1": TextStyle(OFFICIAL_H1_FONT, 16, True, 0, 0),')]),
+    ], ["tests/test_report_layout.py::test_brief_has_a_real_size_hierarchy"]),
+
+    ("L6 plain 档被顺手加上版式（历史输出必须逐字节不变）", [
+        ("src/octoever/utils/doc_export.py", [(
+            '    if way == "plain":\n'
+            "        return _write_docx_plain(blocks, title, theme=theme, cover=cover)",
+            "    if False:\n"
+            "        return _write_docx_plain(blocks, title, theme=theme, cover=cover)")]),
+    ], ["tests/test_report_layout.py::test_plain_gains_no_typography"]),
 ]

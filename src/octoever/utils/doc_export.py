@@ -59,6 +59,7 @@ import io
 import logging
 import re
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 from .doc_theme import Theme, theme_css
@@ -97,6 +98,52 @@ OFFICIAL_H1_FONT = "黑体"
 OFFICIAL_H2_FONT = "楷体"
 #: 页边距（cm）：上 / 下 / 左 / 右（GB/T 9704）。
 OFFICIAL_MARGINS_CM = (3.7, 3.5, 2.8, 2.6)
+
+
+@dataclass(frozen=True)
+class TextStyle:
+    """一种文字角色的排版参数（字体 / 字号 / 字重 / 段前 / 段后）。
+
+    🔴 **为什么是一张表而不是几条 `if`**：用户的原话是"文字没有结构、混乱"。
+    混乱的根因不是缺颜色，是**所有段落段前后间距都是 0、所有标题同一个字号**
+    （2026-11-07 实测：brief/official 两档里 H1/H2/H3 全是 16pt，`space_before`
+    与 `space_after` 全是 `None` ⇒ Word 按 0 处理）。改字号要连着改间距，
+    写在分支里必然漏一处 —— 而漏掉的表现是"某一级标题贴着正文"，看不出来。
+    """
+
+    font: str
+    size: float
+    bold: bool
+    before: float = 0
+    after: float = 0
+
+
+#: 版式量表：`layout → 角色 → 样式`。
+#:
+#: 🔴 **公文（official）一级/二级标题仍是三号（16pt）**：GB/T 9704 规定标题层级靠
+#: **字体**（黑体 / 楷体 / 仿宋加粗）区分，⛔ 别凭"好看"把一级标题放大成二号 ——
+#: 那就不像公文了，而是像 PPT。层级感靠**段前段后 + 字重**补，这两样今天都是 0。
+#:
+#: `brief` 不是公文 ⇒ 明确给一套**真正的字号层级**（20 / 16 / 14），因为它的全部
+#: 卖点就是"把默认排版收紧"，三级标题一样大等于没做。
+_TYPO: dict[str, dict[str, TextStyle]] = {
+    "official": {
+        "title": TextStyle(OFFICIAL_TITLE_FONT, 22, True, 0, 12),
+        "h1": TextStyle(OFFICIAL_H1_FONT, 16, True, 24, 12),
+        "h2": TextStyle(OFFICIAL_H2_FONT, 16, True, 12, 6),
+        "h3": TextStyle(OFFICIAL_BODY_FONT, 16, True, 12, 6),
+        "body": TextStyle(OFFICIAL_BODY_FONT, 16, False, 0, 0),
+        "caption": TextStyle(OFFICIAL_BODY_FONT, 12, True, 6, 3),
+    },
+    "brief": {
+        "title": TextStyle(OFFICIAL_TITLE_FONT, 22, True, 0, 12),
+        "h1": TextStyle(OFFICIAL_H1_FONT, 20, True, 18, 10),
+        "h2": TextStyle(OFFICIAL_H1_FONT, 16, True, 12, 6),
+        "h3": TextStyle(OFFICIAL_BODY_FONT, 14, True, 8, 4),
+        "body": TextStyle(OFFICIAL_BODY_FONT, 16, False, 0, 0),
+        "caption": TextStyle(OFFICIAL_BODY_FONT, 12, True, 6, 3),
+    },
+}
 
 #: 页边距（PDF，pt）与 A4。
 PDF_MARGIN = 50
@@ -414,6 +461,25 @@ def _table_borders(table, color: str) -> None:
         look.addprevious(borders)
     else:
         tblPr.append(borders)
+
+
+def _table_keep_together(table) -> None:
+    """长表翻页的两件事：**表头行在每页重复** + **单行不被页面切断**。
+
+    这两条不做，跨页的表格从第二页起就没有表头，读者看到的是几列没有名字的数字
+    —— 这是"乱"最具体的形状。⛔ 与主题无关（无主题也要做），所以放在
+    `_style_table`（只在有 `Theme` 时才调）之外单独调。
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    for ri, row in enumerate(table.rows):
+        trPr = row._tr.get_or_add_trPr()
+        # ⚠️ `w:trPr` 的子元素有次序：`cantSplit` 必须在 `tblHeader` 之前。
+        if trPr.find(qn("w:cantSplit")) is None:
+            trPr.append(OxmlElement("w:cantSplit"))
+        if ri == 0 and trPr.find(qn("w:tblHeader")) is None:
+            trPr.append(OxmlElement("w:tblHeader"))
 
 
 def _style_table(table, rows: list[list[str]], theme: Theme) -> None:
@@ -759,6 +825,7 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
 
     official = layout == "official"
     body_pt, line_pt = 16, 28          # 三号正文 / 固定行距 28pt
+    typo = _TYPO["official" if official else "brief"]
     d = docx.Document()
 
     if official:
@@ -782,12 +849,20 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
         if bold is not None:
             run.bold = bold
 
-    def _para(*, align=None, indent: bool = False, spacing: float = line_pt):
+    def _para(*, align=None, indent: bool = False, spacing: float = line_pt,
+              st: TextStyle | None = None, keep: bool = False):
         p = d.add_paragraph()
         pf = p.paragraph_format
         pf.line_spacing_rule = WD_LINE_SPACING.EXACTLY
         pf.line_spacing = Pt(spacing)
         pf.first_line_indent = Pt(body_pt * 2) if indent else Pt(0)
+        if st is not None:
+            pf.space_before = Pt(st.before)
+            pf.space_after = Pt(st.after)
+        if keep:
+            # 🔴 标题/表题不跟下一页走：一页的最后一行是标题、正文全在下一页，
+            # 是"没结构"最典型的观感。`keep_with_next` 是 Word 自己的约束，不靠留白撑。
+            pf.keep_with_next = True
         if align is not None:
             p.alignment = align
         return p
@@ -801,12 +876,29 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
             if color:
                 run.font.color.rgb = _rgb(color)
 
+    def _heading(level: int, text: str, color: str | None) -> None:
+        """一级/二级/三级标题 —— 字号、字重、段前段后全部来自 `_TYPO`。
+
+        ⚠️ 序号由**调用方**拼进 `text`（公文那套「一、/（一）/ 1.」），这里只管排版。
+        """
+        st = typo[f"h{level}"]
+        _text(_para(st=st, keep=True), text,
+              font=st.font, size=st.size, bold=st.bold, color=color)
+
+    def _caption(text: str, *, keep: bool) -> None:
+        """表题（在表**上方** ⇒ `keep=True`，不许和表格分到两页）/ 图题（在图下方
+        ⇒ `keep=False`；图与图题之间由图片段落自己的 `keep` 管）。"""
+        st = typo["caption"]
+        _text(_para(align=WD_ALIGN_PARAGRAPH.CENTER, st=st, keep=keep),
+              text, font=st.font, size=st.size, bold=st.bold)
+
     # 视觉层的标题色（⛔ 正文仍是黑色：公文正文着色是错的，只有标题可以带主题色）
     heading_color = theme.heading if theme else None
 
     if title:
-        _text(_para(align=WD_ALIGN_PARAGRAPH.CENTER), title,
-              font=OFFICIAL_TITLE_FONT, size=22, bold=True, color=heading_color)
+        _tst = typo["title"]
+        _text(_para(align=WD_ALIGN_PARAGRAPH.CENTER, st=_tst, keep=True), title,
+              font=_tst.font, size=_tst.size, bold=_tst.bold, color=heading_color)
         _para()                        # 标题段后空一行
 
     counters = {1: 0, 2: 0, 3: 0}      # 一、 /（一）/ 1. 的当前值
@@ -837,28 +929,26 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
                 if level == 1:
                     counters[1] += 1
                     counters[2] = counters[3] = 0
-                    text = f"{_cn_number(counters[1])}、{text}"
-                    _text(_para(), text, font=OFFICIAL_H1_FONT, color=heading_color)
+                    _heading(1, f"{_cn_number(counters[1])}、{text}", heading_color)
                 elif level == 2:
                     counters[2] += 1
                     counters[3] = 0
-                    text = f"（{_cn_number(counters[2])}）{text}"
-                    _text(_para(), text, font=OFFICIAL_H2_FONT, color=heading_color)
+                    _heading(2, f"（{_cn_number(counters[2])}）{text}", heading_color)
                 else:
                     counters[3] += 1
-                    _text(_para(), f"{counters[3]}.{text}", bold=True)
+                    _heading(3, f"{counters[3]}.{text}", heading_color)
             else:
-                _text(_para(), text, font=OFFICIAL_H1_FONT, bold=True,
-                      color=heading_color)
+                _heading(level, text, heading_color)
         elif b[0] == "p":
             # `> ` 是 Markdown 的引用标记：docx 没有引用块，原样留着会**印出一个 ">"**
             # （报告正文首行那条「报告模板：…」就是这么来的）。
-            _text(_para(indent=True), b[1][2:] if b[1].startswith("> ") else b[1])
+            _text(_para(indent=True, st=typo["body"]),
+                  b[1][2:] if b[1].startswith("> ") else b[1])
         elif b[0] == "list":
             # 🔴 公文里不写 bullet ⇒ 列表项一律落成**缩进的正文段落**（序号也由
             # 渲染层管，`1. ` 这种是模型写的，这里照样当普通段落）。
             for item in b[2]:
-                _text(_para(indent=True), item)
+                _text(_para(indent=True, st=typo["body"]), item)
         elif b[0] == "table":
             rows = b[1]
             if not rows:
@@ -866,9 +956,11 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
             if official:
                 table_no += 1
                 cap = f"表{table_no}" + (f" {last_heading}" if last_heading else "")
-                _text(_para(align=WD_ALIGN_PARAGRAPH.CENTER), cap, size=12, bold=True)
+                _caption(cap, keep=True)
             t = d.add_table(rows=len(rows), cols=max(len(r) for r in rows),
                             style="Table Grid")
+            # 🔴 与主题无关：跨页表格从第二页起要有表头、单行不许被切成两半。
+            _table_keep_together(t)
             for ri, row in enumerate(rows):
                 for ci, cell in enumerate(row):
                     t.cell(ri, ci).text = _plain(cell)
@@ -885,13 +977,14 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
             size = _png_size(b[2])
             if size and size[1] > 0 and 6.0 * size[1] / size[0] > 8.5:
                 width = 8.5 * size[0] / size[1]      # 同 `_write_docx_plain`
-            _para(align=WD_ALIGN_PARAGRAPH.CENTER).add_run().add_picture(
+            # ⚠️ 图片段 `keep=True`：图与它的图题必须同页（图题在下方，没人看得出来
+            # 那行字属于上一页那张图）。
+            _para(align=WD_ALIGN_PARAGRAPH.CENTER, keep=True).add_run().add_picture(
                 io.BytesIO(b[2]), width=Inches(width))
             if official:
                 image_no += 1
                 cap = (b[1] or "").strip() or last_heading
-                _text(_para(align=WD_ALIGN_PARAGRAPH.CENTER),
-                      f"图{image_no}" + (f" {cap}" if cap else ""), size=12, bold=True)
+                _caption(f"图{image_no}" + (f" {cap}" if cap else ""), keep=False)
         elif b[0] == "code":
             p = _para(indent=False)
             run = p.add_run(b[2])
