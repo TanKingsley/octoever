@@ -478,9 +478,10 @@ export const useAppStore = defineStore('app', () => {
        抢在前面跑就会拿着**空身份**去读写一个 `?.?` 的桶（读到的永远是"没看过"）。
        ⚠️ `await` 它（不是 fire-and-forget）：`moduleOn` 与 `username` 都是刚拿到的，
        而这一趟本身只读一次小表；抢跑省下的那点时间换不来任何东西。 */
-    await syncFilesUnread({ seed: true })
-
-    await loadTools()
+    /* 🆕 2026-11-07：这两步**互不依赖**（前者读「文件」角标的本地水位、后者读工具目录），
+       串行 await 等于白等一个来回。两处都在上面那次 `await` 之后起跑 —— 身份已经落值，
+       抢跑的顾虑不存在（见上面那段注释）。 */
+    await Promise.all([syncFilesUnread({ seed: true }), loadTools()])
   }
 
   /** 冷启动兜底：左栏还挂着「远端清单未就绪」⇒ 过几秒重读一次（**有限次**）。
@@ -579,8 +580,22 @@ export const useAppStore = defineStore('app', () => {
    * 回读会用旧值盖掉刚勾上的那一个。而防抖到点后 PUT 仍会按**捕获的 body** 落库，
    * 于是**界面与服务端相反** —— 且这个错会一直摆到下次刷新。
    */
+  /* 🆕 2026-11-07：**在途去重**。两处挂载点会同时要这份配置 —— `ChatView.onMounted`
+     （页脚那句"单轮最长 N 分钟"，非 admin 也走）与 `AgentConfigPanel.onMounted`
+     （左栏一展开）—— 它们都在同一个 tick 里起跑，上面那道 `_pending` 闸门**拦不住**
+     （那个是"有 PUT 在飞"）。两个 GET 打同一份配置本身无害，但 `loadAgentConfig` 会
+     **整体替换** `agentCfg`，后回来的那份若比先回来的旧（两个请求乱序），界面上刚读到的
+     数字会被顶回去，而两次都"成功"，没有一处会报错。
+     ⇒ 第二次直接拿第一次的 Promise，不另发请求。 */
+  let _cfgGet = null
   async function loadAgentConfig() {
     if (_pending || _cfgTimer) return
+    if (_cfgGet) return _cfgGet
+    /* ⚠️ 体**必须留在本函数里**（用 IIFE 包一层，⛔ 别抽成另一个具名函数）：
+       `step2b_struct_check.js:770` 是**按函数名取体**再逐条 grep 读数纪律的
+       （`disabledSkills` / `skills` 顶层键逐个翻译成驼峰 …）—— 抽走的话那 4 条当场红，
+       而红的原因看起来是"读数纪律没了"，实际只是它们搬了位置。 */
+    _cfgGet = (async () => {
     try {
       const r = await api('/api/v1/agent/config', { _silent: true })
       const d = await r.json()
@@ -685,6 +700,8 @@ export const useAppStore = defineStore('app', () => {
       // 读不到就保持现值（可能是 bootstrap 播的那份，也可能是空）——
       // ⛔ 不要 `agentCfg.value = {kbIds: [], ...}`：那会把"没读到"变成"用户什么都没选"。
     }
+    })()
+    try { return await _cfgGet } finally { _cfgGet = null }
   }
 
   /** 知识库平铺列表（勾选框的行）+ 行上两个标记要用的**服务端事实**。**只拉一次**。

@@ -2070,9 +2070,22 @@ const platDirty = computed(() =>
 /** 这张卡自己脏不脏。⚠️ `_baseCards` 里没有这张卡 ⇒ **算脏**（保守）：能到这种状态的
  *  只有"`load()` 之后才新加的一张卡"，它确实还没保存过。⛔ 别反转成 `!== undefined`
  *  的那种写法 —— 那会让新卡从一开始就不亮保存键，而它恰恰最需要保存。 */
+/* 🆕 2026-11-07：签名改**一次算全表**（computed）。原来模板里每张卡各调一次
+   `JSON.stringify(srvSig(s))`，而本屏每一个按键都会整屏重渲染 ⇒ N 张卡 = N 次
+   序列化，且其中**只有正在编辑的那张变过**。computed 在 `cfg` 不动时直接回缓存
+   （编辑别的草稿、开关折叠面板都不重算）。
+   ⚠️ 键仍走 `srvKey`（`id` 优先、没有 id 才退回下标）—— 与 `_baseCards` **同一份键**，
+   两处各写一套的话，拖一下排序就会让两张卡的脏标记互换。 */
+const _cardSig = computed(() => {
+  const out = {}
+  const sv = (cfg.value && cfg.value.servers) || []
+  sv.forEach((s, i) => { out[srvKey(s, i)] = JSON.stringify(srvSig(s)) })
+  return out
+})
 function cardDirty(s, si) {
-  const base = _baseCards.value[srvKey(s, si)]
-  return base === undefined || JSON.stringify(srvSig(s)) !== base
+  const k = srvKey(s, si)
+  const base = _baseCards.value[k]
+  return base === undefined || _cardSig.value[k] !== base
 }
 
 /** 工具行上那颗「新建能力包」的 `title` —— **一个判据派生**（与 `ExtSkillForm.submitHint`

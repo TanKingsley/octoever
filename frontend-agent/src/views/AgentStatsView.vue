@@ -358,12 +358,20 @@ const shownLabel = computed(() => {
    （服务端那边也是降序），⛔ 别在这里另定一套顺序。
    ⚠️ 标签走上面那张 `BUCKET_LABELS`：⛔ 不另造一套 —— 服务端加桶时这里不认，
    展开里会变成英文键名，而下面分桶那一节照旧正常，两处不一致没人看得出来。 */
+/* ⚠️ 模板里同一个空间调了**两次**（`v-for` 与空态那个 `v-if`）⇒ 每次重渲染都把
+   桶排两遍。缓存键用 `p` **对象本身**（WeakMap）：每次刷新 `data` 换的是**新对象**，
+   缓存自然失效 —— ⛔ 别按 `tenant_id` 做键：同一个空间换窗口后桶会变，而 id 不变。 */
+const _bucketCache = new WeakMap()
 function tenantBuckets(p) {
+  const hit = (p && typeof p === 'object') ? _bucketCache.get(p) : null
+  if (hit) return hit
   const b = (p && p.buckets) || {}
-  return Object.keys(b)
+  const rows = Object.keys(b)
     .filter(k => Number(b[k] || 0) > 0)
     .map(k => ({ key: k, label: BUCKET_LABELS[k] || k, count: Number(b[k]) }))
     .sort((x, y) => y.count - x.count)
+  if (p && typeof p === 'object') _bucketCache.set(p, rows)
+  return rows
 }
 
 async function load() {

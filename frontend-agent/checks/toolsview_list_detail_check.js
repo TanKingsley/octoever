@@ -2151,7 +2151,10 @@ const MUTATIONS = [
    '`onMounted` 里**重读**'],
 
   ['T37 bootstrap 不再委托 loadTools（读面分裂成两份）', 'src/stores/app.js',
-   [['await loadTools()', 'await Promise.resolve()']],
+   /* 🔄 2026-11-07：`await loadTools()` 并进了 `Promise.all` ⇒ 锚点改成整行。
+     语义不变：bootstrap 不再委托它，就是把这一步从并发组里拿掉。 */
+   [['await Promise.all([syncFilesUnread({ seed: true }), loadTools()])',
+     'await syncFilesUnread({ seed: true })']],
    '走的是**同一个函数**'],
 
   ['T38 store 不再导出 loadTools（视图要重读就只能碰 app.api）', 'src/stores/app.js',

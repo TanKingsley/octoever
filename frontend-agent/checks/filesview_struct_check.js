@@ -1972,7 +1972,10 @@ const MUTATIONS = [
 
   ['S8 🔴🔴 冷启动不建水位（角标一次都不出现 ⇒ 这个功能看着像没做）',
    'src/stores/app.js',
-   [['    await syncFilesUnread({ seed: true })', '    await syncFilesUnread()']],
+   /* 🔄 2026-11-07：`bootstrap` 里这一步并进了 `Promise.all`（与 `loadTools` 并发）
+      ⇒ 锚点跟着改成整行；语义不变：把 `seed` 摘掉 = 冷启动不建水位。 */
+   [['    await Promise.all([syncFilesUnread({ seed: true }), loadTools()])',
+     '    await Promise.all([syncFilesUnread(), loadTools()])']],
    'Ⓢ11 🔴🔴'],
 
   ['V14 🔴🔴 chip 那颗下载键拿行上的 `a.conversation_id`（附件行根本没这个键 ⇒ 404）',

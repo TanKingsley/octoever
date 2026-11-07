@@ -2630,10 +2630,42 @@ _以下为立项时的原始判断（2026-11-06，保留作对照）_
 `step2b`(77) / `toolsview`(113) / `agentstats`(42) / `skillsupload`(43) / `step5` 全量变异逐条如期红、
 逐字节还原后复跑全绿。未改 `.py`（**不需要重启 :8000**）。
 
-**仍未做（体检性能清单余下 9 条，均未复核过行号）**：`v-mermaid` 的 `updated` 全量重扫 ·
-滚动热路径 `querySelectorAll` · 重复的 `GET /agent/config` · 串行 bootstrap 改 `Promise.all` ·
-`ExtView` 每次按键 `JSON.stringify` · ReportsView 逐条并发 POST 绑定（批端点可收 500 条）·
-`AgentStatsView` 两遍 `tenantBuckets` · ReportsView 9 个 deep watch · TracePanel 聚合重算。
+**体检性能清单余下的 9 条 —— 逐条复核后：4 条已落、5 条不成立（2026-11-07，同一提交）**
+
+已落（都是"原来每帧重算，现在一份 memo"的形状，行为不变）：
+- ① **重复的 `GET /agent/config`**（`stores/app.js`）：`ChatView.onMounted`（页脚预算）与
+  `AgentConfigPanel.onMounted`（左栏展开）在同一 tick 各发一次。两次本身无害，但
+  `loadAgentConfig` 是**整体替换** `agentCfg` ⇒ 先回来的那份会被后回来的旧值顶掉，
+  而两次都"成功"、没有一处报错。⇒ 加**在途 Promise 去重**（`_cfgGet`）。
+  ⚠️ 体**留在 `loadAgentConfig` 里**（IIFE 包一层）：`step2b_struct_check.js:770` 按函数名
+  取体再 grep 四条读数纪律，抽成独立函数 ⇒ 当场 4 条红（红得像是"纪律没了"）。
+- ② **串行 bootstrap**（`stores/app.js`）：`syncFilesUnread` 与 `loadTools` 互不依赖，
+  合并成 `Promise.all`。两处都在身份那次 `await` **之后**起跑，抢跑问题不存在。
+  ⚠️ `filesview` 的 **S8** 与 `toolsview` 的 **T37** 两条变异锚在这两行上 ⇒ 同批改成整行锚。
+- ③ **`cardDirty` 每帧 N 次 `JSON.stringify`**（`ExtView.vue`）：签名改 `computed` 一次算全表
+  （键仍走 `srvKey`，与 `_baseCards` **同一份键**）。
+- ④ **`tenantBuckets(p)` 一屏算两遍**（`AgentStatsView.vue`：`v-for` + 空态 `v-if` 各一遍）：
+  按 `p` **对象**做 WeakMap 键 —— 每次刷新换新对象，缓存自然失效；⛔ 别按 `tenant_id` 做键
+  （同空间换窗口后桶会变而 id 不变）。
+
+不成立（复核后**不改**，⛔ 别照着原报告去"修"）：
+- ⑤ `v-mermaid` 的 `updated` 重扫：只有 `v-html` 真的换过的那条消息会触发 `updated`；
+  `refresh()` 已是"扫一遍 → 有未渲染的才防抖"。要提前退场只能再加一次 DOM 查询，
+  与省下的那一次同价。
+- ⑥ 滚动热路径 `querySelectorAll`：`syncPinnedQ` 每帧一次 `querySelectorAll('.msg.user')`
+  + 至多 N 次 `getBoundingClientRect`。改用缓存节点表会在"同长度的整体替换"（`restore`）
+  下拿到**已脱离文档**的节点（rect 全 0 ⇒ 钉错问句），而节流会改 `lastDist` 的读取时机
+  （贴底判定，见 `scrollToEnd` 那条注释）⇒ 收益不值这个风险。
+- ⑦ ReportsView **9 个 deep watch**：全文件只有 **1 个** `deep: true`（`draftSave` 那条）。
+- ⑧ ReportsView **逐条并发绑定 POST**：全文件**没有**绑定写请求；绑定就是 `savePlan`
+  那一次 POST 里的 `bindings` 字段。
+- ⑨ TracePanel **聚合每帧重算**：`turns` 是 `computed`，而 `build()` **不读 `m.answer`**
+  ⇒ 流式增量不会让它失效；只有 `procs` 追加（工具调用）与 `meta` 落地（done）会重算，
+  那两次本来就是"内容真变了"。
+
+验证：`run_all` **27 份 / 1937 条全绿**；`step2b`(77) / `agentstats`(42) 全量变异、
+`filesview` S8 / `toolsview` T37 / `step5` M213 逐条如期红，逐字节还原后复跑全绿；
+27 份 `--preflight` 全部"恰好命中 1 次"。
 
 
 ## 4. 明确不做（防止被误领）
