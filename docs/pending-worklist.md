@@ -2250,7 +2250,7 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   TaskCard/ConversationList 的 empty）来自关键词粗扫，**逐屏读代码后全数撤回** ——
   五屏的三态都在。真缺口只有一处：定时计划删除在两击武装后到行消失之间界面一字不变
   （网络慢 ⇒ 再点 ⇒ 第二发 DELETE 404 ⇒ 提示"删除失败"，而它其实已删）。已补「删除中」档。
-- 🟡 **第 4 刀（拆壳）· 八块已落**（`ReportsView.vue` 6517 → **5384 行**）：
+- 🟡 **第 4 刀（拆壳）· 九块已落**（`ReportsView.vue` 6517 → **5339 行**）：
   1. 运行记录 → `components/ReportRunsTable.vue`
   2. 导出配置弹窗 → `components/ReportExportDialog.vue`（六个 `defineModel`，模板逐字未改）
   3. 定期计划（三态 + 四张统计卡 + 表格 + 展开行）→ `components/ReportPlansTable.vue`
@@ -2280,8 +2280,19 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   （返回 `-1` 时"在它之后"恒真 ⇒ 删掉标记就能骗过）。第 4 块由 SR27 统一判"分属两个区域"。
   `--preflight` 384/384 恰好命中 1 次；`npm run test` **440 条全绿**（断言 1935→1937、
   变异 1214→1218，四处同步）。
-  **⛔ 剩下的只有模板库右栏的编辑器**（~1250 行）：`form` / `struct` / `spec_override` /
-  草稿三处重建全在它里面，接缝比向导多，**单独一批、动手前先只读勘察**。
+  **⛔ 剩下的是模板库右栏的编辑器本体**（~1210 行，勘察已完成）：`form` / `struct` /
+  `spec_override` / 草稿三处重建全在它里面。**只读勘察的结论**（2026-11-07）：可以按
+  "一块一组"往外拆，顺序按接缝递增 —— 摘要（零输入）→ 回执（读多写少）→ 预览（列映射会写
+  `form.slot_charts`）→ ④ 运行设置 → ② 结构 → ① 绑定（`form.bindings` 唯一真值）。
+  9. **右栏只读摘要**（模板结构卡 + 配置摘要卡 + 点行跳组）→ `components/ReportAside.vue`
+     （2026-11-07）。接口**只收数据**：`allBound` / `cronSet` / `boundNamesText` / `asideNext`
+     / `toneLabel` 全在父屏算好；唯一收的"方法"是 `isSlotBound`（`_bindingNames` 的父屏那一份，
+     ⛔ 子件别自己再拆 `form.bindings` 串 —— 口径一变右栏与 ① 各说各的且不报错）。
+     跳组的闸门（"通过的行不可点"）搬进子件 `jumpIf(key, ok)`，父屏 `onSumRow` 只剩跳转；
+     结构断言同批改成跨两文件判（子件里的 `jumpIf` + 父屏 `onSumRow` 不再自带第二份闸门）。
+     变异 9 条重定向（RA6/SR30/SR31/SR32/SR33/RN1/RN2/RU7/RG2），`--only` 逐条如期红。
+  ⛔ **别把四组整块搬进一个 `ReportEditor.vue`**：那是把同一团东西换个文件，接缝一个没少；
+  拆的价值在"一组能独立改"，不在行数。
 
   ⚠️ 第 6 块是**纯展示件**：`pvGrain` / `pvWindow` / `pvKindOpt` / `pvRec*` / `pvFootHint`
   仍只在父屏算一份，子件不重新推导；唯一有状态的是 **ECharts 实例**（ref + dispose 在子件，
@@ -2293,7 +2304,7 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   先看屏（登记在 `tests/test_agent_css_scale.py` 的注释里，⛔ 别为了闸门好看去改）。
   同批修了两条既有假绿（B20 / B23 的锚点已对不上源码）、补一条 B29 —— 此前报告屏那半边
   **没有间距变异**。pytest 侧变异 28 → 29（`scripts/mutate.py` 另一套账，⛔ 不进前端 1218）。
-- ⚠️ **仍欠**：拆壳只剩**模板库右栏编辑器**一块。
+- ⚠️ **仍欠**：拆壳剩编辑器里的四组 + 预览 + 回执（见上，建议按接缝从松到紧分四批）。
 - 📄 全局方向（四条，含拆壳/五态/性能键盘）与实测数据：**`docs/agent-ui-global-optimization.md`**。
 
 _以下为立项时的原始判断（2026-11-06，保留作对照）_
