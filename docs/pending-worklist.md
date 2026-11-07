@@ -2223,6 +2223,130 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
 
 ---
 
+## 3.6 2026-11-06 用户提出的四个方向（未排期、未定稿）
+
+> 四条都是**产品方向**，尚未拍板做哪条 / 按什么顺序。下面是让人能直接开工的锚点，
+> ⛔ 不是设计稿。判「现在什么样」请重新实测，本节行号会过期。
+
+### [~] F-1 智能调度模块前端优化（全局视角）—— **第 1 刀已落（2026-11-07，未提交；⚠️ 未目验 ⇒ #420）**
+
+- ✅ **体检结论**：`agent.css` 里其实有**两套尺度**（共享壳 986 条规则 / `.rpt-*` 668 条），
+  `test_agent_css_scale.py` 在 HEAD 上是 **6 条红** ⇒ 那道闸门**已经停止工作**。
+  实测越界 183 条，其中 **172 条（94%）在报告屏**，共享壳只有 11 条。
+- ✅ **第 1 刀（尺度收口）**：
+  - 闸门改为**按作用域两份闭集**（`_FONT_SIZES` / `_RPT_ONLY_*`）；报告屏那套从"未登记"
+    变成"已登记 + 写清出处"（用户给的原型，2026-10-31 整屏重做）。
+  - 新增 3 条判据：**档位不许漏到共享壳** / **`var()` 必须定义过** / **规则切分必须无损**。
+  - 修 **6 个未定义 token**（真缺陷，不是风格）：`--c-warn`×2 ⇒ 警告文案字色**一直没生效**、
+    `--radius-md` ⇒ **导出弹窗四角是直角**；`--radius-lg`×2 靠回退值装成 10px。
+  - 修 2 条**假红**：`_values()` 没 `strip()`（`font-size: 12px` 被当成第二档）、
+    `color:inherit` 被判成硬编码字色。
+  - 结果：**6 failed / 12 passed → 21 passed**；变异 **B20~B26** 逐条如期红。
+- ⚠️ **仍欠**：报告屏还有四对 0.5px 字号（10/10.5、11.5/12.5、13.5）+ 17 个手调间距。
+  收敛（视觉变）还是起名（视觉不变）**要你拍板**，见文档 §3。
+- 📄 全局方向（四条，含拆壳/五态/性能键盘）与实测数据：**`docs/agent-ui-global-optimization.md`**。
+
+_以下为立项时的原始判断（2026-11-06，保留作对照）_
+
+- **现状规模（2026-11-06 实测）**：`ReportsView.vue` **6517 行**、`ExtView` 2783、`ChatView` 2134、
+  `EvalView` 1393、`AgentConfigPanel` 1282；`static/css/agent.css` **5577 行 / 只有 23 个 `--c-*` 变量**。
+- **方向（按先后，⛔ 别一上来换框架）**：
+  1. **设计 token**：间距 / 字级 / 圆角 / 状态色收成变量。现在颜色写死导致「深色缺口」反复出现
+     （对比度判据是 `--c-bg` 不是 `--c-surface`，见 [[agent-workbench-design]]）。
+  2. **状态完整性**：空 / 加载 / 失败 / 无权限 / 超时五态，多数视图只有 1~2 态；长任务（报告/采集）缺「进行中」的可感知反馈。
+  3. **拆壳**：把 6517 行里的表格 / 抽屉 / 操作条 / 空态抽成可复用块，顺带统一列宽与行高。
+  4. 性能（大表虚拟滚动、轮询与 SSE 的边界）与键盘可达性（报告屏主从两栏是高频操作）。
+- ⚠️ 待用户确认：这条指的是**整个智能调度模块**，还是只指「报告调度」那一块（`ReportsView` 的调度 tab）。
+
+### [x] F-2 全局运行大屏加「杭州受害人地域分布」动态地图 —— **已落（2026-11-07，未提交；⚠️ 浏览器未验 ⇒ #418）**
+
+- ✅ `GET /api/v1/stats/bigscreen/geo?city=3301&days=0&fresh=1`（`api/routes_crud_stats.py`），
+  纯函数在 `utils/victim_geo.py`；用例 `tests/test_victim_geo.py` **15 条**。
+- 口径已定：**常住地**（`case_victim.address`）· 时间窗 `days=0` = 全部，>0 才加 `report_time` 过滤 ·
+  旧区名归并（下城→拱墅、江干→上城、下沙/白杨→钱塘）· 名单随地图包（13 个区县）。
+- 状态四桶：`ok` / `disabled`（模块没开、包没装、业务库没这张表）/ `denied`（RLS 或列级权限）/
+  `error`。🔴 缓存键 `(tenant_id, username, role, city, days)` —— 行级规则按人裁行，⛔ 不能只按租户。
+- ✅ **前端同批已落**（`static/bigscreen.html`，手写页无构建）：
+  - 页头第三个切换键 / `?view=geo` 可直投；`VIEWS`/`VIEW_TITLE`/`VIEW_SCOPE` 一处定义，
+    ⛔ 标题别再写回三元表达式（加第三个视图时会静默显示成"运行屏"）。
+  - 左：`echarts.registerMap('octoever-city', pack.districts)`（地图包只拉一次）+
+    `map` 系列（`visualMap` 色阶，🔴 `seriesIndex:0` **只染色块**）+
+    `effectScatter` 涟漪点（重心 = 面外环顶点算术平均，⛔ 不引 `echarts/extension`）。
+  - 右：人数/金额/有数据区县 三颗 KPI + Top8 条形榜 + **`unmatched` 那条黄色提示**
+    （🔴 匹配不上的必须单列摆出来，⛔ 不许只显示 13 个区 —— 那是"看起来覆盖全市"）。
+  - 数据面复用 `data`（geo 载荷没有 `blocks`）⇒ `load()` 三分支；`renderCharts()` 首行按视图分流。
+  - 装置：模板编译闸门新增 4 条接线判据（**其中 `fmt` 没 return 那条是实测抓出来的 bug**），
+    变异 **M20/M21/M22/M23** 逐条如期红；`node --check` 内联脚本通过、模板 `@vue/compiler-dom` 编译通过。
+
+- **数据在哪**：业务库 `case_victim.address`（常住详细地址，自由文本）+ `case_info.crime_address`；
+  地图包 `data/maps/hangzhou`（另有 `zhejiang`），读面 `GET /api/v1/maps` / `/{key}`（`api/routes_maps.py`）。
+- **后端（本项先做这条）**：新增一个聚合块，区县名单**从地图包取**（`utils/map_registry.get_pack`），
+  用一条 `CASE WHEN address LIKE '%西湖区%' …` 的 `GROUP BY` 在库里聚合，返回
+  `[{name, victims, amount}]` + `matched/unmatched` 两个计数。
+  🔴 **匹配不上的行必须单列**（⛔ 不并进某个区、⛔ 不丢），否则地图看起来「覆盖全市」是假的。
+  🔴 挂在 `routes_crud_stats.py` 的大屏入口下：缓存键 `(tenant_id, is_admin, …)`、`fresh=1` 强刷、
+  `require_module` 同一道门；⚠️ 少 `ensure_loaded()` 会让整块恒为 0（[[agent-bigscreen-design]]）。
+- **前端（后续）**：ECharts `map` + `effectScatter` 涟漪点 + `visualMap` 色阶 + Top5 滚动榜；
+  数据变化走 `setOption(..., {notMerge:false})` 让色阶**过渡**而不是整图重画。
+- ⚠️ 未定：口径用「常住地」还是「案发地」；时间窗（近 30 天 / 全部）。
+
+### [x] F-3 导出报告的文字样式与布局 —— **文字层级已落（2026-11-07，未提交；⚠️ 肉眼未验 ⇒ #419）**
+
+- ✅ **实测出来的根因**（不是缺颜色）：`brief`/`official` 两档里 **H1/H2/H3 全是 16pt**，
+  且所有段落的 `space_before`/`space_after` 都是 `None`（Word 按 0 处理）⇒ 标题紧贴正文、
+  三级一样大。`brief` 的卖点本来就是"收排版"，三级同字号等于没做。
+- ✅ 改法：`doc_export.py` 里新增 `TextStyle` + `_TYPO` 量表（`layout → 角色 → 样式`），
+  `_heading` / `_caption` 两个助手全部从表里读 —— ⛔ 别再往 writer 里加 `if`。
+  - `official`：**字号仍是三号 16pt**（GB/T 9704 靠字体分层级，⛔ 别放大冒充），
+    补 **加粗 + 段前 24/12/12 + 段后 12/6/6**；H3 也吃主题色。
+  - `brief`：真字号层级 **20 / 16 / 14** + 段前 18/12/8。
+  - 标题/表题 `keep_with_next`（标题不再孤零零留在页脚）；图片段 keep（图与图题同页）。
+  - 表格：首行 `w:tblHeader`（跨页重复表头）+ 每行 `w:cantSplit`（单行不被切两半）。
+  - 🔴 `plain` 一个字节没动（历史行为），判据 L6 钉住。
+- 装置：`tests/test_report_layout.py` +5 条判据 / 变异 **L2~L6** 逐条如期红；同目录 30 passed。
+- ⚠️ **仍未做**（如实说）：目录域、章节分页、KPI 色块（要在 Markdown 语法里加"容器"，
+  是另一个形状的改动）；PDF 侧完全不受益（见 F-4）。
+- ⚠️ 未验：用 **Word / WPS** 打开一份新导出的报告，看层级是否真的拉开了（#419）。
+
+- _以下为立项时的原始判断（2026-11-06，保留作对照）_
+
+- **现状**：`utils/doc_export.py` 把 markdown 解析成 h/p/list/table/code/image 四类块 → python-docx；
+  `utils/doc_theme.py` 只提供颜色与表格底纹；`report/spec.layout` 有 `plain/brief/official` 三档。
+  图表是图片所以「好看」，文字因为缺样式所以「没结构」。
+- **缺口**：标题只有字号差（无字重/颜色/段前段后）、无目录、无章节分页、无页眉页脚页码、
+  列表与结论区没有版式、KPI 区只能写成普通段落。
+- **方向**：把排版从 `if` 分支升级成**样式表**（Word 命名样式 + 段前段后 + 行距 + 缩进），
+  再加目录域 / 章节分页 / 页眉页脚 / 图题表题 / 结论色块。
+- 判据建议：导出后断言 styles 存在与段落样式名、分页符数量（⛔ 不做逐像素比对）。
+
+### [~] F-4 报告呈现层（「专业报告」观感 / 可选开源方案）—— **设计已出（`docs/report-presentation-layer.md`），待拍板**
+
+- ✅ 调研结论已落文档，含**本仓硬约束**（这三条决定了"选了也得改镜像"）：
+  - 🔴 `Dockerfile` 的 `ARG ENABLE_PLAYWRIGHT=0` ⇒ chromium **默认不装**；
+  - 🔴 **镜像里没有任何中文字体**（`grep font` 零命中）⇒ chromium 出 PDF 前必须先装
+    `fonts-noto-cjk` 并 `fc-list :lang=zh` 验一条，否则中文走 Unifont **点阵**、放大就糊；
+  - 🔴 邮件链路只挂 docx（`report/delivery.py`）⇒ PDF 再好也进不了附件。
+- ✅ 推荐：正式件**继续 python-docx**（F-3 已把层级补上）；展示件先走
+  **Chromium + `@page`**（复用 `mermaid_render.get_browser()`，⛔ 别起第二个浏览器），
+  需要目录/交叉引用时再叠 **Paged.js**（MIT）。
+- ⛔ 不选：Typst（多一个二进制 + 中文要自带字体）、Vivliostyle（**AGPL**）、
+  WeasyPrint（与 chromium 功能重叠却多一套系统依赖）。
+- ⚠️ 待用户拍板三件：要不要做 PDF 出口 / 要不要"一张大图"出口 / 邮件要不要带 PDF。
+
+- _以下为立项时的原始判断（2026-11-06，保留作对照）_
+
+- **两条出口分开选，⛔ 别混成一个**：
+  - **正式件（docx，邮件附件）**：`docxtpl`（python-docx-template）＋ 一套设计好的 .docx 母版，
+    保留 Word 可编辑性；比手写 `python-docx` 画版式省一个数量级。
+  - **展示件（PDF / 彩色大图）**：**Paged.js**（MIT）＋ 已有 Chromium（Playwright）—— 跨页大图、
+    页眉页脚、目录、脚注都能做，且不新增服务。备选 Typst（快、Apache-2.0，但要二进制 + 中文字体）；
+    Vivliostyle 是 AGPL，商用前先看法务。
+- 与「方案 / skill」的关系：呈现层可以包成一条**报告呈现方案**（指令 + 参数 + 版式），
+  但渲染本身必须是代码能力 —— ⛔ 别让模型现写 HTML。
+- ⚠️ 待定：正式件是否必须保持 docx（当前邮件链路只挂 docx，见 `report/delivery.py`）。
+
+---
+
 ## 4. 明确不做（防止被误领）
 
 | 事项 | 理由 |
