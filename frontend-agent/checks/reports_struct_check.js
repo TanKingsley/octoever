@@ -197,7 +197,7 @@ assert(!/<summary/.test(tplSrc.slice(0, tplSrc.indexOf('rpt-tabs'))),
 assert(/\.rpt-item\{[^}]*padding:9px 11px 9px 13px[^}]*min-height:0/.test(css),
   '🆕 左栏模板行按原型 `tpl` 收一档（`9px 11px 9px 13px`、不设最小高）——'
   + '退回 64px 的大卡会让左栏比右栏正文还重（用户这一轮的原话是「太丑了」）')
-assert(/\.rpt-item-name\{display:flex;align-items:center;gap:6px;font-size:13\.5px;font-weight:600;/.test(css)
+assert(/\.rpt-item-name\{display:flex;align-items:center;gap:6px;font-size:var\(--rpt-fs-item\);font-weight:600;/.test(css)
   && /\.rpt-item-name\{[^}]*line-height:1\.3[;}]/.test(css),
   '🆕 模板标题 **13.5px / 600**（原型 `tpl-name`，行高 1.3）—— '
   + '退回 18px/700 就比右栏组的正文还大，整栏读起来像一摞标题')
@@ -280,7 +280,7 @@ assert(/\.rpt-group-h\{[^}]*min-height:24px/.test(css)
   && /\.rpt-group-h\{[^}]*border:none/.test(css),
   '🆕 左栏组头是一行**小字标签**（24px / 无底 / 无边）—— '
   + '退回 38px 文件夹横条会把左栏撑成"文件夹 + 一摞卡"的两层结构')
-assert(/\.rpt-group-name\{[^}]*font-size:11\.5px;font-weight:600;color:inherit/.test(css)
+assert(/\.rpt-group-name\{[^}]*font-size:var\(--rpt-fs-group\);font-weight:600;color:inherit/.test(css)
   && /\.rpt-group-body\{[^}]*margin:2px 0 0;padding:0\}/.test(css),
   '🆕 组名 **11.5px/600**（继承组头色），卡片区**不缩进、无引导线** ——'
   + '原型里列表只是一张卡里的条目，再缩进一层就成了"卡套卡"')
@@ -341,10 +341,22 @@ assert(/\.rpt-group-n\{[^}]*border:1px solid var\(--rp-line\)/.test(css)
    判**大小关系**而不是一个字面量：左栏行名走 `--rpt-fs`、标题是另一处字面量，
    两边各写一个数字时把标题改小照样"每处都有字号" ⇒ 这里从两处各自抠出像素再比。
    ⚠️ 间距取 6px 而不是 1px：24 vs 18 差 6 才一眼看出层级（只差一两档时用户先说的就是"一样大"）。 */
-const tplTitlePx = Number(((css.match(/\.rpt-tpl-title\{[^}]*\}/) || [''])[0]
-  .match(/font-size:(\d+)px/) || [])[1] || 0)
-const railFsPx = Number(((css.match(/\.rpt-view\{[^}]*\}/) || [''])[0]
-  .match(/--rpt-fs:(\d+)px/) || [])[1] || 0)
+/* 🆕 2026-11-07：报告屏的字号阶梯已收成 `--rpt-fs-*` 令牌（见
+   `tests/test_agent_css_scale.py::_RPT_FS_RAMP`）。⇒ 取值必须**穿一层令牌**，
+   否则 `font-size:var(--rpt-fs-item)` 会被读成 0 —— 不是"变小了"，是**读不到**。
+   🔴 令牌的像素值**从同一个 `css` 里读**（⛔ 不在这份检查里抄一份常量表）：
+   抄一份就等于两份真值，改 `agent.css` 那份、漏这份 ⇒ 这里比的是过期数字而全绿。 */
+const _pxOf = (s) => Number((s || '').match(/([0-9.]+)px/) ? (s || '').match(/([0-9.]+)px/)[1] : 0)
+const rptTokPx = (tok) => _pxOf((css.match(new RegExp(tok.replace(/[-]/g, '\\-') + ':([0-9.]+px)')) || [])[1])
+const fsPxOf = (rule) => {
+  const lit = rule.match(/font-size:([0-9.]+)px/)
+  if (lit) return Number(lit[1])
+  const tok = rule.match(/font-size:var\((--rpt-fs[\w-]*)\)/)
+  return tok ? rptTokPx(tok[1]) : 0
+}
+const tplTitlePx = fsPxOf((css.match(/\.rpt-tpl-title\{[^}]*\}/) || [''])[0])
+const railFsPx = _pxOf(((css.match(/\.rpt-view\{[^}]*\}/) || [''])[0]
+  .match(/--rpt-fs:([0-9.]+px)/) || [])[1])
 /* 🆕 2026-10-31（原型 `conf-title`）：标题 21px 衬线，左栏行名 13.5px。
    下限从 22 放到 20：原型就是 21px —— 字号不是它的层级来源，**衬线 + 独立卡片**才是。
    ⚠️ 关系判据仍保留（标题必须明显大于行名）：只钉字面量时把行名改大照样"每处都有字号"。 */
@@ -3904,8 +3916,8 @@ const MUTATIONS = [
 
   ['DG3 🔴 组名放大到与模板名同档（分组变成两套标题抢主次）',
    '../src/octoever/static/css/agent.css',
-   [['.rpt-group-name{min-width:0;font-size:11.5px;font-weight:600;color:inherit;',
-     '.rpt-group-name{min-width:0;font-size:13.5px;font-weight:700;color:var(--rp-ink);']],
+   [['.rpt-group-name{min-width:0;font-size:var(--rpt-fs-group);font-weight:600;color:inherit;',
+     '.rpt-group-name{min-width:0;font-size:var(--rpt-fs-item);font-weight:700;color:var(--rp-ink);']],
    '组名 **11.5px/600**'],
 
   /* ── 🆕 个人模板 + 左栏默认折叠（2026-10-31）── */
@@ -4427,7 +4439,7 @@ const MUTATIONS = [
 
   ['SR12 🔴 模板标题退回 12px（比元信息还小，左栏读不出主次）',
    '../src/octoever/static/css/agent.css',
-   [['.rpt-item-name{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:600;',
+   [['.rpt-item-name{display:flex;align-items:center;gap:6px;font-size:var(--rpt-fs-item);font-weight:600;',
      '.rpt-item-name{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;']],
    '模板标题 **13.5px / 600**'],
 

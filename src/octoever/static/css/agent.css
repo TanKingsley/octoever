@@ -3787,6 +3787,20 @@ body.col-resizing iframe{pointer-events:none}
    body 的 16px —— 症状是"搜索框 18、tab 16"，而 CSS 里明明只写了一处字号。
    ⚠️ 变量名从 `--rpt-rail-fs` 改成 `--rpt-fs`：它现在不只服务左栏了。 */
 .rpt-view{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;padding:0;
+  /* 🆕 2026-11-07：报告屏自己的字号台阶**起名**（此前是 31 处裸像素）。
+     原型里这些值就是按角色调的，所以名字按**角色**取，⛔ 不按 xs/sm/md 排序取 ——
+     `badge`(10) 与 `tag`(10.5) 差 0.5px 看着像同档，其实是两个角色：
+     前者是角标里的数字（凑 16px 方框），后者是表格里的小标签（贴 11px 正文）。
+     ⚠️ 起名的收益是"下一个人挑角色、不是挑数字"；**值一个没改**（视觉零变化）。
+     真要收敛那四对半档，改这里 7 行即可 —— 但那要先看一眼屏（见
+     `docs/agent-ui-global-optimization.md` §3）。 */
+  --rpt-fs-badge:10px;   /* 角标/极小数字（左栏分组名旁那颗数） */
+  --rpt-fs-tag:10.5px;   /* 表格里的小标签（`.rpt-group-n` / `.rpt-bind-req`） */
+  --rpt-fs-group:11.5px; /* 左栏分组名（介于小标签与本屏基准 13 之间） */
+  --rpt-fs-lede:12.5px;  /* 正文引子（`.rpt-lede` / 模板说明） */
+  --rpt-fs-item:13.5px;  /* 列表项主名（`.rpt-item-name`） */
+  --rpt-fs-title:14px;   /* 审核/预览弹窗的标题行 */
+  --rpt-fs-kpi:21px;     /* 右栏大数字 */
   --rpt-fs:13px;
   /* 🆕 2026-10-31（用户：「你现在整个前端太丑了…完全参照我的来设计」）：
      原型 `docs/报告模块配置页优化原型/styles.css` 的色板，**只在本屏作用域**内生效。
@@ -3818,7 +3832,7 @@ body.col-resizing iframe{pointer-events:none}
 /* 首屏导语**只留一句**，紧跟 tab（2026-10-30：`说明` 折叠已删 —— 用户原话
    「上方应该就一个标题以及副标题，没有所谓的说明」）。
    🆕 2026-10-31：两句话合到一行（原型 `page-sub`）。 */
-.rpt-lede{margin:7px 0 0;font-size:12.5px;line-height:1.65;color:var(--rp-ink-3);
+.rpt-lede{margin:7px 0 0;font-size:var(--rpt-fs-lede);line-height:1.65;color:var(--rp-ink-3);
   max-width:880px}
 .rpt-lede strong{color:var(--rp-ink-2);font-weight:500}
 /* 原型 `tag`：页头那枚「模板由平台提供」与卡里的规格标签共用。 */
@@ -3938,7 +3952,7 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-filterrow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:26px}
 .rpt-filter{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;
   border:1px solid transparent;border-radius:20px;background:color-mix(in srgb,var(--c-surface-alt) 70%,transparent);
-  font:inherit;font-size:11.5px;line-height:1.5;color:var(--rp-ink-3)}
+  font:inherit;font-size:var(--rpt-fs-group);line-height:1.5;color:var(--rp-ink-3)}
 .rpt-filter b{font-weight:600;color:var(--rp-ink-2);font-variant-numeric:tabular-nums}
 .rpt-filter.on{background:var(--rp-primary-050);border-color:var(--rp-primary-200);
   color:var(--rp-primary)}
@@ -3995,9 +4009,9 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-group-caret.open{transform:rotate(90deg)}
 /* ⚠️ 组名走 `--c-text`（不是 muted）：它是**容器名**，与卡片标题同色、靠 13px/600
    与 18px/700 拉开层级；用 muted 时整条横条会读成"禁用的东西"。 */
-.rpt-group-name{min-width:0;font-size:11.5px;font-weight:600;color:inherit;
+.rpt-group-name{min-width:0;font-size:var(--rpt-fs-group);font-weight:600;color:inherit;
   letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rpt-group-n{margin-left:auto;flex:0 0 auto;font-size:10.5px;line-height:1.7;padding:0 6px;
+.rpt-group-n{margin-left:auto;flex:0 0 auto;font-size:var(--rpt-fs-tag);line-height:1.7;padding:0 6px;
   border-radius:10px;color:inherit;
   border:1px solid var(--rp-line);background:var(--c-surface)}
 /* 🆕 卡片区：左缩进 + 一条引导线 —— 「这些卡属于上面那条」由**位置**说出来，
@@ -4045,7 +4059,7 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-item-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
 /* ⚠️ 名字行是 flex：省略号只作用在 `.rpt-item-title` 上，来源角标 `flex:0 0 auto`
    —— 把角标塞进带 `overflow:hidden` 的名字里，名字一长角标就被一起吃掉。 */
-.rpt-item-name{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:600;
+.rpt-item-name{display:flex;align-items:center;gap:6px;font-size:var(--rpt-fs-item);font-weight:600;
   line-height:1.3;letter-spacing:.01em}
 .rpt-item.sel .rpt-item-title{color:var(--rp-primary)}
 .rpt-item-title{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -4088,10 +4102,10 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-item-edit{cursor:default}
 .rpt-rename-in{flex:1;min-width:0;width:100%;height:22px;padding:0 6px;
   border:1px solid var(--rp-primary-200);border-radius:5px;background:var(--c-surface);
-  font:inherit;font-size:13.5px;font-weight:600;line-height:1.3;color:var(--rp-ink)}
+  font:inherit;font-size:var(--rpt-fs-item);font-weight:600;line-height:1.3;color:var(--rp-ink)}
 .rpt-rename-in:focus{outline:none;border-color:var(--rp-primary);
   box-shadow:0 0 0 3px var(--rp-primary-050)}
-.rpt-item-go{flex:0 0 auto;margin-top:0;font-size:14px;line-height:1.3;
+.rpt-item-go{flex:0 0 auto;margin-top:0;font-size:var(--rpt-fs-title);line-height:1.3;
   color:var(--rp-ink-4);opacity:0;transform:translateX(-2px);
   transition:opacity .15s ease,transform .15s ease}
 .rpt-item:hover:not(:disabled) .rpt-item-go,
@@ -4103,7 +4117,7 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ 选中行的底也是 `--rp-primary-050`，所以 `.mine` 的底取 `--rp-primary-100` 一档，
    选中时药丸仍在（同 token 会让角标在选中行上**静默消失**）。 */
 .rpt-item-badge{flex:0 0 auto;display:inline-flex;align-items:center;
-  padding:3px 7px;border-radius:999px;font-size:10px;font-weight:600;line-height:1;
+  padding:3px 7px;border-radius:999px;font-size:var(--rpt-fs-badge);font-weight:600;line-height:1;
   letter-spacing:.02em;white-space:nowrap;
   color:var(--rp-ink-3);background:var(--c-surface-alt);border:1px solid var(--rp-line-2)}
 .rpt-item-badge.mine{color:var(--rp-primary);background:var(--rp-primary-100);border-color:var(--rp-primary-200)}
@@ -4326,7 +4340,7 @@ body.col-resizing iframe{pointer-events:none}
    ⛔ 都画成灰字就等于没标（这一屏十几行，用户是**扫**过去的）。
    ⚠️ 服务端没给 `required`（老后端 / 用户自己加的槽位）⇒ **不渲染**这颗，
    ⛔ 别默认成「可选」：那是拿"不知道"冒充"不是必选"。 */
-.rpt-bind-req{flex:0 0 auto;font-size:10.5px;line-height:1.5;padding:1px 6px;
+.rpt-bind-req{flex:0 0 auto;font-size:var(--rpt-fs-tag);line-height:1.5;padding:1px 6px;
   border-radius:var(--radius-pill);border:1px solid transparent;
   background:var(--c-accent-light);color:var(--c-accent);white-space:nowrap}
 /* 「可选」走**描边**而不是淡底：行底就是 `--c-surface-alt`，同 token 的淡底在
@@ -4422,7 +4436,7 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-aside-head{display:flex;align-items:center;gap:var(--space-2)}
 .rpt-aside-title{flex:1 1 auto;min-width:0;font-size:13px;font-weight:600;line-height:1.4;
   color:var(--c-text)}
-.rpt-aside-meta{flex:0 0 auto;margin-left:auto;font-size:10.5px;color:var(--c-text-muted)}
+.rpt-aside-meta{flex:0 0 auto;margin-left:auto;font-size:var(--rpt-fs-tag);color:var(--c-text-muted)}
 .rpt-aside-sub{margin:4px 0 0;font-size:11px;line-height:1.6;color:var(--c-text-muted)}
 .rpt-aside-bad{margin:var(--space-2) 0 0;font-size:11px;line-height:1.6;
   color:var(--c-danger-text)}
@@ -4430,13 +4444,13 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-outline{list-style:none;margin:9px 0 0;padding:0}
 .rpt-oitem{display:flex;gap:9px;padding:8px 0 6px;border-top:1px dashed var(--c-border-light)}
 .rpt-oitem:first-child{border-top:0;padding-top:2px}
-.rpt-ono{flex:0 0 16px;width:16px;padding-top:2px;font-size:10.5px;font-weight:600;
+.rpt-ono{flex:0 0 16px;width:16px;padding-top:2px;font-size:var(--rpt-fs-tag);font-weight:600;
   color:var(--c-text-muted);font-variant-numeric:tabular-nums}
 .rpt-obody{flex:1 1 auto;min-width:0}
-.rpt-otitle{font-size:12.5px;font-weight:500;line-height:1.5;color:var(--c-text-secondary)}
+.rpt-otitle{font-size:var(--rpt-fs-lede);font-weight:500;line-height:1.5;color:var(--c-text-secondary)}
 .rpt-ochips{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
 .rpt-oslot{display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:4px;
-  border:1px solid transparent;font-size:10.5px;line-height:1.5;
+  border:1px solid transparent;font-size:var(--rpt-fs-tag);line-height:1.5;
   background:var(--c-surface-alt);color:var(--c-text-muted)}
 .rpt-oslot.bound{background:color-mix(in srgb,var(--c-success) 12%,transparent);
   color:var(--c-success-text);
@@ -4448,8 +4462,8 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-ohint{display:flex;gap:6px;margin-top:5px;padding:4px 7px;border-radius:4px;
   border-left:2px solid var(--c-border);background:var(--c-surface-alt)}
 .rpt-ohint.plain{background:transparent;border-left-style:dashed}
-.rpt-ohint-k{flex:0 0 auto;font-size:10.5px;line-height:1.6;color:var(--c-text-muted)}
-.rpt-ohint-v{flex:1 1 auto;min-width:0;font-size:10.5px;line-height:1.6;color:var(--c-text-secondary);
+.rpt-ohint-k{flex:0 0 auto;font-size:var(--rpt-fs-tag);line-height:1.6;color:var(--c-text-muted)}
+.rpt-ohint-v{flex:1 1 auto;min-width:0;font-size:var(--rpt-fs-tag);line-height:1.6;color:var(--c-text-secondary);
   white-space:pre-wrap;overflow-wrap:anywhere}
 .rpt-ohint-v.none{color:var(--c-text-muted);font-style:italic}
 /* 摘要五行：左键名固定 62px、值可换行 —— 与原型 `.sumrow` 同一节奏。 */
@@ -4470,8 +4484,8 @@ body.col-resizing iframe{pointer-events:none}
 /* 下次运行：一小块**将来时**，用淡底与上面五行分开（⛔ 不再是独立一张卡）。 */
 .rpt-railnext{margin-top:8px;padding:8px 10px;border:1px solid var(--c-border);
   border-radius:7px;background:var(--c-surface-alt)}
-.rpt-railnext-lab{font-size:10.5px;letter-spacing:.05em;color:var(--c-text-muted)}
-.rpt-railnext-val{margin-top:2px;font-size:12.5px;font-weight:600;color:var(--c-accent)}
+.rpt-railnext-lab{font-size:var(--rpt-fs-tag);letter-spacing:.05em;color:var(--c-text-muted)}
+.rpt-railnext-val{margin-top:2px;font-size:var(--rpt-fs-lede);font-weight:600;color:var(--c-accent)}
 /* 🆕 2026-10-31：`.rpt-railwarn` 已删 —— 那三句话底栏 `.rpt-precheck` 逐字都有，
    同一句「设置运行周期后即可保存」在一屏出现两次。⛔ 别再往这张卡底部加提示条。 */
 @media (max-width:1280px){
@@ -4674,7 +4688,7 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-tr.open td{background:var(--c-accent-light)}
 .rpt-tr:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 /* 展开箭头：状态跟着 `.open` 走（行本身就是那个状态），⛔ 不用 JS 再记一份。 */
-.rpt-caret{display:inline-block;margin-right:6px;font-size:10px;
+.rpt-caret{display:inline-block;margin-right:6px;font-size:var(--rpt-fs-badge);
   color:var(--c-text-muted);transition:transform .15s ease}
 .rpt-tr.open .rpt-caret{transform:rotate(90deg)}
 .rpt-flag{display:inline-block;margin-left:4px;font-size:11px;font-weight:700;
@@ -4703,7 +4717,7 @@ body.col-resizing iframe{pointer-events:none}
   box-shadow:0 18px 48px rgba(8,14,26,.28);overflow:hidden}
 .rpt-aud-head{display:flex;align-items:center;gap:var(--space-2);padding:12px 16px;
   border-bottom:1px solid var(--c-border-light);flex-shrink:0}
-.rpt-aud-name{font-size:14px;font-weight:600}
+.rpt-aud-name{font-size:var(--rpt-fs-title);font-weight:600}
 .rpt-aud-tabs{display:flex;gap:2px;padding:0 16px;border-bottom:1px solid var(--c-border-light);
   flex-shrink:0;flex-wrap:wrap}
 .rpt-aud-body{padding:14px 16px;overflow:auto;flex:1;min-height:160px;
@@ -4796,7 +4810,7 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ `flex-basis:100%` 让它单独占一行，而 `.rpt-edhead-main` 仍是 `row`
    （标题与标签在同一行、标签在后 —— 那条判据守着"紧挨在标题后面"）。 */
 .rpt-crumb{flex:0 0 100%;width:100%;margin:0;display:flex;align-items:center;gap:8px;
-  font-size:10.5px;line-height:1.4;letter-spacing:.09em;text-transform:uppercase;
+  font-size:var(--rpt-fs-tag);line-height:1.4;letter-spacing:.09em;text-transform:uppercase;
   color:var(--rp-ink-4)}
 .rpt-crumb-code{color:var(--rp-ink-3);font-weight:500}
 .rpt-crumb-sep{color:var(--rp-ink-4);opacity:.7}
@@ -4804,7 +4818,7 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ 与页标题（22px 衬线）几乎同级是刻意的 —— 它在一张卡里，靠"卡"分层，
    不靠字号；⛔ 别再抬回 26px，那会把原型那副克制的字阶打散。 */
 .rpt-tpl-title{font-family:"Noto Serif SC","Songti SC",Georgia,serif;
-  font-size:21px;font-weight:700;line-height:1.25;letter-spacing:.03em;
+  font-size:var(--rpt-fs-kpi);font-weight:700;line-height:1.25;letter-spacing:.03em;
   color:var(--rp-ink);margin:0;flex:0 1 auto;min-width:0}
 .rpt-tags{display:flex;align-items:center;gap:var(--space-1);flex-wrap:wrap}
 /* 🆕 2026-10-31（用户提出）：「右侧的标题弄成一张**独立的卡片**」。
@@ -4846,7 +4860,7 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-tplmeta-i + .rpt-tplmeta-i::before{content:'·';margin-right:var(--space-1);
   color:var(--c-text-muted);opacity:.7}
 .rpt-tplmeta-i dt{font-size:12px;line-height:1.6;color:var(--c-text-muted);white-space:nowrap}
-.rpt-tplmeta-i dd{margin:0;font-size:12.5px;line-height:1.6;color:var(--c-text-secondary);
+.rpt-tplmeta-i dd{margin:0;font-size:var(--rpt-fs-lede);line-height:1.6;color:var(--c-text-secondary);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 左边那组动作：分隔线/间距已由外框 `.rpt-tplcard-foot` 承担，这里只排自身。 */
 .rpt-tplfoot{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;
@@ -4873,7 +4887,7 @@ body.col-resizing iframe{pointer-events:none}
    于是每行都提前折行、右端留一大片空白，看起来像"这段只写了一半"。
    ⛔ 别再给说明加 `max-width` / `ch` 上限：说明是卡片里的一**横条**，宽度跟着卡片走
    （窄屏由 `flex-wrap` 自然处理，不需要手动断点）。 */
-.rpt-tpl-desc{font-size:12.5px;line-height:1.75;color:var(--rp-ink-3);
+.rpt-tpl-desc{font-size:var(--rpt-fs-lede);line-height:1.75;color:var(--rp-ink-3);
   margin:8px 0 0}
 .rpt-h4{font-size:12px;font-weight:600;color:var(--c-text-secondary);
   margin:var(--space-3) 0 var(--space-1)}
@@ -4933,7 +4947,7 @@ body.col-resizing iframe{pointer-events:none}
    🔴 底/字全走 token：药丸底是 `--c-accent-light`，小字压在它上面 ⇒ 用 secondary 不用
    muted（11px 上 muted 在深色模式会糊进底里）。分隔线用 `--c-border`，⛔ 写死 hex。 */
 .rpt-chip-name{white-space:nowrap}
-.rpt-chip-meta{margin-left:5px;padding-left:5px;font-size:10px;line-height:1.4;
+.rpt-chip-meta{margin-left:5px;padding-left:5px;font-size:var(--rpt-fs-badge);line-height:1.4;
   color:var(--c-text-secondary);border-left:1px solid var(--c-border);white-space:nowrap}
 /* 坏名字那颗的底已经翻成 danger-light ⇒ 小字跟着 `inherit`，否则两套语义色打架。 */
 .rpt-chip.bad .rpt-chip-meta{color:inherit;opacity:.8;border-left-color:currentColor}
@@ -4960,8 +4974,8 @@ body.col-resizing iframe{pointer-events:none}
 /* 高亮 = 键盘位置与鼠标位置共用同一档（`mouseenter` 也会改 `pickIndex`）*/
 .rpt-pick-row.on{background:var(--c-accent-light)}
 .rpt-pick-name{font-weight:500}
-.rpt-pick-meta{font-size:10px;color:var(--c-text-secondary)}
-.rpt-pick-def{max-width:100%;font-size:10px;color:var(--c-text-muted);
+.rpt-pick-meta{font-size:var(--rpt-fs-badge);color:var(--c-text-secondary)}
+.rpt-pick-def{max-width:100%;font-size:var(--rpt-fs-badge);color:var(--c-text-muted);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rpt-pick-empty{padding:8px 8px 9px;font-size:11px;line-height:1.6;color:var(--c-text-muted)}
 /* 🆕 2026-11-01：挂不上当前槽位的候选 —— 标红 + 禁点。
@@ -5134,7 +5148,7 @@ body.col-resizing iframe{pointer-events:none}
 /* 空态：走到第 3 步时正文**不能是一片空白** —— 先说这一步要干什么，再给那颗按钮。 */
 .rpt-wiz-empty{display:flex;flex-direction:column;align-items:flex-start;
   gap:var(--space-2);padding:22px 0 6px}
-.rpt-wiz-emptyh{font-size:14px;font-weight:600;color:var(--c-text)}
+.rpt-wiz-emptyh{font-size:var(--rpt-fs-title);font-weight:600;color:var(--c-text)}
 /* 🆕 2026-11-01（用户：「文字我看没有左右写满」）：⛔ 给正文限 `max-width` ——
    限宽之后右半边留一大片空白，屏上像"没写完"。宽度跟着页脚走。 */
 .rpt-wiz-empty>p{margin:0;font-size:12px;line-height:1.75}
@@ -5213,7 +5227,7 @@ body.col-resizing iframe{pointer-events:none}
   border:1px solid var(--c-border-light);border-radius:var(--radius-sm);
   background:var(--c-surface-alt);color:var(--c-text-muted);cursor:pointer}
 .rpt-wiz-stepbtn>b{display:inline-flex;align-items:center;justify-content:center;
-  width:16px;height:16px;flex:0 0 16px;font-size:10px;font-weight:700;
+  width:16px;height:16px;flex:0 0 16px;font-size:var(--rpt-fs-badge);font-weight:700;
   border-radius:50%;background:var(--c-surface);color:var(--c-text-muted);
   border:1px solid var(--c-border-light)}
 .rpt-wiz-stepbtn:disabled{cursor:default;opacity:.6}
@@ -5298,7 +5312,7 @@ body.col-resizing iframe{pointer-events:none}
   border-radius:var(--radius);box-shadow:0 18px 48px rgba(8,14,26,.28);overflow:hidden}
 .rpt-pv-head{display:flex;align-items:center;gap:var(--space-2);padding:12px 16px;
   border-bottom:1px solid var(--c-border-light);flex-shrink:0}
-.rpt-pv-name{flex:1;font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;
+.rpt-pv-name{flex:1;font-size:var(--rpt-fs-title);font-weight:600;overflow:hidden;text-overflow:ellipsis;
   white-space:nowrap}
 .rpt-pv-x{padding:2px 9px;line-height:1.4}
 .rpt-pv-tabs{display:flex;gap:2px;padding:0 16px;border-bottom:1px solid var(--c-border-light);
@@ -5530,7 +5544,7 @@ body.col-resizing iframe{pointer-events:none}
   font-size:11px;line-height:1.7;color:var(--c-text-muted)}
 .rpt-fg-undo{flex:0 0 auto;margin-left:auto;padding:1px 7px;border-radius:var(--radius-pill);
   border:1px solid var(--c-border);background:var(--c-surface);color:var(--c-text-secondary);
-  font-size:10.5px;line-height:1.6;cursor:pointer}
+  font-size:var(--rpt-fs-tag);line-height:1.6;cursor:pointer}
 .rpt-fg-undo:hover{color:var(--c-accent);border-color:var(--c-accent)}
 /* 🔴 删除键常驻可见（默认 .55 透明度），只把「悬停变红」当强调：
    靠悬停才现身 ⇒ 触屏与键盘都摸不到，也没法截图说明"这里能删"。 */
@@ -5577,7 +5591,7 @@ body.col-resizing iframe{pointer-events:none}
    靠底色只会和标题抢注意力（它是一枚次要入口）。 */
 .rpt-tplfree{flex:0 0 auto;margin-left:auto;display:inline-flex;align-items:center;gap:5px;
   padding:4px 9px;border-radius:7px;cursor:pointer;
-  font-size:11.5px;line-height:1.5;color:var(--rp-ink-3);
+  font-size:var(--rpt-fs-group);line-height:1.5;color:var(--rp-ink-3);
   background:transparent;border:1px solid transparent}
 .rpt-tplfree:hover{color:var(--rp-primary);background:var(--rp-primary-050);
   border-color:transparent}

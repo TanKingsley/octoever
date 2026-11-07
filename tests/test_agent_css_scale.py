@@ -91,14 +91,20 @@ _RADII = {"var(--radius)", "var(--radius-sm)", "var(--radius-xs)",
 #    为什么不让 `test_报告屏的档位不许漏到共享壳` 用 `_RPT_* - _*` 现算：那样一来，
 #    有人把 `13.5px` 加进 `_FONT_SIZES`（= 最常见的"修闸门"手法）之后，这个差集
 #    就**悄悄空了**，漏到共享壳的那一处再也不报 —— 判据必须钉在**字面**上。
-_RPT_ONLY_FONT_SIZES = {
-    "10px",      # 徽标 / 极小小字（左栏分组名旁边那颗数）
-    "10.5px",    # 表格里的小标签（`.rpt-group-n` / `.rpt-bind-req`）
-    "11.5px",    # 左栏分组名（与搜索框 13px 之间的一档）
-    "12.5px",    # 正文引子（`.rpt-lede` / 模板说明）
-    "13.5px",    # 列表项主名（`.rpt-item-name`）
-    "14px",      # 审核/预览弹窗的标题行
-    "21px",      # 右栏大数字（`.rpt-*` 的 KPI 值）
+# 🆕 2026-11-07：报告屏那 31 处裸像素**起名了**（此前它们只是"越界的数字"）——
+# 名字按**角色**取，⛔ 不按 xs/sm/md 排序：`badge`(10) 与 `tag`(10.5) 差 0.5px
+# 看着像同一档，其实是两个角色（角标里的数字凑 16px 方框 / 表格里贴正文的小标签）。
+# ⚠️ 值一个没改（视觉零变化），收益是"下一个人挑角色、不是挑数字"。
+_RPT_FS_RAMP = {
+    "--rpt-fs-badge": "10px",    # 角标 / 极小数字
+    "--rpt-fs-tag": "10.5px",    # 表格里的小标签
+    "--rpt-fs-group": "11.5px",  # 左栏分组名
+    "--rpt-fs-lede": "12.5px",   # 正文引子
+    "--rpt-fs-item": "13.5px",   # 列表项主名
+    "--rpt-fs-title": "14px",    # 弹窗标题行
+    "--rpt-fs-kpi": "21px",      # 右栏大数字
+}
+_RPT_ONLY_FONT_SIZES = {f"var({t})" for t in _RPT_FS_RAMP} | {
     "var(--rpt-fs)",  # 页头三 tab + 搜索框，见 `.rpt-view` 那条注释
 }
 _RPT_ONLY_LINE_HEIGHTS = {
@@ -231,6 +237,35 @@ def test_font_size_scale_是闭集():
     """
     bad = _bad_by_scope("font-size", _FONT_SIZES, _RPT_FONT_SIZES)
     assert not bad, f"字号越界（新增档位要改白名单并写理由）：{bad}"
+
+
+def test_报告屏字号台阶只定义一处且每个都有人用():
+    """报告屏那七档字号：**定义在 `.rpt-view` 里**、**值与登记的一致**、**每个至少被用一次**。
+
+    🔴 为什么这三条要一起判（分开写都能"看起来绿"）：
+      · 定义**不在 `.rpt-view`**（比如被谁挪到 `:root`）⇒ 报告屏不再自洽，且会把
+        这七档泄漏给全平台（那正是"两档尺度"要防的事）；
+      · 值被改（`kpi:21px` → `24px`）⇒ 屏上变了，而**闭集闸门照样绿**（它只认名字）；
+      · **没人用**的台阶 = 死 token，下一个人会以为它是"平台档位"而照着抄。
+
+    ⚠️ `.rpt-view{…}` 必须取**那一条**（`{` 紧跟其后），⛔ 别写成 `.rpt-view` 前缀 ——
+    `.rpt-view h2` 那类后代规则也会命中，于是"定义在不在"变成恒真。
+
+    变异（`MUTATIONS` 里的 B27/B28）：把 `--rpt-fs-kpi` 的值改成 24px ⇒ 红；
+    B28 把 `--rpt-fs-badge` 的**定义**挪进 `:root` ⇒ 红。
+    """
+    m = re.search(r"\.rpt-view\{([^}]*)\}", _css())
+    assert m, "`.rpt-view{…}` 那条规则没了 —— 七个台阶会全部 `var()` 失效、退回继承"
+    body = m.group(1)
+    for tok, val in _RPT_FS_RAMP.items():
+        assert re.search(rf"{tok}\s*:\s*{re.escape(val)}\s*;", body), (
+            f"`{tok}` 没定义在 `.rpt-view` 里、或值不是登记的 {val}"
+            "（改值 = 改屏，得同批改这里与文档；挪位置 = 泄漏给全平台）")
+
+    css = _css()
+    used = set(re.findall(r"font-size:var\((--rpt-fs[\w-]*)\)", css))
+    dead = set(_RPT_FS_RAMP) - used
+    assert not dead, f"这些台阶定义着但没有任何一条规则在用（死 token）：{sorted(dead)}"
 
 
 def test_line_height_是闭集():
@@ -1231,4 +1266,19 @@ MUTATIONS = [
      '    return [(s.strip(), b) for s, b in\n'
      '            re.findall(r"([^{}]+)\\{([^{}]*)\\}", _css()) if "border-radius" not in b]',
      "tests/test_agent_css_scale.py::test_规则解析必须无损"),
+
+    # ── 🆕 2026-11-07（F-1 第 2 刀）：报告屏字号台阶**起名** ────────────────────
+    # 分两条打同一个用例的两个半边：改**值**（屏上会变，而闭集闸门照样绿，它只认名字）
+    # 与改**位置**（挪出 `.rpt-view` ⇒ 这七档泄漏给全平台）。
+    ("B27 报告屏台阶的值被改（kpi 21px → 24px，闭集闸门看不见）",
+     "src/octoever/static/css/agent.css",
+     "--rpt-fs-kpi:21px;",
+     "--rpt-fs-kpi:24px;",
+     "tests/test_agent_css_scale.py::test_报告屏字号台阶只定义一处且每个都有人用"),
+
+    ("B28 台阶的定义被挪进 `:root`（报告屏不再自洽，且泄漏给全平台）",
+     "src/octoever/static/css/agent.css",
+     [("  --rpt-fs-badge:10px;", ""),
+      ("--c-text: #1a1d23;", "--rpt-fs-badge:10px; --c-text: #1a1d23;")],
+     "tests/test_agent_css_scale.py::test_报告屏字号台阶只定义一处且每个都有人用"),
 ]
