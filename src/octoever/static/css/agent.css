@@ -271,10 +271,13 @@ input,select,textarea,button{font-family:inherit}
       ⛔ 别用 `--c-danger-text`：那是给**字**调的，当底用时深色下与卡片底同色
       （说明在最上面那段 token 注释里，本条与它同一条推理）。 */
 .nav-icon-wrap{position:relative;display:inline-flex;flex-shrink:0}
+/* 🔴 `10px` 是**闭集之外的档**（`test_agent_css_scale.py` 的最小正文档是 11px）——
+   9px 只留给 Trace 那个 ▸ 三角。数字徽标靠 `inline-flex` 居中，⛔ 别再用
+   `line-height:16px` 凑：那是拿**长度**兑现"垂直居中"，字号一改就得手算一次。 */
 .nav-badge{position:absolute;top:-7px;right:-8px;min-width:16px;height:16px;padding:0 4px;
-  border-radius:8px;background:var(--c-danger);color:var(--c-on-accent);
-  font-size:10px;font-weight:600;line-height:16px;text-align:center;
-  font-variant-numeric:tabular-nums;pointer-events:none;box-sizing:border-box}
+  border-radius:var(--radius-sm);background:var(--c-danger);color:var(--c-on-accent);
+  font-size:11px;font-weight:600;line-height:1;display:inline-flex;align-items:center;
+  justify-content:center;font-variant-numeric:tabular-nums;pointer-events:none;box-sizing:border-box}
 .sidebar-fold-btn{display:flex;align-items:center;justify-content:flex-end;padding-right:10px;height:35px;margin-top:auto;cursor:pointer;color:var(--c-text-muted);border-top:1px solid color-mix(in srgb,var(--c-text-muted) 18%,transparent);transition:all .15s}
 .sidebar-fold-btn:hover{color:var(--c-accent);background:var(--c-accent-light)}
 .sidebar-fold-icon{width:24px;height:24px;display:block;transition:transform .2s}
@@ -623,7 +626,7 @@ input,select,textarea,button{font-family:inherit}
 .answer .md .ech.has-map .ech-canvas{height:440px}
 /* 地图的说明条（未匹配 / 缺边界 / ODbL 署名）。对话屏与向导预览共用这一个类名：
    两处都是"图下面的一行小字"，措辞由 `chart.js` 的 `mapNoteText()` 统一给。 */
-.ech-mapnote{margin:6px 0 0;font-size:11px;line-height:1.5;color:var(--c-text-muted)}
+.ech-mapnote{margin:6px 0 0;font-size:11px;line-height:1.6;color:var(--c-text-muted)}
 .caret{display:inline-block;width:7px;height:15px;background:var(--c-accent);vertical-align:-2px;margin-left:2px;animation:agent-blink 1s step-end infinite}
 @keyframes agent-blink{50%{opacity:0}}
 
@@ -1346,7 +1349,9 @@ input,select,textarea,button{font-family:inherit}
    卡头的首个子元素是一枚 `<label>` ⇒ 那条规则**一个元素都匹配不上**（彻底空转）。
    两种情形下裸 `.ext-grip` 的行为都一样（`color` 本来就自带）⇒ 前缀继续写：
    要么它匹配手柄、要么谁都不匹配，**没有一种会让这两句失效**。
-   ⛔ 别写 `color:inherit`：`test_文字色只准走_token_或白` 只放行 token 与 `#fff`。 */
+   ⛔ 别写 `color:inherit`：手柄要**比标题淡一档**，继承就是跟标题同色。
+   （2026-11-07 订正：闸门**已放行** `inherit` —— 它本来就跟着父级/主题走。这条禁令
+    现在是**设计**给的，不再拿闸门当理由。） */
 .ext-card-title>span.ext-grip{color:var(--c-text-muted);font-size:12px;font-weight:400}
 .ext-grip:active{cursor:grabbing}
 .ext-card.is-dragging{opacity:.45}
@@ -3415,9 +3420,11 @@ body.col-resizing iframe{pointer-events:none}
    文件名文字之前 —— `.fl-name` 是 `nowrap` + `ellipsis`，标记在内联流里会跟着
    一起被截断，这正是"放前面"的理由（放后面的话，长文件名一截就把它吃掉了）。
    ⚠️ `vertical-align` 微调一下，否则 10px 的行盒会让 13px 的文字基线偏。 */
-.fl-new{display:inline-block;margin-right:5px;padding:0 4px;border-radius:3px;
-  background:var(--c-accent);color:var(--c-on-accent);font-size:10px;
-  line-height:15px;font-weight:600;vertical-align:1px}
+/* 同 `.nav-badge`：10px 在闭集之外、3px 也是就地发明的圆角 ⇒ 走 11px + `--radius-code`。
+   `line-height:15px` 换成 1.4（11×1.4=15.4，视觉高度基本不动）。 */
+.fl-new{display:inline-block;margin-right:5px;padding:0 4px;border-radius:var(--radius-code);
+  background:var(--c-accent);color:var(--c-on-accent);font-size:11px;
+  line-height:1.4;font-weight:600;vertical-align:1px}
 /* 🔴 长文件名**必须截断**（`min-width:0` + `ellipsis`）：中文文件名可以很长，
    不截的话这一行的「下载/删除」两颗按钮会被挤出可视区 —— 而它们才是这一行的用处。 */
 .fl-name{font-size:13px;color:var(--c-text);white-space:nowrap;overflow:hidden;
@@ -3584,7 +3591,7 @@ body.col-resizing iframe{pointer-events:none}
   padding:6px 8px;border-radius:var(--radius-xs);background:var(--c-surface-alt)}
 .pv-docx-host{flex:1 1 auto;min-height:0;overflow:auto;
   border:1px solid var(--c-border-light);border-radius:var(--radius-xs);
-  background:var(--c-surface);color:var(--c-text-primary)}
+  background:var(--c-surface);color:var(--c-text)}
 .pv-docx-host .docx-wrapper{background:transparent;padding:10px 12px}
 .pv-docx-host .docx-wrapper>section.pv-docx-page{background:transparent;
   box-shadow:none;padding:0;margin-bottom:16px}
@@ -3616,7 +3623,7 @@ body.col-resizing iframe{pointer-events:none}
 .att-strip{display:flex;align-items:center;gap:var(--space-2);margin-bottom:7px}
 .att-chips{flex:1;min-width:0;display:flex;flex-wrap:nowrap;gap:var(--space-2);
   overflow-x:auto;overflow-y:hidden;padding-bottom:2px}
-.att-chip{display:inline-flex;align-items:center;gap:5px;max-width:260px;
+.att-chip{display:inline-flex;align-items:center;gap:var(--space-1);max-width:260px;
   padding:3px 4px 3px 8px;border:1px solid var(--c-border);border-radius:var(--radius-xs);
   background:var(--c-surface-alt);font-size:11px;color:var(--c-text-secondary)}
 /* 🔴 解析失败的**必须与已就绪的肉眼可分**：它照样在列表里（服务端刻意不筛 status），
@@ -3689,7 +3696,7 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ `.att-strip`（定位层）与 `.att-chips`（滚动层）两层**照旧**：一个行容器 +
    一个可滚动子项，这一层今天没有常驻元素，将来要加"不跟着滚"的东西仍住这一层。 */
 .att-rows{margin-bottom:7px}
-.att-row{display:flex;gap:6px;align-items:flex-start;font-size:11px;line-height:1.6;
+.att-row{display:flex;gap:var(--space-2);align-items:flex-start;font-size:11px;line-height:1.6;
   color:var(--c-danger-text)}
 .att-row-i{display:inline-flex;flex-shrink:0;margin-top:2px}
 .att-row-i svg{width:12px!important;height:12px!important}
@@ -3698,7 +3705,7 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ 它是 `.composer` 的**直接子元素**且带 `v-if` —— 这正是 `checks/
    filesview_struct_check.js` 那条 Ⓥ23 允许的形状（没录过音时**一行都不占**）；
    ⛔ 别把这一行塞进 `.composer-box` 里：那会把输入框那格挤窄。 */
-.rec-err{display:flex;gap:6px;align-items:flex-start;margin-bottom:7px;
+.rec-err{display:flex;gap:var(--space-2);align-items:flex-start;margin-bottom:7px;
   font-size:11px;line-height:1.6;color:var(--c-danger-text)}
 .rec-err svg{width:12px!important;height:12px!important;flex-shrink:0;margin-top:2px}
 /* 🆕 2026-10-07：「+ 文件」搬进 `.composer-foot`（原来是 `.att-bar` 独占一行，
@@ -4692,7 +4699,7 @@ body.col-resizing iframe{pointer-events:none}
   justify-content:center;padding:24px;background:rgba(8,14,26,.46)}
 .rpt-aud{display:flex;flex-direction:column;width:min(960px,100%);
   max-height:min(86vh,780px);background:var(--c-surface);color:var(--c-text);
-  border:1px solid var(--c-border);border-radius:var(--radius-lg,10px);
+  border:1px solid var(--c-border);border-radius:var(--radius);
   box-shadow:0 18px 48px rgba(8,14,26,.28);overflow:hidden}
 .rpt-aud-head{display:flex;align-items:center;gap:var(--space-2);padding:12px 16px;
   border-bottom:1px solid var(--c-border-light);flex-shrink:0}
@@ -4705,7 +4712,7 @@ body.col-resizing iframe{pointer-events:none}
   font-size:12px;background:var(--c-surface);border:1px solid var(--c-border-light);
   border-radius:var(--radius-xs);padding:10px 12px}
 .rpt-aud-err{color:var(--c-danger);word-break:break-word}
-.rpt-aud-warn{color:var(--c-warn);font-size:12px;line-height:1.7}
+.rpt-aud-warn{color:var(--c-warning-text);font-size:12px;line-height:1.7}
 .rpt-aud-json{margin:0;padding:10px 12px;border-radius:var(--radius-xs);
   background:var(--c-surface);border:1px solid var(--c-border-light);
   color:var(--c-text-secondary);font-family:var(--font-mono);font-size:11px;
@@ -5288,7 +5295,7 @@ body.col-resizing iframe{pointer-events:none}
   justify-content:center;padding:24px;background:rgba(8,14,26,.46)}
 .rpt-pv{display:flex;flex-direction:column;width:min(880px,100%);max-height:min(80vh,720px);
   background:var(--c-surface);color:var(--c-text);border:1px solid var(--c-border);
-  border-radius:var(--radius-lg,10px);box-shadow:0 18px 48px rgba(8,14,26,.28);overflow:hidden}
+  border-radius:var(--radius);box-shadow:0 18px 48px rgba(8,14,26,.28);overflow:hidden}
 .rpt-pv-head{display:flex;align-items:center;gap:var(--space-2);padding:12px 16px;
   border-bottom:1px solid var(--c-border-light);flex-shrink:0}
 .rpt-pv-name{flex:1;font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;
@@ -5315,7 +5322,7 @@ body.col-resizing iframe{pointer-events:none}
    "耗时 30ms、20 行、已按权限过滤、未脱敏" 里最容易看错的是最后那个否定。 */
 .rpt-pv-meta{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:10px;font-size:11px;
   color:var(--c-text-muted)}
-.rpt-pv-warn{color:var(--c-warn)}
+.rpt-pv-warn{color:var(--c-warning-text)}
 /* 跑不通的横幅：**常驻在 Tab 外**（M1 默认停在口径说明，那页本来没有数也没有图）。
    🔴 上色只走 token —— 写死 hex 在深色主题下会跟底一起沉下去。 */
 .rpt-pv-alert{margin:0 16px 0;padding:8px 10px;border-radius:var(--radius-xs);
@@ -5350,7 +5357,7 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-exp-mask{position:fixed;inset:0;z-index:2200;display:flex;align-items:center;
   justify-content:center;background:rgba(0,0,0,.42);padding:24px}
 .rpt-exp{width:min(860px,96vw);height:min(640px,92vh);display:flex;flex-direction:column;
-  background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-md);
+  background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);
   box-shadow:var(--shadow-lg);overflow:hidden}
 .rpt-exp-head{display:flex;align-items:center;gap:var(--space-2);padding:10px 16px;
   border-bottom:1px solid var(--c-border-light);flex-shrink:0}
@@ -5379,7 +5386,7 @@ body.col-resizing iframe{pointer-events:none}
   margin: 2px 0 8px;
   padding: 4px 8px;
   font-size: 12px;
-  color: var(--c-text-2);
+  color: var(--c-text-secondary);
   background: var(--c-bg);
   border-left: 2px solid var(--c-border);
   border-radius: 4px;

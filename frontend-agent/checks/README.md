@@ -587,7 +587,8 @@
 > 🔴 药丸的底刻意用 `--c-surface-alt` 而⛔ 不是 `--c-surface`（行底）：两者相同 ⇒ 药丸**静默消失**
 > （同 TracePanel 那四枚砖的教训），Ⓕ21 把这条判住。`font-size:11px` / `line-height:1.4` /
 > `var(--radius-xs)` 都落在 `test_agent_css_scale.py` 的封闭集里，⛔ 没照抄 `.fl-new` 的 `10px`/`15px`/`3px`
-> （那三个是**先前就存在**的越界值）。
+> （那三个是**先前就存在**的越界值）。✅ 2026-11-07：`.fl-new` 自己也收进基准了（11px / 1.4 /
+> `--radius-code`），那句"先前就有"只作历史记录看。
 > 🔴🆕 顺手修掉一处**从写下来那天起一次都没赢过**的样式：`.fl-ico svg{width:16px;height:16px}` 少了
 > `!important`，而 `icons.js` 的 `I()` 发的是**内联** `width:18px`（同 `.att-chip-i svg` / 断言 Ⓥ16 / 变异 Z4）。
 > ⚠️ 本批**没有 `.py` 改动** ⇒ 不用重启 :8000；但改了 `.vue` / CSS ⇒ **要重建产物**。

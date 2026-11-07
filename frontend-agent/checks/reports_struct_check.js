@@ -3777,8 +3777,11 @@ const MUTATIONS = [
 
   ['RC4 🔴 对比行的底改成卡片底（深色下与卡同色 ⇒ 静默消失）',
    '../src/octoever/static/css/agent.css',
-   [['.rpt-prev-cmp {\n  margin: 2px 0 8px;\n  padding: 4px 8px;\n  font-size: 12px;\n  color: var(--c-text-2);\n  background: var(--c-bg);',
-     '.rpt-prev-cmp {\n  margin: 2px 0 8px;\n  padding: 4px 8px;\n  font-size: 12px;\n  color: var(--c-text-2);\n  background: var(--c-surface);']],
+   /* ⚠️ 锚点里的字色 2026-11-07 由 `--c-text-2`（**全仓从未定义过**，那条声明一直是失效的）
+      改成 `--c-text-secondary`。本变异的判据是**底色**（`red` 写的是 `--c-bg`），
+      换字色只是跟着源码走 —— ⛔ 别顺手把这个变异删了。 */
+   [['.rpt-prev-cmp {\n  margin: 2px 0 8px;\n  padding: 4px 8px;\n  font-size: 12px;\n  color: var(--c-text-secondary);\n  background: var(--c-bg);',
+     '.rpt-prev-cmp {\n  margin: 2px 0 8px;\n  padding: 4px 8px;\n  font-size: 12px;\n  color: var(--c-text-secondary);\n  background: var(--c-surface);']],
    '`--c-bg`'],
 
   /* ── 🆕 批 A ── */

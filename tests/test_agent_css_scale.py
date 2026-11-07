@@ -43,6 +43,25 @@ _APP_VUE = _REPO / "frontend-agent" / "src" / "App.vue"
 # ⚠️ 它们**只准出现在注释里**，而 `_css()` 会先把注释抹掉 ⇒ 判据不会被注释误伤。
 _装饰语义近亲 = ("#4ade80", "#facc15", "#fb923c", "#f87171", "#a78bfa")
 
+# ═══ 两档尺度：共享壳 vs 报告屏（2026-11-07）══════════════════════════════════
+# 🔴 `agent.css` 里其实是**两套尺度**，不是一套：
+#   · **共享壳**（侧栏 / 对话 / 任务 / 工具 / 外部工具 / 统计 / 评估）—— 下面这四组；
+#   · **报告屏**（`ReportsView`，`.rpt-*` 规则 + `.rpt-view{--rp-*, --rpt-fs}` 作用域）
+#     —— 2026-10-31 按用户给的原型**整屏重做**（用户原话「完全参照我的来设计」），
+#     带的是原型自己的字号/行高/间距/圆角三套值，与共享壳并存。
+#
+# ⚠️ 所以 `_RPT_*` 不是"给漂移补白名单"，而是把**已经存在的一个作用域**写下来：
+#    报告屏的**颜色**早就这么做了（`--rp-*` 只在 `.rpt-view` 里定义，⛔ 不抬成全局
+#    token，那会把对话/任务/统计一起染色）—— 字号/行高/间距当时没跟上而已。
+#    ⇒ 判据从"全文件一个闭集"变成"**按作用域各一个闭集**"，并新增
+#    `test_报告屏的档位不许漏到共享壳`：那才是这套皮肤真正的风险（漏出去 = 对话
+#    和任务卡忽然跟报告屏一个字号，且没有任何报错）。
+#
+# 🔴 仍欠一步（**未做，别当成已完成**）：报告屏那套里还有**四对只差 0.5px 的字号**
+#    （10/10.5、11.5/12.5/13.5…）+ 手调间距。要么收敛成整数档、要么给它们起名
+#    （`--rpt-fs-*`）—— 两条都得先看一眼屏，是**设计决定**，不归闸门管。
+#    记账见 `docs/pending-worklist.md` F-1。
+
 # 允许的档位。加档位 = 改这里 + 一条理由，别在 CSS 里就地发明。
 _FONT_SIZES = {"9px", "11px", "12px", "13px", "15px", "17px", "20px", "22px", "0"}
 #                     ↑ 9px 是 `.tp-round>summary::before` 的 ▸ 三角，刻意比同级文字小一档
@@ -60,7 +79,64 @@ _GAP = {"var(--space-1)", "var(--space-2)", "var(--space-3)",
 #  ⇒ 四角写法是必需的，而它仍然是 **token 派生的**（⛔ 不是就地发明的 8px）。
 _RADII = {"var(--radius)", "var(--radius-sm)", "var(--radius-xs)",
           "var(--radius-pill)", "var(--radius-code)", "50%", "0 2px 2px 0",
-          "var(--radius-sm) var(--radius-sm) 0 0"}
+          "var(--radius-sm) var(--radius-sm) 0 0",
+          # 🆕 `0` = **明确取消**父级给的圆角（`.stv-bw .stv-raw` 那条：它接着上一条
+          #    `border-top` 展开，四角必须是方的）。它与"漏写 token"不同 ——
+          #    漏写是**继承**，`0` 是**声明**。⛔ 别拿它去顶替别的档位。
+          "0"}
+
+# 报告屏（`.rpt-*` 作用域）自己的档位。⚠️ 每一条都对应原型里的一个角色，
+# 不是"多测出来一个数"——加档位同样要改这里 + 写理由。
+# ⚠️ 先写"**只有报告屏才有**"的那几档，再由它们拼出 `_RPT_*`。
+#    为什么不让 `test_报告屏的档位不许漏到共享壳` 用 `_RPT_* - _*` 现算：那样一来，
+#    有人把 `13.5px` 加进 `_FONT_SIZES`（= 最常见的"修闸门"手法）之后，这个差集
+#    就**悄悄空了**，漏到共享壳的那一处再也不报 —— 判据必须钉在**字面**上。
+_RPT_ONLY_FONT_SIZES = {
+    "10px",      # 徽标 / 极小小字（左栏分组名旁边那颗数）
+    "10.5px",    # 表格里的小标签（`.rpt-group-n` / `.rpt-bind-req`）
+    "11.5px",    # 左栏分组名（与搜索框 13px 之间的一档）
+    "12.5px",    # 正文引子（`.rpt-lede` / 模板说明）
+    "13.5px",    # 列表项主名（`.rpt-item-name`）
+    "14px",      # 审核/预览弹窗的标题行
+    "21px",      # 右栏大数字（`.rpt-*` 的 KPI 值）
+    "var(--rpt-fs)",  # 页头三 tab + 搜索框，见 `.rpt-view` 那条注释
+}
+_RPT_ONLY_LINE_HEIGHTS = {
+    "1.25", "1.3", "1.5", "1.65", "1.7", "1.85",
+    "15px", "16px", "18px",   # 固定高度的小胶囊（要与 height 对齐）
+}
+_RPT_ONLY_GAP = {
+    "2px", "4px", "5px", "6px", "7px", "8px", "9px", "10px", "12px", "16px",
+    "20px", "22px",
+    # 简写两值：横竖不同（原型的行内标签就是 2px 8px）
+    "2px 8px", "2px var(--space-3)", "4px 14px", "6px 12px", "6px 14px",
+    "8px 12px", "var(--space-2) var(--space-3)",
+}
+_RPT_ONLY_RADII = {
+    "3px", "4px", "5px", "6px", "7px", "8px", "10px", "20px", "999px",
+    "2px 2px 0 0",
+    # 🔴 `var(--radius-md)` / `var(--radius-lg)` **刻意不在**任何一份白名单里：
+    #    这两个 token 全仓从来没定义过 ⇒ `var(--radius-md)` 整条声明失效（四角变直角，
+    #    不报错），`var(--radius-lg,10px)` 靠回退值装成 10px。2026-11-07 已统一改成
+    #    `var(--radius)` —— 留着这两个名字等于留着"写个不存在的 token 也不报错"的路。
+}
+
+_RPT_FONT_SIZES = _FONT_SIZES | _RPT_ONLY_FONT_SIZES
+_RPT_LINE_HEIGHTS = _LINE_HEIGHTS | _RPT_ONLY_LINE_HEIGHTS
+_RPT_GAP = _GAP | _RPT_ONLY_GAP
+_RPT_RADII = _RADII | _RPT_ONLY_RADII
+
+
+# 报告屏作用域的判定：**选择器里出现 `.rpt-`**。
+# ⚠️ `.tk-btn.rpt-wizard-btn` 也算（它是向导那颗按钮，类名直挂 `rpt-`）——
+#    判据是"这条规则在为报告屏服务"，不是"类名前缀必须是 rpt"。
+_RPT_SCOPE_MARK = ".rpt-"
+
+# 由 JS 在行内**写入**、CSS 侧只读的变量（`AgentConfigPanel.vue` 的 `fillStyle()`）。
+# 它们当然不在 CSS 里有定义 —— 但**只有**这一份名单可以例外，且必须带理由。
+_INLINE_SET_TOKENS = {
+    "--slider-p",  # 滑块左半段填充位置，见 agent.css 轨道那条长注释
+}
 
 # 「浅底深字」三兄弟：值只能出现在 token 定义行里
 _TEXT_TOKENS = ("--c-warning-text", "--c-success-text", "--c-danger-text")
@@ -86,37 +162,148 @@ def _values(css: str, prop: str) -> set[str]:
     return set(re.findall(rf"(?<![-\w]){prop}:([^;{{}}]+)", css))
 
 
-def _dark_block() -> str:
-    m = re.search(r'\[data-theme="dark"\]\s*\{(.*?)\}', _css(), re.DOTALL)
-    assert m, "深色块没了 —— 要么被删了，要么花括号被打断（那会让这条静默跳过）"
-    return m.group(1)
+def _rules() -> list[tuple[str, str]]:
+    """（选择器, 规则体），**按作用域判档位的前提**。
+
+    ⚠️ 只做一层切分：`@media` 里包着的规则照样取得出来（媒体查询那段文字会并进
+    选择器字符串），`@keyframes` 的 `0%` / `100%` 也取得到。覆盖是否完整由
+    `test_规则解析必须无损` 现算兜底 —— ⛔ 别靠"看着像"。
+    """
+    return [(s.strip(), b) for s, b in
+            re.findall(r"([^{}]+)\{([^{}]*)\}", _css())]
+
+
+def _split_by_scope(prop: str) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """把某个属性的取值按作用域分两份：`{取值: [用到它的选择器...]}`。
+
+    🔴 取值**必须 `strip()`**：旧写法直接用正则捕获，于是 `font-size: 12px`（冒号后带空格）
+    被当成与 `12px` **两个**值 —— 那条"字号越界"里就混着一个纯属空格的幻影。
+    不是放宽，是把比较口径修对（同一个值只能是一个值）。
+    """
+    shared: dict[str, list[str]] = {}
+    rpt: dict[str, list[str]] = {}
+    for sel, body in _rules():
+        bucket = rpt if _RPT_SCOPE_MARK in sel else shared
+        for m in re.finditer(rf"(?<![-\w]){prop}:([^;{{}}]+)", body):
+            bucket.setdefault(m.group(1).strip(), []).append(sel.replace("\n", " "))
+    return shared, rpt
+
+
+def _bad_by_scope(prop: str, shared_ok: set[str], rpt_ok: set[str]) -> str:
+    """越界报告（空串 = 全过）。共享壳与报告屏**各查各的**，报错时点名选择器。"""
+    shared, rpt = _split_by_scope(prop)
+    out = []
+    bad_s = {v: s for v, s in shared.items() if v not in shared_ok}
+    bad_r = {v: s for v, s in rpt.items() if v not in rpt_ok}
+    if bad_s:
+        out.append(f"共享壳越界：{bad_s}")
+    if bad_r:
+        out.append(f"报告屏越界：{bad_r}")
+    return "；".join(out)
+
+
+def test_规则解析必须无损():
+    """按作用域判档位的**前提**：`_rules()` 切出来的规则覆盖了全文的每一条声明。
+
+    🔴 漏切一条规则 = 那条规则上的新档位**静默放行**（它没进任何一份集合），
+    而闸门照样绿 —— 这正是"装置本身有洞"的形状。⛔ 别把这条删了再谈别的。
+
+    变异：把 `_rules` 的正则改成 `r"([^{}]+)\\{\\}"`（只留选择器、不吃规则体）⇒ 红。
+    """
+    props = ("font-size", "line-height", "gap", "border-radius")
+    walked: dict[str, set[str]] = {p: set() for p in props}
+    for _, body in _rules():
+        for p in props:
+            walked[p].update(m.group(1).strip()
+                             for m in re.finditer(rf"(?<![-\w]){p}:([^;{{}}]+)", body))
+    css = _css()
+    for p in props:
+        flat = {v.strip() for v in _values(css, p)}
+        missing = flat - walked[p]
+        assert not missing, f"{p} 有取值没被任何规则收进去（切分漏了）：{sorted(missing)}"
 
 
 def test_font_size_scale_是闭集():
-    """字号只有白名单里那几档。
+    """字号只有白名单里那几档 —— **共享壳与报告屏各一套**（见文件头"两档尺度"）。
 
-    变异：把任意一处 `font-size:11px` 改成 `font-size:10.5px`（回到收敛前那半档）⇒ 红。
+    变异：把任意一处共享壳的 `font-size:11px` 改成 `10.5px` ⇒ 红；
+          把 `.rpt-item-name` 的 13.5px 挪到 `.nav-badge` 上 ⇒ 红（漏到共享壳）。
     """
-    bad = _values(_css(), "font-size") - _FONT_SIZES
-    assert not bad, f"字号越界（新增档位要改 _FONT_SIZES 并写理由）：{sorted(bad)}"
+    bad = _bad_by_scope("font-size", _FONT_SIZES, _RPT_FONT_SIZES)
+    assert not bad, f"字号越界（新增档位要改白名单并写理由）：{bad}"
 
 
 def test_line_height_是闭集():
     """变异：把任意一处 `line-height:1.75` 改成 `1.72` ⇒ 红。"""
-    bad = _values(_css(), "line-height") - _LINE_HEIGHTS
-    assert not bad, f"行高越界：{sorted(bad)}"
+    bad = _bad_by_scope("line-height", _LINE_HEIGHTS, _RPT_LINE_HEIGHTS)
+    assert not bad, f"行高越界：{bad}"
 
 
 def test_gap_必须走_spacing_token():
     """间距只有 5 档 token（外加 0/1px）。变异：把任意 `gap:var(--space-3)` 改回 `gap:7px` ⇒ 红。"""
-    bad = _values(_css(), "gap") - _GAP
-    assert not bad, f"gap 越界（0/1px 之外的间距都要用 --space-N）：{sorted(bad)}"
+    bad = _bad_by_scope("gap", _GAP, _RPT_GAP)
+    assert not bad, f"gap 越界（0/1px 之外的间距都要用 --space-N）：{bad}"
 
 
 def test_border_radius_必须走_token():
     """圆角只有 token + 两个形状值。变异：把任意 `border-radius:var(--radius-pill)` 改成 `10px` ⇒ 红。"""
-    bad = _values(_css(), "border-radius") - _RADII
-    assert not bad, f"圆角越界：{sorted(bad)}"
+    bad = _bad_by_scope("border-radius", _RADII, _RPT_RADII)
+    assert not bad, f"圆角越界：{bad}"
+
+
+def test_报告屏的档位不许漏到共享壳():
+    """报告屏那三套档（10.5 / 1.7 / 7px 那些）**只准出现在 `.rpt-*` 规则里**。
+
+    🔴 这才是"两档尺度"真正的风险：报告屏是按原型整屏重做的皮肤，它的字级/间距是
+    **为那一屏**调的。一旦有人把 `.rpt-item-name{font-size:13.5px}` 抄到任务卡或
+    对话上，两侧的字级就正式分叉 —— 不报错、不白屏，只是"看着哪儿不对"，
+    而上面那四条闭集闸门**全都绿**（值本身在两份白名单里都有）。
+    ⇒ 判据在**作用域**上，不在取值上。
+
+    ⚠️ 反向不测：报告屏里用共享壳的档（11/12/13、`--space-*`）完全合法 ——
+    原型自己也用这些值，⛔ 别为此加断言。
+
+    变异：把 `.nav-badge` 的 `font-size:11px` 改成 `13.5px` ⇒ 红。
+    """
+    leaked = []
+    for prop, rpt_only in (
+        ("font-size", _RPT_ONLY_FONT_SIZES),
+        ("line-height", _RPT_ONLY_LINE_HEIGHTS),
+        ("gap", _RPT_ONLY_GAP),
+        ("border-radius", _RPT_ONLY_RADII),
+    ):
+        shared, _ = _split_by_scope(prop)
+        leaked += [f"{prop}:{v} ← {s}" for v, sels in shared.items() if v in rpt_only
+                   for s in sels]
+    assert not leaked, (
+        "报告屏的档位漏到了共享壳（这套皮肤只服务报告屏）：" + "；".join(leaked))
+
+
+def test_用到的_token_必须定义过():
+    """`var(--x)` 里的 `--x` 必须在同一个文件里有定义（或落在 `_INLINE_SET_TOKENS` 里）。
+
+    🔴 这是**静默**的一类：`border-radius:var(--radius-md)` 在 `--radius-md` 没定义时
+    不是报错，是**整条声明失效** ⇒ 四角变直角；`color:var(--c-warn)` 同理 ⇒ 字色退回
+    **继承**（警告文案看着与正文一模一样）。2026-11-07 实测全文件 6 个：
+    `--c-warn`×2、`--c-text-primary`、`--c-text-2`、`--radius-md`、`--radius-lg`，
+    加上一条合法的 `--slider-p`。全部已修，这条闸门留着拦下一批。
+
+    ⚠️ 只查 `var(` 的**第一层**（`var(--a, var(--b))` 的两个都收），不展开嵌套语义。
+
+    变异：把任意 `var(--radius-sm)` 改成 `var(--radius-mid)` ⇒ 红。
+    """
+    css = _css()
+    defined = set(re.findall(r"(--[\w-]+)\s*:", css))
+    used = set(re.findall(r"var\(\s*(--[\w-]+)", css))
+    missing = used - defined - _INLINE_SET_TOKENS
+    assert not missing, (
+        f"引用了不存在的 token（声明会整条失效、且不报错）：{sorted(missing)}")
+
+
+def _dark_block() -> str:
+    m = re.search(r'\[data-theme="dark"\]\s*\{(.*?)\}', _css(), re.DOTALL)
+    assert m, "深色块没了 —— 要么被删了，要么花括号被打断（那会让这条静默跳过）"
+    return m.group(1)
 
 
 def test_浅底深字只准出现在_token_定义行():
@@ -184,11 +371,26 @@ def test_装饰只留品牌渐变():
     #    🔄 同日再放宽一格：
     #    白名单从 `.stats-view` 扩到 `.main`（用户要**所有 tab** 都有底纹）——`.main` 是
     #    7 屏共享的画布，所以这一格**仍然是"一处"**，不是"到处都能加"。
-    _底纹准许 = {".main"}
-    bad_radial = [sel.strip() for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
-                  if "radial-gradient" in body and sel.strip() not in _底纹准许]
+    #    🆕 2026-11-07 再放宽**一格**（第三处，也是最后一处）：报告屏的模板卡
+    #    `.rpt-tplcard` 左上角那道品牌蓝淡纹（原型里就有，用户「完全参照我的来设计」）。
+    #    ⚠️ 这次不只登记"哪里可以"，还登记 **用哪个 token** —— 洗色必须由那一屏的
+    #    品牌色兑出来，⛔ 不许改用 `--c-danger`/`--c-warning` 那类语义色（那才是当初
+    #    禁它的理由：颜色既当信号又当装饰就不再是信号）。
+    _底纹准许 = {".main": "--c-accent", ".rpt-tplcard": "--rp-primary"}
+    bad_radial, wrong_hue = [], []
+    for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        sel = sel.strip()
+        if "radial-gradient" not in body:
+            continue
+        if sel not in _底纹准许:
+            bad_radial.append(sel)
+        elif f"var({_底纹准许[sel]})" not in body:
+            wrong_hue.append(sel)
     assert not bad_radial, (
         f"径向洗色只准出现在 {sorted(_底纹准许)} 里，这些地方也有：{bad_radial}")
+    assert not wrong_hue, (
+        f"洗色没走各自登记的品牌 token（{_底纹准许}）：{wrong_hue} —— "
+        "⛔ 别拿语义色（danger/warning/success）当装饰")
     assert re.search(r"--grad-brand:\s*linear-gradient\(", css), "--grad-brand 的定义没了"
     for sel in (".sidebar-brand .logo", ".msg.assistant .msg-avatar"):
         m = re.search(rf"{re.escape(sel)}\{{([^}}]*)\}}", css)
@@ -399,10 +601,14 @@ def test_文字色只准走_token_或白():
 
     变异：把任一 `color:var(--c-success-text)` 改回 `#0a7a55`（或任意 hex）⇒ 红。
     """
+    # 🔴 关键字 `inherit` / `currentColor` 放行：它们**逐字**就是"跟着父级/主题走"，
+    #    正是这条闸门要的效果 —— 危险的是写死一个色值。2026-11-07 之前没放行，
+    #    于是 7 处"胶囊/图标沿用所在按钮的字色"被判成越界（假红把真问题埋在噪音里）。
+    _跟随 = ("inherit", "currentcolor")
     bad = {m.group(1).strip()
            for m in re.finditer(r"(?<![-\w])color:\s*([^;}]+)", _css())
            if not m.group(1).strip().startswith(("var(", "color-mix("))
-           and m.group(1).strip().lower() not in ("#fff", "#fff!important")}
+           and m.group(1).strip().lower() not in ("#fff", "#fff!important") + _跟随}
     assert not bad, f"硬编码字色（深色下不会跟着变）：{sorted(bad)}"
 
 
@@ -964,4 +1170,65 @@ MUTATIONS = [
       ".trace-panel .tp-round.rc7{--rc:#059669}\n"),
      "",
      "tests/test_agent_css_scale.py::test_轮次色档_相邻不同色且取模数等于档数"),
+
+    # ── 🆕 2026-11-07（F-1 第 1 刀）：按作用域分两档 + 三个"静默失效"闸门 ────────
+    # B20 是**成对**的（与 B17 同理）：光把 `.nav-badge` 改成 13.5px 的话，
+    # `test_font_size_scale_是闭集` 会先红，那条作用域闸门就永远没被单独证明过。
+    # 所以先把 13.5px **加进** `_FONT_SIZES`（= 最常见的"修闸门"手法），让闭集那条过，
+    # 于是能红的只剩"它不该出现在共享壳里"。
+    ("B20 共享壳用了报告屏的档位（且顺手把它加进了共享白名单）",
+     [
+         # ⚠️ 这两段字面量**必须分行写**：本文件里那行定义与这条变异是同一个字符串，
+         #    整行写成一份的话 `mutate.py` 会数到 2 处（B20 第一次跑就是这么失败的）。
+         #    AST 抠字面量时隐式拼接会合成一行，文件里的字节却不同 ⇒ 锚点唯一。
+         ("tests/test_agent_css_scale.py",
+          [('_FONT_SIZES = {"9px", "11px", "12px", "13px", '
+            '"15px", "17px", "20px", "22px", "0"}',
+            '_FONT_SIZES = {"9px", "11px", "12px", "13px", "13.5px", '
+            '"15px", "17px", "20px", "22px", "0"}')]),
+         ("src/octoever/static/css/agent.css",
+          [("  font-size:11px;font-weight:600;line-height:1;display:inline-flex;align-items:center;",
+            "  font-size:13.5px;font-weight:600;line-height:1;display:inline-flex;align-items:center;")]),
+     ],
+     "tests/test_agent_css_scale.py::test_报告屏的档位不许漏到共享壳"),
+
+    ("B21 引用一个不存在的 token（整条声明失效、四角变直角、不报错）",
+     "src/octoever/static/css/agent.css",
+     "border-radius:var(--radius-sm);background:var(--c-danger);color:var(--c-on-accent);",
+     "border-radius:var(--radius-mid);background:var(--c-danger);color:var(--c-on-accent);",
+     "tests/test_agent_css_scale.py::test_用到的_token_必须定义过"),
+
+    ("B22 共享壳的间距就地发明（`--space-1` 改回 5px）",
+     "src/octoever/static/css/agent.css",
+     ".att-chip{display:inline-flex;align-items:center;gap:var(--space-1);max-width:260px;",
+     ".att-chip{display:inline-flex;align-items:center;gap:5px;max-width:260px;",
+     "tests/test_agent_css_scale.py::test_gap_必须走_spacing_token"),
+
+    ("B23 报告屏多出半档字号（12.5px → 12.75px）",
+     "src/octoever/static/css/agent.css",
+     ".rpt-lede{margin:7px 0 0;font-size:12.5px;line-height:1.65;color:var(--rp-ink-3);",
+     ".rpt-lede{margin:7px 0 0;font-size:12.75px;line-height:1.65;color:var(--rp-ink-3);",
+     "tests/test_agent_css_scale.py::test_font_size_scale_是闭集"),
+
+    ("B24 报告屏的洗色借用了语义色相（品牌蓝 → danger）",
+     "src/octoever/static/css/agent.css",
+     "      color-mix(in srgb,var(--rp-primary) 8%,transparent) 0%, transparent 70%),",
+     "      color-mix(in srgb,var(--c-danger) 8%,transparent) 0%, transparent 70%),",
+     "tests/test_agent_css_scale.py::test_装饰只留品牌渐变"),
+
+    ("B25 警告文案写成硬编码字色（深色下不再跟着变）",
+     "src/octoever/static/css/agent.css",
+     ".rpt-pv-warn{color:var(--c-warning-text)}",
+     ".rpt-pv-warn{color:#f59e0b}",
+     "tests/test_agent_css_scale.py::test_文字色只准走_token_或白"),
+
+    # ⚠️ B26 动的是**判据自己的解析器**：漏切一类规则 ⇒ 那些声明根本没进任何集合，
+    # 四条闭集闸门**全绿**。这条变异证明 `test_规则解析必须无损` 真的能拦到它。
+    ("B26 规则切分漏掉一类（含 border-radius 的规则体不收）",
+     "tests/test_agent_css_scale.py",
+     '    return [(s.strip(), b) for s, b in\n'
+     '            re.findall(r"([^{}]+)\\{([^{}]*)\\}", _css())]',
+     '    return [(s.strip(), b) for s, b in\n'
+     '            re.findall(r"([^{}]+)\\{([^{}]*)\\}", _css()) if "border-radius" not in b]',
+     "tests/test_agent_css_scale.py::test_规则解析必须无损"),
 ]
