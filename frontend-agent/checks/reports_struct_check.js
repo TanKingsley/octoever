@@ -67,7 +67,8 @@ const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
   'src/components/ReportFreeDrawer.vue', 'src/components/ReportRunsTable.vue',
   'src/components/ReportExportDialog.vue', 'src/components/ReportPlansTable.vue',
   'src/components/ReportActionsBar.vue', 'src/components/ReportMetricPicker.vue',
-  'src/components/ReportPreviewDialog.vue', 'src/components/ReportTemplateRail.vue']
+  'src/components/ReportPreviewDialog.vue', 'src/components/ReportTemplateRail.vue',
+  'src/components/ReportWizard.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 /** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
 const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
@@ -887,10 +888,22 @@ assert(nodes.some((n) => labelOf(n).includes('产物归档在')),
 /* ── 7. 向导：右栏、不是浮层 ─────────────────────────────────────────────── */
 assert(!tplSrc.includes('ext-sk-mask') && !tplSrc.includes('ext-sk-modal'),
   '🔴 向导⛔ 不再用 `.ext-sk-mask` 浮层（矮屏会整个盖住左栏的模板列表）')
+/* 🆕 拆壳第八块（2026-11-07）：向导正文搬进 `components/ReportWizard.vue`。
+   🔴 两条判据**拆开**，别合回一条 —— 它们守的是两件不同的事：
+     ① 子件里**只有一个**向导 section，且它自己**不写 `v-if`**
+        （子件一挂载就等于"向导开着"；写了 `v-if` 就有两个开关、能出现"挂载了但不显示"）；
+     ② **父屏**把它挂在 `.rpt-pane` 里的 `v-if="wizOpen"` 上 —— 这条才是"不退回浮层"的判据，
+        拆壳后它住在父屏模板里，⛔ 不能继续在子件上找父链（那样 `some(...)` 会**静默放过**）。 */
 const wiz = byCls('rpt-wiz')
-assert(wiz.length === 1 && wiz[0].tag === 'section' && exp(wiz[0], 'if') === 'wizOpen',
-  '🔴 向导是一个 `v-if="wizOpen"` 的 `<section class="rpt-sec rpt-wiz">`')
-assert(wiz.length === 1 && parentsOf(wiz[0]).some((n) => hasCls(n, 'rpt-pane')),
+assert(wiz.length === 1 && wiz[0].tag === 'section' && exp(wiz[0], 'if') === '',
+  '🔴 向导是 `ReportWizard.vue` 里**唯一**一个 `<section class="rpt-sec rpt-wiz">`，'
+  + '且子件自己⛔ 不写 `v-if`（挂载开关只归父屏）')
+const wizHost = nodes.filter((n) => n.tag === 'ReportWizard' && exp(n, 'if') === 'wizOpen')
+assert(wizHost.length === 1,
+  '🔴 父屏要用 `<ReportWizard v-if="wizOpen">` 挂载向导（拆壳后这是唯一的开关）')
+assert(srcOf(VIEW).includes("import ReportWizard from '../components/ReportWizard.vue'"),
+  '🔴 父屏要显式 import `ReportWizard`（组件未注册时模板静默渲染成空标签）')
+assert(wizHost.length === 1 && parentsOf(wizHost[0]).some((n) => hasCls(n, 'rpt-pane')),
   '🔴 向导必须**住在右栏** `.rpt-pane` 里（放到别处就等于退回浮层/新页面）')
 const editor = byCls('rpt-editor')
 assert(editor.length === 1 && exp(editor[0], 'else-if') === 'cur',
@@ -1243,7 +1256,10 @@ assert(wiz2p.length === 2 && attr(wiz2p[0], 'value') === '1' && attr(wiz2p[1], '
   '🔴 向导里必须有两遍式开关（开启 / 兼容单遍），值绑 `wizTwoPass`')
 assert(/const wizTwoPass = ref\('1'\)/.test(script),
   '🔴 向导里那档默认必须是「开启」（`ref(\'1\')`）—— 存量模板不受影响，但新建的默认两遍式')
-assert(/form\.value\.two_pass = wizTwoPass\.value/.test(script),
+/* 拆壳第八块：选择在子件里、赋值在父屏里 ⇒ 这条判据必须**两头都判**，
+   ⛔ 只判一头（子件里存了 `wizTwoPass` 但没 emit / 父屏写死一个字面量）都会是"界面上选了、计划里没有"。 */
+assert(/emit\('apply', \{ out, twoPass: wizTwoPass\.value \}\)/.test(script)
+  && /form\.value\.two_pass = twoPass === '0' \? '0' : '1'/.test(script),
   '🔴🔴 向导那一步的选择必须真的落到 `form.two_pass` —— ⛔ 界面上选了、写表单时写死')
 /* 🆕 批 3（规格 S3-3）：至少一个槽位绑一个指标。不拦 = 一份"整份缺数据"的报告
    照样能存、能定时发信，正文里只有一排「⚠️ 缺数据」。 */
@@ -1507,7 +1523,7 @@ assert(tplSrc.includes('previewOut.range_unapplied') && tplSrc.includes('genOut.
 assert(/const canNext = computed/.test(script) && /const nextWhy = computed/.test(script)
   && /class="tk-dim rpt-wiz-why">\{\{ nextWhy \}\}/.test(tplSrc),
   '🔴 「下一步」灰着时必须在旁边写**缺什么**（`nextWhy`）—— 灰而不说，人原地反复点')
-assert(/wizStep\.value === 3\) return[\s\S]{0,80}wizSel\.value\.length > 0/.test(script),
+assert(/wizStep\.value === 3\) return[\s\S]{0,80}sel\.value\.length > 0/.test(script),
   '🔴 第 3 步没勾任何指标就不许下一步（一条都没选 ⇒ 建一份全缺数据的报告）')
 assert(/function goStep\(k\) \{[\s\S]{0,80}Number\(k\) < wizStep\.value/.test(script),
   '🔴 步骤条只许**往回**跳（⛔ 跳过「确认指标」直接去生成）')
@@ -1515,7 +1531,9 @@ assert(/function goStep\(k\) \{[\s\S]{0,80}Number\(k\) < wizStep\.value/.test(sc
 /* 第 4 步：按下去之前把"要生成什么"摆清楚，并再说一遍日期只作用于这一次。 */
 const sumNode = byCls('rpt-wiz-summary')[0]
 const sumTxt = sumNode ? [labelOf(sumNode)].concat(interpsOf(sumNode)).join(' ') : ''
-assert(!!sumNode && sumTxt.includes('wizSel.length') && sumTxt.includes('pickedNames'),
+/* ⚠️ 勾选在子件里叫 `sel`（`defineModel('sel')`），父屏那份叫 `wizSel`；
+   摘要在子件模板里 ⇒ 判子件那个名字。 */
+assert(!!sumNode && sumTxt.includes('sel.length') && sumTxt.includes('pickedNames'),
   '🔴 确认摘要要写清"已选几条 + 是哪几条"（⛔ 只给一个数字）')
 const rangeNote = (tplSrc.match(/<div v-if="wizRange" class="ext-sk-note">[\s\S]*?<\/div>/) || [''])[0]
 assert(rangeNote.includes('只作用于现在这一次') && rangeNote.includes('不写死日期'),
@@ -3025,9 +3043,11 @@ const MUTATIONS = [
    '必须覆盖 `.rpt-td-act`'],
 
   ['RM6 🔴 向导搬回浮层（矮屏整个盖住左栏的模板列表）',
-   'src/views/ReportsView.vue',
-   [['<section v-if="wizOpen" class="rpt-sec rpt-wiz">',
-     '<div v-if="wizOpen" class="ext-sk-mask"><div class="ext-sk-modal">']],
+   'src/components/ReportWizard.vue',
+   /* 拆壳第八块：`v-if` 已归父屏，这里守的是"不用遮罩浮层"那半边 —— 把 mask 类挂回 section
+      就等于退回浮层形态（判据 `!tplSrc.includes('ext-sk-mask')` 当场红）。 */
+   [['<section class="rpt-sec rpt-wiz">',
+     '<section class="rpt-sec rpt-wiz ext-sk-mask">']],
    '不再用 `.ext-sk-mask`'],
 
   ['RM7 🔴 运行记录凭空加一列「耗时」（后端没这个字段 ⇒ 只能编）',
@@ -3292,18 +3312,23 @@ const MUTATIONS = [
    '只能用**服务端给的** option'],
 
   ['RB4 🔴 向导里那档默认不再是「开启」（默认跟随模板 ⇒ 新报告跑的是单遍）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [["const wizTwoPass = ref('1')", "const wizTwoPass = ref('')"]],
    '向导里那档默认必须是「开启」'],
 
   ['RX1 🔴 向导少了「兼容单遍」那档（存量模板没得选，只能硬开两遍式）',
-   'src/views/ReportsView.vue',
-   [['                <label>\n                  <input type="radio" name="wiz-2pass" value="0" v-model="wizTwoPass" />\n                  兼容单遍（存量模板）\n                </label>\n', '']],
+   'src/components/ReportWizard.vue',
+   [['          <label>\n            <input type="radio" name="wiz-2pass" value="0" v-model="wizTwoPass" />\n            兼容单遍（存量模板）\n          </label>\n', '']],
    '向导里必须有两遍式开关'],
 
   ['RX2 🔴🔴 向导里选了、写表单时写死（界面上「兼容单遍」，计划里却是两遍式）',
    'src/views/ReportsView.vue',
-   [['form.value.two_pass = wizTwoPass.value', "form.value.two_pass = '1'"]],
+   [["form.value.two_pass = twoPass === '0' ? '0' : '1'", "form.value.two_pass = '1'"]],
+   '向导那一步的选择必须真的落到'],
+
+  ['RX2b 🔴🔴 子件知道了选择却**没交回父屏**（`apply` 里漏掉 `twoPass`）',
+   'src/components/ReportWizard.vue',
+   [["emit('apply', { out, twoPass: wizTwoPass.value })", "emit('apply', { out })"]],
    '向导那一步的选择必须真的落到'],
 
   ['RX3 🔴🔴 一个槽位都没绑也放行（整份缺数据的报告照样存、照样定时发信）',
@@ -3351,35 +3376,35 @@ const MUTATIONS = [
    '保存路（`overrideOf`）里⛔ 出现'],
 
   ['RE3 🔴🔴 勾选框改成挂 `@click`（与受控值打架，判据还容易焊成绿）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [['@change="togglePick(c)"', '@click="togglePick(c)"']],
    '勾选框挂 `@change`'],
 
   ['RE4 🔴 跑不通的候选也能勾（勾了就进报告 ⇒ 一整槽位缺数据）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [[':disabled="!c.preview.ok" :aria-label="\'把「\' + c.name + \'」加进这份报告\'"',
      ':aria-label="\'把「\' + c.name + \'」加进这份报告\'"']],
    '跑不通的候选**不许勾**'],
 
   ['RE5 🔴 零行不再单独说（渲染成"跑通" ⇒ 拿一次空结果当有数）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [['<span class="rpt-st warn">零行</span>', '<span class="rpt-st ok">跑通</span>']],
    '明说「零行」'],
 
   ['RE6 🔴🔴 步骤块改回 `v-if`（候选表卸载重挂 ⇒ 滚到第 8 条被弹回顶部）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [['<div v-show="wizStep === 3" class="rpt-wiz-panel">',
      '<div v-if="wizStep === 3" class="rpt-wiz-panel">']],
    '步骤块⛔ 用 `v-if`'],
 
   ['RE7 🔴 步骤条可以往前跳（跳过「确认指标」直接生成 ⇒ 一条没选也建报告）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [['if (Number(k) < wizStep.value) wizStep.value = Number(k)',
      'if (Number(k) !== wizStep.value) wizStep.value = Number(k)']],
    '只许**往回**跳'],
 
   ['RE8 🔴 没选时间列也能填起止时间（日期没有列可落，取数静默全量）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [[':disabled="!wiz.time_column" aria-label="起始日期"', 'aria-label="起始日期"']],
    '起止时间必须灰着'],
 
@@ -3603,42 +3628,42 @@ const MUTATIONS = [
    '横幅上色只走 token'],
 
   ['RW1 🔴🔴 状态一律写成「已落库」（界面说它在库里，确认时却会新建一条同名指标）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [["{{ c.metric_id ? '已落库' : '待确认' }}", "{{ '已落库' }}"]],
    '状态必须两档'],
 
   /* 🆕 2026-11-01：锚点收窄到那句**只在这里**出现的定长说明（图例里也有「待确认」三个字，
      整块换掉会因"图例还在"而红错断言）。 */
   ['RW2 🔴🔴 表头那段「🟡 只活在内存、确认才写库」被删（人把勾选当成保存）',
-   'src/views/ReportsView.vue',
-   [['              勾选<b>只改内存</b>，向导最后那一下「确认」才写入语义资产库。\n', '']],
+   'src/components/ReportWizard.vue',
+   [['        勾选<b>只改内存</b>，向导最后那一下「确认」才写入语义资产库。\n', '']],
    '表头上方必须写明'],
 
   /* ── 🆕 2026-11-01 向导优化（用户：「用指标向导配计划 这个打开的编辑页面是不是也要优化下」）──
      每条新判据各配一条红色变异。 */
   ['WI1 🔴 步进条退回「看什么」（条上是 1/2/3/4、正文是 ①~⑤ ⇒ 两套编号）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [["{ key: 1, label: '①② 看什么' },", "{ key: 1, label: '看什么' },"]],
    '步进条标签必须带该步包含的题号'],
 
   ['WI2 🔴 第 4 步又叫回「生成」（它只铺结构，既不建计划也不出文件）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [["{ key: 4, label: '确认并铺结构' },", "{ key: 4, label: '生成' },"]],
    '第 4 步⛔ 叫「生成」'],
 
   ['WI3 🔴 步骤块不再包卡（长表单与右栏底色糊成一片）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [['<div v-show="wizStep === 3" class="rpt-wiz-panel">', '<div v-show="wizStep === 3">']],
    '四步各包在一张卡里'],
 
   ['WI4 🔴 第 3 步入场留白（正文什么都不渲染，人不知道这一步要干什么）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [['<div v-if="wizState === \'idle\' && !wizOut" class="rpt-wiz-empty">',
      '<div v-if="false" class="rpt-wiz-empty">']],
    '第 3 步空态'],
 
   ['WI5 🔴 页脚那颗「生成候选」一直在（与空态那颗同时出现，两颗一样的按钮）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [['<button v-if="wizStep === 3 && (wizOut || wizState === \'error\')"',
      '<button v-if="wizStep === 3"']],
    '两颗「生成候选'],
@@ -3649,7 +3674,7 @@ const MUTATIONS = [
    '向导页脚必须吸底'],
 
   ['WI7 🔴 口径 / 维度又各占一列（表被撑宽到横向滚）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [['<span class="rpt-wiz-metak">口径</span>', '<span>口径</span>']],
    '口径 / 维度降为指标单元格里的两行'],
 
@@ -3659,25 +3684,25 @@ const MUTATIONS = [
    '候选表 `min-width` 必须撤成 0'],
 
   ['WI9 🔴 逐行重复的说明上提的那条图例被删（行里也没有解释，勾选框为什么灰着没人知道）',
-   'src/views/ReportsView.vue',
-   [['              <span class="rpt-wiz-leg">\n'
-     + '                勾选框<b>灰着</b> = 跑不通（原因看「试跑」列）；<b>待确认</b>的在确认时新建为指标（分组「报告向导」）再绑槽位。\n'
-     + '              </span>\n', '']],
+   'src/components/ReportWizard.vue',
+   [["        <span class=\"rpt-wiz-leg\">\n"
+     + "          勾选框<b>灰着</b> = 跑不通（原因看「试跑」列）；<b>待确认</b>的在确认时新建为指标（分组「报告向导」）再绑槽位。\n"
+     + "        </span>\n", '']],
    '逐行重复的说明上提成表头下方一条图例'],
 
   ['WI10 🔴 定长说明又挂回每一行（20 条候选重复 20 遍，差异被淹掉）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [['<div class="rpt-hint">{{ c.definition }}</div>',
-     '<div class="rpt-hint">{{ c.definition }}</div>\n'
+     '<div class="rpt-hint">{{ c.definition }}</div>\n                      <div class="tk-dim">指标库里已有 ⇒ 确认时<b>直接绑定</b>，不新建。</div>'
      + '                      <div class="tk-dim">指标库里已有 ⇒ 确认时<b>直接绑定</b>，不新建。</div>']],
    '候选行内⛔ 逐行重复'],
 
   ['WI11 🔴 向导里又冒出图标（用户：「不要有什么icon」）',
-   'src/views/ReportsView.vue',
-   [['            <button type="button" class="tk-btn primary rpt-wiz-run" @click="runWizard">\n'
-     + '              生成候选\n',
-     '            <button type="button" class="tk-btn primary rpt-wiz-run" @click="runWizard">\n'
-     + '              <span aria-hidden="true" v-html="Icons.sparkle"></span> 生成候选\n']],
+   'src/components/ReportWizard.vue',
+   [['      <button type="button" class="tk-btn primary rpt-wiz-run" @click="runWizard">\n'
+     + '        生成候选\n',
+     '      <button type="button" class="tk-btn primary rpt-wiz-run" @click="runWizard">\n'
+     + '        <span aria-hidden="true" v-html="Icons.sparkle"></span> 生成候选\n']],
    '向导屏里⛔ 出现图标'],
 
   ['WI12 🔴 正文又限了 `max-width`（右半边空一片，用户：「文字没有左右写满」）',
@@ -3687,7 +3712,7 @@ const MUTATIONS = [
    '向导正文⛔ 限 `max-width`'],
 
   ['WI13 🔴 屏上文案又漏出 Markdown 星号（`**…**` 会原样画出来）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportWizard.vue',
    [['先选「按哪个时间列」，否则起止时间无处可落。', '先选**按哪个时间列**，否则起止时间无处可落。']],
    '向导屏文案⛔ 漏出 Markdown 星号'],
 

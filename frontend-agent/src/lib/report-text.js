@@ -27,6 +27,13 @@ export function triggerText(t) {
   return { schedule: '定时', manual: '手点', chat: '对话', board: '看板' }[t] || (t || '未知')
 }
 
+/* 粒度的中文说法以服务端为准（`utils/metric_dimensions.DIM_GRANULARITY_LABELS`）；
+   这里只做展示映射，⛔ 别在别处再编一套。
+   ⚠️ 两处共用：计划表单的周期文案（视图的 `pvGrain`）与向导第 ③ 题的粒度下拉。
+   拆壳第八块（2026-11-07）从 `ReportsView.vue` 搬进来 —— 向导搬走之后两边都要它。 */
+const GRAIN_TEXT = { day: '按日', week: '按周', month: '按月', hour4: '按 4 小时' }
+export function grainText(g) { return GRAIN_TEXT[g] || ('按 ' + g) }
+
 /* 模板 id → 显示名。
    ⚠️ 列表要**传进来**：它是视图的响应式状态，⛔ 不收成模块级缓存（换了模板不会刷新）。
    两处共用：计划表 / 运行记录（视图）与审计详情弹窗（组件）。 */
