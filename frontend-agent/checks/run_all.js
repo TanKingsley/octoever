@@ -5,7 +5,7 @@
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
  * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十八个**脚本是这半个前端
- * **唯一**的真检查（合计 **1964** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * **唯一**的真检查（合计 **2005** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -602,6 +602,62 @@
  *    ⚠️ 其中 4 条因**去缩进**（原文 20 空格 → 子件 10 空格）必须重写锚点；
  *    GRP2 又一次撞上"注释里复述被钉表达式"（本次是子件 docstring 引用了 `@click="toggleRailGroup(...)"`）
  *    ⇒ 锚点补 `>` 唯一化。**这已经是第三块连续踩到同一个坑**。
+ *
+ *    🆕 2026-11-07（文件屏 · Word 预览**没能全屏**的真因 + Ctrl+滚轮）：用户原话
+ *    「pdf 是可以了。然后 doc 呢，没能全屏啊」。
+ *    🔴🔴 根因不是缩放值算错，是**选择器从来没匹配上**：`DocxPreview` 传
+ *    `className: 'pv-docx-page'`（docx-preview 据此把包装层渲染成 `.pv-docx-page-wrapper`），
+ *    而 `agent.css` 里从 2026-10-25 起写的是它的**默认**类名 `.docx-wrapper`
+ *    ⇒ 透明底 / 去投影 / 内边距 / `zoom:var(--docx-zoom,1)` 全都没生效，Word 一直顶着
+ *    docx-preview 自带的灰底 + 白色 A4 居中 + 原字号。Ⓩ9 当时只看"CSS 里有没有 zoom" ⇒ **绿的**。
+ *    ⇒ Ⓩ9 改写：从组件里抠出 `className:`，与 CSS 选择器**逐字拼起来**再判；
+ *      新增 Ⓩ13（纸留一道 1px `--c-border-light` 边 —— 透明纸去掉投影后与栏底连成一片；
+ *      原先写成 Ⓩ10 与附件条那条撞号，2026-11-07 顺手改成 Ⓩ13）；
+ *      新增 Ⓕ62（Ctrl+滚轮：`@wheel.ctrl.prevent` → `zoomStep` → `stepZoom(dir, 10)`）。
+ *    `filesview_struct_check.js` 128→**130**；变异 **+4**（F72 组件改名 CSS 不跟 /
+ *    F73 摘掉那道边 / F74 丢掉 `.ctrl` ⇒ 普通滚轮也被 `.prevent` 吃掉、长文档滚不动）。
+ *    四条 `--only` 逐条实测如期红、逐字节还原、还原后复跑全绿。合计 **1991→1993**。
+ *    ⚠️ 纯前端 ⇒ **不用重启**，硬刷新即可；产物已重建（`FilesView.qLS2xtsE.js`）。
+ *    📌 未目验 ⇒ 未验清单 #442（已补记这次的事故现场）。
+ *
+ *    🆕 2026-11-07（文件屏去掉「已卸下」徽标）：用户原话「我觉得不需要这个标识」。
+ *    ⇒ 模板里那枚 `<span v-if="r.detached_at" class="fl-detached">` 与 CSS 的
+ *      `.fl-detached`（含 `.fl-bad,.fl-detached` 那条共用规则里的份额）**整条撤下**；
+ *      `detached_at` 照旧返回 —— 它管的是注入面（模型还读不读这份），⛔ 不是给这一屏看的。
+ *    Ⓢ**判据跟着删，不是删断言凑绿**：Ⓕ13（徽标必须在中性色）连同变异 F14 一起撤；
+ *    Ⓕ51 收窄到只剩「解析失败」那一枚（仍钉 `<span>` + 住在 `.fl-top` 内），
+ *    变异 **F58 重锚**到那颗 `.fl-bad`（原锚点是已删掉的 span）。
+ *    `filesview_struct_check.js` 130→**129**；变异 **-1**（126）；合计 **1993→1992**。
+ *
+ *    🆕 2026-11-07（文件屏 · **PPT 渲染后预览**）：用户原话「目前生成的 ppt 可以渲染之后预览吗」。
+ *    之前 `.pptx` 落在文本重排那档（`_parse_pptx` 逐页抠文字，版式/位置/图片全丢）。
+ *    路线 = **服务端转 PDF、复用已经通了的阅读器链路**（⛔ 前端渲染 pptx：浏览器侧没有
+ *    成熟的 pptx 渲染器）。新增 `utils/office_render.py`（串行锁 / 唯一临时 profile /
+ *    源文件先复制进临时目录 / `.part` 原子替换 / `%PDF-` 魔数闸 / 可读错误码
+ *    `no_engine`-`failed`-`timeout`-`unsupported`）、`GET …/{id}/render`（JSON 结论，
+ *    `ok:false` 走 **200**）+ `GET …/{id}/render.pdf`（`application/pdf` + `inline`，**同源**）；
+ *    存储加 `{id}.render.pdf`（**派生件**），`delete()` 的 `targets` 里必须一起删。
+ *    前端 `.pptx` 分支 **先 prepare、`ok:true` 才 `pv='pdf'`**，`pdfSrc` 按**后缀**选
+ *    `…/render.pdf` / `…?inline=1`；转不成**退回文字并写明原因**（⛔ 空白横幅）。
+ *    `filesview_struct_check.js` 129→**134**（Ⓕ63~Ⓕ67，含前端白名单与
+ *    `office_render.RENDERABLE_EXTS` **逐项相等**这条跨文件判据）；变异 **+5**
+ *    （F75 `ok:false` 当成功 / F76 白名单漂移 / F77 iframe 挂回原字节 / F78 路径少拼 `.pdf` /
+ *    F79 失败给空屏）⇒ 131 条。🔴 顺手修掉 5 条**早就失效**的旧锚点（F15/F16/F23/F38/F42）：
+ *    `--preflight` 原来报"原文一次都没出现"（= 那五条变异一直是空跑）。
+ *    合计 **1992→1997**。⚠️ 后端 `.py` 变了 ⇒ **请重启 :8000**；`Dockerfile` 没装
+ *    LibreOffice ⇒ 生产默认走 `no_engine`（文字预览 + 说明）。📌 未目验 ⇒ 未验清单 #443。
+ *    🆕 2026-11-07「网页演示稿（.html）」：`filesview_struct_check.js` 134→**135**
+ *    （Ⓕ80：后台渲的 `iframe` 必须 `srcdoc` + `sandbox="allow-scripts"`、⛔
+ *    `allow-same-origin`、⛔ `v-html`）；变异 **+1**（F80）⇒ 132 条。合计 **1997→1998**。
+ *    🆕 2026-11-07「文件分享（匿名只读链接 · 可设时长）」：`filesview_struct_check.js`
+ *    135→**141**（Ⓕ81 分享按钮在每一行 ⛔ 按 status/后缀收窄；Ⓕ82 点开只**读**不生成；
+ *    Ⓕ83 五档 + 「永久」= `hours: 0` + POST 键 `expire_hours`；Ⓕ84 复制绝对地址且走
+ *    `lib/clipboard.js`；Ⓕ85 `Teleport` 到 body + 撤销两击 + 失败写浮层内联；Ⓕ86 store
+ *    三个动作都在导出块、路径只拼一次）；变异 **+5**（F81 永久漂成 24h / F82 复制相对路径 /
+ *    F83 打开即生成 / F84 载荷键驼峰 / F85 浮层不 Teleport）⇒ 137 条。合计 **1998→2004**。
+ *    🆕 2026-11-07「时长档点击没反应 + 分享管理不同步」：`filesview_struct_check.js`
+ *    141→**142**（Ⓕ87 —— `.tk-btn` 全仓**没有通用 `on` 规则**，分享浮层不自己写一条，
+ *    点档位只在内存里换值、屏上一像素不动）；变异 **+1**（F86）⇒ 138 条。合计 **2004→2005**。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')
@@ -912,9 +968,9 @@ const EXPECTED = {
   'agentconfig_render_smoke_check.js': 6,
   'eval_render_smoke_check.js': 8,
   'conversationlist_struct_check.js': 62,
-  'filesview_struct_check.js': 104,
+  'filesview_struct_check.js': 142,
   'filesview_render_smoke_check.js': 11,
-  'sheetpreview_smoke_check.js': 15,
+  'sheetpreview_smoke_check.js': 18,
   'voice_input_struct_check.js': 19,
   'extview_render_smoke_check.js': 4,
   'extskillform_render_smoke_check.js': 4,

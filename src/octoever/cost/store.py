@@ -494,6 +494,10 @@ NON_MODULE_ROUTES: tuple[str, ...] = (
     "/api/v1/examples",
     "/api/v1/export-report",     # ⚠️ 与数据问答的 /api/v1/export 同族不同物，靠段边界区分
     "/api/v1/favorites",
+    # 🆕 2026-11-07 文件分享：链接一旦发出去就**不在模块开关的管辖范围**里 ——
+    # 关掉智能调度之后，别人手里的链接还应当能打开（他本来就没有账号）。
+    # 创建 / 撤销仍在 `/api/v1/agent/attachments/...`（随 agent 模块关，那是"本空间还能不能分享"）。
+    "/api/v1/file-shares",
     "/api/v1/health",            # 🔴 永不挂闸：判 unhealthy 会让容器被反复重启
     "/api/v1/history",
     "/api/v1/insight-feedback",

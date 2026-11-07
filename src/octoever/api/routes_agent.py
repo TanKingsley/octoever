@@ -34,6 +34,10 @@
 | `GET  /agent/attachments/{conv_id}` | 🆕 列出这次对话挂着的附件（**检索**作用域，上传先后；**含解析失败的**） |
 | `GET  /agent/attachments/{conv_id}/{id}` | 🆕 下载原字节（RFC 5987 文件名，见 `_content_disposition`）；`?inline=1` 且类型是 PDF ⇒ 内联（「文件」屏右栏的 `<iframe>` 走这条） |
 | `GET  /agent/attachments/{conv_id}/{id}/text` | 🆕 **预览**读**解析产物**（「文件」屏右栏；`has_text=false` = 本来就没有，⛔ 不是 404） |
+| `GET  /agent/attachments/{conv_id}/{id}/render` | 🆕 **准备渲染预览**：`.pptx` 转 PDF（缓存 `{id}.render.pdf`）；`ok:false` 走 200，`reason` 分三档 |
+| `GET  /agent/attachments/{conv_id}/{id}/render.pdf` | 🆕 转换产物本身（`application/pdf`，内联）—— 只给 `<iframe>` 用，先调上一条 |
+| `PUT  /agent/attachments/{conv_id}/{id}/content` | 🆕 就地改写 `.md` / `.txt` **原文件**（解析产物就是原文的那两类） |
+| `PUT  /agent/attachments/{conv_id}/{id}/cell` | 🆕 就地改写 `.xlsx` **一个格子**（只补丁 `sheetN.xml`，图表/图片不动） |
 | `DELETE /agent/attachments/{conv_id}/{id}` | 🆕 删一份（**刻意不进审计**，理由在 handler 里） |
 | `DELETE /agent/attachments/{conv_id}` | 🆕 **清空这次对话的全部附件**（附件条上那颗「清空」；⛔ 不是第三条级联） |
 
@@ -100,7 +104,6 @@ import mimetypes
 import uuid
 from collections.abc import AsyncGenerator
 from typing import Annotated
-from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
@@ -108,9 +111,11 @@ from fastapi.responses import Response, StreamingResponse
 from ..agent import runner
 from ..agent.attachments import (
     ALLOWED_EXTS,
+    CELL_EXTS,
     MAX_BATCH_FILES,
     MAX_FILE_BYTES,
     PREVIEW_MAX_CHARS,
+    REWRITABLE_EXTS,
     AgentAttachmentStore,
     classify,
     ext_of,
@@ -158,8 +163,10 @@ from ..crawl.runner import get_run_progress, request_signal
 # **全局自增**的，不校验归属则本空间一个低权限用户就能停掉别的空间正在跑的采集
 # —— 这正是 `crawl/routes.py::stop_crawl_task` 那句 docstring 立下的纪律。
 from ..crawl.runs_store import get_run as _get_crawl_run
+from ..utils import office_render
 from ..utils.module_gate import require_module
 from ..utils.tracing import trace_context
+from ..utils.xlsx_patch import MAX_CELL_CHARS
 
 # 语音转发的**唯一**实现（与平台级 `/api/v1/asr` 共用）—— 见 `asr_proxy` 抬头。
 from .asr_proxy import forward_asr
@@ -1572,9 +1579,13 @@ def _content_disposition(filename: str, fallback: str,
     `application/pdf`** 时才传（理由写在那个 handler 里）—— 它是**白名单式**的一档，
     ⛔ 不是"调用方想内联就内联"的开关：本仓上传件带用户内容，浏览器在我们这个源里
     渲染任意字节是另一件事。
+
+    🆕 2026-11-07 文件分享的公开下载也要同一个头 ⇒ 实现搬到
+    `utils/file_share_store.content_disposition`（**只有那一份**），这里只做委托。
     """
-    return (f'{disposition}; filename="{fallback}"; '
-            f"filename*=UTF-8''{quote(filename or fallback, safe='')}")
+    from ..utils.file_share_store import content_disposition
+
+    return content_disposition(filename, fallback, disposition)
 
 
 @router.post("/attachments", dependencies=_GATE)
@@ -1885,6 +1896,103 @@ async def download_attachment(request: Request, conv_id: str, attachment_id: str
     )
 
 
+async def _ensure_rendered(request: Request, conv_id: str, attachment_id: str):
+    """把一份附件转成 PDF（命中缓存则直接返回）。共用给下面两条端点。
+
+    返回 `(row, pdf_path)`；**任何不满足的形态都当"转不出来"处理**，由调用点决定
+    怎么说（JSON 那条回 `ok:false`，字节那条直接 404/503 —— 它只在 prepare 之后被请求）。
+
+    🔴 404 而不是 403，且**先判会话归属**（同下载那条：403 等于承认 id 存在）。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    st = _att_store(request, conv_id)
+    row = st.find(attachment_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="附件不存在")
+    # 🔴 与 prepare 那条**同一个白名单**：不挡的话，直接打 `…/render.pdf` 会让 soffice
+    # 去转一份 pdf / 图片（白烧一次子进程），而 prepare 那边明明说了「这一类不支持」。
+    if str(row.get("ext") or "").lower() not in office_render.RENDERABLE_EXTS:
+        raise HTTPException(status_code=400, detail="这一类文件不在可渲染预览的范围内。")
+    src = st.path_of(attachment_id, row["ext"])
+    if src is None or not src.exists():
+        raise HTTPException(status_code=404, detail="附件的文件已不在（可能已被清理）")
+    out = st.render_pdf_path_of(attachment_id)
+    if out is None:
+        raise HTTPException(status_code=400, detail="附件的路径不合法")
+    # 🔴 转换是**同步阻塞**的 CPU/子进程活：直接在 handler 里跑会把事件循环堵死
+    # （整个进程的 SSE、问答全部停摆），实测过的同类坑见 `crawl/engine.py:2670`。
+    try:
+        await asyncio.to_thread(office_render.ensure_pdf, src, out)
+    except office_render.RenderError as e:
+        # 正常路径是 prepare 已经把它挡下了；直接打这条（iframe 被刷新/重放）也要
+        # 给一个**能读的**结论，⛔ 不能 500。
+        raise HTTPException(status_code=503, detail=e.message) from e
+    return row, out
+
+
+@router.get("/attachments/{conv_id}/{attachment_id}/render", dependencies=_GATE)
+async def prepare_attachment_render(request: Request, conv_id: str, attachment_id: str):
+    """把一份 `.pptx` **转成 PDF**（首次要等 1~3s，之后命中缓存）。
+
+    🆕 2026-11-07 用户问「目前生成的 ppt 可以渲染之后预览吗」—— 之前它落在通用分支，
+    看到的是 `_parse_pptx` 抠出来的文字（版式 / 位置 / 图片全丢）。
+
+    🔴 **为什么拆成"先 prepare、再拿字节"两条**（同 `?inline=1` 那一档的形态）：
+    `<iframe>` 自己没法知道服务端转失败还是转得慢 —— 转不出来时它只会显示浏览器
+    阅读器自己的错误页（"文件已损坏"），而真相是"服务器没装转换引擎"。这一条先
+    把结论**用 JSON 说清楚**，前端才分得出三种话：转好了 / 没装引擎 / 转不出来。
+
+    🔴 **`ok:false` 走 200**（同 `.parsed.txt` 那条 `has_text=false` 的纪律）：
+    "这份转不出预览"是**这份文件的一种正常结论**，⛔ 不是接口故障；用 5xx 会让
+    前端那条通用 catch 说成"读取失败"，用户只会去重传一份好的。
+    """
+    conv = _store(request)
+    if not conv.owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    st = _att_store(request, conv_id)
+    att = st.find(attachment_id)
+    if att is None:
+        raise HTTPException(status_code=404, detail="附件不存在")
+    ext = str(att.get("ext") or "").lower()
+    if ext not in office_render.RENDERABLE_EXTS:
+        return {"ok": False, "reason": "unsupported",
+                "message": "这一类文件不在可渲染预览的范围内。"}
+    src = st.path_of(attachment_id, att["ext"])
+    if src is None or not src.exists():
+        raise HTTPException(status_code=404, detail="附件的文件已不在（可能已被清理）")
+    out = st.render_pdf_path_of(attachment_id)
+    if out is None:
+        return {"ok": False, "reason": "failed", "message": "附件的路径不合法。"}
+    try:
+        await asyncio.to_thread(office_render.ensure_pdf, src, out)
+    except office_render.RenderError as e:
+        # ⚠️ 原话照搬给前端（三档文案由 `reason` 决定，`message` 是给用户看的兜底）。
+        return {"ok": False, "reason": e.code, "message": e.message}
+    except Exception as e:  # noqa: BLE001 —— 转换层任何异常都不该 500 掉整条预览
+        logger.warning("📎 附件转 PDF 未预期失败（%s）: %s", attachment_id, e)
+        return {"ok": False, "reason": "failed", "message": "转换时出现未预期的错误。"}
+    return {"ok": True}
+
+
+@router.get("/attachments/{conv_id}/{attachment_id}/render.pdf", dependencies=_GATE)
+async def attachment_render_pdf(request: Request, conv_id: str, attachment_id: str):
+    """转换产物（**只给 `<iframe>` 用**；先调 `/render` 再挂这条）。
+
+    ⚠️ 走**同源 URL**、⛔ 不用 blob：blob 文档继承父页的 CSP（`frame-ancestors 'none'`
+    + `object-src 'none'`）⇒ 阅读器自己拒绝被嵌。完整交代见 `download_attachment`
+    的 docstring（那条是把这份 pdf 原样发出去的那条路）。
+    """
+    row, out = await _ensure_rendered(request, conv_id, attachment_id)
+    return Response(
+        content=out.read_bytes(),
+        media_type="application/pdf",
+        headers={"Content-Disposition":
+                 _content_disposition(f"{attachment_id}.pdf", f"{attachment_id}.pdf",
+                                      "inline")},
+    )
+
+
 @router.get("/attachments/{conv_id}/{attachment_id}/text", dependencies=_GATE)
 async def attachment_text(request: Request, conv_id: str, attachment_id: str):
     """一份附件的**解析产物文字**（`{id}.parsed.txt`）—— 「文件」屏右栏的预览读它。
@@ -1927,6 +2035,291 @@ async def attachment_text(request: Request, conv_id: str, attachment_id: str):
     return {"attachment_id": attachment_id, "has_text": True,
             "text": text[:PREVIEW_MAX_CHARS], "chars": chars,
             "truncated": chars > PREVIEW_MAX_CHARS}
+
+
+@router.put("/attachments/{conv_id}/{attachment_id}/content", dependencies=_GATE)
+async def replace_attachment_content(request: Request, conv_id: str,
+                                     attachment_id: str):
+    """**页内就地改写**一份 `.md` / `.txt` 的原文件（「文件」屏右栏的编辑器）。
+
+    ## 🔴 只有这两类能改，而且这不是"先做一部分"
+
+    判据是**解析产物就是原文**（见 `attachments.REWRITABLE_EXTS`）。别的类型走这条路
+    会静默毁文件：`csv` 的解析产物**只取前 51 行**，docx/xlsx/pdf 的解析产物是
+    有损提取 ⇒ 用户改完保存，下载回来的是一份"文字对得上、版式全没了"的新文件，
+    而界面上写着"已保存"。所以这里**按后缀拒**（400），⛔ 不是"先允许再提示"。
+
+    ## 🔴 改完必须让模型也看到新内容
+
+    重算 `.parsed.txt` 由 `replace_text()` 负责（附件是**每轮重新注入**的）。
+    ⛔ 别在这里再写一份 —— 两个写入点迟早只改一个，而表现是"界面新、模型旧"。
+
+    ## 入参
+
+    `{"text": "…", "base_updated_at": "2026-11-07T15:20:31.123456"}`
+
+    🔴 `base_updated_at` **必填**（⛔ 不给"不传就不校验"的分支）：覆盖是不可逆的，
+    两个标签页同时改同一份时，后写的那一次必须被挡住并告诉用户，⛔ 不能静默覆盖。
+    值取**进入编辑态那一刻**行上的 `updated_at`（列表 / 详情接口都已下发）。
+
+    ## 状态码
+
+    - `404` 会话 / 附件不在作用域里；
+    - `400` 形状不对 · 内容是空的 · 超过 `PREVIEW_MAX_CHARS` · 后缀不可改写；
+    - `409` 这份在别处被改过（`base_updated_at` 对不上）；
+    - `500` 写回失败（`replace_text` 已把磁盘回滚到改之前）。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 —— 没有请求体 / 不是 JSON
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    text = body.get("text")
+    if not isinstance(text, str):
+        raise HTTPException(status_code=400, detail="text 必须是字符串")
+    base = body.get("base_updated_at")
+    if not isinstance(base, str) or not base.strip():
+        raise HTTPException(status_code=400, detail="缺少 base_updated_at")
+
+    if not text.strip():
+        # ⚠️ 与 `replace_text` 里那道**都在**：这里是为了给一句能懂的话
+        # （"清空这份文件"有明确的入口：逐份删除），那里是"谁也绕不过"。
+        raise HTTPException(status_code=400,
+                            detail="内容不能为空；要删掉这份文件请用下面的「删除」")
+    if len(text) > PREVIEW_MAX_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"内容超过 {PREVIEW_MAX_CHARS} 字符，页内编辑不支持这么长的文件")
+
+    st = _att_store(request, conv_id)
+    row = st.find(attachment_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="附件不存在")
+    ext = str(row.get("ext") or "")
+    if ext not in REWRITABLE_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail="这一类文件不支持页内改写（只有 .md / .txt 的解析产物就是原文）")
+    if int(row.get("text_chars") or 0) > PREVIEW_MAX_CHARS:
+        # 进入编辑态时前端就拦了；这里是"谁也绕不过"的那一道。
+        raise HTTPException(
+            status_code=400,
+            detail="这份文件太长，预览与编辑都只覆盖前 20 万字符 ⇒ 不允许保存")
+
+    cur = row.get("updated_at")
+    cur_iso = cur.isoformat() if hasattr(cur, "isoformat") else str(cur or "")
+    if base.strip() != cur_iso:
+        raise HTTPException(
+            status_code=409,
+            detail="这份文件在别处被改过了，请刷新后重试（未保存你的修改）")
+
+    data = text.encode("utf-8")
+    if len(data) > MAX_FILE_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"超过 {MAX_FILE_BYTES // (1024 * 1024)}MB 限制")
+
+    code, out = st.replace_text(attachment_id, data)
+    if code == "missing":
+        raise HTTPException(status_code=404, detail="附件不存在")
+    if code == "not_text":
+        raise HTTPException(status_code=400,
+                            detail="这一类文件不支持页内改写")
+    if code != "ok" or out is None:
+        raise HTTPException(status_code=500, detail="保存失败：没能写回这份文件")
+    return {"conversation_id": conv_id, "attachment": out}
+
+
+@router.put("/attachments/{conv_id}/{attachment_id}/cell", dependencies=_GATE)
+async def replace_attachment_cell(request: Request, conv_id: str,
+                                 attachment_id: str):
+    """**页内就地改写**一份 `.xlsx` 里的**一个格子**（「文件」屏右栏的表格）。
+
+    ## 🔴 为什么是"改一格"而不是"整份提交"
+
+    前端拿到的是 SheetJS 解析出来的**有损视图**：它认得出值和公式，但样式、
+    图表锚点、切片器它不建模。把整份视图写回去 = 把这些全丢掉，而界面上写着
+    "已保存"。⇒ 前端只回传**真正被改过的那一格**（`{sheet, cell, value}`），
+    后端只补丁 `sheetN.xml` 里那一个 `<c>`，其余字节原样照抄
+    （`utils/xlsx_patch.patch_cell`）。
+
+    ## 🔴 改完必须让模型也看到新值
+
+    重算 `.parsed.txt` 由 `replace_cell()` 负责（附件是**每轮重新注入**的）。
+    ⛔ 别在这里再写一份 —— 两个写入点迟早只改一个，表现是"界面新、模型旧"。
+
+    ## 入参
+
+    `{"sheet": "Sheet1", "cell": "B12", "value": "新的", "base_updated_at": "…"}`
+
+    - `value` 是**字符串**，空串 = 清空这一格（⛔ 别传 `null`，那和"没传"分不开）；
+    - 🔴 `base_updated_at` **必填**，理由同 `PUT …/content`：覆盖不可逆，
+      两个标签页同时改时必须挡住后写的那一次。
+
+    ## 状态码
+
+    - `404` 会话 / 附件不在作用域里；
+    - `400` 形状不对 · 后缀不是 `.xlsx` · 工作表名或坐标对不上 · 单格超过
+      `MAX_CELL_CHARS` · 文件不是标准工作簿；
+    - `409` 这份在别处被改过（`base_updated_at` 对不上）；
+    - `500` 写回失败（`replace_cell` 已把磁盘回滚到改之前）。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 —— 没有请求体 / 不是 JSON
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    sheet = body.get("sheet")
+    cell = body.get("cell")
+    value = body.get("value")
+    base = body.get("base_updated_at")
+    if not isinstance(sheet, str) or not sheet.strip():
+        raise HTTPException(status_code=400, detail="缺少 sheet（工作表名）")
+    if not isinstance(cell, str) or not cell.strip():
+        raise HTTPException(status_code=400, detail="缺少 cell（单元格坐标，如 B12）")
+    if not isinstance(value, str):
+        # ⚠️ `null` 在这里**不是**"清空"：清空是空串。两者混在一起的话，
+        # 前端少传一个字段就会把用户的格子清掉，且不会有任何报错。
+        raise HTTPException(status_code=400, detail="value 必须是字符串（清空请传空串）")
+    if not isinstance(base, str) or not base.strip():
+        raise HTTPException(status_code=400, detail="缺少 base_updated_at")
+    if len(value) > MAX_CELL_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"这一格超过 {MAX_CELL_CHARS} 字符（Excel 单格上限）")
+
+    st = _att_store(request, conv_id)
+    row = st.find(attachment_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="附件不存在")
+    ext = str(row.get("ext") or "")
+    if ext not in CELL_EXTS:
+        raise HTTPException(
+            status_code=400, detail="这一类文件不支持按格子改（目前只有 .xlsx）")
+
+    cur = row.get("updated_at")
+    cur_iso = cur.isoformat() if hasattr(cur, "isoformat") else str(cur or "")
+    if base.strip() != cur_iso:
+        raise HTTPException(
+            status_code=409,
+            detail="这份文件在别处被改过了，请刷新后重试（未保存你的修改）")
+
+    code, out = st.replace_cell(attachment_id, sheet, cell, value)
+    if code == "missing":
+        raise HTTPException(status_code=404, detail="附件不存在")
+    if code == "not_cell":
+        raise HTTPException(status_code=400,
+                            detail="这一类文件不支持按格子改（目前只有 .xlsx）")
+    if code == "bad_ref":
+        # ⚠️ **别把异常原文透出去**：`patch_cell` 的话是给日志看的，混着 part 路径。
+        # 这里只给用户能动手的那一种（工作表名 / 坐标）。
+        raise HTTPException(
+            status_code=400,
+            detail="这张工作表或这个单元格找不到 —— 请确认表名与坐标（如 B12）")
+    if code != "ok" or out is None:
+        raise HTTPException(status_code=500, detail="保存失败：没能写回这份文件")
+    return {"conversation_id": conv_id, "attachment": out}
+
+
+def _share_view(rec: dict | None) -> dict | None:
+    """分享记录 → 文件屏用的形状（**多一个 `url`**，公开面那份见 `public_dict`）。
+
+    ⚠️ `url` 是相对路径：部署在子路径 / 反代后面时，前端自己拼 origin；
+    服务端写死绝对地址会把 `http://127.0.0.1:8000` 印给外部收件人。
+    """
+    if not rec:
+        return None
+    return {
+        "id": rec["id"],
+        "url": f"/fs/{rec['id']}",
+        "filename": rec["filename"],
+        "expires_at": rec["expires_at"],
+        "created_at": rec["created_at"],
+    }
+
+
+@router.get("/attachments/{conv_id}/{attachment_id}/share", dependencies=_GATE)
+async def get_attachment_share(request: Request, conv_id: str, attachment_id: str):
+    """这份文件**当前有效**的分享链接（没有 / 已过期 ⇒ `share: null`）。
+
+    与创建/撤销同一条作用域：先 `owns()` 判会话、再 `find()` 判附件 —— 别人的会话
+    一律 404（⛔ 403：403 等于承认 id 存在）。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    if _att_store(request, conv_id).find(attachment_id) is None:
+        raise HTTPException(status_code=404, detail="附件不存在")
+    from ..utils import file_share_store
+
+    rec = file_share_store.active_for(get_tenant(request), conv_id, attachment_id)
+    return {"share": _share_view(rec)}
+
+
+@router.post("/attachments/{conv_id}/{attachment_id}/share", dependencies=_GATE)
+async def create_attachment_share(request: Request, conv_id: str, attachment_id: str,
+                                  req: dict):
+    """给一份文件建**匿名只读链接**。`expire_hours=0` ⇒ 永久（服务端上限一年）。
+
+    🔴 **链接就是凭证**（sid = 128bit hex）：拿到链接的人不需要账号、不需要属于本空间，
+    能预览 + 下载这一份文件。分享页只回这一份，不列目录、不回别的文件。
+    🔴 撤销只认**建链接的人**（`owner`）；管理员级撤销走后台那条另算。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    row = _att_store(request, conv_id).find(attachment_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="附件不存在")
+    try:
+        hours = int(req.get("expire_hours", 24))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="分享时长必须是整数小时")
+    if hours < 0 or hours > 24 * 366:
+        raise HTTPException(status_code=400, detail="分享时长超出范围（0=永久，最长 366 天）")
+
+    from ..utils import file_share_store
+    from ..utils.audit_log import audit
+
+    rec = file_share_store.create(
+        get_tenant(request), _current_user(request), conv_id, attachment_id,
+        row.get("filename", "") or "", row.get("ext", "") or "",
+        int(row.get("size_bytes") or 0), expire_hours=hours,
+    )
+    audit(_current_user(request), "分享管理",
+          f"分享文件: id={rec['id']}, {row.get('filename', '')[:60]}, "
+          f"expire_hours={hours}",
+          request.client.host if request.client else "")
+    return {"share": _share_view(rec)}
+
+
+@router.delete("/attachments/{conv_id}/{attachment_id}/share", dependencies=_GATE)
+async def revoke_attachment_share(request: Request, conv_id: str, attachment_id: str):
+    """作废这份文件的分享链接（**撤销后链接立刻 404**）。
+
+    ⚠️ 只删当前用户建的（`owner` 过滤）。别人建的链接不归你管 —— 但文件屏只列
+    自己的文件，所以正常路径只有自己的那一条。
+    """
+    if not _store(request).owns(conv_id):
+        raise HTTPException(status_code=404, detail="会话不存在")
+    if _att_store(request, conv_id).find(attachment_id) is None:
+        raise HTTPException(status_code=404, detail="附件不存在")
+    from ..utils import file_share_store
+    from ..utils.audit_log import audit
+
+    n = file_share_store.revoke(get_tenant(request), conv_id, attachment_id,
+                                owner=_current_user(request))
+    if n:
+        audit(_current_user(request), "分享管理",
+              f"撤销文件分享: attachment={attachment_id}, n={n}",
+              request.client.host if request.client else "")
+    return {"revoked": n}
 
 
 @router.delete("/attachments/{conv_id}/{attachment_id}", dependencies=_GATE)

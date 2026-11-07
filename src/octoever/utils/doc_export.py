@@ -17,7 +17,7 @@
 | `docx` | python-docx | 🔴 必须给样式挂 `w:eastAsia`，否则中文走西文字体 |
 | `xlsx` | openpyxl | **每个表格一个 sheet**；表头样式照 `api/routes_query.py:1274-1280` |
 | `pdf` | pymupdf (`Story`) | 🔴 **只认文件路径**（`DocumentWriter` 不吃 BytesIO）⇒ 走临时文件 |
-| `pptx` | python-pptx | `slide_layouts[1]` = 标题+内容 |
+| `pptx` | python-pptx | 16:9 自绘版式（见 `_write_pptx`）：主题配色 / 指标条 / 按量选字号 |
 | `md` / `txt` | 直接落原文 | —— |
 | `csv` | 手写 | 🔴 带 BOM（`utf-8-sig`），照 `routes_query.py:1252` 那条 Excel 兼容先例 |
 
@@ -57,12 +57,14 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .doc_theme import NEUTRAL_CARD_FILL, Theme, theme_css, tint
+from .doc_theme import (DEFAULT_THEME, NEUTRAL_CARD_FILL, PAPER, Theme,
+                        theme_css, tint)
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +72,8 @@ logger = logging.getLogger(__name__)
 #: 🔴 `pptx` 不在 `agent/attachments.ALLOWED_EXTS` 里（那是**上传**的白名单），
 #: 导出侧不受它管；但落库后 B/C 期会按 ext 决定要不要解析/检索 ⇒ 见 `doc_parser`
 #: 里补的那条 pptx 分支（2026-10-06：补上，否则导出的 pptx 会被当文本硬解成乱码）。
-EXPORT_FORMATS: tuple[str, ...] = ("docx", "xlsx", "pdf", "pptx", "md", "txt", "csv", "png")
+EXPORT_FORMATS: tuple[str, ...] = ("docx", "xlsx", "pdf", "pptx", "html",
+                                   "md", "txt", "csv", "png")
 
 #: 纯文本三兄弟：直接落原文，不做版式转换。
 TEXT_FORMATS: frozenset[str] = frozenset({"md", "txt"})
@@ -170,6 +173,9 @@ _OL_RE = re.compile(r"^\s*\d+[.)]\s+(.*)$")
 _ROW_RE = re.compile(r"^\s*\|(.+)\|\s*$")
 _SEP_RE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
 _BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
+#: 行首引用符（`> 报告模板：…`）。只给 `_plain` 用：docx/pdf 的段落走 `_runs` /
+#: `_html`，不受它影响 ⇒ 那两套的历史字节不变。
+_QUOTE_RE = re.compile(r"^\s*(?:>\s*)+")
 #: 围栏代码块：```` ``` ```` 或 `~~~`，允许带语言标记（`mermaid` 有特殊待遇）。
 _FENCE_RE = re.compile(r"^\s*(```+|~~~+)\s*([A-Za-z0-9_+.\-]*)\s*$")
 #: 独占一行的图片。**行内混排不认**（"文字 ![图](x) 文字" 仍是段落）。
@@ -356,12 +362,14 @@ def _blocks(content: str, images: dict[str, bytes] | None = None) -> list[Block]
 
 
 def _plain(text: str) -> str:
-    """剥掉行内标记（粗体星号）。⛔ 别让 `**` 原样出现在 pptx/xlsx/csv 里。"""
-    return _BOLD_RE.sub(r"\1", text or "")
+    """剥掉行内标记（粗体星号）与行首引用符 `>`。⛔ 别让 `**` / `>` 原样出现在
+    pptx/xlsx/csv 里 —— 报告正文第一行是 `> 报告模板：…`（`report/builder.py`），
+    原样印到幻灯片上就是一个孤零零的 `>`。"""
+    return _QUOTE_RE.sub("", _BOLD_RE.sub(r"\1", text or ""))
 
 
 def _runs(text: str) -> list[tuple[str, bool]]:
-    """按 `**粗体**` 切成 `[(片段, 是否加粗)]` —— 只有 docx 用得上真 run。"""
+    """按 `**粗体**` 切成 `[(片段, 是否加粗)]` —— docx 与 pptx 用它写**真 run**。"""
     out, pos = [], 0
     for m in _BOLD_RE.finditer(text or ""):
         if m.start() > pos:
@@ -436,12 +444,20 @@ def available_formats() -> list[str]:
 _NUM_CELL_RE = re.compile(r"^-?[\d,]+(\.\d+)?%?$")
 
 
-def _rgb(hex_color: str):
+def _rgb(hex_color: str, *, pptx: bool = False):
     """`#RRGGBB` → `RGBColor`。🔴 **全文件只在这里**构造 RGBColor（AST 判据钉住）——
-    颜色一律来自 `doc_theme.Theme`，⛔ 不许在 writer 里写死一个 hex。"""
-    from docx.shared import RGBColor
+    颜色一律来自 `doc_theme.Theme`，⛔ 不许在 writer 里写死一个 hex。
 
-    return RGBColor.from_string(str(hex_color or "").lstrip("#").upper() or "000000")
+    ⚠️ `docx.shared.RGBColor` 与 `pptx.dml.color.RGBColor` 是两个**互不兼容**的类
+    （各自只认自己的 `isinstance`，实测 python-docx 1.2 / python-pptx 1.0）⇒
+    按出口分派。⛔ 别拿 docx 那个去喂 pptx：会抛 "assigned value must be type RGBColor"。
+    """
+    value = str(hex_color or "").lstrip("#").upper() or "000000"
+    if pptx:
+        from pptx.dml.color import RGBColor
+        return RGBColor.from_string(value)
+    from docx.shared import RGBColor
+    return RGBColor.from_string(value)
 
 
 def _shade(cell, fill: str) -> None:
@@ -1474,39 +1490,57 @@ def _drop_first_line(blocks: list[Block], line: str) -> list[Block]:
 
 def _pptx_sections(
     blocks: list[Block], title: str,
-) -> list[tuple[str, list[Block], list[list[str]], list[bytes]]]:
-    """块序列 → 页序列 `[(标题, 文字块, 表格们, 图片们)]`。
+) -> list[tuple[str, list[Block], list[list[str]], list[bytes], bool]]:
+    """块序列 → 页序列 `[(标题, 文字块, 表格们, 图片们, 是否封面)]`。
 
-    🔴 **一级标题就是分页符**（`#` = 新的一页），这是"模型写得出、我们认得出"的唯一分页约定。
-    - 第一个 `#` **之前**的内容 → 封面页（标题取 `title`，没有就取首行）；
+    🔴 **哪一级标题分页，看整篇的标题结构**（这是"模型写得出、我们认得出"的约定）：
+    - 有**两个以上** `#` ⇒ 一级标题是章节 ⇒ **`#` 分页**（`##` 留在页内当小节）；
+    - `#` 只有**一个**（或没有）⇒ 它是**整份的标题**，章节只能看 `##` ⇒ **`##` 也分页**。
+      ⚠️ 报告模板产出的是「`# 标题` + `## 章节`」—— 只按 `#` 分页时**整份报告会挤成
+      一页**（2026-11-07 用户说的"太丑"里，这一条比配色更致命）。
+    - 第一个可作页标题的标题**之前**的内容 → 封面页（标题取 `title`，没有就取首行）；
     - 每张表格 / 每张图**独占一页**：与文字同页会重叠（占位符自动撑高，而表格与图片是
       **绝对定位**的）。
+    - 第 5 项 `cover`：只有**封面那一页**排成封面版式（大标题 + 副标题 + 色条）。
+      ⛔ 别按"第一页就叫封面"判 —— 正文直接以 `# 章名` 开头的稿子，那一页是**章标题页**，
+      排成封面会把一章的正文挤成副标题。
     """
-    first = next((i for i, b in enumerate(blocks) if b[0] == "h" and b[1] == 1), None)
-    pages: list[tuple[str, list[Block], list[list[str]], list[bytes]]] = []
+    breaks = {1}
+    if sum(1 for b in blocks if b[0] == "h" and b[1] == 1) <= 1:
+        breaks.add(2)
+    starts = [i for i, b in enumerate(blocks) if b[0] == "h" and b[1] in breaks]
+    pages: list[tuple[str, list[Block], list[list[str]], list[bytes], bool]] = []
 
     def _is_abs(b: Block) -> bool:
         """绝对定位的块：不能和文字同页。"""
         return b[0] == "table" or b[0] == "image"
 
-    if first is None:
+    if not starts:
         text = [b for b in blocks if not _is_abs(b)]
         tables = [b[1] for b in blocks if b[0] == "table" and b[1]]
         images = [b[2] for b in blocks if b[0] == "image" and b[2]]
         lines = _text_lines(text)
-        pages.append((title or (lines[0] if lines else "导出内容"), text, tables, images))
+        # 整篇只有一句标题（没有正文块）⇒ 那一页就是封面
+        pages.append((title or (lines[0] if lines else "导出内容"), text, tables, images,
+                      not text and not tables and not images))
     else:
+        first = starts[0]
         cover = [b for b in blocks[:first] if not _is_abs(b)]
-        # 封面页：标题与第一个 `#` 是同一句时不重复加（与 docx / pdf 同一条去重）
+        # 封面页：标题与页首标题是同一句时不重复加（与 docx / pdf 同一条去重）
         same_head = bool(title) and _plain(blocks[first][2]) == title
         if cover or (title and not same_head):
             clines = _text_lines(cover)
-            pages.append((title or (clines[0] if clines else "导出内容"), cover, [], []))
+            pages.append((title or (clines[0] if clines else "导出内容"), cover, [], [], True))
+        # 🆕 入参标题与页首标题是同一句（报告模板 `# 标题` 就是这个形状）⇒ 那一页
+        # 直接排成**封面**（大标题 + 色条），⛔ 不再另加一页重复的封面。
+        pending = bool(title) and same_head and not cover
         head, text, tables, images = "", [], [], []
         for b in blocks[first:]:
-            if b[0] == "h" and b[1] == 1:
+            if b[0] == "h" and b[1] in breaks:
                 if head:
-                    pages.append((head, text, tables, images))
+                    pages.append((head, text, tables, images,
+                                  pending and not tables and not images))
+                    pending = False
                 head, text, tables, images = b[2], [], [], []
             elif b[0] == "table":
                 if b[1]:
@@ -1517,73 +1551,774 @@ def _pptx_sections(
             else:
                 text.append(b)
         if head:
-            pages.append((head, text, tables, images))
+            pages.append((head, text, tables, images,
+                          pending and not tables and not images))
 
-    out: list[tuple[str, list[Block], list[list[str]], list[bytes]]] = []
-    for h, txt, tbls, imgs in pages:
+    out: list[tuple[str, list[Block], list[list[str]], list[bytes], bool]] = []
+    for h, txt, tbls, imgs, cover in pages:
         # 正文里若重复了页标题，去掉那一行（标题取自 `#` 时它已被消费，取自正文/入参时不然）
         if txt and _text_lines(txt)[:1] == [_plain(h)]:
             txt = _drop_first_line(txt, _plain(h))
-        out.append((h, txt, [], []))
+        # ⚠️ 整节只有表格/图片时**不留一页空标题页**：那会变成一张只有页眉的白纸
+        # （"这一节没有正文"和"多一张白纸"在翻页时是两回事）。没有表格/图片时照旧
+        # 留一页 —— 那是**章节分隔页**，是故意的一页。
+        if txt or not (tbls or imgs):
+            out.append((h, txt, [], [], cover))
         # 表格 / 图片拆成独立页，排在它所属那一页之后（顺序不乱）
-        out.extend((h, [], [t], []) for t in tbls)
-        out.extend((h, [], [], [i]) for i in imgs)
+        out.extend((h, [], [t], [], False) for t in tbls)
+        out.extend((h, [], [], [i], False) for i in imgs)
     return out
 
 
-def _write_pptx(blocks: list[Block], title: str) -> bytes:
-    from pptx import Presentation
+# ── pptx 版面常量（英寸）────────────────────────────────────
+#
+# 🔴 这里是 **16:9**。python-pptx 的默认模板是 4:3（10×7.5）—— 那是 2003 年的
+# 投影比例，而母版里每个占位符的位置都是照 4:3 摆的 ⇒ 换比例后**每一页都得自己摆**，
+# 布局漂了就会看到"内容全挤在左边 10 英寸里、右边空一大条"（2026-11-07 之前的
+# 那份 ppt 正是这样：默认模板 + 默认配色 + `Table Grid` 裸表）。
+_PPT_W = 13.333
+_PPT_H = 7.5
+_PPT_MX = 0.72                    # 左右留白
+_PPT_CW = _PPT_W - 2 * _PPT_MX    # 内容区宽（11.89）
+_PPT_TITLE_TOP = 0.42
+_PPT_RULE_Y = 1.40                # 标题下的细线
+_PPT_BODY_TOP = 1.62
+_PPT_FOOT_TOP = 6.96
+_PPT_BODY_H = _PPT_FOOT_TOP - 0.12 - _PPT_BODY_TOP
 
+
+def _pptx_disp_len(text: str) -> float:
+    """文字宽度，单位 = 当前字号的 em 数（中日韩全角 1.0，拉丁字母 0.55）。
+
+    ⚠️ 只服务"这页放不放得下"：估**偏保守**（多算行）比偏乐观好 —— 少算的后果是
+    字压出纸边，而那一刻没有任何地方会报错。
+    """
+    from unicodedata import east_asian_width
+
+    return sum(1.0 if east_asian_width(ch) in ("W", "F") else 0.55
+               for ch in str(text or ""))
+
+
+def _pptx_set_font(run, theme: Theme, size: float, *, bold: bool = False,
+                   color: str | None = None, mono: bool = False) -> None:
+    """给一个 run 上字体。🔴 必须同时写 `a:latin` 与 `a:ea` —— 只写 latin 的话，
+    `微软雅黑` 只对数字和字母生效，中文会掉回母版的东亚字体（宋体）。"""
+    from lxml import etree
+    from pptx.oxml.ns import qn
+    from pptx.util import Pt
+
+    font = run.font
+    font.size = Pt(size)
+    font.bold = bold
+    font.name = "Consolas" if mono else theme.latin_font
+    if color:
+        font.color.rgb = _rgb(color, pptx=True)
+    rPr = run._r.get_or_add_rPr()
+    ea = rPr.find(qn("a:ea"))
+    if ea is None:
+        ea = etree.SubElement(rPr, qn("a:ea"))
+    ea.set("typeface", theme.cjk_font)
+
+
+def _pptx_bullet(para, char: str | None) -> None:
+    """段落前缀：`None` ⇒ 去符号并顶格（段、小标题）；给字符 ⇒ 悬挂缩进的项目符号。"""
+    from lxml import etree
+    from pptx.oxml.ns import qn
+
+    pPr = para._p.get_or_add_pPr()
+    for tag in ("a:buNone", "a:buChar", "a:buAutoNum"):
+        for el in pPr.findall(qn(tag)):
+            pPr.remove(el)
+    if char is None:
+        pPr.set("marL", "0")
+        pPr.set("indent", "0")
+        etree.SubElement(pPr, qn("a:buNone"))
+    else:
+        pPr.set("marL", "285750")          # 0.3125 英寸
+        pPr.set("indent", "-285750")
+        el = etree.SubElement(pPr, qn("a:buChar"))
+        el.set("char", char)
+
+
+def _pptx_textbox(slide, left: float, top: float, width: float, height: float,
+                  *, anchor=None):
+    from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE
+    from pptx.util import Inches
+
+    box = slide.shapes.add_textbox(Inches(left), Inches(top), Inches(width), Inches(height))
+    tf = box.text_frame
+    tf.word_wrap = True
+    tf.auto_size = MSO_AUTO_SIZE.NONE      # 字号我们自己算；自动缩放会和纸面打架
+    tf.margin_left = tf.margin_right = Inches(0)
+    tf.margin_top = tf.margin_bottom = Inches(0)
+    tf.vertical_anchor = anchor if anchor is not None else MSO_ANCHOR.TOP
+    return box
+
+
+def _pptx_rect(slide, left: float, top: float, width: float, height: float,
+               color: str, *, rounded: bool = False):
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.util import Inches
+
+    shape = slide.shapes.add_shape(
+        MSO_SHAPE.ROUNDED_RECTANGLE if rounded else MSO_SHAPE.RECTANGLE,
+        Inches(left), Inches(top), Inches(width), Inches(height))
+    if rounded:
+        shape.adjustments[0] = 0.08
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = _rgb(color, pptx=True)
+    shape.line.fill.background()
+    shape.shadow.inherit = False
+    return shape
+
+
+def _pptx_border(cell, color: str, width_pt: float = 0.75) -> None:
+    """单元格四边细线。⚠️ 要在 `cell.fill` **之前**调：`a:ln*` 在 `tcPr` 里排在填充
+    之前，先填后插会让 XML 顺序不合 schema（PowerPoint 会自己修，WPS 可能直接报错）。"""
+    from lxml import etree
+    from pptx.oxml.ns import qn
+    from pptx.util import Pt
+
+    tcPr = cell._tc.get_or_add_tcPr()
+    for i, tag in enumerate(("a:lnL", "a:lnR", "a:lnT", "a:lnB")):
+        old = tcPr.find(qn(tag))
+        if old is not None:
+            tcPr.remove(old)
+        ln = etree.Element(qn(tag))
+        ln.set("w", str(int(Pt(width_pt))))
+        ln.set("cap", "flat")
+        ln.set("cmpd", "sng")
+        ln.set("algn", "ctr")
+        fill = etree.SubElement(ln, qn("a:solidFill"))
+        clr = etree.SubElement(fill, qn("a:srgbClr"))
+        clr.set("val", str(color or "").lstrip("#").upper())
+        tcPr.insert(i, ln)
+
+
+def _pptx_drop(shape) -> None:
+    """删掉一个不用的占位符（否则编辑态会显示「单击此处添加副标题」）。"""
+    shape._element.getparent().remove(shape._element)
+
+
+def _pptx_head(slide, head: str, theme: Theme) -> None:
+    """页眉：左侧色块 + 标题 + 分隔线。标题仍是**真占位符**（`shapes.title`）。"""
+    from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
+    from pptx.util import Inches
+
+    _pptx_rect(slide, _PPT_MX, 0.52, 0.10, 0.60, theme.primary)
+    ph = slide.shapes.title
+    ph.left, ph.top = Inches(_PPT_MX + 0.28), Inches(_PPT_TITLE_TOP)
+    ph.width, ph.height = Inches(_PPT_CW - 0.28), Inches(0.86)
+    tf = ph.text_frame
+    tf.word_wrap = True
+    tf.auto_size = MSO_AUTO_SIZE.NONE
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    tf.margin_left = tf.margin_right = Inches(0)
+    tf.margin_top = tf.margin_bottom = Inches(0)
+    tf.text = head or " "
+    size = 26.0 if _pptx_disp_len(head) <= 32 else 22.0
+    for para in tf.paragraphs:
+        para.alignment = PP_ALIGN.LEFT
+        for run in para.runs:
+            _pptx_set_font(run, theme, size, bold=True, color=theme.heading)
+    _pptx_rect(slide, _PPT_MX, _PPT_RULE_Y, _PPT_CW, 0.014, theme.table.border)
+
+
+def _pptx_footer(slide, deck: str, page: int, theme: Theme) -> None:
+    from pptx.enum.text import PP_ALIGN
+
+    if deck:
+        box = _pptx_textbox(slide, _PPT_MX, _PPT_FOOT_TOP, _PPT_CW - 1.2, 0.26)
+        run = box.text_frame.paragraphs[0].add_run()
+        run.text = deck
+        _pptx_set_font(run, theme, 9, color=theme.muted)
+    box = _pptx_textbox(slide, _PPT_W - _PPT_MX - 1.0, _PPT_FOOT_TOP, 1.0, 0.26)
+    para = box.text_frame.paragraphs[0]
+    para.alignment = PP_ALIGN.RIGHT
+    run = para.add_run()
+    run.text = str(page)
+    _pptx_set_font(run, theme, 9, color=theme.muted)
+
+
+def _pptx_cover(prs, head: str, blocks: list[Block], theme: Theme) -> None:
+    """封面：左侧主色条 + 大标题 + 短横线 + 副标题（第一个 `#` 之前的正文）。"""
+    from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
+    from pptx.util import Inches
+
+    slide = prs.slides.add_slide(prs.slide_layouts[0])     # 标题 + 副标题
+    _pptx_rect(slide, 0, 0, 0.22, _PPT_H, theme.primary)
+    _pptx_rect(slide, 0, _PPT_H - 0.09, _PPT_W, 0.09, theme.accent)
+
+    title = slide.shapes.title
+    title.left, title.top = Inches(1.0), Inches(1.85)
+    title.width, title.height = Inches(_PPT_W - 2.0), Inches(1.95)
+    tf = title.text_frame
+    tf.word_wrap = True
+    tf.auto_size = MSO_AUTO_SIZE.NONE
+    tf.vertical_anchor = MSO_ANCHOR.BOTTOM
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = Inches(0)
+    tf.text = head or " "
+    disp = _pptx_disp_len(head)
+    size = 40.0 if disp <= 30 else (32.0 if disp <= 46 else 26.0)
+    for para in tf.paragraphs:
+        para.alignment = PP_ALIGN.LEFT
+        for run in para.runs:
+            _pptx_set_font(run, theme, size, bold=True, color=theme.heading)
+
+    _pptx_rect(slide, 1.0, 4.02, 1.7, 0.09, theme.accent)
+
+    sub = next((ph for ph in slide.placeholders if ph.placeholder_format.idx == 1), None)
+    if sub is None:
+        return
+    lines = _text_lines(blocks)
+    if not lines:
+        _pptx_drop(sub)
+        return
+    sub.left, sub.top = Inches(1.0), Inches(4.28)
+    sub.width, sub.height = Inches(_PPT_W - 2.0), Inches(1.75)
+    stf = sub.text_frame
+    stf.word_wrap = True
+    stf.auto_size = MSO_AUTO_SIZE.NONE
+    stf.vertical_anchor = MSO_ANCHOR.TOP
+    stf.margin_left = stf.margin_right = stf.margin_top = stf.margin_bottom = Inches(0)
+    stf.text = "\n".join(lines)
+    for para in stf.paragraphs:
+        para.alignment = PP_ALIGN.LEFT
+        para.line_spacing = 1.35
+        for run in para.runs:
+            _pptx_set_font(run, theme, 16, color=theme.muted)
+
+
+def _pptx_units(blocks: list[Block]) -> list[dict]:
+    """文字块 → 段落单元。保留 `**粗体**`（走真 run）与列表层级，⛔ 不先摊平成行。"""
+    units: list[dict] = []
+    for b in blocks:
+        if b[0] == "h":
+            units.append({"kind": "h2" if b[1] <= 2 else "h3", "text": _plain(b[2])})
+        elif b[0] == "p":
+            units.append({"kind": "p", "runs": _runs(b[1])})
+        elif b[0] == "list":
+            for i, item in enumerate(b[2] or (), 1):
+                units.append({"kind": "num" if b[1] else "bullet",
+                              "runs": _runs(item), "no": i})
+        elif b[0] == "code":
+            for line in str(b[2] or "").rstrip("\n").split("\n"):
+                units.append({"kind": "code", "runs": [(line, False)]})
+        elif b[0] == "kpi":
+            units.append({"kind": "kpi", "pairs": b[1]})
+    return units
+
+
+def _pptx_measure(units: list[dict], size: float, width_in: float) -> float:
+    """这组段落排下来有多高（点）。小标题按 `size + 4/1` 参与估算。"""
+    total = 0.0
+    for u in units:
+        kind = u["kind"]
+        ps = size + (4 if kind == "h2" else 1 if kind == "h3" else 0)
+        text = u["text"] if kind in ("h2", "h3") else "".join(t for t, _ in u["runs"])
+        cap = max(4.0, width_in * 72.0 / ps)
+        lines = max(1, math.ceil(_pptx_disp_len(text) / cap))
+        lh = ps * (1.24 if kind in ("p", "bullet", "num", "code") else 1.2)
+        total += lines * lh + {"h2": 21.0, "h3": 15.0}.get(kind, 5.0)
+    return total
+
+
+def _pptx_fit(units: list[dict], width_in: float, height_in: float) -> float | None:
+    """能放下的最大正文字号（16 → 14）；14 还放不下 ⇒ `None`（交给拆页）。"""
+    for size in (16.0, 15.0, 14.0):
+        if _pptx_measure(units, size, width_in) <= height_in * 72.0:
+            return size
+    return None
+
+
+def _pptx_split(units: list[dict], width_in: float, height_in: float,
+                size: float) -> list[list[dict]]:
+    """按段落边界拆成多页。🔴 宁可多一页，⛔ 不把字缩到 10 磅 —— 一屏挤满小字
+    在投影上等于没有字。"""
+    chunks: list[list[dict]] = []
+    cur: list[dict] = []
+    for u in units:
+        trial = cur + [u]
+        if cur and _pptx_measure(trial, size, width_in) > height_in * 72.0:
+            chunks.append(cur)
+            cur = [u]
+        else:
+            cur = trial
+    if cur:
+        chunks.append(cur)
+    return chunks or [[]]
+
+
+def _pptx_body(slide, units: list[dict], base: float, theme: Theme,
+               top: float, height: float) -> None:
+    """正文写进**内容占位符**（不是散落的文本框）：PowerPoint 的大纲视图只显示
+    占位符里的字 —— 用文本框的话，用户在"大纲"里看到的是一页空白，改稿只能逐框点。"""
+    from pptx.enum.text import MSO_AUTO_SIZE, PP_ALIGN
+    from pptx.util import Inches, Pt
+
+    ph = next((p for p in slide.placeholders if p.placeholder_format.idx == 1), None)
+    if ph is not None:
+        ph.left, ph.top = Inches(_PPT_MX + 0.12), Inches(top)
+        ph.width, ph.height = Inches(_PPT_CW - 0.24), Inches(height)
+        tf = ph.text_frame
+        tf.word_wrap = True
+        tf.auto_size = MSO_AUTO_SIZE.NONE
+        tf.margin_left = tf.margin_right = Inches(0)
+        tf.margin_top = tf.margin_bottom = Inches(0)
+    else:                                   # 没有内容占位符（理论上不会走到）
+        tf = _pptx_textbox(slide, _PPT_MX + 0.12, top, _PPT_CW - 0.24, height).text_frame
+    first = True
+    for u in units:
+        para = tf.paragraphs[0] if first else tf.add_paragraph()
+        is_first, first = first, False
+        para.alignment = PP_ALIGN.LEFT
+        kind = u["kind"]
+        if kind in ("h2", "h3"):
+            _pptx_bullet(para, None)
+            para.space_before = Pt(0 if is_first else (16 if kind == "h2" else 10))
+            para.space_after = Pt(5)
+            run = para.add_run()
+            run.text = u["text"]
+            _pptx_set_font(run, theme, base + (4 if kind == "h2" else 1), bold=True,
+                           color=theme.heading if kind == "h2" else theme.accent)
+            continue
+        _pptx_bullet(para, "•" if kind == "bullet" else None)
+        para.line_spacing = 1.24
+        para.space_after = Pt(1 if kind == "code" else 4)
+        if kind == "num":
+            run = para.add_run()
+            run.text = f"{u['no']}. "
+            _pptx_set_font(run, theme, base, color=theme.primary)
+        if kind == "code":
+            for text, _bold in u["runs"]:
+                run = para.add_run()
+                run.text = text
+                _pptx_set_font(run, theme, base - 3, color=theme.muted, mono=True)
+            continue
+        for text, bold in u["runs"]:
+            if not text:
+                continue
+            run = para.add_run()
+            run.text = text
+            _pptx_set_font(run, theme, base, bold=bold, color=theme.text)
+
+
+def _pptx_kpi_height(pairs_list: list[list[tuple[str, str]]]) -> float:
+    """指标条占的高度（英寸）。与 `_pptx_kpi` 的摆法**同一份算术**，⛔ 别各算各的。"""
+    h = 0.0
+    for pairs in pairs_list:
+        rows = -(-len(pairs) // 4)
+        h += rows * (1.02 + 0.18) + 0.06
+    return h
+
+
+def _pptx_kpi(slide, pairs_list: list[list[tuple[str, str]]], theme: Theme,
+              top: float) -> float:
+    """一排指标卡：浅色底 + 小字标签 + 大字值（每行最多 4 张）。返回占用高度。"""
+    from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+    from pptx.util import Pt
+
+    y = top
+    gap, card_h = 0.18, 1.02
+    for pairs in pairs_list:
+        per_row = min(4, len(pairs))
+        card_w = (_PPT_CW - gap * (per_row - 1)) / per_row
+        for start in range(0, len(pairs), per_row):
+            # 不足一排时左对齐，⛔ 不把三张卡拉宽成四张的样子
+            for i, (label, value) in enumerate(pairs[start:start + per_row]):
+                x = _PPT_MX + i * (card_w + gap)
+                _pptx_rect(slide, x, y, card_w, card_h, tint(theme.accent, 0.10), rounded=True)
+                box = _pptx_textbox(slide, x + 0.18, y + 0.10, card_w - 0.36, card_h - 0.20,
+                                    anchor=MSO_ANCHOR.MIDDLE)
+                tf = box.text_frame
+                para = tf.paragraphs[0]
+                para.alignment = PP_ALIGN.LEFT
+                run = para.add_run()
+                run.text = _plain(label)
+                _pptx_set_font(run, theme, 11, color=theme.muted)
+                para2 = tf.add_paragraph()
+                para2.alignment = PP_ALIGN.LEFT
+                para2.space_before = Pt(3)
+                run2 = para2.add_run()
+                run2.text = _plain(value)
+                _pptx_set_font(run2, theme, 20, bold=True, color=theme.heading)
+            y += card_h + gap
+        y += 0.06
+    return y - top
+
+
+def _pptx_table_rows(grid: list[list[str]], widths: list[float],
+                     size: float) -> list[int]:
+    """每行占几行字（按最挤的那一格算）。"""
+    out = []
+    for row in grid:
+        lines = 1
+        for ci, cell in enumerate(row):
+            cap = max(2.0, widths[ci] * 72.0 / size - 0.5)
+            lines = max(lines, math.ceil(_pptx_disp_len(_plain(cell)) / cap))
+        out.append(lines)
+    return out
+
+
+def _pptx_table_measure(grid: list[list[str]], widths: list[float], size: float) -> float:
+    return sum(n * size * 1.22 + 9.0 for n in _pptx_table_rows(grid, widths, size))
+
+
+def _pptx_table(slide, rows: list[list[str]], theme: Theme) -> None:
+    """主题表格：表头主色底白字、斑马纹、细边框、数字右对齐、列宽按内容分配。"""
+    from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+    from pptx.util import Inches
+
+    n_cols = max(len(r) for r in rows)
+    grid = [list(r) + [""] * (n_cols - len(r)) for r in rows]
+
+    # 列宽按内容分：全是短数字的列给窄一点，长句子给宽一点（下限 0.9 英寸）
+    weights = [max(5.0, min(max(_pptx_disp_len(_plain(r[ci])) for r in grid), 60.0))
+               for ci in range(n_cols)]
+    total = sum(weights)
+    widths = [max(0.9, _PPT_CW * w / total) for w in weights]
+    k = _PPT_CW / sum(widths)                       # 抬过下限后总宽会变 ⇒ 归一
+    widths = [w * k for w in widths]
+
+    size = 9.0
+    for cand in (14.0, 13.0, 12.0, 11.0, 10.0):
+        if _pptx_table_measure(grid, widths, cand) <= _PPT_BODY_H * 72.0:
+            size = cand
+            break
+
+    lines = _pptx_table_rows(grid, widths, size)
+    height = min(_pptx_table_measure(grid, widths, size) / 72.0, _PPT_BODY_H)
+    shape = slide.shapes.add_table(len(grid), n_cols, Inches(_PPT_MX), Inches(_PPT_BODY_TOP),
+                                   Inches(_PPT_CW), Inches(height))
+    table = shape.table
+    table.first_row = False                          # 默认样式的表头/斑马纹全部自己画
+    table.horz_banding = False
+    for ci, w in enumerate(widths):
+        table.columns[ci].width = Inches(w)
+    for ri, n in enumerate(lines):
+        table.rows[ri].height = Inches((n * size * 1.22 + 9.0) / 72.0)
+
+    for ri, row in enumerate(grid):
+        head_row = ri == 0
+        for ci, raw in enumerate(row):
+            cell = table.cell(ri, ci)
+            text = _plain(raw).strip()
+            numeric = bool(text) and bool(_NUM_CELL_RE.match(text))
+            _pptx_border(cell, theme.table.border)
+            fill = (theme.table.head_bg if head_row
+                    else theme.table.zebra if ri % 2 == 0 else PAPER)
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = _rgb(fill, pptx=True)
+            cell.vertical_anchor = MSO_ANCHOR.MIDDLE
+            cell.margin_left = cell.margin_right = Inches(0.09)
+            cell.margin_top = cell.margin_bottom = Inches(0.03)
+            cell.text = text
+            para = cell.text_frame.paragraphs[0]
+            para.alignment = PP_ALIGN.RIGHT if numeric else PP_ALIGN.LEFT
+            para.line_spacing = 1.12
+            for run in para.runs:
+                _pptx_set_font(run, theme, size,
+                               bold=head_row or (ci == 0 and n_cols > 2 and not numeric),
+                               color=theme.table.head_fg if head_row else theme.text)
+
+
+def _pptx_picture(slide, data: bytes, theme: Theme) -> None:
+    """一张图按比例铺满内容区、居中，加一条浅边框（白底图不描边会浮在纸上）。"""
+    from pptx.util import Inches, Pt
+
+    size = _png_size(data)
+    if size and size[0] and size[1]:
+        ratio = size[1] / size[0]
+        width = _PPT_CW
+        height = width * ratio
+        if height > _PPT_BODY_H:
+            height = _PPT_BODY_H
+            width = height / ratio
+    else:
+        width, height = _PPT_CW, _PPT_BODY_H
+    left = _PPT_MX + (_PPT_CW - width) / 2
+    top = _PPT_BODY_TOP + (_PPT_BODY_H - height) / 2
+    pic = slide.shapes.add_picture(io.BytesIO(data), Inches(left), Inches(top),
+                                   width=Inches(width), height=Inches(height))
+    pic.line.color.rgb = _rgb(theme.table.border, pptx=True)
+    pic.line.width = Pt(0.75)
+    pic.shadow.inherit = False
+
+
+def _write_pptx(blocks: list[Block], title: str, *,
+                theme: Theme | None = None) -> bytes:
+    """Markdown 块 → 演示稿字节流（16:9、主题配色、按内容量选字号/拆页）。
+
+    🔴 `theme=None` **也上色**（用 `doc_theme.DEFAULT_THEME`）：演示稿没有"无色版"——
+    python-pptx 的默认母版就是"丑"本身，退回它等于这一批白做。这与 docx/pdf 的
+    "`theme=None` ⇒ 与历史逐字节一致"是**两条不同的纪律**，刻意如此。
+    """
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    th = theme or DEFAULT_THEME
+    deck = (title or "").strip()
     prs = Presentation()
-    for head, text, tables, images in _pptx_sections(blocks, title):
-        if tables:
-            slide = prs.slides.add_slide(prs.slide_layouts[5])   # 只有标题
-            slide.shapes.title.text = _plain(head)
-            _pptx_table(slide, tables[0])
+    prs.slide_width = Inches(_PPT_W)
+    prs.slide_height = Inches(_PPT_H)
+
+    page = 0
+    for head, text, tables, images, is_cover in _pptx_sections(_kpi_group(blocks), title):
+        head_txt = _plain(head) or deck or " "
+        if is_cover:
+            _pptx_cover(prs, head_txt, text, th)
             continue
-        if images:
-            slide = prs.slides.add_slide(prs.slide_layouts[5])
-            slide.shapes.title.text = _plain(head)
-            _pptx_picture(slide, images[0])
+        if tables or images:
+            page += 1
+            slide = prs.slides.add_slide(prs.slide_layouts[5])      # 只有标题
+            _pptx_head(slide, head_txt, th)
+            if tables:
+                _pptx_table(slide, tables[0], th)
+            else:
+                _pptx_picture(slide, images[0], th)
+            _pptx_footer(slide, deck, page, th)
             continue
-        slide = prs.slides.add_slide(prs.slide_layouts[1])       # 标题 + 内容
-        slide.shapes.title.text = _plain(head)
-        lines = _text_lines(text)
-        if lines:
-            frame = slide.placeholders[1].text_frame
-            frame.text = lines[0]
-            for line in lines[1:]:
-                frame.add_paragraph().text = line
-    if not prs.slides:                                          # 空内容也给一个能打开的 deck
-        prs.slides.add_slide(prs.slide_layouts[1]).shapes.title.text = title or "导出内容"
+
+        units = _pptx_units(text)
+        kpis = [u["pairs"] for u in units if u["kind"] == "kpi"]
+        rest = [u for u in units if u["kind"] != "kpi"]
+        # 指标条占顶部 ⇒ 正文可用高度跟着变（两处用**同一份**算术）
+        top0 = _PPT_BODY_TOP + (_pptx_kpi_height(kpis) + 0.10 if kpis else 0.0)
+        avail0 = _PPT_FOOT_TOP - 0.12 - top0
+        base = _pptx_fit(rest, _PPT_CW - 0.24, avail0) if rest else 16.0
+        if base is None:
+            base = 14.0
+            chunks = _pptx_split(rest, _PPT_CW - 0.24, avail0, base)
+        else:
+            chunks = [rest]
+        for i, chunk in enumerate(chunks):
+            page += 1
+            slide = prs.slides.add_slide(prs.slide_layouts[1])      # 标题 + 内容
+            _pptx_head(slide, head_txt if i == 0 else head_txt + "（续）", th)
+            top, height = _PPT_BODY_TOP, _PPT_BODY_H
+            if i == 0 and kpis:
+                _pptx_kpi(slide, kpis, th, top)
+                top, height = top0, avail0
+            if chunk:
+                _pptx_body(slide, chunk, base, th, top, height)
+            _pptx_footer(slide, deck, page, th)
+
+    if not prs.slides:                                              # 空内容也给一个能打开的 deck
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        _pptx_head(slide, deck or "导出内容", th)
+        _pptx_footer(slide, deck, 1, th)
     buf = io.BytesIO()
     prs.save(buf)
     return buf.getvalue()
 
 
-def _pptx_picture(slide, data: bytes) -> None:
-    """把一张图按比例塞进内容区（8.6 × 5.5 英寸，标题下方）。"""
-    from pptx.util import Inches
+# ═══════════════════════════════════════════════════════════
+#  网页演示稿（.html）—— 浏览器直接放，不依赖 Office / soffice
+# ═══════════════════════════════════════════════════════════
 
-    width = 8.6
-    size = _png_size(data)
-    if size and size[0]:
-        ratio = size[1] / size[0]
-        if ratio and width * ratio > 5.5:
-            width = 5.5 / ratio
-    slide.shapes.add_picture(io.BytesIO(data), Inches(0.6), Inches(1.5), width=Inches(width))
+#: 键盘/滚轮翻页。⛔ 不引用任何外部资源；预览里以 `sandbox="allow-scripts"`
+#: （**不带** allow-same-origin ⇒ 不透明源，脚本摸不到父页）运行这份文件。
+_DECK_JS = """(function(){
+var s=[].slice.call(document.querySelectorAll('.slide'));if(!s.length)return;
+function at(){var y=window.scrollY+8,i=0;for(var k=0;k<s.length;k++){
+if(s[k].getBoundingClientRect().top+window.scrollY<=y)i=k;}return i;}
+function go(d){var i=Math.max(0,Math.min(s.length-1,at()+d));
+s[i].scrollIntoView({behavior:'smooth',block:'start'});}
+document.addEventListener('keydown',function(e){
+if(e.key==='ArrowRight'||e.key==='ArrowDown'||e.key==='PageDown'||e.key===' '){
+e.preventDefault();go(1);}
+else if(e.key==='ArrowLeft'||e.key==='ArrowUp'||e.key==='PageUp'){
+e.preventDefault();go(-1);}
+else if(e.key==='Home'){e.preventDefault();s[0].scrollIntoView();}
+else if(e.key==='End'){e.preventDefault();s[s.length-1].scrollIntoView();}
+});})();"""
 
 
-def _pptx_table(slide, rows: list[list[str]]) -> None:
-    from pptx.util import Inches
+def _deck_css(theme: Theme) -> str:
+    """演示稿的**全部**样式（自包含，⛔ 不引外链字体/脚本）。颜色只来自 `Theme`。"""
+    import html as _h
 
-    n_rows, n_cols = len(rows), max(len(r) for r in rows)
-    shape = slide.shapes.add_table(n_rows, n_cols, Inches(0.6), Inches(1.6),
-                                   Inches(8.6), Inches(0.4 * n_rows + 0.2))
-    t = shape.table
-    for ri, row in enumerate(rows):
-        for ci, cell in enumerate(row):
-            t.cell(ri, ci).text = _plain(cell)
+    cjk = _h.escape(theme.cjk_font, quote=True)
+    latin = _h.escape(theme.latin_font, quote=True)
+    return (
+        "*{box-sizing:border-box}"
+        f"html,body{{margin:0;padding:0;background:{NEUTRAL_CARD_FILL};color:{theme.text};"
+        f"font-family:\"{cjk}\",\"{latin}\",system-ui,sans-serif;"
+        "-webkit-font-smoothing:antialiased}"
+        "body{padding:20px 20px 44px}"
+        ".deck{max-width:1240px;margin:0 auto}"
+        ".slide{position:relative;display:flex;flex-direction:column;width:100%;"
+        f"aspect-ratio:16/9;margin:0 auto 22px;padding:7% 8% 9%;background:{PAPER};"
+        f"border:1px solid {theme.table.border};border-radius:4px;overflow:hidden;"
+        "font-size:clamp(11px,1.3vw,19px);line-height:1.6}"
+        ".slide.cover{justify-content:center;padding-left:9%;"
+        f"border-left:14px solid {theme.primary}}}"
+        f".cover h1{{margin:0 0 .45em;font-size:clamp(22px,3.4vw,50px);"
+        f"line-height:1.2;color:{theme.heading};font-weight:700}}"
+        f".cover .rule{{width:110px;height:5px;background:{theme.accent};margin:0 0 1.1em}}"
+        f".cover .sub{{color:{theme.muted};font-size:.95em;line-height:1.75}}"
+        ".cover .sub p{margin:0 0 .35em}"
+        ".slide h2.title{flex:0 0 auto;margin:0 0 12px;padding-left:14px;"
+        f"border-left:5px solid {theme.accent};font-size:clamp(17px,2.1vw,29px);"
+        f"line-height:1.25;color:{theme.heading};font-weight:700}}"
+        f".hairline{{flex:0 0 auto;height:1px;background:{theme.table.border};"
+        "margin:0 0 16px}"
+        ".body{flex:1 1 auto;min-height:0;overflow:auto;padding-right:2px}"
+        ".body h2{font-size:1.22em;margin:.7em 0 .3em}"
+        ".body h3{font-size:1.05em;margin:.6em 0 .25em}"
+        ".body p{margin:.32em 0}"
+        ".body ul,.body ol{margin:.3em 0;padding-left:1.35em}"
+        ".body li{margin:.16em 0}"
+        f".body b{{color:{theme.heading}}}"
+        f".body pre{{background:{theme.table.zebra};padding:.6em .8em;"
+        "border-radius:4px;font-size:.78em;overflow:auto;line-height:1.45}"
+        ".body code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}"
+        ".kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));"
+        "gap:.7em;margin:0 0 .9em}"
+        f".kpi{{background:{tint(theme.accent, 0.10)};"
+        f"border-left:4px solid {theme.accent};border-radius:4px;padding:.62em .8em}}"
+        f".kpi .k{{color:{theme.muted};font-size:.72em;line-height:1.3;margin:0 0 .18em}}"
+        f".kpi .v{{color:{theme.heading};font-size:1.5em;font-weight:700;line-height:1.15}}"
+        ".tbl{flex:1 1 auto;min-height:0;overflow:auto}"
+        "table{border-collapse:collapse;width:100%;font-size:.74em;line-height:1.4}"
+        f"th{{position:sticky;top:0;background:{theme.table.head_bg};"
+        f"color:{theme.table.head_fg};border:1px solid {theme.table.border};"
+        "padding:.45em .55em;text-align:left;font-weight:600}"
+        f"td{{border:1px solid {theme.table.border};padding:.38em .55em;"
+        "vertical-align:top}"
+        f"tbody tr:nth-child(even) td{{background:{theme.table.zebra}}}"
+        ".num{text-align:right;font-variant-numeric:tabular-nums}"
+        ".pic{flex:1 1 auto;min-height:0;display:flex;"
+        "align-items:center;justify-content:center}"
+        f".pic img{{max-width:100%;max-height:100%;"
+        f"border:1px solid {theme.table.border};border-radius:2px}}"
+        ".foot{position:absolute;left:8%;right:8%;bottom:3.6%;display:flex;"
+        f"justify-content:space-between;align-items:baseline;color:{theme.muted};"
+        f"font-size:.62em;border-top:1px solid {theme.table.border};padding-top:.4em}}"
+        "@media print{@page{size:A4 landscape;margin:0}"
+        "html,body{background:none}body{padding:0}.deck{max-width:none}"
+        ".slide{border:0;border-radius:0;margin:0;aspect-ratio:auto;height:100vh;"
+        "page-break-after:always}"
+        ".slide:last-child{page-break-after:auto}"
+        ".body,.tbl{overflow:visible}"
+    )
+
+
+def _deck_footer(deck: str, page: int) -> str:
+    import html as _h
+
+    left = f"<span>{_h.escape(deck)}</span>" if deck else "<span></span>"
+    return f'<div class="foot">{left}<span>{page}</span></div>'
+
+
+def _deck_title(head: str) -> str:
+    import html as _h
+
+    return f'<h2 class="title">{_h.escape(head)}</h2><div class="hairline"></div>'
+
+
+def _deck_cover(head: str, blocks: list[Block], theme: Theme) -> str:
+    """封面：左侧主色条 + 大标题 + 短横线 + 副标题（第一个 `#` 之前的正文）。"""
+    import html as _h
+
+    lines = _text_lines(blocks)
+    sub = "".join(f"<p>{_h.escape(x)}</p>" for x in lines)
+    return (f'<section class="slide cover" id="cover">'
+            f'<h1>{_h.escape(head)}</h1><div class="rule"></div>'
+            f'<div class="sub">{sub}</div></section>')
+
+
+def _deck_text(blocks: list[Block]) -> str:
+    """文字页正文：指标条单独成排（`_html` 不认 `kpi` 块），其余交给共用的 `_html`。"""
+    import html as _h
+
+    kpis = [b[1] for b in blocks if b[0] == "kpi"]
+    rest = [b for b in blocks if b[0] != "kpi"]
+    parts: list[str] = []
+    if kpis:
+        cards = "".join(
+            f'<div class="kpi"><div class="k">{_h.escape(k)}</div>'
+            f'<div class="v">{_h.escape(v)}</div></div>'
+            for pairs in kpis for k, v in pairs)
+        parts.append(f'<div class="kpis">{cards}</div>')
+    if rest:
+        parts.append(f'<div class="body">{_html(rest, "")}</div>')
+    return "".join(parts)
+
+
+def _deck_table(rows: list[list[str]]) -> str:
+    """表格页。数字列右对齐（与 pptx 同一条：一列数左对齐，小数点参差得像一列字）。"""
+    import html as _h
+
+    if not rows:
+        return ""
+    head, body = rows[0], rows[1:]
+    n_cols = max(len(r) for r in rows)
+    numeric = []
+    for ci in range(n_cols):
+        vals = [str(r[ci]).strip() for r in body
+                if ci < len(r) and str(r[ci]).strip()]
+        numeric.append(bool(vals) and all(_NUM_CELL_RE.match(v) for v in vals))
+
+    def _cell(tag: str, text: str, ci: int) -> str:
+        cls = ' class="num"' if numeric[ci] else ""
+        return f"<{tag}{cls}>{_h.escape(_plain(text))}</{tag}>"
+
+    return ('<div class="tbl"><table><thead><tr>'
+            + "".join(_cell("th", c, i) for i, c in enumerate(head))
+            + "</tr></thead><tbody>"
+            + "".join("<tr>"
+                      + "".join(_cell("td", c, i) for i, c in enumerate(row))
+                      + "</tr>" for row in body)
+            + "</tbody></table></div>")
+
+
+def _deck_picture(data: bytes) -> str:
+    return f'<div class="pic">{_html([("image", "", data)], "", img_width=None)}</div>'
+
+
+def _write_html_deck(blocks: list[Block], title: str, *,
+                     theme: Theme | None = None) -> bytes:
+    """Markdown 块 → **自包含的网页演示稿**（`.html`）。
+
+    与 `_write_pptx` 共用分页口径（`_pptx_sections`）与同一份主题：分出来的一页
+    = 一张幻灯片。浏览器自己回流排版 ⇒ ⛔ 没有"量字拆页"这一步（放不下时页内滚动）。
+
+    🔴 为什么要有这一档：pptx 的**预览**依赖服务器装 LibreOffice（`office_render`），
+    镜像里没有 ⇒ 生产上只能退回文字预览。HTML 演示稿**不需要任何转换引擎**，
+    下载下来双击就能放（打印也是每页一张）。
+    ⚠️ `theme=None` 与 pptx 同一条纪律：演示稿没有"无色版"，用 `DEFAULT_THEME`。
+    """
+    import html as _h
+
+    th = theme or DEFAULT_THEME
+    deck = (title or "").strip()
+    slides: list[str] = []
+    page = 0
+    for head, text, tables, images, is_cover in _pptx_sections(_kpi_group(blocks), title):
+        head_txt = _plain(head) or deck or " "
+        if is_cover:
+            slides.append(_deck_cover(head_txt, text, th))
+            continue
+        page += 1
+        if tables:
+            body = _deck_table(tables[0])
+        elif images:
+            body = _deck_picture(images[0])
+        else:
+            body = _deck_text(text)
+        slides.append(f'<section class="slide" id="p{page}">{_deck_title(head_txt)}'
+                      f'{body}{_deck_footer(deck, page)}</section>')
+    if not slides:                                  # 空内容也给一个能打开的页面
+        page = 1
+        slides.append(f'<section class="slide" id="p1">{_deck_title(deck or "导出内容")}'
+                      f'<div class="body"></div>{_deck_footer(deck, 1)}</section>')
+    doc = ("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+           "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+           f"<title>{_h.escape(deck or '演示稿')}</title><style>{_deck_css(th)}</style>"
+           "</head><body><main class=\"deck\">" + "".join(slides)
+           + f"</main><script>{_DECK_JS}</script></body></html>")
+    return doc.encode("utf-8")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -1610,7 +2345,9 @@ def export(content: str, fmt: str, *, title: str = "",
         sign_off: 落款 `{"unit": 单位名, "date": "YYYY年M月D日"}`（仅 `official` 用）。
             日期必须由调用方按**运行时刻**给，⛔ 不来自模型（它会给一个编的日期）。
         theme: 视觉主题（`utils/doc_theme.Theme`，`None` = 无视觉层 = 历史逐字节一致）。
-            docx 与 pdf 认；xlsx/pptx 本批**不受影响**（见 `doc_theme` 模块头那张表）。
+            docx / pdf / pptx 认；xlsx 不受影响（见 `doc_theme` 模块头那张表）。
+            ⚠️ pptx 的 `None` **不是**"无色"：演示稿用 `doc_theme.DEFAULT_THEME` 兜底
+            （默认母版没有可交付的观感，见 `_write_pptx`）。
         cover: 装帧 `{"title", "subtitle", "unit", "date"}`（🆕 批 C）。给了就在正文前
             加**封面页**，并给除封面外的每一页加**页眉（标题 + 细线）**与**页脚
             （第 X 页 / 共 Y 页，真 Word 域）**。`None` = 不加 = 历史逐字节一致。
@@ -1653,7 +2390,9 @@ def export(content: str, fmt: str, *, title: str = "",
         elif fmt == "pdf":
             data = _write_pdf(blocks, title, theme=theme)
         elif fmt == "pptx":
-            data = _write_pptx(blocks, title)
+            data = _write_pptx(blocks, title, theme=theme)
+        elif fmt == "html":
+            data = _write_html_deck(blocks, title, theme=theme)
         else:                                    # csv
             data = _write_csv(blocks, title)
     except ExportError:

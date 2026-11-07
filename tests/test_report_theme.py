@@ -93,7 +93,14 @@ def test_factory_templates_opt_into_a_theme():
 _WRITERS = {"_write_docx_plain", "_write_docx_styled", "_style_table",
             "_shade", "_table_borders",
             # 🆕 批 C：装帧（封面/页眉页脚）与主题同一个纪律 —— 颜色只从 `Theme` 来
-            "_add_cover", "_add_header_footer"}
+            "_add_cover", "_add_header_footer",
+            # 🆕 2026-11-07：pptx 版式重画（16:9 + 主题色）—— 同一条纪律
+            "_write_pptx", "_pptx_cover", "_pptx_head", "_pptx_footer", "_pptx_body",
+            "_pptx_table", "_pptx_picture", "_pptx_kpi", "_pptx_set_font",
+            "_pptx_border", "_pptx_rect",
+            # 🆕 网页演示稿（.html）—— 同一条纪律：颜色只从 `Theme` 来
+            "_write_html_deck", "_deck_css", "_deck_cover", "_deck_title",
+            "_deck_text", "_deck_table", "_deck_picture", "_deck_footer"}
 
 
 def test_no_hardcoded_colors_in_docx_writers():

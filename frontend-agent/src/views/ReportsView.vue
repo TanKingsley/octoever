@@ -3978,6 +3978,9 @@ const EXP_FORMATS = [
   // 🆕 轴 C：pptx / md 后端一直支持（`REPORT_FORMATS`），只是这里没摆出来 ⇒
   // 用户只能改后端代码。两者同样**没有**公文版式与装帧层。
   { key: 'pptx', label: 'PPT（.pptx）' },
+  // 🆕 2026-11-07：网页演示稿。一页一张幻灯片、浏览器直接放；文件屏可以直接预览
+  //（pptx 的预览要服务器装 LibreOffice，镜像里没有 ⇒ 生产上会退回文字预览）。
+  { key: 'html', label: '网页演示（.html）' },
   { key: 'md', label: 'Markdown（.md）' },
   // 🆕 长图：一整张竖图，适合微信/钉钉群里直接发。由浏览器排版后截屏
   //（`export_async`），同样**没有**公文版式与装帧层；部署里没装 chromium 时

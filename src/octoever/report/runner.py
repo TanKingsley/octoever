@@ -362,7 +362,7 @@ async def generate_report(spec, *, tenant_id: str, username: str,
             palette=theme.chart.colors if theme else None,
             axis_color=theme.chart.axis_color if theme else "",
             labels=bool(theme and theme.chart.labels)))
-            if spec.format in ("docx", "pdf", "pptx", "png") else None),
+            if spec.format in ("docx", "pdf", "pptx", "html", "png") else None),
         # 🆕 B1c：写叙述。挂起/失败只记录，⛔ 不改变报告本身的成败。
         # ⚠️ 调用次数由模板决定（S3 ①）：单遍式**一次**；`enable_two_pass_narrative`
         # 的模板是「数据章 N 次 + 综合章 1 次」，每次各自受同一条 `timeout` 约束

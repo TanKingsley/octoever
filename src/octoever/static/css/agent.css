@@ -3444,7 +3444,15 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ 本屏是竖排 flex（`display:flex;flex-direction:column`）⇒ `<h2>` / `<p>` 仍按
    自然高度排，`flex:none` 不需要；共用壳的 `margin-bottom` 照常生效。 */
 .fl-rows{display:flex;flex-direction:column;gap:var(--space-2)}
-.fl-row{display:flex;align-items:center;gap:var(--space-3);padding:9px 12px;
+/* 🔴🔴 2026-11-07 等高（用户：「左栏每一张卡片是不是可以同等高度」）：
+   行高**写死 60px**，⛔ 不是 `min-height` —— `min-height` 只抬不压，多一行说明
+   还是比别人高，"等高"就成了空话。
+   它成立的两个前提（缺一条就是内容溢出或被裁，而屏上看着"差不多"）：
+   ① `flex-wrap:nowrap`（见下面 `.fl-split .fl-row` 那条 —— 折行后按钮占第二行，
+      60px 装不下）；② 状态是**徽标**、与文件名同一行（模板里那两个 `v-if` 已搬进 `.fl-top`）。
+   `overflow:hidden` 是兜底：宁可截一点，也不让一行撑破 60px 把邻居挤歪。 */
+.fl-row{display:flex;align-items:center;gap:var(--space-3);padding:6px 12px;height:60px;
+  overflow:hidden;
   border:1px solid var(--c-border);border-radius:var(--radius-sm);background:var(--c-surface)}
 .fl-ico{flex-shrink:0;color:var(--c-text-muted);display:inline-flex}
 /* 🔴🔴 `!important` **必须有**：`components/icons.js` 的 `I()` 往每个 `<svg>` 上发的是
@@ -3455,7 +3463,15 @@ body.col-resizing iframe{pointer-events:none}
 .fl-ico svg{width:16px!important;height:16px!important}
 /* 🆕 2026-10-07：`cursor:pointer` 是这一层**新增**的 —— 点选预览的落点就在这一格
    （⛔ 不是整行：右边那颗「删除」是它的兄弟，见 `FilesView.vue` 模板里那段注释）。 */
-.fl-main{flex:1;min-width:0;cursor:pointer}
+/* 🔴🆕 2026-11-07 等高：`.fl-main` 是**竖排两行**（名字 / 元数据），居中放，
+   `overflow:hidden` 兜底 —— 60px 里塞不下时截掉的是下面那行的尾巴，⛔ 不是让行变高。 */
+.fl-main{flex:1;min-width:0;cursor:pointer;
+  display:flex;flex-direction:column;justify-content:center;gap:1px;overflow:hidden}
+/* 🔴 元数据那行**必须单行**（`nowrap` + `ellipsis`）：它的内容是变长的
+   （有没有"解析出 N 字"、会话号多长），一折行就是两行 ⇒ 行高立刻不等 ——
+   而 60px 是写死的，折出来的第二行会被 `overflow:hidden` 直接**吃掉半截**。
+   ⚠️ `min-width:0` 是 ellipsis 在 flex 子项上的前提（同 `.fl-top .fl-name` 那段）。 */
+.fl-meta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 🆕 2026-10-07：那一行文件名**前面**的「新」标记（这次进来才有的）。
    ⚠️ `display:inline-block` + `margin-right`：它挂在 `.fl-name` **里面**、
    文件名文字之前 —— `.fl-name` 是 `nowrap` + `ellipsis`，标记在内联流里会跟着
@@ -3480,7 +3496,11 @@ body.col-resizing iframe{pointer-events:none}
    会让盒子撑到内容宽、`overflow:hidden` 就没得截，长文件名把药丸顶出可视区 ——
    而这正是"药丸放在右边"最怕的那种坏形状。 */
 .fl-top{display:flex;align-items:center;gap:var(--space-2)}
-.fl-top .fl-name{flex:1;min-width:0}
+/* ⚠️ `margin-bottom:0` 是 **60px 等高**那笔账的一部分：`.fl-name{}` 自带 2px 下边距，
+   两行内容 + 它一共 ~45px，而 60px 减去上下 padding 与边框只剩 46px —— 差 1px 就会
+   被 `.fl-main` 的 `overflow:hidden` 从两头各裁一点（文件名顶部的「新」标记最先遭殃）。
+   ⛔ 别把那 2px 从上一条 `.fl-name{}` 里删 —— 那个声明块是变异 Z3 的**逐字节锚点**。 */
+.fl-top .fl-name{flex:1;min-width:0;margin-bottom:0}
 /* 🆕 后缀药丸（用户：「左侧文件列表，右上角加一个文件后缀的药丸标识」）。
    ⚠️ 底色取 `--c-surface-alt` 而**不是**行自己的 `--c-surface`：与行同色的话它就
    **整块消失**（本仓栽过：TracePanel 那四枚砖与卡片同底 ⇒ 静默不见）。
@@ -3508,14 +3528,51 @@ body.col-resizing iframe{pointer-events:none}
 .fl-ext.doc{background:var(--c-accent-light);color:var(--c-accent)}
 .fl-ext.sheet{background:var(--c-success-light);color:var(--c-success-text)}
 .fl-ext.image{background:var(--c-info-light);color:var(--c-text-secondary)}
+/* 🆕 2026-11-07 文件分享浮层（「文件」屏 · 匿名只读链接）。
+   ⚠️ 它 `Teleport` 到 body：本屏是滚动容器，浮层留在里面会被裁（同审计弹窗那条）。
+   ⚠️ 字号 / 圆角 / 间距**全部走允许档位**（11px / 12px / 13px · `--radius` · `--space-*`）
+   —— `tests/test_agent_css_scale.py` 是闭集断言，⛔ 别就地发明新的档位。
+   ⚠️ 输入框的底用 `--c-surface-alt`：与浮层底（`--c-surface`）同色的话，
+   那一块输入区看起来就是"没有输入框"（本仓栽过同 token 静默消失）。 */
+.fl-share-mask{position:fixed;inset:0;z-index:1210;display:flex;align-items:center;
+  justify-content:center;padding:24px;background:rgba(8,14,26,.46)}
+.fl-share{width:min(520px,100%);background:var(--c-surface);color:var(--c-text);
+  border:1px solid var(--c-border);border-radius:var(--radius);
+  box-shadow:0 18px 48px rgba(8,14,26,.28);padding:16px 18px}
+.fl-share-head{display:flex;align-items:center;gap:var(--space-2);margin-bottom:12px}
+.fl-share-name{flex:1;min-width:0;font-size:13px;font-weight:600;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fl-share-label{font-size:12px;color:var(--c-text-muted);margin-bottom:8px}
+.fl-share-opts{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+/* 🆕 2026-11-07（用户：「链接有效期点击没反应，感觉不可用」）。
+   🔴🔴 `.tk-btn` **没有通用的 `on` 规则** —— 全仓只有 `.pv-sheet-tabs` 与
+   `.rpt-wiz-cardfoot` 两处按屏私有。少了这一条，点档位只在内存里换了 `shareHours`，
+   屏上**一个像素都不动**：看着就是"按钮坏了"，而生成链接其实还是会按新档位走。
+   行上那颗「分享」的 `.on`（浮层开着的那一行）同一条道理。 */
+.fl-share-opts .tk-btn.on{border-color:var(--c-accent);color:var(--c-accent);
+  background:color-mix(in srgb,var(--c-accent) 10%,var(--c-surface))}
+.fl-row .tk-btn.on{border-color:var(--c-accent);color:var(--c-accent)}
+.fl-share-hint{font-size:11px;color:var(--c-text-muted);line-height:1.6;margin:10px 0 0}
+.fl-share-link{display:flex;gap:var(--space-2)}
+.fl-share-input{flex:1;min-width:0;padding:6px 10px;border:1px solid var(--c-border);
+  border-radius:var(--radius);background:var(--c-surface-alt);color:var(--c-text);
+  font-size:12px}
+.fl-share-meta{font-size:11px;margin-top:8px}
+.fl-share-actions{display:flex;justify-content:flex-end;gap:var(--space-2);margin-top:14px}
+.fl-share-err{margin-top:10px;font-size:12px;color:var(--c-danger-text)}
 /* 🆕 2026-10-07：读取失败横幅里那颗「重试」—— 顶上那颗「刷新」整条撤下之后，
    **这里是唯一的重试出口**（见 `FilesView.vue` 里那段注释）。⛔ 别当装饰删掉。 */
 .fl-retry{margin-left:auto;align-self:center;flex-shrink:0}
-.fl-bad{font-size:11px;line-height:1.6;color:var(--c-danger-text);margin-top:2px}
-/* 🆕 2026-10-07：这份**从那次对话卸下了**（不是删除，见 `ChatView` 那颗「全部收起」）。
-   🔴 中性色、⛔ **不是** `.fl-bad` 那套红：卸下是正常状态；画成红的，
-   用户会去"修"一个根本没坏的东西。⚠️ 与 `.fl-bad` 可以同时出现（卸下 + 解析失败）。 */
-.fl-detached{font-size:11px;line-height:1.6;color:var(--c-text-secondary);margin-top:2px}
+/* 🔴🆕 2026-11-07 等高：这一条从"整行文字"改成**行内徽标**（模板里已搬进 `.fl-top`）。
+   `flex:0 0 auto` 必须留着 —— 不然名字盒子一长，它会被压成两个字宽的窄条，
+   字被裁掉而底色还在。
+   🆕 2026-11-07（用户：「我觉得不需要这个标识」）：`.fl-detached`（「已卸下」）
+   **整条撤下** —— 卸下这件事在对话屏的附件条上本来就看得见，文件屏再挂一枚
+   只会让每一行都多一个要读的字。⚠️ 服务端的 `detached_at` **照旧**返回：它控制
+   注入面（模型还读不读这份），⛔ 不是给这一屏看的。 */
+.fl-bad{flex:0 0 auto;padding:0 5px;border-radius:var(--radius-xs);
+  font-size:11px;line-height:1.4;font-weight:600;
+  background:var(--c-danger-light);color:var(--c-danger-text)}
 /* 🔴 删除的**武装态**必须与 `:hover:not(:disabled)` **同层并列**（本仓的老坑）：
    `.tk-btn.danger:hover:not(:disabled)` 是 (0,4,0)，只写 `.fl-row .tk-btn.armed`
    (0,3,0) 的话，鼠标停在刚点过的那颗按钮上时规则**被 hover 吃掉** ——
@@ -3551,8 +3608,13 @@ body.col-resizing iframe{pointer-events:none}
    默认取内容高度（自动最小尺寸），所以是"溢出 ⇒ 滚"，不是"挤扁 ⇒ 变形"。 */
 .fl-split .fl-rows{flex:0 0 25%;min-width:220px;max-width:380px;overflow-y:auto}
 /* 🔴 触发条**只有 1/4 宽**，所以那一行里的「下载 / 删除」会换行挤在一起 ——
-   允许换行（`wrap`），并让按钮那一格不参与压缩（它们才是这一行的用处）。 */
-.fl-split .fl-row{flex-wrap:wrap}
+   🆕 2026-11-07 等高之后**不许再换行**：行高写死 60px，折到第二行的按钮会被
+   `overflow:hidden` 直接裁掉（"删除"整颗消失，而这一屏看着只是挤）。
+   ⇒ 改成 `nowrap`，让名字那格（`.fl-main`）去让位：它是 `flex:1;min-width:0`
+   + 文件名 `ellipsis`，本来就该是它变窄。 */
+.fl-split .fl-row{flex-wrap:nowrap}
+/* 按钮不参与压缩 —— 它们是这一行的用处（同那句注释的理由）。 */
+.fl-split .fl-row>.tk-btn{flex:0 0 auto}
 /* 🔴🆕 2026-10-07：预览自己也是**一列 flex** —— 卡片的**框**由上面那句 `stretch`
    撑到屏幕底，而里面那一块内容区（`.pv-body` / `.pv-frame`）再吃掉卡片的剩余高度。
    ⛔ 别退回"给内容区写死 `64vh`"：写死之后卡片框与内容区**各算各的**，
@@ -3570,11 +3632,32 @@ body.col-resizing iframe{pointer-events:none}
 .pv-title{flex:1;min-width:0;font-size:13px;font-weight:600;color:var(--c-text);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pv-meta{font-size:11px;margin-top:2px;line-height:1.6}
+/* 🆕 2026-11-07 缩放条（只用 PDF 与 Word）。
+   🔴 百分比那一格**写死最小宽度**（`min-width` + `tabular-nums`）：从 `100%` 变成 `75%`
+   时多一位数字会把「＋」按钮推着左右跳，而它就在鼠标底下 —— 连点两下会点到别处去。
+   字色走 `--c-text-secondary`（这是**读数**，不是正文）。 */
+.pv-zoom{display:flex;align-items:center;gap:var(--space-2);margin-top:8px}
+.pv-zoom .pv-zoom-pct{min-width:56px;text-align:center;font-size:11px;
+  font-variant-numeric:tabular-nums;color:var(--c-text-secondary)}
 /* 🔴 那句**如实说明**（"这是重排、不是原样"）单独一块底色 —— 它与正文必须一眼分得开：
    混在正文里的话，用户会把"重排出来的东西"当成排过版的原件。 */
 .pv-note{font-size:11px;line-height:1.75;color:var(--c-text-secondary);margin-top:8px;
   padding:6px 8px;border-radius:var(--radius-xs);background:var(--c-surface-alt)}
 .pv-hint{font-size:12px;line-height:1.75;color:var(--c-text-muted);padding:16px 2px}
+/* 🆕 2026-11-07 页内编辑（只有 `.md` / `.txt`，判据见 `FilesView.vue::canEdit`）。
+   🔴 编辑框**自己吃满剩余高度、自己滚**（与 `.pv-body` 同一套高度纪律）：写死行数的话，
+   一份长 md 只剩十几行可看，改到一半就得滚整页。
+   ⚠️ `resize:none` 是**必须的**：允许拖拽会把它顶出 `.fl-preview` 的 flex 高度，
+   而那一栏是"吃剩余高度"的 ⇒ 拖高了以后底下那行字数被挤出可视区、还滚不到。
+   ⚠️ 字号 / 行高走既有档位（12px · 1.75，同 `.pv-hint` / `.pv-note`）——
+   `tests/test_agent_css_scale.py` 那几个闭集断言会直接红。 */
+.pv-edit{flex:1 1 auto;min-height:0;width:100%;margin-top:10px;resize:none;
+  padding:10px 12px;border:1px solid var(--c-border);border-radius:var(--radius-sm);
+  background:var(--c-surface);color:var(--c-text);font-family:var(--font-mono);
+  font-size:12px;line-height:1.75;outline:none}
+.pv-edit:focus{border-color:var(--c-accent)}
+.pv-edit:disabled{opacity:.6}
+.pv-edit-foot{display:flex;justify-content:flex-end;margin-top:6px}
 /* 🔴 正文**自己滚**（`overflow:auto` + `min-height:0`）：一份长文档不许把这一栏
    撑到几千像素高、把整屏顶得跟着滚（同 `.fl-split` 那段）。
    🆕 2026-10-07：上限从写死的 `max-height:64vh` 换成 **`flex:1 1 auto`** ——
@@ -3623,6 +3706,17 @@ body.col-resizing iframe{pointer-events:none}
   color:var(--c-text-muted);font-size:11px;font-weight:500;text-align:right;
   min-width:34px;user-select:none}
 .pv-sheet thead .rn{z-index:3}
+/* 🆕 2026-11-07 xlsx「改一格」。三道都要：
+   ① 可改的格子要看得出来（`cursor:cell` + 悬停底色，⛔ 不给 `cursor:help` ——
+      macOS 会画成问号光标，见 `agent-slider-restyle-note-removal`）；
+   ② 输入框**撑满那一格**，否则点下去的瞬间表格会跳一下；
+   ③ 失败那句话用**危险色**，与"截断说明"同形但一眼分得开。 */
+.pv-sheet-note.err{background:var(--c-danger-light);color:var(--c-danger-text)}
+.pv-sheet td.cell-on{cursor:cell}
+.pv-sheet td.cell-on:hover{background:color-mix(in srgb,var(--c-accent) 8%,var(--c-surface))}
+.pv-cell-edit{box-sizing:border-box;width:100%;min-width:40px;padding:1px 4px;
+  border:1px solid var(--c-accent);border-radius:var(--radius-xs);
+  background:var(--c-surface);color:var(--c-text);font:inherit;outline:none}
 /* 🆕 2026-10-25：Word 版式预览（`docx-preview` 渲进 `.pv-docx-host`）。
    🔴 它自带的样式把"纸"刷成白底 + 灰背景 + 投影（`.docx-wrapper` / `section.<className>`）。
    这一屏是**跟随主题的预览栏**，不是打印视图 ⇒ 全部覆盖成透明 + 主题字色。
@@ -3630,12 +3724,30 @@ body.col-resizing iframe{pointer-events:none}
 .pv-docx{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;margin-top:10px}
 .pv-docx-note{font-size:11px;line-height:1.75;color:var(--c-text-secondary);
   padding:6px 8px;border-radius:var(--radius-xs);background:var(--c-surface-alt)}
-.pv-docx-host{flex:1 1 auto;min-height:0;overflow:auto;
+/* ⚠️ `--docx-zoom` 在这里**声明一次**（值 1 = 原尺寸）：它是组件用内联 style 覆盖的
+   变量，但 `tests/test_agent_css_scale.py` 会扫"用到的 token 有没有定义过" ——
+   只写内联的话那一条当场红（这是对的：一个 `var()` 引用了不存在的 token 时，
+   整条声明会**静默失效**，屏上什么都不报）。 */
+.pv-docx-host{--docx-zoom:1;flex:1 1 auto;min-height:0;overflow:auto;
   border:1px solid var(--c-border-light);border-radius:var(--radius-xs);
   background:var(--c-surface);color:var(--c-text)}
-.pv-docx-host .docx-wrapper{background:transparent;padding:10px 12px}
-.pv-docx-host .docx-wrapper>section.pv-docx-page{background:transparent;
-  box-shadow:none;padding:0;margin-bottom:16px}
+/* 🆕 2026-11-07 缩放：`zoom` 而**不是** `transform:scale` —— `zoom` 参与布局，
+   放大后滚动条、可滚范围、"滚到底"全都跟着对；`transform` 只改画面，内容仍按原尺寸
+   占位 ⇒ 放大后右侧一大片空白、还滚不到，缩小后底下留一截死区。
+   ⚠️ 值由 `DocxPreview` 用 CSS 变量给（`--docx-zoom`，无单位）。 */
+/* 🔴🔴 包装层的类名是 `<className>-wrapper`，而组件传的是 `className: 'pv-docx-page'`
+   ⇒ 真实选择器是 `.pv-docx-page-wrapper`。这里原先写的 `.docx-wrapper`（docx-preview 的
+   **默认**类名）一条都匹配不上 ⇒ 这两条覆盖从 2026-10-25 起**从未生效**过：
+   纸上顶着它自带的灰底 + 投影、两侧 30px 内边距，字号也一直是原尺寸（"doc 没能全屏"）。
+   ⇒ 改类名时这三条必须一起改；`filesview_struct_check.js` 的 Ⓩ9 把两边**钉在一起**。 */
+.pv-docx-host .pv-docx-page-wrapper{background:transparent;padding:10px 12px;
+  zoom:var(--docx-zoom,1)}
+/* 🆕 2026-11-07：纸面透明 + 去投影之后，纸与栏底同色 ⇒ 看不出"这一页到哪儿为止"。
+   留一道 1px 的浅边（用户：「稍微加一点点边框即可」）。
+   ⚠️ 纸是 `box-sizing:border-box`（docx-preview 自己声明）+ 内联 `width`，所以这道边
+   吃的是纸内的 1px，⛔ 不会把纸撑出栏宽；`natural` 量的是 border-box（含边）也不受影响。 */
+.pv-docx-host .pv-docx-page-wrapper>section.pv-docx-page{background:transparent;
+  box-shadow:none;margin-bottom:16px;border:1px solid var(--c-border-light)}
 
 /* 窄屏（≤1080px）折成**一栏**：右栏 basis 顶到 100% 就自己换行。
    🔴🆕 2026-10-07：`flex-wrap:wrap` **搬到这里** —— 宽屏单行（= 两栏被钉在剩余高度上），

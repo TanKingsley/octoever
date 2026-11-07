@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from .deps import (
     get_fewshot_retriever, get_fewshot_store, get_schema_whitelist, get_tenant, get_validator,
 )
@@ -283,10 +283,22 @@ async def create_share(req: dict, request: Request):
 
 @router.get("/shares/list")
 async def list_shares(request: Request):
+    """卡片 / 整板 + **文件分享**合并成一张列表（「分享管理」那一屏）。
+
+    🔴 两类记录的「打开地址」不同（`/share/{sid}` vs `/fs/{sid}`）⇒ 每条都带 `url`，
+    前端 ⛔ 别再按 id 自己拼（拼错的表现是"列表里有、点开是别的东西/404"）。
+    """
+    from ..utils.file_share_store import list_for_tenant
     from ..utils.share_store import get_share_store
-    store = get_share_store(get_tenant(request))
-    return [{"id": s.id, "kind": s.kind, "question": s.question, "created_at": s.created_at, "expires_at": s.expires_at}
-            for s in store.list_all()]
+    tenant = get_tenant(request)
+    out = [{"id": s.id, "kind": s.kind, "question": s.question,
+            "created_at": s.created_at, "expires_at": s.expires_at}
+           for s in get_share_store(tenant).list_all()]
+    out.extend({"id": s["id"], "kind": "file", "question": s["filename"],
+                "created_at": s["created_at"], "expires_at": s["expires_at"],
+                "url": f"/fs/{s['id']}"}
+               for s in list_for_tenant(tenant))
+    return out
 
 
 @router.get("/shares/{sid}")
@@ -307,6 +319,170 @@ async def delete_share_admin(sid: str, request: Request):
               request.client.host if request.client else "")
         return {"status": "ok"}
     raise HTTPException(status_code=404, detail="分享不存在")
+
+
+# ══ 文件分享（公开只读）══
+#
+# 创建 / 查看 / 撤销都在 `/agent/attachments/{conv}/{id}/share`（要登录、要作用域）；
+# 这里只有两条**匿名**读路径 —— sid 即凭证，与 `/shares/{sid}` 同一套口径。
+# ⚠️ 租户中间件对它们单独放行（`middleware/tenant.py`），⛔ 不是把整个
+# `/api/v1/file-shares` 前缀标成 public：那个前缀下还有需要登录的写面。
+
+@router.get("/file-shares/{sid}")
+async def get_file_share(sid: str):
+    """分享链接的公开元数据（文件名 / 大小 / 何时失效 / 怎么预览）。
+
+    🔴 **只回文件本身的信息**，⛔ 不带 tenant / owner / 会话 / 附件 id —— 打开链接的
+    人没有账号，也没有任何理由知道这份文件原本属于谁。过期与不存在**同一个 404**。
+    """
+    from ..utils import file_share_store
+
+    rec = file_share_store.get(sid)
+    if not rec:
+        raise HTTPException(status_code=404, detail="分享不存在或已过期")
+    return file_share_store.public_dict(rec)
+
+
+@router.get("/file-shares/{sid}/raw")
+async def get_file_share_raw(sid: str, inline: int = 0, as_: str = Query("", alias="as")):
+    """公开下载 / 内联读**这一份**文件的字节。
+
+    🔴 **路径只由记录自己拼**（租户 + 会话 + 附件 id + 后缀），⛔ 不接受任何调用方
+    传的路径成分；`..` / `/` 在 `shared_path` 里被挡，拼不出去。
+    🔴 内联**只给 `INLINE_TYPES`**（pdf / 常见图片 / text/plain）—— `text/html`、
+    `image/svg+xml` 不在里面：它们能在本站源里执行脚本。网页演示稿的预览走
+    "取文本 + iframe srcdoc 沙箱"，⛔ 不是把响应当文档渲染。
+    🔴 `Cache-Control: no-store`：**到期必须真的到期** —— 让浏览器或中间缓存
+    留一份副本，等于把"1 小时后失效"变成"缓存说了算"。
+
+    🆕 2026-11-07 `?as=` 两档（用户：「分享出去的文件都支持预览」）：
+    - `as=text`：发**解析产物**（`{id}.parsed.txt`）而不是原字节 —— docx/xlsx/pptx/doc
+      的原字节浏览器读不了，能给它看的只有上传时抠出来的全文（**版式不保留**）。
+      没有产物 ⇒ 404（页面据此回落到"只能下载"，⛔ 不是把空文本当预览）。
+    - `as=pdf`：docs/表格/幻灯片先转 PDF 再发（最保真）。转不出来 ⇒ 503 + 一句能读的
+      原因，页面回落 `as=text`。⚠️ 这是**匿名**端点，转换有全局串行闸 + 按文件缓存
+      （`office_render`），同一份文件只会真转一次。
+    """
+    from fastapi import Response
+
+    from ..utils import file_share_store
+
+    rec = file_share_store.get(sid)
+    if not rec:
+        raise HTTPException(status_code=404, detail="分享不存在或已过期")
+
+    if as_ == "text":
+        text, cut = file_share_store.parsed_text(rec)
+        if not text:
+            raise HTTPException(status_code=404, detail="这份文件没有可预览的文字")
+        return Response(
+            content=text,
+            media_type="text/plain; charset=utf-8",
+            headers={"Cache-Control": "no-store",
+                     "X-Content-Type-Options": "nosniff",
+                     **({"X-Truncated": "1"} if cut else {})},
+        )
+
+    if as_ == "pdf":
+        from ..utils import office_render
+        from ..utils.office_render import RENDERABLE_EXTS
+
+        if (rec.get("ext") or "").lower() not in RENDERABLE_EXTS:
+            raise HTTPException(status_code=400, detail="这一类文件不支持转 PDF 预览")
+        src = file_share_store.path_for(rec)
+        out = file_share_store.render_path_for(rec)
+        if src is None or not src.exists() or out is None:
+            raise HTTPException(status_code=404, detail="文件已不在")
+        try:
+            # 🔴 转换是同步阻塞的子进程活，直接跑会堵死事件循环（同 `routes_agent`
+            # 的 `_ensure_rendered` 那条）。
+            import asyncio
+            await asyncio.to_thread(office_render.ensure_pdf, src, out)
+        except office_render.RenderError as e:
+            raise HTTPException(status_code=503, detail=e.message) from e
+        return Response(
+            content=out.read_bytes(),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": file_share_store.content_disposition(
+                    f"{rec['filename']}.pdf", f"{rec['id']}.pdf", "inline"),
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    path = file_share_store.path_for(rec)
+    if path is None or not path.exists():
+        # 原文件被删（或磁盘上的孤儿被清掉）—— 链接随之失效，⛔ 不是 500
+        raise HTTPException(status_code=404, detail="文件已不在")
+    media = file_share_store.content_type(rec["filename"], rec["ext"])
+    disposition = ("inline" if (inline and file_share_store.inline_ok(media))
+                   else "attachment")
+    return Response(
+        content=path.read_bytes(),
+        media_type=media,
+        headers={
+            "Content-Disposition": file_share_store.content_disposition(
+                rec["filename"], f"{rec['id']}.{rec['ext']}", disposition),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/file-shares/{sid}/prepare")
+async def prepare_file_share_pdf(sid: str):
+    """🆕 把一份 `.pptx` 分享**先转好**，再让页面挂 `<iframe>`（JSON 说结论）。
+
+    🔴 为什么要多这一条（照 `routes_agent.prepare_attachment_render` 的先例）：
+    `<iframe>` 自己分不出"转失败"与"转得慢" —— 它只会显示阅读器自己的错误页。
+    这一条先把话用 JSON 说清楚（`ok:false` 走 **200**，是这份文件的一种正常结论，
+    ⛔ 不是接口故障），页面才分得清"先等一会儿 / 换成文本 / 只能下载"。
+
+    ⚠️ 只服务 `render_pdf=true` 的分享；其余类型直接 `ok:false`，页面本来也不会问。
+    """
+    from ..utils import file_share_store, office_render
+
+    rec = file_share_store.get(sid)
+    if not rec:
+        raise HTTPException(status_code=404, detail="分享不存在或已过期")
+    if not file_share_store.can_render_pdf(rec):
+        # 后缀不支持 / 机器上没装引擎 —— 两种都说成"这一类转不出来"，页面回落文本。
+        return {"ok": False, "reason": "unsupported",
+                "message": "这台服务器没有安装转换引擎，无法转成 PDF 预览。"}
+    src = file_share_store.path_for(rec)
+    out = file_share_store.render_path_for(rec)
+    if src is None or not src.exists() or out is None:
+        raise HTTPException(status_code=404, detail="文件已不在")
+    try:
+        import asyncio
+        await asyncio.to_thread(office_render.ensure_pdf, src, out)
+    except office_render.RenderError as e:
+        return {"ok": False, "reason": e.code, "message": e.message}
+    except Exception as e:  # noqa: BLE001 —— 转换层任何异常都不该 500 掉整条预览
+        logger.warning("📄 分享页转 PDF 未预期失败（%s）: %s", sid, e)
+        return {"ok": False, "reason": "failed", "message": "转换时出现未预期的错误。"}
+    return {"ok": True}
+
+
+@router.delete("/file-shares/{sid}")
+async def delete_file_share_admin(sid: str, request: Request):
+    """「分享管理」里删一条文件分享（**要登录**，只限本空间）。
+
+    ⚠️ 与文件屏那条撤销（`DELETE /agent/attachments/{conv}/{id}/share`）**不是一回事**：
+    那条只认建链接的人、按附件作用域；这条是管理列表，按租户删、**含已过期**的记录
+    （过期的不给个删除出口就会永远躺在列表里）。
+    """
+    from ..utils import file_share_store
+    from ..utils.audit_log import audit
+
+    rec = file_share_store.delete_by_id(get_tenant(request), sid)
+    if not rec:
+        raise HTTPException(status_code=404, detail="分享不存在")
+    audit(request.scope.get("username", ""), "分享管理",
+          f"删除文件分享: id={sid}, {rec['filename'][:50]}",
+          request.client.host if request.client else "")
+    return {"status": "ok"}
 
 
 # ══ Boards ══

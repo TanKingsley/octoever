@@ -293,20 +293,27 @@ def test_pdf_paginates_long_content():
 
 
 def test_pptx_each_table_gets_its_own_slide():
-    """🔴 表格是**绝对定位**的，与占位符文字同页会重叠 ⇒ 必须独占一页。"""
+    """🔴 表格是**绝对定位**的，与占位符文字同页会重叠 ⇒ 必须独占一页。
+
+    🆕 2026-11-07：只有一个 `#` 时它是**整份的标题**，章节看 `##` ⇒ 这里三页
+    （标题页 / 表格页 / 结论页）。只按 `#` 分页的话整份报告会挤成一页。
+    """
     pptx = pytest.importorskip("pptx")
     from pptx.util import Emu
 
     from octoever.utils.doc_export import export
 
     prs = pptx.Presentation(__import__("io").BytesIO(export(MD, "pptx")))
-    assert len(prs.slides) == 2                     # 正文一页 + 表格一页
-    assert prs.slides[0].shapes.title.text == "季度数据报告"
+    assert len(prs.slides) == 3
     titles = [s.shapes.title.text for s in prs.slides]
-    assert titles == ["季度数据报告", "季度数据报告"]
+    assert titles == ["季度数据报告", "数据总览", "结论"]
     tables = [sh for sh in prs.slides[1].shapes if getattr(sh, "has_table", False)]
     assert len(tables) == 1
     assert tables[0].width > Emu(0)
+    # 表格页上有字的形状只能是「标题 + 页码」，⛔ 不能漏出正文（绝对定位会叠上去）
+    others = [sh.text_frame.text.strip() for sh in prs.slides[1].shapes
+              if getattr(sh, "has_text_frame", False)]
+    assert [t for t in others if t] == ["数据总览", "2"]
     body = prs.slides[0].placeholders[1].text_frame.text
     assert "整体平稳" in body and "**" not in body
 
@@ -319,6 +326,80 @@ def test_pptx_h1_starts_a_new_page_and_cover_holds_the_preamble():
         export("开场白。\n\n# 第一章\n\n甲。\n\n# 第二章\n\n乙。", "pptx")))
     titles = [s.shapes.title.text for s in prs.slides]
     assert titles == ["开场白。", "第一章", "第二章"]
+
+
+def test_pptx_is_widescreen_and_painted_with_the_theme():
+    """🔴 16:9（不是 python-pptx 默认的 4:3）＋ 颜色全部来自 `Theme`。"""
+    pptx = pytest.importorskip("pptx")
+    from pptx.util import Emu
+
+    from octoever.utils import doc_theme
+    from octoever.utils.doc_export import export
+
+    theme = doc_theme.THEMES["business"]
+    prs = pptx.Presentation(__import__("io").BytesIO(export(MD, "pptx", theme=theme)))
+    assert abs(prs.slide_width / prs.slide_height - 16 / 9) < 0.01   # 16:9，不是 4:3
+    assert prs.slide_width > Emu(11000000)
+
+    title_run = prs.slides[0].shapes.title.text_frame.paragraphs[0].runs[0]
+    assert str(title_run.font.color.rgb) == theme.heading.lstrip("#").upper()
+    assert title_run.font.size.pt == 26.0
+
+    slide = next(s for s in prs.slides
+                 if any(getattr(sh, "has_table", False) for sh in s.shapes))
+    table = next(sh for sh in slide.shapes if getattr(sh, "has_table", False)).table
+    assert str(table.cell(0, 0).fill.fore_color.rgb) == theme.table.head_bg.lstrip("#").upper()
+    head_run = table.cell(0, 0).text_frame.paragraphs[0].runs[0]
+    assert str(head_run.font.color.rgb) == theme.table.head_fg.lstrip("#").upper()
+    # 数字右对齐（左对齐时小数点参差，一列数看着像一列字）
+    from pptx.enum.text import PP_ALIGN
+    assert table.cell(1, 1).text_frame.paragraphs[0].alignment == PP_ALIGN.RIGHT
+
+
+def test_pptx_without_a_theme_still_uses_the_fallback_palette():
+    """🔴 演示稿没有"无色版"：`theme=None` 也必须上色（默认母版就是丑本身）。"""
+    pptx = pytest.importorskip("pptx")
+
+    from octoever.utils import doc_theme
+    from octoever.utils.doc_export import export
+
+    prs = pptx.Presentation(__import__("io").BytesIO(export(MD, "pptx")))
+    run = prs.slides[0].shapes.title.text_frame.paragraphs[0].runs[0]
+    assert str(run.font.color.rgb) == doc_theme.DEFAULT_THEME.heading.lstrip("#").upper()
+
+
+def test_pptx_one_h1_becomes_the_cover_and_h2_is_the_section():
+    """🔴 报告模板的形状是「`# 标题` + `## 章节`」。只按 `#` 分页 ⇒ 整份报告挤成一页。
+
+    另外：正文首行 `> 报告模板：…` 里的 `>` 是 Markdown 引用符，⛔ 不能印在封面上。
+    """
+    pptx = pytest.importorskip("pptx")
+
+    from octoever.utils.doc_export import export
+
+    md = "# 季度报告\n\n> 模板：x\n\n## 一、总览\n\n甲。\n\n## 二、明细\n\n乙。\n"
+    prs = pptx.Presentation(__import__("io").BytesIO(export(md, "pptx", title="季度报告")))
+    assert [s.shapes.title.text for s in prs.slides] == ["季度报告", "一、总览", "二、明细"]
+    sub = prs.slides[0].placeholders[1].text_frame.text
+    assert sub.startswith("模板") and ">" not in sub
+
+
+def test_pptx_long_section_splits_instead_of_shrinking_to_mincemeat():
+    """一屏塞满小字在投影上等于没有字 ⇒ 放不下就**拆页**，正文最小 14 磅。"""
+    pptx = pytest.importorskip("pptx")
+
+    from octoever.utils.doc_export import export
+
+    body = "\n\n".join("这是一段用来撑满版面的正文，长度足够形成三四行。" * 2
+                       for _ in range(30))
+    prs = pptx.Presentation(__import__("io").BytesIO(
+        export(f"# 甲\n\n{body}\n", "pptx")))
+    assert len(prs.slides) > 1
+    assert any(s.shapes.title.text.endswith("（续）") for s in prs.slides)
+    sizes = {r.font.size.pt for s in prs.slides if s.shapes.title.text == "甲"
+             for p in s.placeholders[1].text_frame.paragraphs
+             for r in p.runs if r.font.size}
+    assert sizes == {14.0}
 
 
 def test_csv_has_bom_and_quoted_cells():
@@ -454,7 +535,133 @@ MUTATIONS = [
      '        raise ExportError("长图（png）要由浏览器排版后截屏，请走 export_async()")',
      '    # 变异：png 掉进末尾的 else（csv）分支',
      "tests/test_doc_export.py::test_png_is_a_declared_format_and_the_sync_entry_points_at_the_async_one"),
+
+    ('D5 pptx 只按 `#` 分页（`##` 不再分页） ⇒ 报告模板「`# 标题` + `## 章节`」'
+     '**整份挤成一页**，而导出照样成功 —— 用户看到的就是"太丑"',
+     "src/octoever/utils/doc_export.py",
+     "        breaks.add(2)",
+     "        pass  # 变异：只按 # 分页",
+     "tests/test_doc_export.py::test_pptx_one_h1_becomes_the_cover_and_h2_is_the_section"),
+
+    ('D6 pptx 退回 4:3（`_PPT_W` 改 10.0） ⇒ 现代投影仪上左右两条黑边，'
+     '版式全部按 13.33 英寸算的坐标跟着溢出',
+     "src/octoever/utils/doc_export.py",
+     "_PPT_W = 13.333",
+     "_PPT_W = 10.0",
+     "tests/test_doc_export.py::test_pptx_is_widescreen_and_painted_with_the_theme"),
+
+    ('D7 表头底色改用斑马纹色（深蓝表头变浅灰） ⇒ 白字落在浅底上，'
+     '表头那一行**看不见**而导出照样成功',
+     "src/octoever/utils/doc_export.py",
+     "            fill = (theme.table.head_bg if head_row\n"
+     "                    else theme.table.zebra if ri % 2 == 0 else PAPER)",
+     "            fill = (theme.table.zebra if head_row\n"
+     "                    else theme.table.zebra if ri % 2 == 0 else PAPER)",
+     "tests/test_doc_export.py::test_pptx_is_widescreen_and_painted_with_the_theme"),
+
+    ('D8 报告模板的首屏不排封面（`pending` 恒假） ⇒ 大标题页退化成'
+     '「标题 + 一行小字」的普通内容页，副标题还带着 Markdown 的 `>`',
+     "src/octoever/utils/doc_export.py",
+     "        pending = bool(title) and same_head and not cover",
+     "        pending = False  # 变异：不排封面",
+     "tests/test_doc_export.py::test_pptx_one_h1_becomes_the_cover_and_h2_is_the_section"),
+
+    ('D9 `_plain` 不再剥引用符 ⇒ 正文首行 `> 报告模板：…` 的 `>` 原样印在封面上',
+     "src/octoever/utils/doc_export.py",
+     '    return _QUOTE_RE.sub("", _BOLD_RE.sub(r"\\1", text or ""))',
+     '    return _BOLD_RE.sub(r"\\1", text or "")',
+     "tests/test_doc_export.py::test_pptx_one_h1_becomes_the_cover_and_h2_is_the_section"),
+
+    ('D10 html 演示稿的指标条整块不画（`if kpis:` 恒假） ⇒ 一排关键数字退化成'
+     '正文列表，页面上少掉最该被看见的那一排',
+     "src/octoever/utils/doc_export.py",
+     "    if kpis:",
+     "    if False:  # 变异：指标条整块不画",
+     "tests/test_doc_export.py::test_html_deck_kpi_band_and_numeric_alignment"),
+
+    ('D11 html 封面退化成普通内容页（丢掉 `cover` 类） ⇒ 大标题页没有左侧主色条与副标题版式',
+     "src/octoever/utils/doc_export.py",
+     '    return (f\'<section class="slide cover" id="cover">\'',
+     '    return (f\'<section class="slide" id="cover">\'',
+     "tests/test_doc_export.py::test_html_deck_is_a_self_contained_slideshow"),
+
+    ('D12 html 的图片页不嵌图（`_deck_picture` 只回空壳） ⇒ 页标题还在、图没了，'
+     '而导出照样成功',
+     "src/octoever/utils/doc_export.py",
+     '    return f\'<div class="pic">{_html([("image", "", data)], "", img_width=None)}</div>\'',
+     "    return '<div class=pic></div>'  # 变异：图不嵌",
+     "tests/test_doc_export.py::test_html_deck_embeds_images_as_data_uris"),
+
+    ('D13 段落文字不再转义（`_html` 的普通 run 直接拼原文） ⇒ 模型写的 `<script>`'
+     '在下载后双击时会被**当页面执行**',
+     "src/octoever/utils/doc_export.py",
+     '                f"<b>{_h.escape(s)}</b>" if bold else _h.escape(s) for s, bold in _runs(b[1])',
+     '                f"<b>{_h.escape(s)}</b>" if bold else s for s, bold in _runs(b[1])',
+     "tests/test_doc_export.py::test_html_deck_escapes_model_text"),
 ]
+
+
+# ═══════════════════════════════════════════════════════════
+#  🆕 网页演示稿（.html）—— 2026-11-07
+# ═══════════════════════════════════════════════════════════
+
+def test_html_deck_is_a_self_contained_slideshow():
+    """🔴 一份文件、零外链：下载到哪儿都能双击放；预览也不依赖任何转换引擎。"""
+    from octoever.utils import doc_theme
+    from octoever.utils.doc_export import export
+
+    theme = doc_theme.THEMES["business"]
+    html = export(MD, "html", title="季度数据报告", theme=theme).decode("utf-8")
+    assert html.startswith("<!doctype html>")
+    assert html.count('<section class="slide') == 3          # 封面 + 数据总览 + 结论
+    assert 'class="slide cover"' in html
+    assert "<script>" in html and "<script src" not in html
+    assert "<link" not in html and "http://" not in html and "https://" not in html
+    # 主题色从 `Theme` 来（不是别的色板）
+    assert theme.heading in html and theme.table.head_bg in html
+    assert "**" not in html                                  # 粗体标记不能漏到页面上
+
+
+def test_html_deck_kpi_band_and_numeric_alignment():
+    md = ("## 指标\n\n- **案件总数**：128 起\n- **受害人数**：96\n\n"
+          "## 明细\n\n| 区县 | 案件数 |\n|---|---|\n| 西湖 | 12 |\n| 余杭 | 9 |\n")
+    from octoever.utils.doc_export import export
+
+    html = export(md, "html").decode("utf-8")
+    assert 'class="kpis"' in html and html.count('class="kpi"') == 2
+    assert "案件总数" in html and "128 起" in html
+    # 数字列右对齐（左对齐时小数点参差，一列数看着像一列字）
+    assert 'class="num">12<' in html and 'class="num">9<' in html
+
+
+def test_html_deck_escapes_model_text():
+    """模型写的东西一律转义 —— 这份文件会被浏览器**当页面**执行（下载后双击）。"""
+    from octoever.utils.doc_export import export
+
+    html = export("# 甲\n\n<script>alert(1)</script>\n", "html").decode("utf-8")
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    assert "<script>alert(1)" not in html
+
+
+def test_html_deck_without_a_theme_uses_the_fallback_palette():
+    from octoever.utils import doc_theme
+    from octoever.utils.doc_export import export
+
+    html = export(MD, "html").decode("utf-8")
+    assert doc_theme.DEFAULT_THEME.heading in html
+
+
+def test_html_deck_embeds_images_as_data_uris():
+    import base64
+
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+    from octoever.utils.doc_export import export
+
+    html = export("# 甲\n\n![示意图](chart.png)\n", "html",
+                  images={"chart.png": png}).decode("utf-8")
+    assert "src='data:image/png;base64," in html
+    assert html.count('<section class="slide') == 1          # 图片独占一页
 
 
 # ═══════════════════════════════════════════════════════════

@@ -50,6 +50,7 @@ _PUBLIC_PREFIXES = (
     "/static/", "/js/", "/css/", "/img/", "/extraction-dist/", "/crawl-dist/",
     "/agent-dist/",  # 🔴 漏加 = 智能调度的 js/css 全 401 ⇒ **白屏**（不是报错，是空白）
     "/share/",  # 分享页面静态壳匿名可访问；数据由 /api/v1/shares/{sid} 匿名接口单独提供
+    "/fs/",     # 文件分享页壳（同上：壳匿名，元数据与字节由 /api/v1/file-shares/{sid} 单独给）
     "/favicon.ico",
 )
 # 完整路径匹配（避免 "/" 误匹配所有路径）
@@ -191,6 +192,11 @@ class TenantMiddleware(BaseHTTPMiddleware):
 
         # 分享链接匿名可读：sid 即访问凭证（uuid hex，不可猜），分享列表与管理仍需登录
         if request.method == "GET" and path.startswith("/api/v1/shares/") and not path.endswith("/list"):
+            return await self._dispatch_with_tenant(request, call_next)
+
+        # 🆕 2026-11-07 文件分享：同一条口径。⛔ 只放 GET，且只放 `{sid}` 两条读路径
+        # （`/file-shares` 本身是登录后的「查这份文件有没有链接」，不在这里放）。
+        if request.method == "GET" and path.startswith("/api/v1/file-shares/"):
             return await self._dispatch_with_tenant(request, call_next)
 
         # 扩展名豁免仅对非 API 路径生效。所有业务数据接口都在 /api/v1 前缀下，

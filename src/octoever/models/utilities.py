@@ -66,6 +66,37 @@ class Share(Base):
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
+class FileShare(Base):
+    """🆕 2026-11-07 文件分享 —— **匿名只读链接**（sid 即凭证）。
+
+    与 `Share`（NL2SQL 卡片/看板）刻意**不同表**：那张表的列是"一次问答的产物"
+    （sql / columns / rows / chart_img），文件分享要存的是"哪一份附件"与它的元数据；
+    把附件引用塞进卡片字段会让两个功能的读路径互相污染，而下一次改卡片分享时
+    没人会想到文件那条也在读同一列。
+
+    🔴 只存**引用**（租户 / 会话 / 附件 id / 后缀），⛔ 不复制字节：分享页读到的是
+    文件**此刻**的内容（用户在「文件」屏就地改过 .md / .xlsx 之后，分享出去的也是改过的）；
+    代价是原文件被删 ⇒ 链接 404（`revoke_for_attachment` 会在删除路径上清掉记录，
+    剩下的悬挂记录也只会 404，⛔ 不会读出别人的字节 —— 路径由记录自己的四元组拼）。
+    """
+    __tablename__ = "file_shares"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # 建链接的人（撤销权限只认他；管理员走后台那条另算）
+    owner: Mapped[str] = mapped_column(String(64), default="")
+    conversation_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    attachment_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    filename: Mapped[str] = mapped_column(String(255), default="")
+    ext: Mapped[str] = mapped_column(String(16), default="")
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    # 🔴 NULL = 永久。⚠️ 三态：NULL（永久）/ 未来（还没到）/ 过去（已失效）——
+    # 判"过期"只能比时间，⛔ 不能把 NULL 当"过期"（那会让永久链接全打不开）。
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
 class Board(Base):
     __tablename__ = "boards"
     __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}

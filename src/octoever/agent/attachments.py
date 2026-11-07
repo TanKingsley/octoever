@@ -90,6 +90,9 @@ from ..models.agent_attachment import (
 # 且 `doc_parser` 自己**一个 `octoever.*` 都不 import**（重依赖全是函数内懒加载）
 # ⇒ 既过红线也不成环。
 from ..utils.doc_parser import _parse_content
+# 🆕 2026-11-07：xlsx 的**结构级**写回（只补丁 `sheetN.xml`，见 `replace_cell`）。
+# ⚠️ 它只依赖 zipfile / re / xml.sax（全是标准库），不给 `agent/` 添新依赖。
+from ..utils.xlsx_patch import XlsxPatchError, patch_cell
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +120,38 @@ IMAGE_EXTS: frozenset[str] = frozenset({"gif", "jpeg", "jpg", "png", "webp"})
 #: 白名单的判据是"我们要不要"，不是"解析器会不会"。⚠️ `zip` 不在（解压有独立的
 #: 炸弹风险面，二期；§2.2 末段）。
 ALLOWED_EXTS: frozenset[str] = TEXT_EXTS | TABLE_EXTS | DOC_EXTS | IMAGE_EXTS
+
+#: 🆕 2026-11-07 **允许页内就地改写**的后缀（「文件」屏右栏的编辑器）。
+#:
+#: 🔴 判据只有一条：**解析产物就是原文**。`doc_parser._parse_content` 对 `md` / `txt`
+#: 走的是 `raw.decode("utf-8", errors="replace")` ⇒ 拿 `.parsed.txt` 当编辑源、
+#: 写完再按同一规则重算，是**无损往返**。
+#:
+#: ⛔ `csv` 不在里面，而且这不是"先不做"：`_parse_csv` **只取前 51 行**，
+#: 拿预览当编辑源保存会把第 52 行以后**静默删掉**（文件还在、大小变了、没有任何报错）。
+#: ⛔ docx / xlsx / pdf / pptx 更不在：它们的解析产物是有损提取（版式、图表、
+#: 单元格结构全丢了），写回去等于用一段文字**覆盖掉**用户的原文件。
+#: 这几类要"直接改"必须走结构级写回（改 `document.xml` / `sheetN.xml` 的具体节点），
+#: 是另一条路，⛔ 别从这里抄近道。
+REWRITABLE_EXTS: frozenset[str] = frozenset({"md", "txt"})
+
+#: 🆕 2026-11-07 **允许单元格级就地写回**的后缀（「文件」屏的表格编辑器）。
+#:
+#: 🔴 判据是「**能只改一个节点、其余字节不动**」，与 `REWRITABLE_EXTS` 那条
+#: 「解析产物就是原文」是**两把不同的尺子**：
+#: · `.md` / `.txt` —— 解析产物就是原文 ⇒ 整份覆盖是对的；
+#: · `.xlsx` —— 解析产物有损 ⇒ **绝不能**整份覆盖，只能补丁 `sheetN.xml`
+#:   （`utils/xlsx_patch.py` 只碰那一个 `<c>` 节点，图表 / 图片 / 条件格式原样照抄）。
+#: ⛔ `.xls`（97-2003）不在：它是 OLE2 复合文档，不是 zip，补丁那一套根本用不上 ——
+#: 而"先转成 xlsx 再改"会**改掉格式**，那是另一件事，别混进来。
+#: ⛔ `.csv` 也不在：它没有"单元格"这回事，且解析只留前 51 行（同上面那段的理由）。
+CELL_EXTS: frozenset[str] = frozenset({"xlsx"})
+
+#: 首次就地改写时留下的**原件快照**后缀：`{id}.orig.{ext}`。
+#: 🔴 这是覆盖写唯一的人工回退路径（覆盖不可逆）。⚠️ 只在**第一次**编辑时写，
+#: 之后不再覆盖 —— 否则"原始版本"会随着第二次、第三次编辑一路漂走，
+#: 而用户以为它还停在最初那一份。
+ORIG_SUFFIX = ".orig"
 
 #: 小/大文本的分界（§3）。🔴 单位是**解析后的字符数**，⛔ 不是上传字节 ——
 #: 一个 2MB 的扫描件 PDF 可能只解析出 3000 字，而 200KB 的纯文本有 15 万字。
@@ -146,6 +181,11 @@ MAX_BATCH_FILES = 10
 
 #: 解析产物的旁挂后缀。见模块 docstring 的目录段。
 PARSED_SUFFIX = ".parsed.txt"
+#: 🆕 2026-11-07 Office 转 PDF 的**缓存**后缀（见 `render_pdf_path_of`）。
+#: 🔴 它与 `PARSED_SUFFIX` 同族：都是**派生件**，删附件时必须一起删 —— 否则
+#: 用户删掉一份敏感 pptx，而转换出来的 pdf 还躺在盘上（同 2026-10 那次
+#: "行删了、`.parsed.txt` 还在"的事故，`delete()` 里那段注释就是它）。
+RENDER_SUFFIX = ".render.pdf"
 
 #: 预览面（「文件」屏右栏）单次回吐的**解析产物**上限（字符数）。
 #: ⚠️ 它与 `INJECT_MAX_CHARS` **不是一个口径**、⛔ 别合并：那个是"这一轮喂模型多少字"
@@ -188,6 +228,55 @@ def _conversation_dir(tenant_id: str, conversation_id: str) -> Path | None:
     if not (_path_safe(tenant_id) and _path_safe(conversation_id)):
         return None
     return Path(settings.project_root) / "data" / tenant_id / SUBDIR / conversation_id
+
+
+def shared_path(tenant_id: str, conversation_id: str, attachment_id: str,
+                ext: str) -> Path | None:
+    """`data/{tenant}/agent_attach/{conv}/{id}.{ext}` —— **不需要用户作用域**的那一版。
+
+    只给**匿名文件分享**用：分享链接的凭证是 sid（128bit hex），打开链接的人没有
+    username，也就没法构造 `AgentAttachmentStore`。⚠️ 它**不判文件存在**（调用方判），
+    也**不判归属** —— 归属由分享记录本身决定（要分享一份文件必须先经过
+    `store.find()` 那条作用域校验）。
+
+    🔴 路径拼法与 `AgentAttachmentStore.path_of` **必须是同一份实现**（这里就是那一份，
+    `path_of` 直接委托过来）：两处各拼一次的话，将来目录规则一改，就是"下载得到、
+    分享链接 404"，而两边看着都对。
+    """
+    conv_dir = _conversation_dir(tenant_id, conversation_id)
+    if conv_dir is None or not _path_safe(attachment_id):
+        return None
+    if ext and not _path_safe(ext):
+        return None
+    return conv_dir / (f"{attachment_id}.{ext}" if ext else attachment_id)
+
+
+def shared_text_path(tenant_id: str, conversation_id: str,
+                     attachment_id: str) -> Path | None:
+    """`{id}.parsed.txt` 的匿名版（同 `shared_path` 的理由）。
+
+    🆕 2026-11-07 用户问「分享出去的文件都支持预览」—— Office / 表格这类**原字节
+    浏览器读不了**的文件，能给它看的只有 `classify()` 当时抠出来的这份全文。
+    ⚠️ **不判存在**：图片与解析失败的附件本来就没有它，调用方必须自己 `exists()`
+    （把它当"一定在"，就把"这份没文本"谎报成"文件丢了"）。
+    """
+    conv_dir = _conversation_dir(tenant_id, conversation_id)
+    if conv_dir is None or not _path_safe(attachment_id):
+        return None
+    return conv_dir / f"{attachment_id}{PARSED_SUFFIX}"
+
+
+def shared_render_path(tenant_id: str, conversation_id: str,
+                       attachment_id: str) -> Path | None:
+    """`{id}.render.pdf` 的匿名版（同 `shared_path` 的理由）。
+
+    🔴 它只是**缓存**：不存在时由分享读面现转一次（`office_render.ensure_pdf`），
+    转不出来就说转不出来 —— ⛔ 别把"没有缓存"当成"没有预览"。
+    """
+    conv_dir = _conversation_dir(tenant_id, conversation_id)
+    if conv_dir is None or not _path_safe(attachment_id):
+        return None
+    return conv_dir / f"{attachment_id}{RENDER_SUFFIX}"
 
 
 def _tenant_dir(tenant_id: str) -> Path | None:
@@ -246,7 +335,29 @@ def _row_dict(r) -> dict:
         #   ⛔ 别写 `=== true`。
         "detached_at": r.detached_at,
         "created_at": r.created_at,
+        # 🆕 2026-11-07：页内编辑的**乐观锁**（保存时带上进入编辑态那一刻的值，
+        # 对不上就是"这份在别处被改过"）。⚠️ `detach` / `remount` 刻意 ⛔ 不 bump 它
+        # （见 `detach` 的 docstring），所以拿它当"最后一次内容写入"是**准确**的。
+        "updated_at": r.updated_at,
     }
+
+
+def _write_row_dict(r) -> dict:
+    """页内编辑**写回**时的返回形状 = 列表行的形状（`_row_dict` + `conversation_id`）。
+
+    🔴🔴 少这一个键的后果**实测踩过**（2026-11-07）：「文件」屏拿到这个返回值就
+    **顶替列表里那一行**（`rows.splice(i, 1, next)`），而右栏之后每一次取数都要
+    `t.conversation_id` —— 它变成 `undefined` 后拼出来的 URL 是
+    `/attachments/undefined/<id>` ⇒ 404「会话不存在」，右栏说「读不到这份文件的内容」。
+    文件本身一个字节都没坏，看起来却像刚保存就把文件弄丢了。
+
+    ⚠️ `_row_dict` 里**刻意没有** `conversation_id`（它是会话级读路径的形状，
+    `load` / `find` 已经知道会话了）。要补就得在**两条**写回路径上补，
+    ⛔ 别只在 `.xlsx` 那条加 —— 另一个是 `.md` / `.txt`，同一个坑。
+    （`list_for_user` 末尾那处 `{**_row_dict(r), "conversation_id": ...}` 是同一条理由，
+    那两个调用点将来如果能并，就该并进这里。）
+    """
+    return {**_row_dict(r), "conversation_id": r.conversation_id}
 
 
 def ext_of(filename: str) -> str:
@@ -465,6 +576,257 @@ class AgentAttachmentStore:
             if session is not None:
                 session.close()
 
+    # ── 就地改写（🆕 2026-11-07：页内编辑的写回口）──────────────────
+
+    def replace_text(self, attachment_id: str, data: bytes) -> tuple[str, dict | None]:
+        """用**新字节覆盖**一份 `.md` / `.txt` 的原文件，并同步重算解析产物。
+
+        返回 `(code, row)`，四档**都不能合并**：
+
+        - `("ok", 新行)` —— 写成功，`row` 是 `find()` 同形的 dict（前端只更新那一行）；
+        - `("missing", None)` —— 不在这条会话的作用域里 / 已经没了（⇒ 调用方回 404）；
+        - `("not_text", None)` —— 后缀不在 `REWRITABLE_EXTS` 里（⇒ 400，⛔ 不是 404：
+          文件明明在，是**这一类文件不支持这样改**）；
+        - `("failed", None)` —— 落盘或落表失败（⇒ 500，**已尽力回滚**到改之前的样子）。
+
+        ## 🔴 为什么必须连 `.parsed.txt` 一起重算
+
+        附件是**每轮重新注入**的（`loop._attachments_block()` 读 `.parsed.txt`）。
+        只写原字节、不重算旁挂 ⇒ 用户看到的是新内容，**模型下一轮读到的还是旧的**，
+        而且**没有任何报错** —— 这正是本仓最忌讳的那种形状。
+
+        ## 🔴 为什么**不调用** `classify()`
+
+        `classify` 的第一道是**内容嗅探**（`raw[:512]` 以 `<html` / `<!doctype` 开头 ⇒
+        走 `_strip_html`）。这里改的是**源码**，源码必须逐字节往返：一份以 `<html`
+        开头的 `.md` 会被它悄悄换成"去掉标签的另一份文字"，而界面显示"保存成功"。
+        ⇒ 这里只抄 `_parse_content` 的 md/txt 分支那一条规则（utf-8 + replace），
+        ⚠️ 改这里要连 `utils/doc_parser._parse_content:79` 一起看。
+
+        ## 顺序与回滚
+
+        **先留快照 → 再落盘 → 再落表**，落表失败时把两份盘上文件**写回原样**。
+        与 `store()` 的"先落盘、后落表"同一个理由（落表失败不能留下一行"已就绪"
+        却和磁盘对不上的记录），只是这里多了"改之前那份内容"可用来回滚。
+
+        ## 向量
+
+        写完**整份**删掉这一份的片。⛔ 别指望下一轮 `_sync()` 自己发现内容变了：
+        片的 id 是 `{附件id}#{序号}`，内容变了而片数没变时 **id 一个都不缺**
+        ⇒ `_sync` 认为"什么都不缺"，永远召回旧片段，而日志里一个字都没有。
+        """
+        if not self._scoped:
+            logger.warning("📎 附件未改写：作用域不完整（storage scope incomplete）")
+            return "missing", None
+
+        row = self.find(attachment_id)
+        if row is None:
+            return "missing", None
+        ext = str(row.get("ext") or "")
+        if ext not in REWRITABLE_EXTS:
+            return "not_text", None
+        if not data:
+            return "failed", None
+
+        text = data.decode("utf-8", errors="replace")
+        if not text.strip():
+            # 空内容**拒掉**（调用方也拦一道）：真要走完这一步，`status` 会变成
+            # `failed`（`classify` 的 `_FAIL_EMPTY`），而用户的本意通常是"删掉这份文件"
+            # —— 那有明确得多的入口（逐份删除）。
+            return "failed", None
+
+        disk = self.path_of(attachment_id, ext)
+        tpath = self.text_path_of(attachment_id)
+        if disk is None or tpath is None:
+            return "failed", None
+
+        try:
+            old_bytes = disk.read_bytes()
+        except OSError as e:
+            logger.warning("📎 附件未改写：读不出原文件（id=%s）: %s", attachment_id, e)
+            return "failed", None
+        try:
+            old_text: str | None = tpath.read_text(encoding="utf-8")
+        except OSError:
+            # 旁挂不在是**正常**的（图片 / 解析失败的那几份就没有）—— 只是没有可回滚的文本。
+            old_text = None
+
+        snapshot = disk.with_name(f"{attachment_id}{ORIG_SUFFIX}.{ext}")
+        try:
+            if not snapshot.exists():
+                snapshot.write_bytes(old_bytes)
+            disk.write_bytes(data)
+            tpath.write_text(text, encoding="utf-8")
+        except OSError as e:
+            logger.warning("📎 附件未改写：落盘失败（id=%s）: %s", attachment_id, e)
+            return "failed", None
+
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            r = self._att_query(session).filter(
+                AgentAttachment.id == attachment_id).first()
+            if r is None:
+                session.close()
+                return "missing", None
+            r.size_bytes = len(data)
+            r.text_chars = len(text)
+            r.kind = KIND_FULL if len(text) <= SMALL_TEXT_CHARS else KIND_CHUNKED
+            r.status = STATUS_READY
+            r.error = ""
+            r.updated_at = datetime.now()
+            session.commit()
+            out = _write_row_dict(r)
+        except Exception as e:  # noqa: BLE001 —— 落表失败要**响**，但先把磁盘写回去
+            session.rollback()
+            logger.warning("📎 附件未改写：落表失败，回滚磁盘（id=%s）: %s",
+                           attachment_id, e)
+            try:
+                disk.write_bytes(old_bytes)
+                if old_text is None:
+                    tpath.unlink(missing_ok=True)
+                else:
+                    tpath.write_text(old_text, encoding="utf-8")
+            except OSError as e2:
+                # 回滚也失败 ⇒ 磁盘与表不一致了。只能如实记下来（用户可见的
+                # 表现是"大小/字数停在旧值"，而文件内容已经是新的）。
+                logger.warning("📎 附件改写回滚失败（磁盘与表已不一致，id=%s）: %s",
+                               attachment_id, e2)
+            return "failed", None
+        finally:
+            session.close()
+
+        # 表已经落了 ⇒ 现在删向量。失败只是"下一次召回用的是旧片段"，
+        # 而 `_purge_vectors` 自己不抛（同 `delete()` 那段：不看返回值，只顺序照做）。
+        _purge_vectors(self._tenant_id, username=self._username,
+                       conversation_id=self._conversation_id,
+                       attachment_id=attachment_id)
+        logger.info("📎 附件已改写：会话=%s id=%s %d 字",
+                    self._conversation_id, attachment_id, len(text))
+        return "ok", out
+
+    def replace_cell(self, attachment_id: str, sheet: str, ref: str, value: str
+                     ) -> tuple[str, dict | None]:
+        """改一份 `.xlsx` 里**一个格子**，其余字节一律不动。
+
+        返回 `(code, row)`，**五档都不能合并**：
+
+        - `("ok", 新行)` —— 写成功；
+        - `("missing", None)` —— 不在这条会话的作用域里 / 已经没了（⇒ 404）；
+        - `("not_cell", None)` —— 后缀不在 `CELL_EXTS`（⇒ 400：这一类不支持**这样**改）；
+        - `("bad_ref", None)` —— 工作表名或单元格坐标对不上 / 文件不是标准工作簿（⇒ 400）；
+        - `("failed", None)` —— 落盘或落表失败（⇒ 500，**已尽力回滚**）。
+
+        ## 🔴 与 `replace_text` 的区别：这里是**补丁**，不是覆盖
+
+        `.md` / `.txt` 的解析产物就是原文 ⇒ 整份覆盖是正确的。xlsx 不是：
+        `load_workbook()` → `save()` 会把整本重新序列化，图表 / 图片 / 切片器
+        这些 openpyxl 没有建模的东西会**静默丢掉**。⇒ 这里只让 `xlsx_patch`
+        改 `sheetN.xml` 里那一个 `<c>`（必要时往 `sharedStrings` 追加一条）。
+        ⛔ 别为了"省事"把它换成 openpyxl 整本存回。
+
+        ## 🔴 为什么仍然要重算 `.parsed.txt`
+
+        与 `replace_text` 同一条理由，而且更隐蔽：`.parsed.txt` 是
+        `_parse_xlsx` 的输出（每行 `" | "` 拼平、只取前 51 行）。改完不重算 ⇒
+        界面（前端 SheetJS 直接读原字节）显示新值，**模型下一轮读到的还是旧的**，
+        两个界面都"看着对"，没有任何报错。
+
+        ## 顺序与回滚
+
+        **先留快照 → 再落盘 → 再落表**，落表失败时把盘上两份文件写回原样（同 `replace_text`）。
+        """
+        if not self._scoped:
+            logger.warning("📎 单元格未改写：作用域不完整（storage scope incomplete）")
+            return "missing", None
+
+        row = self.find(attachment_id)
+        if row is None:
+            return "missing", None
+        ext = str(row.get("ext") or "")
+        if ext not in CELL_EXTS:
+            return "not_cell", None
+
+        disk = self.path_of(attachment_id, ext)
+        tpath = self.text_path_of(attachment_id)
+        if disk is None or tpath is None:
+            return "failed", None
+
+        try:
+            old_bytes = disk.read_bytes()
+        except OSError as e:
+            logger.warning("📎 单元格未改写：读不出原文件（id=%s）: %s", attachment_id, e)
+            return "failed", None
+        try:
+            old_text: str | None = tpath.read_text(encoding="utf-8")
+        except OSError:
+            old_text = None
+
+        try:
+            # 🔴 补丁在**内存里**做完再落盘：中途抛错时磁盘上一个字节都没动过。
+            new_bytes = patch_cell(old_bytes, sheet, ref, value)
+        except XlsxPatchError as e:
+            logger.info("📎 单元格未改写：改不了（id=%s %s!%s）: %s",
+                        attachment_id, sheet, ref, e)
+            return "bad_ref", None
+
+        # 🔴 第一个参数是**文件名**不是后缀（`_parse_content` 自己 rsplit）：传 ext 进去
+        # 会走 `ext == ""` 那条分支 —— xlsx 被当成 utf-8 文本解，解析产物变成一堆乱码，
+        # 而落表照样 `status=ready`。
+        text = _parse_content(f"{attachment_id}.{ext}", new_bytes)
+        snapshot = disk.with_name(f"{attachment_id}{ORIG_SUFFIX}.{ext}")
+        try:
+            if not snapshot.exists():
+                snapshot.write_bytes(old_bytes)
+            disk.write_bytes(new_bytes)
+            tpath.write_text(text, encoding="utf-8")
+        except OSError as e:
+            logger.warning("📎 单元格未改写：落盘失败（id=%s）: %s", attachment_id, e)
+            return "failed", None
+
+        from ..models.base import get_meta_session
+
+        session = get_meta_session()
+        try:
+            r = self._att_query(session).filter(
+                AgentAttachment.id == attachment_id).first()
+            if r is None:
+                session.close()
+                return "missing", None
+            r.size_bytes = len(new_bytes)
+            r.text_chars = len(text)
+            r.kind = KIND_FULL if len(text) <= SMALL_TEXT_CHARS else KIND_CHUNKED
+            r.status = STATUS_READY
+            r.error = ""
+            r.updated_at = datetime.now()
+            session.commit()
+            out = _write_row_dict(r)
+        except Exception as e:  # noqa: BLE001 —— 落表失败要**响**，但先把磁盘写回去
+            session.rollback()
+            logger.warning("📎 单元格改写落表失败，回滚磁盘（id=%s）: %s", attachment_id, e)
+            try:
+                disk.write_bytes(old_bytes)
+                if old_text is None:
+                    tpath.unlink(missing_ok=True)
+                else:
+                    tpath.write_text(old_text, encoding="utf-8")
+            except OSError as e2:
+                logger.warning("📎 单元格改写回滚失败（磁盘与表已不一致，id=%s）: %s",
+                               attachment_id, e2)
+            return "failed", None
+        finally:
+            session.close()
+
+        # 内容变了 ⇒ 整份向量必须删掉重来（片 id 是 `{附件id}#{序号}`，内容变了而
+        # 片数没变时 `_sync` 认为"一个都不缺"，永远召回旧片段）。
+        _purge_vectors(self._tenant_id, username=self._username,
+                       conversation_id=self._conversation_id,
+                       attachment_id=attachment_id)
+        logger.info("📎 单元格已改写：会话=%s id=%s %s!%s",
+                    self._conversation_id, attachment_id, sheet, ref)
+        return "ok", out
+
     # ── 读 ────────────────────────────────────────────────────────
 
     def load(self) -> list[dict]:
@@ -546,19 +908,22 @@ class AgentAttachmentStore:
 
     def path_of(self, attachment_id: str, ext: str) -> Path | None:
         """磁盘路径。⚠️ **不判存在**（调用方判）；路径成分不安全 ⇒ `None`。"""
-        conv_dir = _conversation_dir(self._tenant_id, self._conversation_id)
-        if conv_dir is None or not _path_safe(attachment_id):
-            return None
-        return conv_dir / (f"{attachment_id}.{ext}" if ext else attachment_id)
+        return shared_path(self._tenant_id, self._conversation_id, attachment_id, ext)
+
+    def render_pdf_path_of(self, attachment_id: str) -> Path | None:
+        """🆕 2026-11-07 **派生的预览件**：`{id}.render.pdf`（Office 转换产物）。
+
+        🔴 它是**缓存**，⛔ 不是事实来源：删掉它下一次点开会重转，而删掉原文件它
+        就再也没用了（`delete()` 三件一起删，见那里）。命名用 `{id}.render.pdf`
+        而不是 `{id}.pdf` —— 后者与"用户上传了一份同名的 pdf"在同一个目录里
+        会**互相覆盖**，而 `path_of` 拿后缀拼路径，撞上了谁都分不清。"""
+        return shared_render_path(self._tenant_id, self._conversation_id, attachment_id)
 
     def text_path_of(self, attachment_id: str) -> Path | None:
         """解析产物的路径（`{id}.parsed.txt`）。⚠️ 同 `path_of`：**不判存在** ——
         图片与解析失败的附件**本来就没有**这个文件，所以调用方必须自己 `exists()`
         （判不了存在就叫"读不出内容"会把"这张图没文本"谎报成"文件丢了"）。"""
-        conv_dir = _conversation_dir(self._tenant_id, self._conversation_id)
-        if conv_dir is None or not _path_safe(attachment_id):
-            return None
-        return conv_dir / f"{attachment_id}{PARSED_SUFFIX}"
+        return shared_text_path(self._tenant_id, self._conversation_id, attachment_id)
 
     # ── 卸下 / 挂回（用户动作：**只是不看它**，⛔ 什么都不删）──────────
     #
@@ -755,6 +1120,16 @@ class AgentAttachmentStore:
         finally:
             session.close()
 
+        # 🆕 2026-11-07：文件没了，分享链接必须一起作废（⛔ 让它继续 404 之外还留一条
+        # 「文件名 + 大小」的元数据，等于删了文件还留着它的名片）。
+        # 失败只记 warning —— 悬挂记录读不到字节（路径拼出来的文件不在了）。
+        try:
+            from ..utils.file_share_store import revoke
+
+            revoke(self._tenant_id, self._conversation_id, attachment_id)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("📎 分享记录未清（附件 %s）: %s", attachment_id, e)
+
         # 表先删掉了 ⇒ 这一步失败只是磁盘垃圾（同三条级联的不对称推理）
         #
         # 🔴🔴 **两份文件都要删**（原字节 + 解析产物）。第一版只删了 `path_of` 那一份，
@@ -765,7 +1140,10 @@ class AgentAttachmentStore:
         # `purge_for_conversations` 的 `rmtree`，整个目录一起没。现场实测过：
         # `data/default/agent_attach/{conv}/` 里躺着 7 个 `.parsed.txt`、表里 0 行。
         disk = self.path_of(attachment_id, ext)
-        targets = (disk, self.text_path_of(attachment_id))
+        targets = (disk, self.text_path_of(attachment_id),
+                   # 🆕 2026-11-07：Office 转出来的那份 pdf 也是**这份文件的全文**，
+                   # 同 `.parsed.txt` 的理由 —— 少删它就是"字节没了、内容还在盘上"。
+                   self.render_pdf_path_of(attachment_id))
         for p in targets:
             if p is None:
                 continue
@@ -828,6 +1206,13 @@ class AgentAttachmentStore:
 
         # 表已经空了 ⇒ 下面两步失败都只是残留垃圾（同 `delete()` 的不对称推理）。
         # 次序照 `delete()`（同为用户动作的兄弟）：**表 → 文件 → 集合**。
+        try:
+            from ..utils.file_share_store import revoke_conversation
+
+            revoke_conversation(self._tenant_id, self._conversation_id)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("📎 会话分享记录未清（%s）: %s", self._conversation_id, e)
+
         d = _conversation_dir(self._tenant_id, self._conversation_id)
         removed = 0
         if d is not None and d.exists():
@@ -968,6 +1353,15 @@ def purge_for_conversations(tenant_id: str, conversation_ids: list[str]) -> int:
         # 变成用户可见的下载 404。这一步失败只记 warning，残留行是死的（会话已没了）。
         return 0
 
+    # 🆕 2026-11-07：这些会话的分享链接一并作废（表已删成 ⇒ 链接只会 404，
+    # 但记录本身是"文件名 + 大小"的元数据，不该随会话一起留下）。
+    try:
+        from ..utils.file_share_store import revoke_conversations
+
+        revoke_conversations(tenant_id, ids)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("📎 会话分享记录未清（%d 条会话）: %s", len(ids), e)
+
     # 🆕 C 期：向量那片（§6.2 第 3 条）。逐会话一条 `where`（一个会话一把闸），
     # ⛔ 别写成一条"删这个租户下所有会话"的 `where` —— 那等于把"删这几条对话"
     # 升格成"删整个空间"，而调用方传进来的本来就是**一个批次的 id**。
@@ -1016,6 +1410,13 @@ def purge_tenant(tenant_id: str) -> int:
     rows = _delete_rows(tenant_id, None)
     if rows is None:
         return 0
+
+    try:
+        from ..utils.file_share_store import revoke_tenant
+
+        revoke_tenant(tenant_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("📎 空间分享记录未清（%s）: %s", tenant_id, e)
 
     # 🆕 C 期：向量那片。⚠️ 走 `purge_tenant()`（删集合本身）而⛔ 不是按 `where` 逐条删
     # —— 空间都没了，`username`/`conversation_id` 的边界全无意义，而逐条删在
@@ -1091,6 +1492,7 @@ def _delete_rows(tenant_id: str, conversation_ids: list[str] | None) -> int | No
 
 __all__ = [
     "ALLOWED_EXTS",
+    "CELL_EXTS",
     "DOC_EXTS",
     "IMAGE_EXTS",
     "KIND_CHUNKED",
@@ -1101,6 +1503,7 @@ __all__ = [
     "MAX_FILE_BYTES",
     "PARSED_SUFFIX",
     "PREVIEW_MAX_CHARS",
+    "REWRITABLE_EXTS",
     "SMALL_TEXT_CHARS",
     "STATUS_FAILED",
     "STATUS_READY",

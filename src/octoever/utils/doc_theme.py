@@ -24,7 +24,9 @@
 |---|---|
 | docx | ✅ 表格底纹/边框/数字右对齐、标题与章标题颜色、正文字体 |
 | pdf | ✅ 标题/表头/边框颜色（CSS 由本模块生成）；⛔ 斑马纹不做（Story 的 CSS 子集不保证） |
-| pptx / xlsx | ⛔ 本批不动（另外两套渲染，观感改动要单独验收） |
+| pptx | ✅ 标题色条/指标条/表格（表头底白字、斑马纹、细边框）/正文配色 |
+| html | ✅ 网页演示稿：封面主色条、指标条、标题/表头/斑马纹（整份 CSS 由主题生成） |
+| xlsx | ⛔ 不动（表格软件有自己的观感，且加色会盖掉用户的条件格式） |
 """
 
 from __future__ import annotations
@@ -37,6 +39,10 @@ _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 #: 无主题时的「卡片底」（浅灰）。⛔ 不是品牌色：`visual=""` 时连主题都没有，
 #: 凭空造一个蓝底会让"没选主题"这件事看起来像选了。
 NEUTRAL_CARD_FILL = "#F2F2F2"
+
+#: 纸白。pptx 要**逐格**上色（默认表格样式自带蓝色填充），偶数行得明确刷成白 ——
+#: 这个 hex 放这里而不是 writer 里，是因为 writer 里写死颜色被 AST 判据挡着。
+PAPER = "#FFFFFF"
 
 
 def tint(hex_color: str, ratio: float = 0.12) -> str:
@@ -128,6 +134,12 @@ THEMES: dict[str, Theme] = {
         ),
     ),
 }
+
+
+#: pptx 的**兜底**视觉档。🔴 演示稿没有"无色版"：python-pptx 的默认母版
+#: （4:3 / Calibri 黑字 / 裸表）就是"丑"本身，退回它等于没做这一层。
+#: ⚠️ 这只对 pptx 成立 —— docx/pdf 的 `theme=None` 仍是**逐字节一致**的历史行为。
+DEFAULT_THEME: Theme = THEMES["business"]
 
 
 def get_theme(name: str | None) -> Theme | None:

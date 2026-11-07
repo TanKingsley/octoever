@@ -401,22 +401,17 @@ const MUTATIONS = [
    '⑧ 🔴'],
 
   // ── ⑤ / ⑤b 失败份───────────────────────────────────────────────────────
-  ['R6 失败那一份**不画出来**（status !== ready 的行整块删掉）',
+  ['R6 失败那一份**不画出来**（status !== ready 的徽标整块删掉）',
    'src/views/FilesView.vue',
-   [['            <div v-if="r.status !== \'ready\'" class="fl-bad">\n'
-     + "              {{ r.error || '这份文件没有解析成功（内容这轮用不了，但文件本身能下载）' }}\n"
-     + '            </div>\n',
+   [['              <span v-if="r.status !== \'ready\'" class="fl-bad"\n'
+     + "                    :title=\"r.error || '这份文件没有解析成功（内容这轮用不了，但文件本身能下载）'\">解析失败</span>\n",
      '']],
    '⑤ 🔴'],
 
   ['R7 失败只画一个标记、把服务端给的原话丢了（用户唯一能做的就是再传一遍）',
    'src/views/FilesView.vue',
-   [["            <div v-if=\"r.status !== 'ready'\" class=\"fl-bad\">\n"
-     + "              {{ r.error || '这份文件没有解析成功（内容这轮用不了，但文件本身能下载）' }}\n"
-     + "            </div>",
-     "            <div v-if=\"r.status !== 'ready'\" class=\"fl-bad\">\n"
-     + "              这份文件没有解析成功\n"
-     + "            </div>"]],
+   [["                    :title=\"r.error || '这份文件没有解析成功（内容这轮用不了，但文件本身能下载）'\">解析失败</span>",
+     "                    title=\"解析失败\">解析失败</span>"]],
    '⑤ 🔴'],
 
   ['R8 只渲第一份（`v-for` 退化成取第 0 个）',

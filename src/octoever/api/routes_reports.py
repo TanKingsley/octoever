@@ -52,11 +52,14 @@ _MAX_RUNS = 200
 
 #: 下载时的 Content-Type。⛔ 缺省 `application/octet-stream` 是**故意的** ——
 #: 认不出的后缀宁可让浏览器存盘，也不猜成 `text/html`（那会把内容当页面渲染）。
+#: ⚠️ `html` 是**显式**列在这里的已知格式（下载走 `Content-Disposition: attachment`
+#: ⇒ 不会在站内被当页面渲染）；它不在"猜"的范围里。
 _MEDIA_TYPES = {
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "pdf": "application/pdf",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "html": "text/html; charset=utf-8",
     "md": "text/markdown; charset=utf-8",
     "png": "image/png",
 }
@@ -1062,7 +1065,7 @@ async def get_report_run(run_id: str, request: Request):
 
 @router.get("/runs/{run_id}/file", dependencies=_GATE)
 async def download_report_file(run_id: str, request: Request):
-    """下载这条运行记录的**产物文件**（docx / pdf / pptx / md）。
+    """下载这条运行记录的**产物文件**（docx / pdf / pptx / html / md / png）。
 
     ## 授权：创建者 / 计划收件人 / 空间管理员
 

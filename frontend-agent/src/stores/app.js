@@ -1157,6 +1157,74 @@ export const useAppStore = defineStore('app', () => {
               + '/' + encodeURIComponent(attId), { method: 'DELETE' })
   }
 
+  /* ── 文件分享（匿名只读链接）─────────────────────────────────────────
+   * 🔴 路径**只在这里拼一份**（同 `attachmentUrl` 的理由）：创建 / 查看 / 撤销
+   * 三条挨着，三处各拼一次的话，将来路由一改就是"能建、撤不掉"。
+   * ⚠️ 返回的 `url` 是**服务端给的相对路径**（`/fs/{sid}`），展示时自己拼 origin ——
+   * 反代 / 子路径部署下，写死绝对地址会把内网地址印给外部收件人。 */
+  function attachmentShareUrl(convId, attId) {
+    return '/api/v1/agent/attachments/' + encodeURIComponent(convId)
+           + '/' + encodeURIComponent(attId) + '/share'
+  }
+
+  /** 这份文件当前有效的分享链接；没有 / 已过期 ⇒ `null`。 */
+  async function getAttachmentShare(convId, attId) {
+    const r = await api(attachmentShareUrl(convId, attId), { _silent: true })
+    const d = await r.json()
+    return d.share || null
+  }
+
+  /** 建一条分享。`expireHours=0` ⇒ 永久（服务端上限一年）。 */
+  async function createAttachmentShare(convId, attId, expireHours) {
+    const r = await api(attachmentShareUrl(convId, attId),
+                        { method: 'POST', body: { expire_hours: expireHours } })
+    const d = await r.json()
+    return d.share || null
+  }
+
+  /** 撤销这份文件的分享（链接立刻 404）。 */
+  async function revokeAttachmentShare(convId, attId) {
+    await api(attachmentShareUrl(convId, attId), { method: 'DELETE' })
+  }
+
+  /** 🆕 2026-11-07：**页内就地改写**一份 `.md` / `.txt`（「文件」屏右栏的编辑器）。
+   *
+   *  🔴 只有 `.md` / `.txt` 能走这条 —— 判据是**解析产物就是原文**，写回 + 重算
+   *  才无损。别的类型服务端**按后缀拒**（400），而且不是"还没做"：`csv` 的解析产物
+   *  只取前 51 行、docx/xlsx/pdf 的解析产物是有损提取 ⇒ 那条路会把用户的原文件
+   *  悄悄换成"文字对得上、版式全没了"的另一份。
+   *
+   *  🔴 `baseUpdatedAt` **必传**（服务端对不上回 409）：覆盖不可逆，两个标签页同时
+   *  改同一份时，后写的那一次必须被挡住并告诉用户，⛔ 不能静默覆盖。
+   *
+   *  ⚠️ 不吃 `_silent`：保存是一次明确的用户动作，失败必须有回执（同 `deleteAttachment`）。
+   *  ⚠️ 回来的 `attachment` 是**新的一行**（与 `listMyFiles` 同形）—— 调用点拿它
+   *  替换列表里那一条，⛔ 别重拉整表（重拉会清掉「新」标记与选中态）。
+   */
+  async function saveAttachmentText(convId, attId, text, baseUpdatedAt) {
+    const r = await api('/api/v1/agent/attachments/' + encodeURIComponent(convId)
+                        + '/' + encodeURIComponent(attId) + '/content',
+                        { method: 'PUT',
+                          body: { text, base_updated_at: baseUpdatedAt } })
+    return await r.json()
+  }
+
+  /** 🆕 2026-11-07 xlsx **改一格**。
+   *
+   *  🔴 只送**被改的那一格**（`sheet` / `cell` / `value`），⛔ 不送整张视图：
+   *  前端这份网格是 SheetJS 的有损视图（样式、图表、切片器它都不建模），
+   *  整份写回去 = 把这些全丢掉，而界面会显示"已保存"。
+   *  `value` 一律是**字符串**，空串 = 清空这一格（`null` 服务端按 400 拒）。
+   */
+  async function saveAttachmentCell(convId, attId, sheet, cell, value, baseUpdatedAt) {
+    const r = await api('/api/v1/agent/attachments/' + encodeURIComponent(convId)
+                        + '/' + encodeURIComponent(attId) + '/cell',
+                        { method: 'PUT',
+                          body: { sheet, cell, value,
+                                  base_updated_at: baseUpdatedAt } })
+    return await r.json()
+  }
+
   /** 「卸下」—— 把这次对话的若干份（或**全部**）收起来。
    *
    *  🔴 **这不是删除**，是"这条对话还喂不喂它"的一个开关：行 / 文件 / 解析产物 /
@@ -1231,6 +1299,33 @@ export const useAppStore = defineStore('app', () => {
   async function attachmentBlob(convId, attId) {
     const r = await api(attachmentUrl(convId, attId), { _silent: true })
     return await r.blob()
+  }
+
+  /** 🆕 2026-11-07 **渲染预览的准备调用**：让服务端把这份 `.pptx` 转成 PDF。
+   *
+   *  🔴 为什么先调这一条、而不是直接把 `<iframe>` 挂到 `/render.pdf` 上：
+   *  iframe **没法告诉我们"转失败了"还是"转得慢"** —— 转不出来时它只会显示浏览器
+   *  阅读器自己的错误页（"文件已损坏"），而真相可能是**服务器根本没装转换引擎**。
+   *  这一条把结论用 JSON 说清楚：`{ok:true}` / `{ok:false, reason, message}`，
+   *  `reason` 是 `no_engine` / `failed` / `timeout` / `unsupported`。
+   *  ⚠️ `ok:false` 走 **200**（"这份转不出来"是这份文件的一种正常结论，⛔ 不是接口故障）。
+   *
+   *  ⚠️ 静默（`_silent: true`）：预览区自己有 loading 三态 + 说明行。
+   */
+  async function prepareAttachmentRender(convId, attId) {
+    const r = await api(attachmentUrl(convId, attId) + '/render', { _silent: true })
+    return await r.json()
+  }
+
+  /** 转换产物的 `<iframe src>`（**只给 prepare 成功之后的 `.pptx` 用**）。
+   *
+   *  🔴 同 `attachmentInlineUrl` 那条：必须**同源**（⛔ 不用 blob —— blob 文档继承
+   *  本页 CSP 的 `frame-ancestors 'none'`，阅读器自己拒绝被嵌）。服务端那条已经带
+   *  `Content-Disposition: inline`，所以这里不需要 `?inline=1`。
+   *  ⚠️ 路径**复用 `attachmentUrl`**（⛔ 不在这儿再拼一份，理由同上）。
+   */
+  function attachmentRenderUrl(convId, attId) {
+    return attachmentUrl(convId, attId) + '/render.pdf'
   }
 
   /** 一份附件的**解析产物文本**（`{id}.parsed.txt`）—— 「文件」屏的预览读它。
@@ -1967,9 +2062,11 @@ export const useAppStore = defineStore('app', () => {
            listConversations, switchConversation, renameConversation, removeConversation,
            clearMemories,
            listAttachments, listMyFiles, uploadAttachments, deleteAttachment,
+           getAttachmentShare, createAttachmentShare, revokeAttachmentShare,
            detachAttachments, attachmentUrl, attachmentInlineUrl, attachmentBlob,
+           prepareAttachmentRender, attachmentRenderUrl,
            reportRunFileUrl,
-          loadAttachmentText, transcribeAudio,
+          loadAttachmentText, saveAttachmentText, saveAttachmentCell, transcribeAudio,
            listTasks, getTask, getTaskTrace, controlTask, skipWait, stopAwaitedRun, markViewed,
            agentStats,
            listReportTemplates, listMaps, listReportRuns, reportGenerate, reportPreview,

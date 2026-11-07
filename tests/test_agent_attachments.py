@@ -19,7 +19,9 @@
 
 from __future__ import annotations
 
+import io
 import uuid
+import zipfile
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -1398,9 +1400,11 @@ def test_a_row_whose_file_vanished_says_so_differently(sandbox, _user, monkeypat
 
 
 def test_attachment_endpoints_are_behind_the_module_gate(sandbox, _user, monkeypatch):
-    """🔴 关掉 `agent` ⇒ 这四个端点**一个都不能还能用**（照 `/run` 与 `/tools` 的同一条）。
+    """🔴 关掉 `agent` ⇒ 这六个端点**一个都不能还能用**（照 `/run` 与 `/tools` 的同一条）。
 
     它们写的是**本模块自己的数据目录** ⇒ 模块关了还让传文件，等于模块关不掉。
+    ⚠️ 六条要点名写全：`/render.pdf` 是 2026-11-07 新加的**字节**读面 ——
+    漏挂闸它就是一个"模块关了还能下载内容"的口子，而列表 / 上传那几条照样 403。
     变异：去掉任意一条的 `dependencies=_GATE` ⇒ 本用例变红。
     """
     _stub_features(monkeypatch, {"agent": False})
@@ -1409,6 +1413,8 @@ def test_attachment_endpoints_are_behind_the_module_gate(sandbox, _user, monkeyp
     assert c.get(_url("whatever")).status_code == 403
     assert c.get(_url("whatever", "xyz")).status_code == 403
     assert c.delete(_url("whatever", "xyz")).status_code == 403
+    assert c.get(_url("whatever", "xyz") + "/render").status_code == 403
+    assert c.get(_url("whatever", "xyz") + "/render.pdf").status_code == 403
 
 # ═══════════════════════════════════════════════════════════
 #  变异清单（`python scripts/mutate.py tests/test_agent_attachments.py`）
@@ -1544,6 +1550,40 @@ MUTATIONS = [
      '        "created_at": r.created_at,\n',
      '        "created_at": r.created_at,\n',
      "tests/test_agent_attachments.py::test_a_detached_file_still_shows_up_in_the_file_screen"),
+
+    # ── 渲染预览（R1~R2，2026-11-07）──────────────────────────────
+    ('R1 删附件时漏掉 `{id}.render.pdf` ⇒ 用户删掉一份敏感 pptx，'
+     '而转换出来的 pdf（版式/全文都在）还躺在盘上；行已没了 ⇒ 界面上这份文件看着已经消失，'
+     '**没有任何入口**能再删掉它（同 2026-10 那次 `.parsed.txt` 事故）',
+     "src/octoever/agent/attachments.py",
+     "        targets = (disk, self.text_path_of(attachment_id),\n"
+     "                   # 🆕 2026-11-07：Office 转出来的那份 pdf 也是**这份文件的全文**，\n"
+     "                   # 同 `.parsed.txt` 的理由 —— 少删它就是\"字节没了、内容还在盘上\"。\n"
+     "                   self.render_pdf_path_of(attachment_id))\n",
+     "        targets = (disk, self.text_path_of(attachment_id))\n",
+     "tests/test_agent_attachments.py::test_delete_takes_the_render_cache_too"),
+
+    ('R2 摘掉 `%PDF-` 魔数闸 ⇒ 引擎吐出什么都会被当成转换产物缓存下来并发出去'
+     '（阅读器只报"文件已损坏"，⛔ 不回落到文字预览，用户以为这份文件本身坏了）',
+     "src/octoever/utils/office_render.py",
+     "            if not _looks_like_pdf(produced):\n",
+     "            if False:  # 变异：不验魔数\n",
+     "tests/test_office_render.py::test_non_pdf_output_is_rejected"),
+
+    ('R3 缓存只判"文件在"、⛔ 不判 mtime ⇒ 源文件更新后永远拿旧 pdf；'
+     '半截文件也会被当成缓存（"阅读器报损坏"且重开一百次都一样）',
+     "src/octoever/utils/office_render.py",
+     "        return out.exists() and out.stat().st_size > 0 and out.stat().st_mtime >= src.stat().st_mtime\n",
+     "        return out.exists() and out.stat().st_size > 0\n",
+     "tests/test_office_render.py::test_render_writes_a_real_pdf_then_serves_from_cache"),
+
+    ('R4 `…/render.pdf` 不判白名单 ⇒ 直接打这条会让 soffice 去转 pdf / 图片 / md'
+     '（白烧子进程），而 prepare 那边明明说了「这一类不支持」',
+     "src/octoever/api/routes_agent.py",
+     '    if str(row.get("ext") or "").lower() not in office_render.RENDERABLE_EXTS:\n'
+     '        raise HTTPException(status_code=400, detail="这一类文件不在可渲染预览的范围内。")\n',
+     '    # 变异：不判白名单\n',
+     "tests/test_agent_attachments.py::test_render_says_unsupported_for_other_kinds"),
 ]
 
 
@@ -1867,3 +1907,673 @@ def test_preview_text_reads_the_sidecar_not_the_bytes(sandbox, _user, monkeypatc
     # ④ 别人的会话 ⇒ 404（与"附件不存在"同一句话：⛔ 别给 403）
     assert c.get(_url(_cid(), att) + "/text").status_code == 404
     assert c.get(_url(conv, _cid()) + "/text").status_code == 404
+
+
+# ═══════════════════════════════════════════════════════════
+#  9. 页内就地改写（`replace_text`）—— 只有 .md / .txt
+# ═══════════════════════════════════════════════════════════
+#
+# 🔴 这条路要守的三件事，每一件坏了都是**静默**的：
+#   ① 原字节与 `.parsed.txt` **必须一起**换 —— 只换字节，用户看到新的、
+#      模型下一轮读到的还是旧的，两边都不报错；
+#   ② 后缀闸 —— 放开到 csv/docx/xlsx 就是"用一段有损文字覆盖掉用户的原文件"，
+#      界面还会显示"已保存"；
+#   ③ 落表失败必须把磁盘**写回去** —— 否则行里的大小/字数是旧的、文件是新的。
+
+def _put_text(conv_id: str, *, name: str = "笔记.md", ext: str = "md",
+              body: str = "旧内容") -> tuple[A.AgentAttachmentStore, str]:
+    """落一份**文本类**附件（原字节 + 解析产物，且两者一致）。"""
+    st = _store(conv_id)
+    att_id = st.store(data=body.encode(), filename=name, ext=ext,
+                      kind=A.KIND_FULL, text_chars=len(body), text=body)
+    assert att_id, "夹具自己就没存进去"
+    return st, att_id
+
+
+def test_replace_text_swaps_bytes_and_parsed_text_together(sandbox):
+    """🔴 两份盘上文件 + 表里那四列必须**同一次**换掉。
+
+    变异：只写 `disk` 不写 `tpath` ⇒ 本用例第二段红（模型读到的还是旧内容）。
+    """
+    conv = _cid()
+    st, att = _put_text(conv)
+    before = st.find(att)
+    assert before is not None
+
+    body = "新的正文\n第二行"
+    code, row = st.replace_text(att, body.encode())
+
+    assert code == "ok" and row, "改写应当成功"
+    disk = st.path_of(att, "md")
+    tpath = st.text_path_of(att)
+    assert disk is not None and disk.read_bytes() == body.encode()
+    assert tpath is not None and tpath.read_text(encoding="utf-8") == body, (
+        "解析产物没跟着换 —— 界面是新的、模型下一轮读到的还是旧的，零报错")
+    assert row["size_bytes"] == len(body.encode())
+    assert row["text_chars"] == len(body)
+    assert row["kind"] == A.KIND_FULL and row["status"] == STATUS_READY
+    assert row["updated_at"] != before["updated_at"], "乐观锁要的是一次真实写入"
+
+
+def test_replace_text_keeps_the_first_original_snapshot_only(sandbox):
+    """快照只写**第一次**：否则"原始版本"会跟着第二次、第三次一路漂走。"""
+    conv = _cid()
+    st, att = _put_text(conv, body="第一版")
+    orig = st.path_of(att, "md")
+    assert orig is not None
+    snapshot = orig.with_name(f"{att}{A.ORIG_SUFFIX}.md")
+
+    assert st.replace_text(att, b"second")[0] == "ok"
+    assert snapshot.read_bytes() == "第一版".encode(), "第一次编辑前没留快照"
+    assert st.replace_text(att, b"third")[0] == "ok"
+    assert snapshot.read_bytes() == "第一版".encode(), (
+        "快照被第二次编辑覆盖了 —— 它就不再是「原始版本」")
+
+
+def test_replace_text_refuses_every_non_text_ext(sandbox):
+    """🔴 后缀闸：pdf 不许走这条路（解析产物是有损提取）。
+
+    变异：把 `REWRITABLE_EXTS` 当成"有没有 text 就用" ⇒ 本用例红。
+    """
+    conv = _cid()
+    st, att = _put_with_text(conv)          # 报告.pdf，且**有**解析产物
+    disk = st.path_of(att, "pdf")
+    assert disk is not None
+    raw = disk.read_bytes()
+
+    code, row = st.replace_text(att, b"new")
+    assert (code, row) == ("not_text", None)
+    assert disk.read_bytes() == raw, "拒绝的时候一个字节都不该动"
+
+
+def test_replace_text_verbatim_even_when_the_source_looks_like_html(sandbox):
+    """🔴 这条钉的是"**别顺手调用 `classify()`**"。
+
+    `classify` 的第一道是内容嗅探（`<html` / `<!doctype` ⇒ 去标签）。这里改的是
+    **源码**，源码必须逐字节往返 —— 一份以 `<html` 开头的 `.md` 被它换成"去掉标签的
+    另一份文字"，而界面显示"保存成功"。
+    """
+    conv = _cid()
+    st, att = _put_text(conv)
+    body = "<html><body>\n# 这不是网页，是一份 md\n</body></html>"
+
+    assert st.replace_text(att, body.encode())[0] == "ok"
+    disk = st.path_of(att, "md")
+    tpath = st.text_path_of(att)
+    assert disk is not None and disk.read_bytes() == body.encode()
+    assert tpath is not None and tpath.read_text(encoding="utf-8") == body, (
+        "解析产物被内容嗅探改写了 —— 用户保存的是源码，不是「提取出的文字」")
+
+
+def test_replace_text_rejects_blank_and_unknown(sandbox):
+    conv = _cid()
+    st, att = _put_text(conv)
+    assert st.replace_text(att, b"") == ("failed", None)
+    # 只有空白也算空（`status` 会变 failed，而用户的本意通常是"删掉这份文件"）
+    assert st.replace_text(att, "  \n\t ".encode()) == ("failed", None)
+    assert st.replace_text(_cid(), b"x") == ("missing", None), "别人的 id 不许改写"
+    disk = st.path_of(att, "md")
+    assert disk is not None and disk.read_bytes() == "旧内容".encode()
+
+
+def test_replace_text_drops_the_vectors_of_that_attachment(sandbox, vector_purges):
+    """🔴 **整份**清掉它的片：`_sync()` 只补"缺的 id"，内容变了而片数不变时
+    id 一个都不缺 ⇒ 不清就永远召回旧片段，日志里一个字都没有。"""
+    conv = _cid()
+    st, att = _put_text(conv)
+    vector_purges.clear()
+
+    assert st.replace_text(att, b"new")[0] == "ok"
+    purges = [c for c in vector_purges if c[0] == "purge"]
+    assert len(purges) == 1, vector_purges
+    kw = purges[0][2]
+    assert kw.get("attachment_id") == att and kw.get("conversation_id") == conv, kw
+
+
+def test_replace_text_puts_the_disk_back_when_the_row_write_fails(sandbox, monkeypatch):
+    """🔴 落表失败 ⇒ 磁盘写回原样（原字节 + 解析产物两份）。
+
+    不写回的后果：行里的大小/字数是旧的、文件是新的 —— 一份**自相矛盾**的记录，
+    而界面上看不出任何异常。
+    """
+    conv = _cid()
+    st, att = _put_text(conv, body="旧内容")
+    disk = st.path_of(att, "md")
+    tpath = st.text_path_of(att)
+    assert disk is not None and tpath is not None
+
+    import octoever.models.base as base
+
+    _real = base.get_meta_session
+
+    class _BadCommit:
+        """真会话，但 `commit()` 抛 —— ⚠️ ⛔ 别把整个 `get_meta_session` 换掉：
+        `replace_text` 开头那次 `find()` 也要用它，一换就成了"读都读不到"，
+        测的就不是"落表失败"这一步了（那样用例会红在别的地方，看着像没接线）。"""
+
+        def __init__(self, s):
+            self._s = s
+
+        def __getattr__(self, k):
+            return getattr(self._s, k)
+
+        def commit(self):
+            raise RuntimeError("meta db down")
+
+    monkeypatch.setattr(base, "get_meta_session", lambda: _BadCommit(_real()))
+
+    code, row = st.replace_text(att, b"new")
+    assert (code, row) == ("failed", None)
+    assert disk.read_bytes() == "旧内容".encode(), "原字节没写回去"
+    assert tpath.read_text(encoding="utf-8") == "旧内容", "解析产物没写回去"
+
+
+# ── 端点（`PUT …/content`）────────────────────────────────────
+
+def test_put_content_endpoint_roundtrip_and_guards(sandbox, _user, monkeypatch):
+    """端点这一层守的是**状态码**：改成功 / 过期 / 类型不对 / 空内容。
+
+    ⚠️ 四档必须分得开：全并成 400 的话，界面只能说一句"保存失败"——
+    而"这份在别处被改过"和"这一类文件不支持"要做的动作**完全相反**。
+    """
+    _stub_features(monkeypatch, {"agent": True})
+    c = _client()
+    up = _upload(c, [("笔记.md", "# 旧标题".encode())])
+    conv = up["conversation_id"]
+    att = up["results"][0]["attachment_id"]
+    assert att
+
+    row = next(r for r in c.get("/api/v1/agent/attachments").json()["attachments"]
+               if r["id"] == att)
+    base = row["updated_at"]
+    assert base, "列表必须下发 updated_at（乐观锁要用）"
+
+    r = c.put(_url(conv, att) + "/content",
+              json={"text": "# 新标题\n正文", "base_updated_at": base})
+    assert r.status_code == 200, r.text
+    new = r.json()["attachment"]
+    assert new["text_chars"] == len("# 新标题\n正文")
+    assert new["updated_at"] != base
+    # 🔴 返回的必须是**列表行**的形状：前端拿它顶替列表里那一行，右栏之后每一次取数
+    # 都用 `conversation_id`。少这个键 ⇒ `/attachments/undefined/<id>` ⇒ 404
+    # 「会话不存在」，右栏说「读不到这份文件的内容」，而文件其实好好的。
+    assert new["conversation_id"] == conv
+    # 键集合**逐个相等**（不只是 conversation_id）：写回的行以后少任何一个键，都会以
+    # 同一形状静默失效。这条不列白名单，将来 `_row_dict` 加列也不用回来改。
+    assert set(new) == set(row), f"写回的行与列表行不同形：{set(row) ^ set(new)}"
+
+    # 预览读的就是改后的内容（同一份 `.parsed.txt`）
+    t = c.get(_url(conv, att) + "/text").json()
+    assert t["text"] == "# 新标题\n正文"
+
+    # ② 过期的 base ⇒ 409（⛔ 不静默覆盖）
+    r2 = c.put(_url(conv, att) + "/content",
+               json={"text": "x", "base_updated_at": base})
+    assert r2.status_code == 409, r2.text
+
+    # ③ 空内容 ⇒ 400，且原文件没被清空
+    r3 = c.put(_url(conv, att) + "/content",
+               json={"text": "   ", "base_updated_at": new["updated_at"]})
+    assert r3.status_code == 400, r3.text
+    assert c.get(_url(conv, att) + "/text").json()["text"] == "# 新标题\n正文"
+
+    # ④ 非文本类（pdf）⇒ 400，且不是 404（文件在，是**这一类不支持**）
+    pdf = _upload(c, [("报告.pdf", b"%PDF-1.4 hello")])
+    pconv = pdf["conversation_id"]
+    patt = pdf["results"][0]["attachment_id"]
+    prow = next(r for r in c.get("/api/v1/agent/attachments").json()["attachments"]
+                if r["id"] == patt)
+    r4 = c.put(_url(pconv, patt) + "/content",
+               json={"text": "x", "base_updated_at": prow["updated_at"]})
+    assert r4.status_code == 400, r4.text
+
+    # ⑤ 缺 base_updated_at ⇒ 400（⛔ 不给"不传就不校验"的分支）
+    r5 = c.put(_url(conv, att) + "/content", json={"text": "x"})
+    assert r5.status_code == 400, r5.text
+
+
+# ═══════════════════════════════════════════════════════════
+#  10. xlsx 单元格级就地改写（`replace_cell`）
+# ═══════════════════════════════════════════════════════════
+#
+# 🔴 这一节守的东西和 §9 不同：§9 是"**整份**覆盖必须连解析产物一起换"，
+# 这里多一层"**其余字节一个都不能动**"。整本重存（`load_workbook` → `save`）
+# 会把图表 / 图片 / 切片器这些 openpyxl 没建模的东西**静默丢掉**，而界面写着"已保存"。
+# ⇒ 每条用例都带一条"别处逐字节没变"或"图表还在"的断言。
+
+def _xlsx_bytes(*, chart: bool = False) -> bytes:
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "数据"
+    ws["A1"], ws["B1"] = "名字", "数量"
+    ws["A2"], ws["B2"] = "甲", 10
+    ws["A3"], ws["B3"] = "乙", 20
+    if chart:
+        from openpyxl.chart import BarChart, Reference
+
+        ch = BarChart()
+        ch.add_data(Reference(ws, min_col=2, min_row=1, max_row=3),
+                    titles_from_data=True)
+        ws.add_chart(ch, "D2")
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _put_xlsx(conv_id: str, *, chart: bool = False
+              ) -> tuple[A.AgentAttachmentStore, str, bytes]:
+    """落一份**真 .xlsx**（走 `classify`，与上传端点同一条解析路径）。"""
+    raw = _xlsx_bytes(chart=chart)
+    info = A.classify("表格.xlsx", raw)
+    assert info["status"] == STATUS_READY, f"夹具自己就没解析成功：{info}"
+    st = _store(conv_id)
+    att = st.store(data=raw, filename="表格.xlsx", ext="xlsx", **info)
+    assert att, "夹具自己就没存进去"
+    return st, att, raw
+
+
+def test_replace_cell_keeps_every_other_byte(sandbox):
+    """🔴 只该有**工作表那一个** zip 条目变；图表必须还在。
+
+    变异：把 `patch_cell` 换成 openpyxl 整本存回 ⇒ `changed` 不止一个条目，
+    且图表（`_charts`）消失 —— 两条断言分别红。
+    """
+    conv = _cid()
+    st, att, raw = _put_xlsx(conv, chart=True)
+    before = st.find(att)
+    assert before is not None
+
+    code, row = st.replace_cell(att, "数据", "B2", "99")
+    assert code == "ok" and row, "改一格应当成功"
+
+    disk = st.path_of(att, "xlsx")
+    assert disk is not None
+    new = disk.read_bytes()
+    with zipfile.ZipFile(io.BytesIO(raw)) as a, zipfile.ZipFile(io.BytesIO(new)) as b:
+        assert set(a.namelist()) == set(b.namelist()), "zip 条目集合变了"
+        changed = [n for n in a.namelist() if a.read(n) != b.read(n)]
+    assert len(changed) == 1 and changed[0].startswith("xl/worksheets/"), (
+        f"除了工作表那一份，别的条目也变了：{changed}")
+
+    from openpyxl import load_workbook
+
+    wb = load_workbook(io.BytesIO(new))
+    assert wb["数据"]["B2"].value == 99, "值没写进去"
+    assert wb["数据"]["A1"].value == "名字", "别的格子被动了"
+    assert len(wb["数据"]._charts) == 1, "图表没了 —— 这就是整本重存的那个错"
+
+    # 表里那几列跟着走（大小 / 字数 / 时间）
+    assert row["size_bytes"] == len(new)
+    assert row["updated_at"] != before["updated_at"], "乐观锁要的是一次真实写入"
+
+
+def test_replace_cell_recomputes_the_parsed_text(sandbox):
+    """🔴 不改 `.parsed.txt` ⇒ 界面（前端直接读原字节）是新值、**模型下一轮读到的
+    还是旧值**，两个界面都"看着对"，零报错。
+
+    变异：删掉 `replace_cell` 里那次 `tpath.write_text(...)` ⇒ 本用例红。
+    """
+    conv = _cid()
+    st, att, _raw = _put_xlsx(conv)
+
+    assert st.replace_cell(att, "数据", "B2", "777")[0] == "ok"
+    tpath = st.text_path_of(att)
+    assert tpath is not None
+    parsed = tpath.read_text(encoding="utf-8")
+    assert "777" in parsed, f"解析产物还是旧的：{parsed!r}"
+    assert st.find(att)["text_chars"] == len(parsed)
+
+
+def test_replace_cell_refuses_every_non_xlsx(sandbox):
+    """后缀闸：`.md` 走 `replace_text`，⛔ 不许从这条路进来（两边语义不同）。"""
+    conv = _cid()
+    st, att = _put_text(conv)
+    disk = st.path_of(att, "md")
+    assert disk is not None
+    raw = disk.read_bytes()
+
+    assert st.replace_cell(att, "Sheet1", "A1", "x") == ("not_cell", None)
+    assert disk.read_bytes() == raw, "拒绝的时候一个字节都不该动"
+    # 别人的会话 id ⇒ 连"存在"都不承认
+    assert st.replace_cell(_cid(), "Sheet1", "A1", "x") == ("missing", None)
+
+
+def test_replace_cell_bad_ref_changes_nothing(sandbox):
+    """工作表名 / 坐标对不上 ⇒ `bad_ref`（⇒ 400），且文件一个字节没动。"""
+    conv = _cid()
+    st, att, raw = _put_xlsx(conv)
+    disk = st.path_of(att, "xlsx")
+    assert disk is not None
+
+    for sheet, ref in [("数据", "A0"), ("没有这张表", "A1"), ("数据", "A1:B2")]:
+        assert st.replace_cell(att, sheet, ref, "x") == ("bad_ref", None), (sheet, ref)
+    assert disk.read_bytes() == raw
+
+
+def test_replace_cell_on_a_truncated_file_is_400_not_500(sandbox):
+    """魔数对得上、zip 中央目录却是坏的（传输截断）**也是"这份文件改不了"**。
+
+    ⚠️ 漏成 500 的症状：用户以为服务端抖了，反复重试同一份坏文件 —— 一次都不会成功。
+    """
+    conv = _cid()
+    st, att, raw = _put_xlsx(conv)
+    disk = st.path_of(att, "xlsx")
+    assert disk is not None
+    disk.write_bytes(raw[:200] if raw.startswith(b"PK") else raw)
+
+    assert st.replace_cell(att, "数据", "B2", "9") == ("bad_ref", None)
+
+
+def test_replace_cell_drops_the_vectors_of_that_attachment(sandbox, vector_purges):
+    """与 `replace_text` 同一条理由：片的 id 是 `{附件id}#{序号}`，内容变了而片数
+    没变时 `_sync` 认为"一个都不缺" ⇒ 不清就永远召回旧片段。"""
+    conv = _cid()
+    st, att, _raw = _put_xlsx(conv)
+    vector_purges.clear()
+
+    assert st.replace_cell(att, "数据", "B2", "1")[0] == "ok"
+    purges = [c for c in vector_purges if c[0] == "purge"]
+    assert len(purges) == 1, vector_purges
+    kw = purges[0][2]
+    assert kw.get("attachment_id") == att and kw.get("conversation_id") == conv, kw
+
+
+def test_replace_cell_keeps_the_first_original_snapshot_only(sandbox):
+    """快照只写**第一次**：否则"原始版本"跟着第二次编辑一路漂走。"""
+    conv = _cid()
+    st, att, raw = _put_xlsx(conv)
+    disk = st.path_of(att, "xlsx")
+    assert disk is not None
+    snapshot = disk.with_name(f"{att}{A.ORIG_SUFFIX}.xlsx")
+
+    assert st.replace_cell(att, "数据", "B2", "1")[0] == "ok"
+    assert snapshot.read_bytes() == raw, "第一次编辑前没留快照"
+    assert st.replace_cell(att, "数据", "B3", "2")[0] == "ok"
+    assert snapshot.read_bytes() == raw, "快照被第二次编辑覆盖了 —— 不再是「原始版本」"
+
+
+def test_replace_cell_puts_the_disk_back_when_the_row_write_fails(sandbox, monkeypatch):
+    """落表失败 ⇒ 盘上**两份**都写回原样（同 `replace_text`）。
+
+    ⚠️ 只包 `commit()`、⛔ 不换掉整个 `get_meta_session`：`replace_cell` 开头那次
+    `find()` 也要用它（同 §9 那条用例的理由）。
+    """
+    conv = _cid()
+    st, att, raw = _put_xlsx(conv)
+    disk = st.path_of(att, "xlsx")
+    tpath = st.text_path_of(att)
+    assert disk is not None and tpath is not None
+    old_text = tpath.read_text(encoding="utf-8")
+
+    import octoever.models.base as base
+
+    _real = base.get_meta_session
+
+    class _BadCommit:
+        def __init__(self, s):
+            self._s = s
+
+        def __getattr__(self, k):
+            return getattr(self._s, k)
+
+        def commit(self):
+            raise RuntimeError("meta db down")
+
+    monkeypatch.setattr(base, "get_meta_session", lambda: _BadCommit(_real()))
+
+    assert st.replace_cell(att, "数据", "B2", "5") == ("failed", None)
+    assert disk.read_bytes() == raw, "原字节没写回去"
+    assert tpath.read_text(encoding="utf-8") == old_text, "解析产物没写回去"
+
+
+# ── 端点（`PUT …/cell`）──────────────────────────────────────
+
+def test_put_cell_endpoint_roundtrip_and_guards(sandbox, _user, monkeypatch):
+    """端点守的是**状态码**：改成功 / 过期 / 类型不对 / 坐标不对 / 缺锁值。
+
+    ⚠️ 四档必须分得开：全并成 400 的话，界面只会说一句"保存失败"，而
+    「在别处被改过」要刷新、「坐标不对」要改输入、「这一类不支持」要换个动作。
+    """
+    _stub_features(monkeypatch, {"agent": True})
+    c = _client()
+    up = _upload(c, [("表格.xlsx", _xlsx_bytes())])
+    conv = up["conversation_id"]
+    att = up["results"][0]["attachment_id"]
+    assert att
+
+    row = next(r for r in c.get("/api/v1/agent/attachments").json()["attachments"]
+               if r["id"] == att)
+    base = row["updated_at"]
+    assert base, "列表必须下发 updated_at（乐观锁要用）"
+
+    r = c.put(_url(conv, att) + "/cell",
+              json={"sheet": "数据", "cell": "B2", "value": "999",
+                    "base_updated_at": base})
+    assert r.status_code == 200, r.text
+    new = r.json()["attachment"]
+    assert new["updated_at"] != base
+    # 🔴 同 `.md` / `.txt` 那条：写回的行必须带上 `conversation_id`，否则保存成功后
+    # 再点这一份就变成 `.../attachments/undefined/<id>` ⇒ 404「会话不存在」。
+    assert new["conversation_id"] == conv
+    assert set(new) == set(row), f"写回的行与列表行不同形：{set(row) ^ set(new)}"
+
+    # ① 旁挂（模型读的）是新值
+    assert "999" in c.get(_url(conv, att) + "/text").json()["text"]
+    # ② 原字节（用户下载的）也真的变了一格 —— ⛔ 别只改旁挂
+    from openpyxl import load_workbook
+
+    raw = c.get(_url(conv, att)).content
+    wb = load_workbook(io.BytesIO(raw))
+    assert wb["数据"]["B2"].value == 999
+    assert wb["数据"]["A1"].value == "名字", "只该改这一格"
+
+    # ③ 过期的 base ⇒ 409（⛔ 不静默覆盖）
+    r2 = c.put(_url(conv, att) + "/cell",
+               json={"sheet": "数据", "cell": "B2", "value": "1",
+                     "base_updated_at": base})
+    assert r2.status_code == 409, r2.text
+
+    # ④ `value: null` ⇒ 400 —— "清空"是空串，`null` 只能说明前端少传/传错
+    r3 = c.put(_url(conv, att) + "/cell",
+               json={"sheet": "数据", "cell": "B2", "value": None,
+                     "base_updated_at": new["updated_at"]})
+    assert r3.status_code == 400, r3.text
+
+    # ⑤ 坐标 / 表名不对 ⇒ 400（⛔ 不是 500）
+    r4 = c.put(_url(conv, att) + "/cell",
+               json={"sheet": "数据", "cell": "A0", "value": "1",
+                     "base_updated_at": new["updated_at"]})
+    assert r4.status_code == 400, r4.text
+    r5 = c.put(_url(conv, att) + "/cell",
+               json={"sheet": "没有这张表", "cell": "A1", "value": "1",
+                     "base_updated_at": new["updated_at"]})
+    assert r5.status_code == 400, r5.text
+
+    # ⑥ 非 xlsx（md）⇒ 400，且不是 404（文件在，是**这一类不支持这样改**）
+    md = _upload(c, [("笔记.md", b"# hello")])
+    mconv, matt = md["conversation_id"], md["results"][0]["attachment_id"]
+    mrow = next(r for r in c.get("/api/v1/agent/attachments").json()["attachments"]
+                if r["id"] == matt)
+    r6 = c.put(_url(mconv, matt) + "/cell",
+               json={"sheet": "Sheet1", "cell": "A1", "value": "x",
+                     "base_updated_at": mrow["updated_at"]})
+    assert r6.status_code == 400, r6.text
+
+    # ⑦ 缺 base_updated_at ⇒ 400（⛔ 不给"不传就不校验"的分支）
+    r7 = c.put(_url(conv, att) + "/cell",
+               json={"sheet": "数据", "cell": "B2", "value": "1"})
+    assert r7.status_code == 400, r7.text
+
+
+# ═══════════════════════════════════════════════════════════
+#  10. 渲染预览（`…/render` + `…/render.pdf`）—— 只有 .pptx
+# ═══════════════════════════════════════════════════════════
+#
+# 2026-11-07：「目前生成的 ppt 可以渲染之后预览吗」。之前 `.pptx` 落在通用分支，
+# 看到的是 `_parse_pptx` 抠出来的文字（版式/位置/图片全丢）⇒ 服务端转成 PDF，
+# 复用右栏那条**已经通了**的浏览器阅读器链路。
+#
+# 🔴 这两条端点守的是**四档话说得开**（转好了 / 没装引擎 / 转不出来 / 不是这一类）：
+# 全并成"读取失败"的话，用户只会去重传一份好的 —— 而真相可能是服务器压根没装引擎。
+#
+# ⚠️ 转换引擎用**假的 `soffice` 脚本**顶着（真 LibreOffice 不在 CI 镜像里）；
+# 这一层要判的恰好都不依赖真引擎，引擎本身的六条形状在 `test_office_render.py`。
+
+
+def _fake_soffice(tmp_path, monkeypatch):
+    """在 `PATH` 前面塞一份假的 `soffice`：找 `--outdir`，往那儿写一份 `%PDF-`。"""
+    import os
+    import stat
+
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir(exist_ok=True)
+    exe = bin_dir / "soffice"
+    exe.write_text(
+        "#!/bin/sh\n"
+        'out=""\nprev=""\nlast=""\n'
+        'for a in "$@"; do\n'
+        '  if [ "$prev" = "--outdir" ]; then out="$a"; fi\n'
+        '  prev="$a"; last="$a"\n'
+        'done\n'
+        'printf "%%PDF-1.4\\n%%fake\\n" > "$out/$(basename "$last" .pptx).pdf"\n',
+        encoding="utf-8",
+    )
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+    return bin_dir
+
+
+def _pptx_bytes() -> bytes:
+    """一份**真能解析**的最小 pptx（否则上传就会落成 `failed`，混淆本条要判的东西）。"""
+    pptx = pytest.importorskip("pptx")
+    from pptx.util import Emu
+
+    prs = pptx.Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    box = slide.shapes.add_textbox(Emu(457200), Emu(457200), Emu(4572000), Emu(914400))
+    box.text_frame.text = "季度经营数据"
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+def test_render_prepare_then_serves_an_inline_pdf(sandbox, _user, monkeypatch):
+    """① 转成功 ⇒ `ok:true`；② `/render.pdf` 回的是**一份真 PDF**、`inline`。
+
+    🔴 `/render.pdf` 那条必须走**同源 URL**（⛔ 不用 blob）：blob 文档继承父页的 CSP
+    （`frame-ancestors 'none'`）⇒ 阅读器拒绝被嵌。这条用 `content-type` + `%PDF-` 魔数
+    钉住"字节那条确实产出的是转换件本身"，而不是 200 的空壳。
+    """
+    _stub_features(monkeypatch, {"agent": True})
+    _fake_soffice(sandbox, monkeypatch)
+    c = _client()
+
+    up = _upload(c, [("季度汇报.pptx", _pptx_bytes())])
+    conv, att = up["conversation_id"], up["results"][0]["attachment_id"]
+    assert up["results"][0]["status"] == STATUS_READY, up
+
+    r = c.get(_url(conv, att) + "/render")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True}, r.json()
+
+    r2 = c.get(_url(conv, att) + "/render.pdf")
+    assert r2.status_code == 200, r2.text
+    assert r2.headers["content-type"].startswith("application/pdf"), r2.headers
+    assert r2.content.startswith(b"%PDF-"), f"回的不是 PDF：{r2.content[:16]!r}"
+    assert "inline" in r2.headers.get("content-disposition", ""), r2.headers
+
+    # ③ 缓存真的落在了附件目录里（删附件时它必须一起走 —— 见下条）
+    st = A.AgentAttachmentStore(_API_TENANT, _API_USER, conv)
+    assert st.render_pdf_path_of(att).exists(), "转换件没落到 `{id}.render.pdf`"
+
+
+def test_render_says_unsupported_for_other_kinds(sandbox, _user, monkeypatch):
+    """不是 `.pptx` ⇒ 200 + `ok:false / unsupported`（⛔ 不回 4xx：这不是接口故障）。"""
+    _stub_features(monkeypatch, {"agent": True})
+    c = _client()
+    up = _upload(c, [("说明.md", b"# hello")])
+    r = c.get(_url(up["conversation_id"], up["results"][0]["attachment_id"]) + "/render")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["ok"] is False and d["reason"] == "unsupported", d
+    assert d["message"], "失败必须带一句给人看的话"
+    # 字节那条**同一条白名单**：不挡的话直接打 `/render.pdf` 会让 soffice 去转一份 md
+    r2 = c.get(_url(up["conversation_id"], up["results"][0]["attachment_id"]) + "/render.pdf")
+    assert r2.status_code == 400, r2.text
+
+
+def test_render_says_no_engine_when_libreoffice_is_missing(sandbox, _user, monkeypatch):
+    """没装引擎 ⇒ `reason="no_engine"`，⛔ 不是 `failed`。
+
+    🔴 这两档不能合并：`no_engine` 用户能找管理员（全服务器的 pptx 都这样），
+    `failed` 只能换一份文件。合成一句"转不出来"，前者就变成"每一份都坏了"。
+    """
+    _stub_features(monkeypatch, {"agent": True})
+    empty = sandbox / "empty-bin"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    c = _client()
+
+    up = _upload(c, [("季度汇报.pptx", _pptx_bytes())])
+    r = c.get(_url(up["conversation_id"], up["results"][0]["attachment_id"]) + "/render")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["ok"] is False and d["reason"] == "no_engine", d
+
+    # 字节那条也会给 **503 + 能读的话**（iframe 被刷新时走这儿），⛔ 不是 500
+    r2 = c.get(_url(up["conversation_id"], up["results"][0]["attachment_id"]) + "/render.pdf")
+    assert r2.status_code == 503, r2.text
+
+
+def test_render_engine_failure_is_failed_not_no_engine(sandbox, _user, monkeypatch):
+    """有引擎但转不出来 ⇒ `failed`（这两档反过来也一样是骗人）。"""
+    _stub_features(monkeypatch, {"agent": True})
+    bin_dir = sandbox / "bad-bin"
+    bin_dir.mkdir()
+    exe = bin_dir / "soffice"
+    exe.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    import os
+    import stat
+
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+    c = _client()
+
+    up = _upload(c, [("季度汇报.pptx", _pptx_bytes())])
+    r = c.get(_url(up["conversation_id"], up["results"][0]["attachment_id"]) + "/render")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["ok"] is False and d["reason"] == "failed", d
+    assert d["reason"] != "no_engine"
+
+
+def test_render_is_404_from_another_conversation(sandbox, _user, monkeypatch):
+    """归属不对 ⇒ **404**（与"附件不存在"同一句话），两条端点都要挡。"""
+    _stub_features(monkeypatch, {"agent": True})
+    _fake_soffice(sandbox, monkeypatch)
+    c = _client()
+    up = _upload(c, [("季度汇报.pptx", _pptx_bytes())])
+    conv, att = up["conversation_id"], up["results"][0]["attachment_id"]
+
+    assert c.get(_url(_cid(), att) + "/render").status_code == 404
+    assert c.get(_url(_cid(), att) + "/render.pdf").status_code == 404
+    assert c.get(_url(conv, _cid()) + "/render").status_code == 404
+
+
+def test_delete_takes_the_render_cache_too(sandbox):
+    """🔴 删附件必须把 `{id}.render.pdf` 一起删 —— 派生件的全文/版式也在盘上。
+
+    与 `.parsed.txt` 同一条理由（见 `test_delete_takes_the_parsed_sidecar_too`）：
+    行删了、文件还躺着，界面上"这份文件看起来已经消失"，而没有任何入口能再删掉它。
+
+    变异：把 `delete()` 的 `targets` 去掉 `self.render_pdf_path_of(...)` ⇒ 本用例变红。
+    """
+    conv = _cid()
+    st, att_id = _put(conv, name="季度汇报.pptx", ext="pptx", data=b"PK\x03\x04pptx")
+    cache = st.render_pdf_path_of(att_id)
+    assert cache is not None
+    cache.write_bytes(b"%PDF-1.4 fake cache")
+    assert st.delete(att_id) is True
+    assert not cache.exists(), "🔴 转换出来的 PDF 还在盘上（删了原文件、预览件没删）"

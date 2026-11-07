@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light"><script>const t=localStorage.getItem('nl2sql-theme')||'light';document.documentElement.setAttribute('data-theme',t)</script>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>文件分享 — OctoEver</title>
+<link rel="icon" type="image/png" sizes="16x16" href="/img/octopus_logo_red_16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/img/octopus_logo_red_32.png">
+<style>
+:root { --bg:#f5f7fa; --surface:#fff; --border:#e2e8f0; --text:#1a202c; --text-muted:#718096; --text-dim:#a0aec0; --primary:#1E90FF; --primary-light:#eef2ff; }
+* { margin:0; padding:0; box-sizing:border-box; }
+/* 🆕 2026-11-07 用户：「预览页面能不能占据屏幕大点」。
+   🔴 整页改成**视口铺满**的三行布局（顶栏 / 预览 / 无）：⛔ 再回到 980px 居中卡片 ——
+   那会把一份 PDF / 一份代码挤成屏幕中间的一条窄缝。`min-height:0` 是必须的，
+   少了它 flex 子项不肯收缩，iframe 会撑出页面而不是自己滚。 */
+html, body { height:100%; }
+body { display:flex; flex-direction:column; height:100vh; height:100dvh; overflow:hidden;
+       font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+       background:var(--bg); color:var(--text); }
+.bar { flex:0 0 auto; display:flex; align-items:center; gap:14px; padding:10px 16px;
+       background:var(--surface); border-bottom:1px solid var(--border); }
+.bar .texts { min-width:0; flex:1; }
+.name { font-size:15px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.meta { font-size:12px; color:var(--text-muted); margin-top:1px; }
+.actions { display:flex; align-items:center; gap:8px; flex:0 0 auto; }
+.btn { display:inline-flex; align-items:center; padding:6px 14px; border:1px solid var(--border);
+       border-radius:8px; background:var(--surface); color:var(--text); font:inherit; font-size:13px;
+       text-decoration:none; cursor:pointer; white-space:nowrap; }
+.btn:hover { border-color:var(--primary); color:var(--primary); }
+.btn.primary { background:var(--primary); border-color:var(--primary); color:#fff; }
+.btn.primary:hover { filter:brightness(.95); color:#fff; }
+.stage { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; }
+.frame { flex:1 1 auto; min-height:0; width:100%; border:0; background:#fff; }
+.note { flex:0 0 auto; font-size:12px; color:var(--text-muted); padding:8px 16px;
+        border-bottom:1px solid var(--border); background:var(--surface); }
+pre.text { flex:1 1 auto; min-height:0; margin:0; padding:16px 20px; overflow:auto;
+           white-space:pre-wrap; word-break:break-word;
+           font:12.5px/1.65 "JetBrains Mono",Menlo,Consolas,monospace;
+           background:var(--surface); }
+.pic { flex:1 1 auto; min-height:0; display:flex; align-items:center; justify-content:center;
+       padding:12px; overflow:auto; }
+.pic img { max-width:100%; max-height:100%; object-fit:contain;
+           border:1px solid var(--border); border-radius:6px; background:#fff; }
+.center { flex:1 1 auto; display:flex; flex-direction:column; align-items:center;
+          justify-content:center; text-align:center; padding:32px 20px; color:var(--text-muted); }
+.center h2 { font-size:17px; color:var(--text); margin-bottom:8px; }
+.center p { max-width:520px; }
+.center .btn { margin-top:16px; }
+.spinner { width:26px; height:26px; border:2px solid var(--border); border-top-color:var(--primary);
+           border-radius:50%; animation:spin .6s linear infinite; margin:auto; }
+@keyframes spin { to { transform:rotate(360deg) } }
+/* 🆕 2026-11-07 用户：「markdown 分享出去之后还能看到渲染后的效果吗」。
+   渲染面仍是**铺满视口**的滚动区，只是正文排成一条可读的栏（⛔ 整屏宽的行长
+   没法读）。HTML 由 marked + DOMPurify 产出（同前端 `lib/md.js` 那两道），
+   样式必须自带 —— 这个页面不加载 `agent.css`。 */
+.md-scroll { flex:1 1 auto; min-height:0; overflow:auto; background:var(--surface); }
+.prose { max-width:900px; margin:0 auto; padding:24px 24px 72px;
+         font-size:15px; line-height:1.75; word-wrap:break-word; }
+.prose > :first-child { margin-top:0; }
+.prose h1, .prose h2, .prose h3, .prose h4 { line-height:1.35; margin:1.4em 0 .6em; font-weight:600; }
+.prose h1 { font-size:1.7em; }
+.prose h2 { font-size:1.35em; }
+.prose h3 { font-size:1.15em; }
+.prose h4 { font-size:1em; }
+.prose p, .prose ul, .prose ol, .prose blockquote, .prose pre, .prose table { margin:0 0 1em; }
+.prose ul, .prose ol { padding-left:1.6em; }
+.prose li { margin:.25em 0; }
+.prose li > ul, .prose li > ol { margin:.25em 0 0; }
+.prose a { color:var(--primary); text-decoration:underline; }
+.prose img { max-width:100%; height:auto; }
+.prose code { font:.9em/1.5 "JetBrains Mono",Menlo,Consolas,monospace;
+              background:var(--bg); border:1px solid var(--border); border-radius:4px; padding:.1em .35em; }
+.prose pre { background:var(--bg); border:1px solid var(--border); border-radius:8px;
+             padding:12px 14px; overflow:auto; }
+.prose pre code { background:none; border:0; padding:0; font-size:12.5px; }
+.prose blockquote { padding:.2em 1em; border-left:3px solid var(--border); color:var(--text-muted); }
+.prose hr { border:0; border-top:1px solid var(--border); margin:2em 0; }
+.prose table { border-collapse:collapse; width:100%; font-size:13.5px; display:block; overflow-x:auto; }
+.prose th, .prose td { border:1px solid var(--border); padding:6px 10px; text-align:left; vertical-align:top; }
+.prose th { background:var(--bg); font-weight:600; }
+/* 🆕 2026-11-07 用户分享一份 `.docx` 后回「？？」—— 文字预览丢掉了整份报告的版式。
+   ⇒ Word 改走 **docx-preview**（与「文件」屏同一份实现，仓库自带、⛔ 不走 CDN），
+   排成真正的纸张。文字预览退成**兜底**（库加载失败 / 文件坏了）。
+   🔴 包装层类名是 `<className>-wrapper`（传 `fs-docx-page` ⇒ `.fs-docx-page-wrapper`），
+   它自带灰底 + 30px 内边距；覆盖成透明、把边距收窄，纸面自己带投影。 */
+.docx-host { flex:1 1 auto; min-height:0; overflow:auto; background:var(--bg); }
+.docx-host .fs-docx-page-wrapper { background:transparent; padding:12px 12px 48px; }
+.docx-host .fs-docx-page-wrapper > section.fs-docx-page {
+  box-shadow:0 1px 4px rgba(0,0,0,.18); margin-bottom:16px; }
+[data-theme="dark"] { --bg:#0f172a; --surface:#1e293b; --border:#26364f; --text:#e2e8f0; --text-muted:#94a3b8; --text-dim:#64748b; --primary:#818cf8; --primary-light:#1e1b4b; }
+[data-theme="dark"] .frame, [data-theme="dark"] .pic img { background:#fff; }
+@media (max-width:640px) {
+  .bar { padding:8px 12px; gap:8px; }
+  .meta { display:none; }
+  .btn { padding:6px 10px; font-size:12px; }
+}
+</style>
+</head>
+<body>
+<header class="bar" id="bar" style="display:none">
+  <div class="texts">
+    <div class="name" id="name"></div>
+    <div class="meta" id="meta"></div>
+  </div>
+  <div class="actions">
+    <button class="btn" id="src" type="button" style="display:none">源码</button>
+    <button class="btn" id="fs" type="button" style="display:none">全屏</button>
+    <a class="btn primary" id="dl" href="#" download>下载</a>
+  </div>
+</header>
+<main class="stage" id="stage"><div class="spinner"></div></main>
+<script>
+(function () {
+  var sid = decodeURIComponent((location.pathname.split('/').pop() || '').trim())
+  var stage = document.getElementById('stage')
+  var bar = document.getElementById('bar')
+  var nameEl = document.getElementById('name')
+  var metaEl = document.getElementById('meta')
+  var dl = document.getElementById('dl')
+  var fsBtn = document.getElementById('fs')
+  var srcBtn = document.getElementById('src')
+  var base = '/api/v1/file-shares/' + encodeURIComponent(sid)
+  var raw = base + '/raw'
+  /* markdown 的两种看法：渲染（默认）/ 源码。⛔ 两个状态都从同一份已抓下来的
+     文本出，切来切去不重新请求。 */
+  var md = null
+
+  function sizeText(n) {
+    n = Number(n) || 0
+    if (n < 1024) return n + ' B'
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB'
+    return (n / 1048576).toFixed(1) + ' MB'
+  }
+
+  function failed(title, detail) {
+    bar.style.display = 'none'
+    stage.innerHTML = ''
+    var box = document.createElement('div')
+    box.className = 'center'
+    var h = document.createElement('h2')
+    h.textContent = title
+    var p = document.createElement('p')
+    p.textContent = detail || ''
+    box.appendChild(h)
+    if (detail) box.appendChild(p)
+    stage.appendChild(box)
+  }
+
+  function note(text) {
+    var p = document.createElement('div')
+    p.className = 'note'
+    p.textContent = text
+    return p
+  }
+
+  function clear() {
+    stage.innerHTML = ''
+  }
+
+  function downloadOnly(why) {
+    clear()
+    var box = document.createElement('div')
+    box.className = 'center'
+    var h = document.createElement('h2')
+    h.textContent = '这一类文件不提供在线预览'
+    var p = document.createElement('p')
+    p.textContent = why || '请下载后用对应软件打开。'
+    box.appendChild(h)
+    box.appendChild(p)
+    stage.appendChild(box)
+  }
+
+  function showText(text, cut, caption) {
+    clear()
+    if (caption) stage.appendChild(note(caption))
+    if (cut) stage.appendChild(note('文件较长，下面只显示前 400000 个字符 —— 完整内容请下载。'))
+    var pre = document.createElement('pre')
+    pre.className = 'text'
+    pre.textContent = text
+    stage.appendChild(pre)
+  }
+
+  function showFramed(url, caption) {
+    clear()
+    if (caption) stage.appendChild(note(caption))
+    var f = document.createElement('iframe')
+    f.className = 'frame'
+    f.setAttribute('title', nameEl.textContent || '文件预览')
+    f.src = url
+    stage.appendChild(f)
+  }
+
+  function showDeck(text) {
+    clear()
+    stage.appendChild(note('网页演示稿：先点一下稿子，再用方向键 / PageDown 翻页。'))
+    var f = document.createElement('iframe')
+    f.className = 'frame'
+    f.setAttribute('title', '网页演示稿')
+    /* 🔴 沙箱刻意**不给** allow-same-origin：稿内脚本能跑（翻页就是它），
+       但读不到本页的 localStorage / cookie。⛔ 别改成直接挂 v-html 那种做法。 */
+    f.setAttribute('sandbox', 'allow-scripts')
+    f.srcdoc = text
+    stage.appendChild(f)
+  }
+
+  function showImage() {
+    clear()
+    var box = document.createElement('div')
+    box.className = 'pic'
+    var img = document.createElement('img')
+    img.src = raw + '?inline=1'
+    img.alt = nameEl.textContent
+    img.onerror = function () { downloadOnly('图片没能显示出来，请下载后查看。') }
+    box.appendChild(img)
+    stage.appendChild(box)
+  }
+
+  function fetchText(url, cap) {
+    return fetch(url, { credentials: 'omit' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status)
+      var cut = r.headers.get('X-Truncated') === '1'
+      return r.text().then(function (t) {
+        if (cap && t.length > cap) { t = t.slice(0, cap); cut = true }
+        return { text: t, cut: cut }
+      })
+    })
+  }
+
+  /* ── markdown 渲染（🆕 2026-11-07 用户：「分享出去之后还能看到渲染后的效果吗」）──
+     🔴 安全上必须走**两道**，与前端 `lib/md.js` 逐条同源，⛔ 别只留其中一道：
+     ① 先把源文本里的 `<` 全转义 —— 根除原始标签注入（`<img onerror>` 变成无害文本）；
+     ② `DOMPurify.sanitize` —— ① 拦不住 URL 型注入（`[点我](javascript:…)` 不含 `<`，
+        marked 会原样透传 href）。少了 ②，点一下链接就执行。
+     ⚠️ 库只用仓库里自带的（`/js/lib/...`，CSP 只放 self）；加载失败就退回纯文本，
+     ⛔ 不许白屏。 */
+  var mdLibs = null
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement('script')
+      s.src = src
+      s.onload = function () { resolve() }
+      s.onerror = function () { reject(new Error('库加载失败: ' + src)) }
+      document.head.appendChild(s)
+    })
+  }
+  function ensureMdLibs() {
+    if (window.marked && window.DOMPurify) return Promise.resolve()
+    if (!mdLibs) {
+      mdLibs = loadScript('/js/lib/marked/marked.min.js')
+        .then(function () { return loadScript('/js/lib/dompurify/purify.min.js') })
+    }
+    return mdLibs
+  }
+
+  function renderMd(src) {
+    if (!window.marked || !window.DOMPurify) return null
+    try {
+      var html = window.marked.parse(String(src || '').replace(/</g, '&lt;'),
+                                     { gfm: true, breaks: true })
+      return window.DOMPurify.sanitize(html)
+    } catch (e) {
+      return null
+    }
+  }
+
+  function isMarkdown(d) {
+    var e = String((d && d.ext) || '').toLowerCase()
+    return e === 'md' || e === 'markdown'
+  }
+
+  function mountMarkdown() {
+    clear()
+    if (md.cut) stage.appendChild(note('文件较长，下面只渲染前 400000 个字符 —— 完整内容请下载。'))
+    var wrap = document.createElement('div')
+    wrap.className = 'md-scroll'
+    var art = document.createElement('article')
+    art.className = 'prose'
+    var html = renderMd(md.text)
+    /* 渲染不出来（库缺失 / 解析异常）⇒ 退成纯文本，⛔ 不是空白 */
+    if (html == null) {
+      art.textContent = md.text
+    } else {
+      art.innerHTML = html
+      /* 文档里的外链一律新窗口打开：⛔ 不让读者点一下就把分享页本身导航走。 */
+      var links = art.querySelectorAll('a')
+      for (var i = 0; i < links.length; i++) {
+        links[i].setAttribute('target', '_blank')
+        links[i].setAttribute('rel', 'noopener noreferrer')
+      }
+    }
+    wrap.appendChild(art)
+    stage.appendChild(wrap)
+  }
+
+  function showMarkdown(text, cut) {
+    md = { text: text, cut: cut, rendered: true }
+    srcBtn.style.display = ''
+    srcBtn.textContent = '源码'
+    mountMarkdown()
+  }
+
+  function toggleSource() {
+    if (!md) return
+    md.rendered = !md.rendered
+    if (md.rendered) {
+      srcBtn.textContent = '源码'
+      mountMarkdown()
+    } else {
+      srcBtn.textContent = '渲染'
+      showText(md.text, md.cut)
+    }
+  }
+
+  /* ── Word（.docx）版式预览 ─────────────────────────────────────────────
+     用户 2026-11-07 分享一份 `.docx` 报告后只看到"文字、版式不保留" ⇒ 这一档
+     改成真排版：**docx-preview**（与「文件」屏同一个库、同一组选项），库从仓库
+     自带的 `/js/lib/...` 按需加载（CSP 只放 self，⛔ 不走 CDN）。
+     ⚠️ 它依赖 `window.JSZip` 在**加载之前**就存在 ⇒ 两个脚本的顺序不能反。
+     ⚠️ `.doc`（97-2003，OLE2）它读不了，照旧退文字（见 `text_preview` 那一档）。 */
+  var docxLibs = null
+  var docxHost = null
+
+  function ensureDocxLibs() {
+    if (window.docx && window.JSZip) return Promise.resolve()
+    if (!docxLibs) {
+      docxLibs = loadScript('/js/lib/jszip/jszip.min.js')
+        .then(function () { return loadScript('/js/lib/docx-preview/docx-preview.min.js') })
+    }
+    return docxLibs
+  }
+
+  function isDocx(d) {
+    return String((d && d.ext) || '').toLowerCase() === 'docx'
+  }
+
+  /* 「适应宽度」：量**纸**的原始宽再算比例。🔴 量之前必须先把 zoom 放回 1 ——
+     `offsetWidth` 是布局后的宽度，带着上一次的缩放量出来的比例会越调越偏。 */
+  function fitDocx(host) {
+    var wrap = host.querySelector('.fs-docx-page-wrapper')
+    var sec = host.querySelector('section.fs-docx-page')
+    if (!wrap || !sec || !host.clientWidth) return
+    wrap.style.zoom = '1'
+    var nat = sec.offsetWidth
+    if (!nat) return
+    var z = (host.clientWidth - 26) / (nat + 24)
+    z = Math.min(1.5, Math.max(0.35, z))
+    wrap.style.zoom = String(z)
+  }
+
+  function showDocx(d) {
+    clear()
+    stage.appendChild(note('正在排版这份 Word…'))
+    var spin = document.createElement('div')
+    spin.className = 'spinner'
+    stage.appendChild(spin)
+    return fetch(raw, { credentials: 'omit' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status)
+        return r.arrayBuffer()
+      })
+      .then(function (buf) {
+        return ensureDocxLibs().then(function () {
+          clear()
+          var host = document.createElement('div')
+          host.className = 'docx-host'
+          stage.appendChild(host)
+          /* 选项与 `DocxPreview.vue` 逐条对齐（那里每条都有理由，见其注释）：
+             图片走 data:、页眉页脚脚注不渲染、按分页符断页。 */
+          return window.docx.renderAsync(new Uint8Array(buf), host, host, {
+            className: 'fs-docx-page',
+            inWrapper: true,
+            breakPages: true,
+            useBase64URL: true,
+            renderHeaders: false,
+            renderFooters: false,
+            renderFootnotes: false,
+            renderEndnotes: false,
+            ignoreLastRenderedPageBreak: true,
+            experimental: false
+          }).then(function () {
+            docxHost = host
+            fitDocx(host)
+          })
+        })
+      })
+      .catch(function () {
+        /* 排不出来（库缺失 / 文件损坏）⇒ 还有解析产物就给文字，⛔ 不许留个空白框。 */
+        if (!d.text_preview) {
+          return downloadOnly('这份 Word 没能排版出来，请下载后查看。')
+        }
+        return showParsedText(parsedWhy()).catch(function () {
+          downloadOnly('这类文件没有可显示的预览内容，请下载后用对应软件打开。')
+        })
+      })
+  }
+
+  /* 解析产物（`?as=text`）：docx / xlsx / pptx / doc 的原字节浏览器读不了，
+     能给它看的只有上传时抠出来的全文 —— **版式不保留**必须写在上面。 */
+  function showParsedText(caption) {
+    return fetchText(raw + '?as=text').then(function (r) {
+      showText(r.text, r.cut, caption)
+    })
+  }
+
+  function parsedWhy() {
+    return '这份文件的原格式浏览器读不了，下面是用文字提取出来的内容（版式、表格线、图片位置都没有保留）。'
+  }
+
+  /* pptx：先让服务端把 PDF 转好（JSON 说结论），转好了再挂 iframe ——
+     iframe 自己分不清"转失败"和"转得慢"，只会显示阅读器自己的错误页。 */
+  function renderPdf(d) {
+    clear()
+    stage.appendChild(note('正在准备 PDF 预览（第一次打开需要几秒）…'))
+    var spin = document.createElement('div')
+    spin.className = 'spinner'
+    stage.appendChild(spin)
+    return fetch(base + '/prepare', { credentials: 'omit' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status)
+        return r.json()
+      })
+      .then(function (j) {
+        if (j && j.ok) return showFramed(raw + '?as=pdf&inline=1')
+        var why = (j && j.message) || '这份文件没能转成 PDF。'
+        if (d.text_preview) {
+          return showParsedText(why + ' ' + parsedWhy())
+        }
+        return downloadOnly(why + ' 请下载后用对应软件打开。')
+      })
+      .catch(function () {
+        if (d.text_preview) return showParsedText(parsedWhy())
+        downloadOnly('预览没能加载，请下载后查看。')
+      })
+  }
+
+  /* 窗口一变，Word 的「适应宽度」要重算（量之前由 `fitDocx` 自己把 zoom 放回 1） */
+  var docxTimer = null
+  window.addEventListener('resize', function () {
+    if (!docxHost) return
+    clearTimeout(docxTimer)
+    docxTimer = setTimeout(function () { if (docxHost) fitDocx(docxHost) }, 150)
+  })
+
+  srcBtn.addEventListener('click', toggleSource)
+
+  fsBtn.addEventListener('click', function () {
+    if (document.fullscreenElement) {
+      document.exitFullscreen()
+    } else if (document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen()
+    }
+  })
+  document.addEventListener('fullscreenchange', function () {
+    fsBtn.textContent = document.fullscreenElement ? '退出全屏' : '全屏'
+  })
+
+  fetch(base, { credentials: 'omit' })
+    .then(function (r) {
+      if (r.status === 404) {
+        failed('链接已失效或已过期', '文件也可能已经被分享者删除。请向分享者索取新的链接。')
+        return null
+      }
+      if (!r.ok) throw new Error('HTTP ' + r.status)
+      return r.json()
+    })
+    .then(function (d) {
+      if (!d) return
+      bar.style.display = 'flex'
+      fsBtn.style.display = document.fullscreenEnabled ? '' : 'none'
+      nameEl.textContent = d.filename || '（未命名文件）'
+      nameEl.title = d.filename || ''
+      metaEl.textContent = sizeText(d.size_bytes)
+        + (d.expires_at ? ' · 有效期至 ' + d.expires_at : ' · 长期有效')
+      dl.href = raw
+      dl.setAttribute('download', d.filename || 'download')
+
+      if (d.preview === 'pdf') return showFramed(raw + '?inline=1')
+      if (d.preview === 'image') return showImage()
+      if (d.preview === 'text') {
+        return fetchText(raw, 400000).then(function (r) {
+          if (!isMarkdown(d)) { showText(r.text, r.cut); return }
+          /* markdown 默认给**渲染后**的样子；库加载不出来就退纯文本。 */
+          return ensureMdLibs()
+            .then(function () { showMarkdown(r.text, r.cut) })
+            .catch(function () { showText(r.text, r.cut) })
+        })
+      }
+      if (d.preview === 'html') return fetchText(raw).then(function (r) { showDeck(r.text) })
+      /* 原字节浏览器读不了的三类：docx 在**本地排版**（不依赖服务器装 LibreOffice），
+         其余先试 PDF（最保真），不行再上文字。 */
+      if (isDocx(d)) return showDocx(d)
+      if (d.render_pdf) return renderPdf(d)
+      if (d.text_preview) return showParsedText(parsedWhy())
+      return downloadOnly('这类文件没有可显示的预览内容，请下载后用对应软件打开。')
+    })
+    .catch(function (e) {
+      failed('文件读取失败', (e && e.message) || '请稍后重试。')
+    })
+})()
+</script>
+</body>
+</html>

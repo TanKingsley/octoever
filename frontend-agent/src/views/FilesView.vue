@@ -114,31 +114,36 @@
                    `image`，认不出的回落到**空串** ⇒ 走 `.fl-ext` 那条中性底色）。
                    🔴 色族**从同一个 `attIcon` 现推**（见 `lib/filetype.js`）⇒ 药丸的颜色
                    与左边那枚字形**结构上不可能**说两件事，⛔ 别在这一屏另写一张颜色表。 -->
+              <!-- 🔴🆕 2026-11-07 等高：状态改成**徽标**挂在这一行里（⛔ 不再各占一行）——
+                   多一行就是行高不等（用户：「左栏每一张卡片是不是可以同等高度」）。
+                   顺序：名字 | 解析失败 | 后缀药丸（药丸仍在最右，位置没变）。
+                   🆕 2026-11-07（用户：「我觉得不需要这个标识」）：原先这里还有一枚
+                   `.fl-detached`「已卸下」—— **整条撤下**。卸下与否在对话屏的附件条上
+                   就看得见；`detached_at` 仍由服务端返回，它管的是"模型还读不读这份"，
+                   ⛔ 不是这一屏要展示的东西。 -->
+              <span v-if="r.status !== 'ready'" class="fl-bad"
+                    :title="r.error || '这份文件没有解析成功（内容这轮用不了，但文件本身能下载）'">解析失败</span>
               <span v-if="extLabel(r)" class="fl-ext" :class="attKind(r.ext)">{{ extLabel(r) }}</span>
             </div>
-            <div class="tk-dim">
+            <div class="tk-dim fl-meta">
               <span>{{ sizeText(r.size_bytes) }}</span>
               <span> · {{ timeText(r.created_at) }}</span>
               <span> · 会话 {{ shortId(r.conversation_id) }}</span>
               <span v-if="r.text_chars"> · 解析出 {{ r.text_chars }} 字</span>
             </div>
-            <!-- 🆕 2026-10-07：这一份**不再在那次对话里展示**（⛔ 不是删除）。
-                 🔴 不标出来的话，用户在对话里点了 chip 上那颗 `×`、回这一屏找不到
-                 任何变化，只会以为"文件没了" —— 而它其实**一行一字节都没动**，
-                 只是那条对话不再读它了（真删是这一屏上那颗「删除」，逐份 + 确认）。
-                 ⚠️ 与 `.fl-bad` **可以同时出现**（不展示 + 解析失败），两条各占一行、
-                 互不覆盖。⛔ 别用红色（那是失败的颜色）。 -->
-            <div v-if="r.detached_at" class="fl-detached">
-              已从该对话移除展示 —— 文件还在，可下载
-            </div>
-            <!-- 🔴 失败**必须说出来**，而且要把 `error` 那句原文带上：
-                 它是服务端给的一句话（"扫描件读不出文字" / "缺少解析依赖"）——
-                 只显示一个"失败"标记，用户唯一能做的就是再传一遍，然后一样失败。 -->
-            <div v-if="r.status !== 'ready'" class="fl-bad">
-              {{ r.error || '这份文件没有解析成功（内容这轮用不了，但文件本身能下载）' }}
-            </div>
+            <!-- 🔴🆕 2026-11-07 等高：「解析失败」那一行**搬进**上面那条 `.fl-top`
+                 当徽标（见那里）。必须跟着走的事：服务端那句 `error` **原文**仍在
+                 `:title` 里 —— 悬停可读，而且烟雾测试 ⑤ 是在 HTML 里逐字找它的
+                 （⛔ 不是"只画一个标记把原因丢了"）。
+                 ⚠️ 再占一行 = 行高不等（这一批要消掉的正是它）。 -->
           </div>
           <a class="tk-btn" :href="app.attachmentUrl(r.conversation_id, r.id)" download>下载</a>
+          <!-- 🆕 2026-11-07 分享（用户：「所有的文件，都加上一个分享的按钮，可以设定分享的时间」）。
+               🔴 点开的是**页内浮层**（`Teleport` 到 body），⛔ 不弹 `prompt()` /
+               ⛔ 不做成"点一下就生成链接"的两步：时长是这次分享的**条件**，必须先选。
+               ⚠️ 它排在下载与删除之间：删除永远是最后一颗（危险动作贴边）。 -->
+          <button class="tk-btn" :class="{ on: shareOf === r.id }" title="生成一条可指定有效期的只读链接"
+                  @click="openShare(r)">分享</button>
           <!-- 🔴 武装态挂在**同一颗按钮**上（照 `ConversationList.vue` 那套），
                ⛔ 不是旧版的 `v-if`/`v-else` 换节点 + `@blur` 清态。
                旧版两个症状，方向相反：① 换节点（Vue 给 `v-if`/`v-else` 的分支各带一个
@@ -158,7 +163,9 @@
              · **PDF** —— 浏览器自带的阅读器（`<iframe>` + **`?inline=1` 的同源 URL**）
                ⇒ **原样**；
              · **图片** —— 原字节（`<img>` + blob）⇒ **原样**；
-             · **其余**（docx / xlsx / pptx / md / txt / csv…）—— 服务端解析出的
+             · 🆕 **PPT（.pptx）** —— 服务端先转成 PDF（`utils/office_render.py`），
+               再挂上面那条阅读器 ⇒ **版式对得上**（动画/切换没有）；转不出来就退回文字；
+             · **其余**（docx / xlsx / md / txt / csv…）—— 服务端解析出的
                **文字**，按 Markdown 重排 ⇒ **结构对得上、版式不是原样**，
                顶上一句如实说明（见脚本里那段注释）。
 
@@ -175,12 +182,26 @@
           点左边任意一份，这里显示它的内容。<br>
           PDF 与图片按原样显示；<b>Excel 表格按单元格排出来（带列标与行号，多张表可切换）</b>，
           颜色、合并单元格、图表不会还原；<b>Word（.docx）按版式排出来</b>
-          （字号、段落、图片与表格对得上，分页是近似的）；其余文档按文件里的文字重排
+          （字号、段落、图片与表格对得上，分页是近似的）；<b>PowerPoint（.pptx）按幻灯片
+          排出来</b>（服务端先转成 PDF，动画与切换不会保留）；其余文档按文件里的文字重排
           （标题 / 列表 / 表格对得上，字体与页边距不会一样）—— 要看原样请下载。
         </div>
         <template v-else>
           <div class="pv-head">
             <div class="pv-title" :title="sel.filename">{{ sel.filename }}</div>
+            <!-- 🆕 2026-11-07 页内编辑（只有 .md / .txt，见 `canEdit`）。
+                 🔴 编辑态下这两颗**替换**掉「编辑」—— 保存 / 取消就摆在刚才那颗的位置上，
+                 ⛔ 不另开一行（头部的宽度是文件名 + 下载的，多一行会把标题挤没）。
+                 ⚠️ 「取消」在有改动时才变红并需要第二击（`armedCancel`）；
+                 没有改动时它就是普通的取消，一下即走。 -->
+            <template v-if="editing">
+              <button class="tk-btn" :class="{ danger: isDirty(), armed: armedCancel }"
+                      @click="cancelEdit()">{{ armedCancel ? '放弃修改' : '取消' }}</button>
+              <button class="tk-btn on" :disabled="saving" @click="saveEdit()">
+                {{ saving ? '保存中…' : '保存' }}
+              </button>
+            </template>
+            <button v-else-if="canEdit(sel)" class="tk-btn" @click="startEdit()">编辑</button>
             <a class="tk-btn" :href="app.attachmentUrl(sel.conversation_id, sel.id)" download>下载</a>
           </div>
           <!-- ⚠️ 时间走 `timeText`（naive 串直接用 `new Date`，⛔ 不补 `Z`），
@@ -189,6 +210,37 @@
             {{ sizeText(sel.size_bytes) }} · {{ timeText(sel.created_at) }} ·
             会话 {{ shortId(sel.conversation_id) }}
           </div>
+          <!-- 🆕 2026-11-07 缩放条：只对 PDF 与 Word 出现（用户：「显示区域有点小，
+               而且不能放大缩小」）。⚠️ 这是**独立一行**，⛔ 别塞进 `.pv-head` ——
+               那一行是"文件名 + 编辑 + 下载"，多三颗按钮会把文件名挤没
+               （`pv-title` 是 `flex:1` + 省略号）。 -->
+          <div v-if="pv === 'pdf' || pv === 'docx'" class="pv-zoom">
+            <button class="tk-btn" title="缩小" @click="bumpZoom(-1)">−</button>
+            <span class="pv-zoom-pct">{{ zoomLabel }}</span>
+            <button class="tk-btn" title="放大" @click="bumpZoom(1)">＋</button>
+            <button class="tk-btn" :class="{ on: fitWidth }" @click="useFit()">适应宽度</button>
+            <button class="tk-btn" @click="useHundred()">100%</button>
+          </div>
+          <!-- 🆕 2026-11-07 编辑态：整块换成源码编辑框（⛔ 富文本 —— 改的就是原文）。
+               🔴 编辑态与预览是**两块互斥的整块**（下面那个 `<template v-else>`），
+               ⛔ 别把 `pv === 'loading'` 直接接成这里的 `v-else-if` —— 那样 `pvNote`
+               会挤进同一条链，而它是**独立的一行说明**（PDF / 图片 / 表格 / Word 那几档
+               都同时有"一句话 + 内容"），一进链就只剩那句话、内容永远不渲染。 -->
+          <template v-if="editing">
+            <div class="pv-note">
+              正在改这份文件的原文。保存会覆盖它（第一次保存前会留一份原始版本，仍可下载），
+              下一次提问时模型读到的就是改后的内容。
+            </div>
+            <textarea class="pv-edit" v-model="draft" spellcheck="false"
+                      :disabled="saving"></textarea>
+            <div class="pv-edit-foot">
+              <span class="tk-dim">{{ draft.length }} 字符<template v-if="isDirty()"> · 未保存</template></span>
+            </div>
+          </template>
+          <template v-else>
+          <!-- 🔴 `pvNote` 必须**独立**（`v-if`，⛔ 不进下面那条链）：它是"一句话说明"，
+               与内容**并存**。进链的后果是把 `image` / `pdf` / `sheet` / `docx` 四档
+               全部挡住 —— 界面只剩一行说明，而没有任何报错。 -->
           <div v-if="pvNote" class="pv-note">{{ pvNote }}</div>
           <div v-if="pv === 'loading'" class="pv-body">
             <span class="tk-spin" style="width:14px;height:14px"></span> 正在读取…
@@ -202,8 +254,20 @@
           </div>
           <div v-else-if="pv === 'none'" class="pv-body">这一份没有可以显示的内容（原因见上）。</div>
           <img v-else-if="pv === 'image'" class="pv-img" :src="blobUrl" :alt="sel.filename">
-          <iframe v-else-if="pv === 'pdf'" class="pv-frame" :title="sel.filename"
-                  :src="app.attachmentInlineUrl(sel.conversation_id, sel.id)"></iframe>
+          <!-- 🔴 `:key` 跟着 `pdfKey` 换 —— 只改 hash 的话浏览器**不会**让已经加载的
+               PDF 重新排版（它只当中文锚点跳转）。⚠️ 换 key 会重建这个 iframe，
+               代价是重新取一次文件（走缓存），这是这条路的已知成本。 -->
+          <iframe v-else-if="pv === 'pdf'" :key="'pdf-' + pdfKey" class="pv-frame"
+                  :title="sel.filename" :src="pdfSrc"></iframe>
+          <!-- 🆕 2026-11-07：网页演示稿（.html）。
+               🔴 **必须走 `srcdoc` + `sandbox`（且不带 `allow-same-origin`）**：
+               ① 服务端那条同源 URL 是 `text/html` ⇒ 中间件会挂 CSP + `X-Frame-Options: DENY`，
+                  同源嵌不进去（PDF 那条能嵌是因为它**不是** text/html）；
+               ② `blob:` 文档继承父页 CSP，`default-src 'self'` 不匹配 `blob:`；
+               ③ `sandbox` 去掉同源 ⇒ 不透明源：稿子里的内联脚本能翻页，但摸不到本站
+                  的 cookie / storage / 父页 DOM。⛔ 别加 `allow-same-origin`。 -->
+          <iframe v-else-if="pv === 'deck'" class="pv-frame" :title="sel.filename"
+                  :srcdoc="deckHtml" sandbox="allow-scripts"></iframe>
           <!-- 🆕 2026-10-25：Excel 三档。🔴 `sheetbad` / `sheetbig` **各自独立**，
                ⛔ 不并进上面那条 `pv === 'error'`（字节取到了，说"读不到"是假话）、
                也⛔ 不并进 `none`（那是"本来就没有"）。三档都排在最后那个 `v-else`
@@ -216,20 +280,24 @@
             <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
             <div><b>这份表格在页面里解析不了</b><br>{{ pvErr }}</div>
           </div>
-          <SheetPreview v-else-if="pv === 'sheet'" :model="sheetModel" />
+          <SheetPreview v-else-if="pv === 'sheet'" :model="sheetModel"
+                        :editable="canEditCells(sel)" :on-save="saveCell" />
           <!-- 🆕 2026-10-25：Word 版式预览。`docbad` 与 `sheetbad` **各自独立**：
                一个是"排不出原样"，一个是"读不出单元格"，合起来说就是一句笼统的"解析失败"。 -->
           <div v-else-if="pv === 'docbad'" class="chat-banner err" style="margin:0;">
             <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
             <div><b>这份 Word 排不出原样</b><br>{{ pvErr }}</div>
           </div>
-          <DocxPreview v-else-if="pv === 'docx'" :bytes="docBytes" @error="onDocxError" />
+          <DocxPreview v-else-if="pv === 'docx'" :bytes="docBytes" :zoom="zoom"
+                       :fit="fitWidth" @fit-scale="onFitScale" @zoom-step="onWheelZoom"
+                       @error="onDocxError" />
           <!-- `breaks: true` 是给**纯文本**那半边的（上传件的解析产物）：markdown 默认
                把单个换行折成一个空格，纯文本那样排就成了一整坨。见脚本里那段注释。 -->
           <!-- 🆕 `v-mermaid`（2026-10-23）：导出的报告里带 Mermaid 图，预览要能直接看到，
                而不是一段 ```mermaid 代码。指令与对话屏**同一份**（`lib/mermaid.js`），
                ⚠️ 同样必须挂在 `v-html` 这一层。 -->
           <div v-else class="pv-body pv-md" v-html="renderMarkdown(pvText, { breaks: true })" v-mermaid></div>
+          </template>
         </template>
       </div>
       </div>
@@ -238,10 +306,62 @@
       </p>
     </template>
   </div>
+
+  <!-- ══════════ 分享浮层 ══════════
+       🆕 2026-11-07（用户：「所有的文件，都加上一个分享的按钮，可以设定分享的时间」）。
+       🔴 `Teleport` 到 body：本屏是滚动容器，浮层留在里面会被裁（同审计弹窗那条）。
+       🔴 点遮罩关闭，但**正在生成 / 正在撤销时不允许**（`closeShare` 自己判）——
+       否则"点一下等结果"会变成"点两下、什么都没发生"。
+       🔴 链接是**服务端给的相对路径**（`/fs/{sid}`），这里拼 `location.origin`：
+       反代 / 子路径部署下，服务端写死的绝对地址会把内网地址印给外部收件人。 -->
+  <Teleport to="body">
+    <div v-if="shareRow" class="fl-share-mask" role="dialog" aria-modal="true"
+         :aria-label="'分享文件：' + shareRow.filename" @click.self="closeShare()">
+      <div class="fl-share">
+        <div class="fl-share-head">
+          <div class="fl-share-name" :title="shareRow.filename">{{ shareRow.filename }}</div>
+          <button class="tk-btn" aria-label="关闭分享设置" @click="closeShare()">×</button>
+        </div>
+
+        <div v-if="shareBusy" class="tk-dim" style="padding:14px 0">正在读取分享状态…</div>
+
+        <template v-else-if="shareLink">
+          <div class="fl-share-label">链接（拿到链接的人无需登录即可预览与下载）</div>
+          <div class="fl-share-link">
+            <input class="fl-share-input" :value="shareUrlText" readonly
+                   aria-label="分享链接" @focus="$event.target.select()" />
+            <button class="tk-btn on" @click="copyShare()">{{ shareCopied ? '已复制' : '复制' }}</button>
+          </div>
+          <div class="tk-dim fl-share-meta">
+            {{ shareLink.expires_at ? '有效期至 ' + shareLink.expires_at : '长期有效（不会自动失效）' }}
+          </div>
+          <div class="fl-share-actions">
+            <button class="tk-btn" :class="{ danger: shareArmed }"
+                    @click="onRevokeShare()">{{ shareArmed ? '确认撤销' : '撤销分享' }}</button>
+          </div>
+        </template>
+
+        <template v-else>
+          <div class="fl-share-label">链接有效期</div>
+          <div class="fl-share-opts">
+            <button v-for="o in SHARE_OPTS" :key="o.hours" class="tk-btn"
+                    :class="{ on: shareHours === o.hours }"
+                    @click="shareHours = o.hours">{{ o.label }}</button>
+          </div>
+          <p class="fl-share-hint">拿到链接的人无需登录即可预览与下载这一份文件；到期后自动失效。</p>
+          <div class="fl-share-actions">
+            <button class="tk-btn on" :disabled="shareBusy" @click="doCreateShare()">生成链接</button>
+          </div>
+        </template>
+
+        <div v-if="shareErr" class="fl-share-err">{{ shareErr }}</div>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <script setup>
-import { ref, shallowRef, onMounted } from 'vue'
+import { computed, ref, shallowRef, onMounted } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 /* 🔴 `sizeText` **不在这里定义**：对话屏的附件 chip 显示的是同一个数，
@@ -257,6 +377,9 @@ import { attIcon, attKind } from '../lib/filetype.js'
    并进去，那条变异就找不到锚点 ⇒ 装置报"这条变异没红"，而实际是**装置失效**
    （`false-green-test-traps` 那族）。拼一行之所以看着更顺眼，正是它的诱惑所在。 */
 import { onBeforeUnmount } from 'vue'
+/* 🆕 2026-11-07 文件分享：复制链接走 `lib/clipboard.js`（本平台 http 内网部署下
+   `navigator.clipboard` 是 `undefined` ⇒ 只写现代 API 那条会**静默失效**）。 */
+import { copyText } from '../lib/clipboard.js'
 /* 🔴 预览里的 markdown 走 `lib/md.js`（**全仓唯一一份**）—— 对话屏正文用的是同一个函数。
    ⛔ 别在这一屏再 `import { marked }`：那个函数里是**两道安全防线**（转义 `<` + DOMPurify），
    两处各写一份的话，少写一道的那一份**看起来完全正常**（渲染得好好的），
@@ -297,6 +420,94 @@ function onDeleteClick(r) {
   if (armed.value !== r.id) { armed.value = r.id; return }
   doDelete(r)
 }
+
+/* ── 分享（匿名只读链接）───────────────────────────────────────────────
+   🆕 2026-11-07（用户：「所有的文件，都加上一个分享的按钮，可以设定分享的时间」）。
+
+   🔴 三步是**三个状态**，⛔ 别合并：① 读当前状态（可能已有一条有效链接）；
+   ② 没有 ⇒ 选时长、生成；③ 有 ⇒ 复制 / 撤销。合并的表现是"点开就生成一条新链接"
+   —— 用户只是打开看看，服务端却多了一条记录，而屏上完全看不出发生过什么。
+   ⚠️ 时长档位与 `expire_hours` 一一对应（0 = 永久）：服务端上限一年，
+   这里不给"自填数字"（那要配日历/输入框，而 95% 的用法就是这几档）。 */
+const SHARE_OPTS = [
+  { hours: 1, label: '1 小时' },
+  { hours: 24, label: '1 天' },
+  { hours: 168, label: '7 天' },
+  { hours: 720, label: '30 天' },
+  { hours: 0, label: '永久' },
+]
+const shareRow = ref(null)
+const shareLink = ref(null)
+const shareHours = ref(24)
+const shareBusy = ref(false)
+const shareErr = ref('')
+const shareCopied = ref(false)
+const shareArmed = ref(false)
+/** 浮层开着的那一行（行上那颗按钮的 `on` 态）。 */
+const shareOf = computed(() => (shareRow.value ? shareRow.value.id : ''))
+/** 展示用绝对地址：服务端只给相对路径（反代 / 子路径部署下不能写死 origin）。 */
+const shareUrlText = computed(() => (shareLink.value ? location.origin + shareLink.value.url : ''))
+
+/** 打开浮层：**先读**当前有没有有效链接（⛔ 不直接生成）。 */
+async function openShare(r) {
+  shareRow.value = r
+  shareLink.value = null
+  shareHours.value = 24
+  shareErr.value = ''
+  shareCopied.value = false
+  shareArmed.value = false
+  shareBusy.value = true
+  try {
+    shareLink.value = await app.getAttachmentShare(r.conversation_id, r.id)
+  } catch (e) {
+    shareErr.value = (e && e.message) || '读取分享状态失败'
+  } finally {
+    shareBusy.value = false
+  }
+}
+/** 关浮层。⚠️ 生成 / 撤销进行中不许关（否则"点一下等结果"变成"点两下、什么都没发生"）。 */
+function closeShare() {
+  if (shareBusy.value) return
+  shareRow.value = null
+  shareLink.value = null
+  shareErr.value = ''
+  shareCopied.value = false
+  shareArmed.value = false
+}
+async function doCreateShare() {
+  if (!shareRow.value || shareBusy.value) return
+  shareBusy.value = true
+  shareErr.value = ''
+  try {
+    shareLink.value = await app.createAttachmentShare(
+      shareRow.value.conversation_id, shareRow.value.id, shareHours.value)
+    shareCopied.value = false
+  } catch (e) {
+    shareErr.value = (e && e.message) || '生成链接失败'
+  } finally {
+    shareBusy.value = false
+  }
+}
+async function copyShare() {
+  if (!shareLink.value) return
+  shareCopied.value = await copyText(shareUrlText.value)
+}
+/** 撤销要**两击**（照删除那套；⛔ 不弹 `confirm()` —— 本仓只有报告屏失败浮卡一个例外）。 */
+async function onRevokeShare() {
+  if (!shareArmed.value) { shareArmed.value = true; return }
+  if (!shareRow.value || shareBusy.value) return
+  shareBusy.value = true
+  shareErr.value = ''
+  try {
+    await app.revokeAttachmentShare(shareRow.value.conversation_id, shareRow.value.id)
+    shareLink.value = null
+    shareArmed.value = false
+  } catch (e) {
+    shareErr.value = (e && e.message) || '撤销失败'
+  } finally {
+    shareBusy.value = false
+  }
+}
 /* 🆕 2026-10-07：进这一屏的那一刻**比水位新**的那几份（主区那一行上的「新」标记）。
    🔴 它只在**这一次挂载**里算一次（见 `load()` 里那个 `seen` 开关）：
    每刷一次都重算的话，删完一份触发的 `load()` 会让刚标出来的几个「新」
@@ -310,7 +521,10 @@ let seen = false
    ## 三档读法，各自如实
    · **PDF** ⇒ `<iframe>` + **`?inline=1` 的同源 URL**：浏览器自带的阅读器 ⇒ **原样**；
    · **图片** ⇒ `<img>` + blob URL ⇒ **原样**；
-   · **其余**（docx / xlsx / pptx / md / txt / csv…）⇒ 服务端那份**解析文字**，
+   · 🆕 **PPT（.pptx）** ⇒ 服务端转 PDF（`utils/office_render.py`）再走上面那条阅读器
+     ⇒ **版式对得上**（动画 / 切换不保留）；转不成（没装引擎 / 文件坏了）**退回文字**，
+     并把原因写在顶上 —— ⛔ 不是一块空白横幅（「没装引擎」是整台机器的事，不是这份文件坏了）；
+   · **其余**（docx / xlsx / md / txt / csv…）⇒ 服务端那份**解析文字**，
      按 Markdown 重排 ⇒ **结构对得上（标题 / 列表 / 表格）、版式不是原样**。
      🔴 顶上一句如实说明 + 一个「下载」入口，⛔ 别让用户以为这就是排过版的原件
      （本仓的纪律：不发"看着像原样、其实不是"的东西）。
@@ -331,6 +545,7 @@ let seen = false
 
    ## 状态机：`none` / `error` / `sheetbad` / `sheetbig` / `docbad` **五档不能合并**
    `''` 没选 | `loading` 在读 | `text` 重排的文字 | `image` / `pdf` 原样
+   （`pdf` 也盖住**转出来的** pptx —— 两者在右栏里长得一样，都是阅读器）
    | `sheet` Excel 单元格网格 | `docx` Word 版式预览 | `none` 这一份**本来就没有**可显示的内容
    | `error` **读失败**（字节没取到）| `sheetbad` / `docbad` **字节取到了、但解析不了**
    | `sheetbig` **超过解析上限、刻意没解析**。
@@ -345,6 +560,136 @@ const pv = ref('')
 const pvText = ref('')
 const pvNote = ref('')
 const pvErr = ref('')
+/* 🆕 2026-11-07：预览被截断（`/text` 只回前 `PREVIEW_MAX_CHARS` 字）。
+   🔴 它**只有一个用处**：把页内编辑入口关掉。截断过的预览**不是完整的编辑源**，
+   拿它保存就是把第 20 万字以后静默删掉（文件还在、界面说"已保存"）。 */
+const pvTruncated = ref(false)
+/* 🆕 2026-11-07：网页演示稿（.html）的原文 —— 走 `iframe srcdoc`（见模板那条注释）。
+   ⛔ 不当 `v-html` 塞进本页（那会在**本站源**里执行稿子里的脚本）。 */
+const deckHtml = ref('')
+
+/* 🆕 2026-11-07 **页内就地改写**（只有 `.md` / `.txt`）。
+   🔴 判据：这两类的解析产物**逐字节等于原文**（`doc_parser._parse_content`），
+   所以"改预览 → 写回 → 重算"是无损往返。⛔ 别把这条扩到 csv / docx / xlsx：
+   它们的解析产物是有损的（csv 只取前 51 行，docx/xlsx 连版式都没有），
+   写回去等于用一段文字覆盖掉用户的原文件，而界面会显示"已保存"。
+   服务端有一道同样的后缀闸（`REWRITABLE_EXTS`），两处都在、⛔ 别合并。 */
+const editing = ref(false)
+const draft = ref('')
+/* 进入编辑态那一刻的文本 —— 判"脏没脏"用它，⛔ 不用 `draft !== pvText`
+   （保存过程中 `pvText` 会被换成新内容，脏判据会自己变干净）。 */
+const draftBase = ref('')
+/** 进入编辑态那一刻行上的 `updated_at`（乐观锁，服务端对不上回 409）。 */
+const baseStamp = ref('')
+const saving = ref(false)
+/* 「取消」的两击闸门：**只在有改动时**才需要第二下（没改过时多一下就是添堵）。 */
+const armedCancel = ref(false)
+
+function isDirty() {
+  return editing.value && draft.value !== draftBase.value
+}
+
+/** 这一份能不能页内编辑。⚠️ `pv === 'text'` 是必要条件：解析失败 / 没有文字层的
+ *  那几份（`none`）**没有可写的源**，编辑一个空编辑框保存下去等于清空文件。 */
+function canEdit(r) {
+  if (!r) return false
+  const ext = String(r.ext || '').toLowerCase()
+  if (ext !== 'md' && ext !== 'txt') return false
+  return !pvTruncated.value && pv.value === 'text'
+}
+
+/** 行上的 `updated_at`（经 JSON 下来是 ISO 字符串；缺失 ⇒ 空串，服务端会 400）。
+ *  🔴 **不在这里替它编一个"现在"**：那会让乐观锁永远对得上，等于没有。 */
+function stampOf(r) {
+  const v = r && r.updated_at
+  return v ? String(v) : ''
+}
+
+/** 这一份能不能**按格子**改（🆕 2026-11-07）。
+ *  🔴 只有 `.xlsx`：`.xls`（97-2003）是 OLE2、不是 zip，结构级写回是另一个物种
+ *  （服务端 `attachments.CELL_EXTS` 也只有 `xlsx`）。⛔ 别顺手把 `xls` 放进来 ——
+ *  它连预览都是靠 SheetJS 兜的，写回去没有对应的实现，只会是 400。
+ *  ⚠️ 与 `canEdit`（md/txt 整份改写）是**两条不同的闸**，别合并：
+ *  一条判"解析产物是不是原文"，一条判"能不能只补丁一格"。 */
+function canEditCells(r) {
+  if (!r) return false
+  return String(r.ext || '').toLowerCase() === 'xlsx'
+}
+
+/** 🆕 2026-11-07 xlsx **改一格**：`SheetPreview` 在输入框里回车/失焦时调它。
+ *
+ *  🔴 只送被改的那一格；服务端只补丁 `sheetN.xml`（图表/图片/条件格式不动）。
+ *  🔴 **必须换掉 `sel` 与那一行**：响应里带新的 `updated_at`，下一次改另一格时
+ *  它就是乐观锁的 `base` —— 不换的话第二次保存一定 409（而用户什么都没做错）。
+ *  ⚠️ 失败**往外抛**：`SheetPreview` 靠它决定"关不关输入框"。
+ */
+async function saveCell({ sheet, cell, value }) {
+  const r = sel.value
+  if (!r) throw new Error('没有选中的文件')
+  const d = await app.saveAttachmentCell(
+    r.conversation_id, r.id, sheet, cell, value, stampOf(r))
+  const next = d && d.attachment
+  if (!next) throw new Error('服务端没有回新的记录')
+  const i = rows.value.findIndex(x => x.id === r.id)
+  if (i >= 0) rows.value.splice(i, 1, next)
+  sel.value = next
+  note.value = `已保存：${(next.filename || '这份文件')} · ${sheet}!${cell}`
+  return next
+}
+
+function startEdit() {
+  if (!canEdit(sel.value)) return
+  draft.value = pvText.value
+  draftBase.value = pvText.value
+  baseStamp.value = stampOf(sel.value)
+  armedCancel.value = false
+  editing.value = true
+}
+
+function cancelEdit() {
+  if (!editing.value) return
+  /* 两击**只给"有改动"用**。⚠️ 与删除那颗按钮同一个形状（`:class` + 文案切换），
+     ⛔ 别改成 `@blur` 清态 —— 本文件上面 `armed` 那段长注释就是那次踩坑的现场。 */
+  if (isDirty() && !armedCancel.value) { armedCancel.value = true; return }
+  editing.value = false
+  armedCancel.value = false
+  draft.value = ''
+  draftBase.value = ''
+}
+
+async function saveEdit() {
+  if (!editing.value || saving.value) return
+  const r = sel.value
+  if (!r) return
+  saving.value = true
+  err.value = ''
+  try {
+    const d = await app.saveAttachmentText(
+      r.conversation_id, r.id, draft.value, baseStamp.value)
+    const next = d && d.attachment
+    if (!next) throw new Error('服务端没有回新的记录')
+    /* 🔴 **只替换这一行**，⛔ 不重拉整表：`load()` 会重算「新」标记（`seen` 已经推过
+       水位，标出来的几个当场消失），并把选中态对齐到另一份新对象上。 */
+    const i = rows.value.findIndex(x => x.id === r.id)
+    if (i >= 0) rows.value.splice(i, 1, next)
+    sel.value = next
+    pvText.value = draft.value
+    pvTruncated.value = false
+    pvNote.value = '已保存 —— 下一次提问时，模型读到的就是改后的内容。'
+    pv.value = 'text'
+    editing.value = false
+    armedCancel.value = false
+    draft.value = ''
+    draftBase.value = ''
+    note.value = '已保存：' + (next.filename || '这份文件')
+  } catch (e) {
+    /* 🔴 失败**留在编辑态**：把用户刚打的字丢掉才是最坏的结果。
+       服务端那句人话优先（409 = "这份在别处被改过"）。 */
+    err.value = (e && e.message) || '保存失败'
+  } finally {
+    saving.value = false
+  }
+}
 /* Excel 网格模型（`lib/sheet.js` 的返回值）。⛔ 组件不自己解析、这里也不缓存字节 ——
    解析完就把字节丢掉（它没有 blob URL，不需要 `releaseBlob` 那一套）。 */
 const sheetModel = ref(null)
@@ -357,6 +702,103 @@ const docBytes = shallowRef(null)
    ⚠️ 它必须被**撤销**：一份 20MB 的附件看十遍 = 十个 20MB 挂在内存里直到刷新。
    两处调用（`preview` 开头切一份、`onBeforeUnmount` 离开这一屏），见 `releaseBlob`。 */
 const blobUrl = ref('')
+
+/* 🆕 2026-11-07 缩放（用户：「doc、pdf 预览显示区域有点小，而且不能放大缩小」）。
+   只给 **PDF 与 Word** 两档：图片按原尺寸看才有意义（拉大只会糊），表格自己就有
+   表头/行号、列宽也是按内容排的。
+   🔴 两种模式**分开记**：`fitWidth` 是"跟着栏宽走"（窗口一变就该重算，由
+   `DocxPreview` 内部算，并把实际百分比报回来），`zoom` 是用户拍死的百分比。
+   只有一个数字的话，窗口一变「适应宽度」就停在旧值上，而按钮还亮着。
+   `fitPct` 是"适应宽度"此刻**真实的**百分比 —— 缩小/放大从它接着走，
+   否则从 100% 起跳会比当前还小（用户按「＋」看到画面变小）。 */
+const zoom = ref(100)
+const fitWidth = ref(true)
+const fitPct = ref(100)
+/* 🔴 PDF 的缩放走**浏览器自带的阅读器**（`<iframe>` + `#zoom=` 这条 PDF Open Parameter）。
+   改 hash **不会**让已经加载的文档重新排版 ⇒ 必须换 key 逼它重建（会重新取一次文件，
+   走浏览器缓存）。⚠️ 这条依赖阅读器认那个参数：认的话按钮立刻生效，不认的话
+   按钮点了没反应 —— 如实记在未验清单里，⛔ 别写成"已验证"。 */
+const pdfKey = ref(0)
+
+const ZOOM_MIN = 50
+const ZOOM_MAX = 300
+const ZOOM_STEP = 25
+/* Ctrl+滚轮一档 10%：滚轮一秒能来十几下，25% 会一滑就冲出边界。 */
+const ZOOM_FINE = 10
+
+/** 缩放条上显示什么：Word 的"适应宽度"是一个**模式**（没有固定数字可报），
+ *  PDF 那边永远是数字。 */
+const zoomLabel = computed(() => {
+  if (fitWidth.value) return '适应宽度'
+  return zoom.value + '%'
+})
+
+/* 🆕 2026-11-07 「渲染后预览」的后缀白名单 —— 与 `utils/office_render.py::
+   RENDERABLE_EXTS` **同一份口径**（今天只有 pptx）。⚠️ 两边要一起改：
+   这里多了而服务端没有 ⇒ 会得到 `unsupported`，退回文字预览（不炸，但白等一次）。 */
+const RENDER_EXTS = ['pptx']
+
+/** PDF 那条同源 URL + `#zoom=`。⛔ 别把 `inline=1` 弄丢（丢了浏览器会当下载）。
+ *  🔴🔴 **默认必须是 `page-width`，⛔ 不是数字**（用户第二次问的正是这个：
+ *  「文件左右两边有这么多的黑边区域，不能全屏一样展示吗」）。
+ *  阅读器**什么都不给**时的默认是「整页」：A4 缩进一个宽而矮的框里居中显示，
+ *  左右各留一大片阅读器自己的底色（Chrome 那圈是深灰的，深浅主题都不跟）
+ *  —— 用户看到的就是"两边黑边"。`page-width` 会把纸**按宽度撑满**，
+ *  左右两圈底色直接没有，只剩上下（向下滚继续看）。 */
+const pdfSrc = computed(() => {
+  if (!sel.value) return ''
+  /* 🆕 2026-11-07：`.pptx` 走的是**服务端转出来的 PDF**（`…/render.pdf`），
+     原生 PDF 走原字节（`…?inline=1`）。🔴 两条都是同源的（理由见 store 的
+     `attachmentRenderUrl` / `attachmentInlineUrl`），换的只是"哪一份字节"。 */
+  const url = RENDER_EXTS.includes(String(sel.value.ext || '').toLowerCase())
+    ? app.attachmentRenderUrl(sel.value.conversation_id, sel.value.id)
+    : app.attachmentInlineUrl(sel.value.conversation_id, sel.value.id)
+  return url + (fitWidth.value ? '#zoom=page-width' : '#zoom=' + zoom.value)
+})
+
+/** 「适应宽度」此刻的百分比（`DocxPreview` 排完之后报上来的）——只用来做 ± 的起点。 */
+function onFitScale(p) {
+  fitPct.value = Number(p) || 100
+}
+
+/** 改一档缩放。`step` 分开给：按钮走 25%（`ZOOM_STEP`），Ctrl+滚轮走 10%（`ZOOM_FINE`）
+ *  —— 滚轮要细，否则一次触控板捏合就跳过两档。 */
+function stepZoom(dir, step) {
+  // fit 态下从**真实的**适应比例起跳；PDF 那边 fitPct 恒为 100（它没有 fit 模式）。
+  const base = (pv.value === 'docx' && fitWidth.value) ? fitPct.value : zoom.value
+  fitWidth.value = false
+  zoom.value = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, base + dir * step))
+  pdfKey.value += 1
+}
+
+function bumpZoom(dir) { stepZoom(dir, ZOOM_STEP) }
+
+/** 🆕 2026-11-07 用户要的：**在预览区里按住 Ctrl 滚轮**缩放（macOS 的触控板捏合
+ *  到浏览器里也是带 `ctrlKey` 的 wheel ⇒ 一并支持）。
+ *  ⚠️ 只有 Word 这条能收到：PDF 是浏览器自带阅读器的 iframe，它内部的滚轮事件**不会**
+ *  冒泡到父页面 —— 不过 Chrome/Edge 的阅读器**自己**就认 Ctrl+滚轮缩放，不用我们接。 */
+function onWheelZoom(dir) { stepZoom(dir, ZOOM_FINE) }
+
+function useFit() {
+  fitWidth.value = true
+  /* 🔴 PDF 那边这一句**不能省**：它没有响应式重排，只有换 key 才会拿新的
+     `#zoom=page-width` 重新加载（同 `bumpZoom` 里那条）。 */
+  pdfKey.value += 1
+}
+
+function useHundred() {
+  fitWidth.value = false
+  zoom.value = 100
+  pdfKey.value += 1
+}
+
+/** 换一份文件 ⇒ 缩放回到默认（否则上一份放大的比例会被带过来，而用户没要求）。 */
+function resetZoom() {
+  zoom.value = 100
+  fitWidth.value = true
+  fitPct.value = 100
+  pdfKey.value += 1
+}
 
 /** 图片后缀兜底白名单（`kind === 'image'` 才是服务端**当场判的**权威那一半）。 */
 const IMG_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp']
@@ -375,13 +817,22 @@ function releaseBlob() {
 
 function clearPreview() {
   releaseBlob()
+  resetZoom()
   sel.value = null
   pv.value = ''
   pvText.value = ''
   pvNote.value = ''
   pvErr.value = ''
+  pvTruncated.value = false
   sheetModel.value = null
   docBytes.value = null
+  deckHtml.value = ''
+  /* 🆕 编辑态跟着预览一起收 —— 这条是**删掉这一份 / 它被别人删掉**之后的路，
+     留着一个指向已经不存在的文件的编辑框，保存只会拿到 404。 */
+  editing.value = false
+  armedCancel.value = false
+  draft.value = ''
+  draftBase.value = ''
 }
 
 /** Word 排版失败（`DocxPreview` 报上来的）⇒ `docbad`：字节**取到了**，是内容排不出来。
@@ -411,6 +862,13 @@ function syncSel() {
  *  而重来没有任何新信息），除非上一次是**失败** —— 那时用户点它就是在"重试"，
  *  ⛔ 别把那一下也吞掉。 */
 async function pick(r) {
+  /* 🆕 2026-11-07：编辑态下点别的行 = **丢掉正在改的内容**。
+     ⛔ 不做"自动放弃"：用户只是随手点了旁边一行，丢掉的可能是一整段修改；
+     拦一下并说清楚要动哪颗按钮（保存 / 取消）成本低得多。 */
+  if (editing.value) {
+    note.value = '正在编辑这一份 —— 先「保存」或取消，再切换文件'
+    return
+  }
   /* 点别的行 = 放弃武装（武装态**只跟一行**；留着它，用户下一次点「删除」会落在
      另一份文件上 —— `ConversationList` 那条"第二次点删掉的是隔壁那张"同族）。 */
   armed.value = ''
@@ -422,11 +880,35 @@ async function pick(r) {
 /** 取内容。三种格式三条路（见本段抬头），⛔ 别把"读字节"与"读文字"合成一条。 */
 async function preview(r) {
   releaseBlob()
+  resetZoom()
   pvText.value = ''
   pvNote.value = ''
   pvErr.value = ''
+  pvTruncated.value = false
   sheetModel.value = null
+  deckHtml.value = ''
   const ext = String(r.ext || '').toLowerCase()
+
+  /* 🆕 2026-11-07：网页演示稿（.html）。**取字节 → `srcdoc`**，⛔ 不挂同源 URL
+     （服务端是 `text/html` ⇒ CSP + `X-Frame-Options: DENY` 同源也嵌不进去，理由见模板）。
+     稿子由 `doc_export._write_html_deck` 生成：一页一张幻灯片、方向键翻页。
+     ⚠️ 这里当页面执行的是**稿子自己的**内联脚本（在 sandbox 的不透明源里），
+     ⛔ 不是本站代码 —— 所以既不能 `v-html` 塞进本页，也不能加 `allow-same-origin`。
+     🔴 这一段必须排在 `if (ext === 'pdf')` **之前**：`filesview_struct_check` 用
+     「pdf ⇒ isImage」这段切片证明"PDF 不取字节"，切片里混进一个 `attachmentBlob` 就是假红。 */
+  if (ext === 'html') {
+    pv.value = 'loading'
+    try {
+      const blob = await app.attachmentBlob(r.conversation_id, r.id)
+      deckHtml.value = await blob.text()
+      pvNote.value = '网页演示稿：一页一张幻灯片（先点一下稿子，再用方向键 / PageDown 翻页）。'
+      pv.value = 'deck'
+    } catch (e) {
+      pv.value = 'error'
+      pvErr.value = (e && e.message) || '读取失败'
+    }
+    return
+  }
 
   if (ext === 'pdf') {
     /* 🔴🔴 PDF **不取字节**：`<iframe>` 直接挂 `?inline=1` 的那条**同源** URL。
@@ -438,6 +920,38 @@ async function preview(r) {
        「行在、文件不在」落到浏览器阅读器自己的错误页 —— 可见，但不是本屏那条横幅。 */
     pvNote.value = '原样显示（这是浏览器自带的 PDF 阅读器）。'
     pv.value = 'pdf'
+    return
+  }
+
+  /* 🆕 2026-11-07 用户：「目前生成的 ppt 可以渲染之后预览吗」。之前 `.pptx` 落在
+     末尾那条通用分支，看到的是 `_parse_pptx` 逐页抠出来的文字（版式 / 位置 / 图片全丢，
+     像一份大纲）。现在服务端先转成 PDF（`utils/office_render.py`），右栏复用**已经通了**
+     的 PDF 阅读器那条链（`pv = 'pdf'`）。⚠️ 转换件缓存在 `{id}.render.pdf`，第二次点开
+     不会再等。
+     🔴 两件事必须按这个顺序：**先 prepare 拿结论、再挂 iframe** —— iframe 自己分不出
+     "没装引擎"与"文件坏了"，只会显示阅读器那句"文件已损坏"。
+     🔴 转不出来时**退回文字预览**（⛔ 不是一块空白横幅）：那份文字再弱也比没有强，
+     而"服务器没装转换引擎"是整台机器的事，说清楚之后用户还能看文字、下载原件。 */
+  if (RENDER_EXTS.includes(ext)) {
+    pv.value = 'loading'
+    let d = null
+    try {
+      d = await app.prepareAttachmentRender(r.conversation_id, r.id)
+    } catch (e) {
+      // 取结论这一步本身就失败了（404 / 500 / 网络）⇒ 这才是 `error`。
+      pv.value = 'error'
+      pvErr.value = (e && e.message) || '读取失败'
+      return
+    }
+    if (d && d.ok) {
+      /* ⚠️ 这句**如实**说"转成 PDF 再显示"：幻灯片里会动的元素（动画、切换、
+         视频）在 PDF 里都没有，而用户看到的是"预览"两个字，不会自己想到这一层。 */
+      pvNote.value = '按幻灯片原样显示（服务端先把这份演示文稿转成 PDF；动画与切换不会保留）。'
+      pv.value = 'pdf'
+      return
+    }
+    const why = String((d && d.message) || '这份文件转成 PDF 失败。')
+    await loadTextPreview(r, why + ' 下面按文件里的文字显示（版式不会保留）—— 要原样请下载。')
     return
   }
 
@@ -482,6 +996,9 @@ async function preview(r) {
       sheetModel.value = model
       pvNote.value = '按单元格排出来 —— 行列位置、数字与日期格式对得上；'
         + '颜色、合并单元格、图表不会还原。要看原样请下载。'
+        + (String(r.ext || '').toLowerCase() === 'xlsx'
+          ? ' 单击任意一格可以直接改（只改这一格，图表 / 图片 / 条件格式不动）。'
+          : '')
       pv.value = 'sheet'
     } catch (e) {
       if (e && e.name === 'SheetParseError') {
@@ -528,23 +1045,35 @@ async function preview(r) {
     return
   }
 
+  await loadTextPreview(r)
+}
+
+/** 服务端那份**解析产物文字**的重排预览（`.parsed.txt`）。
+ *
+ *  ⚠️ 它是 `preview()` 的**兜底档**（md / txt / csv / doc / pptx 转不成 PDF 时……），
+ *  ⛔ 不要把它和"读字节"合成一条（见 `preview` 抬头）。
+ *  `prefix` 只给 `.pptx` 那条转失败的路用：先说清"为什么不是原样"，再说这一份是什么。
+ */
+async function loadTextPreview(r, prefix = '') {
   pv.value = 'loading'
   try {
     const d = await app.loadAttachmentText(r.conversation_id, r.id)
     /* 🔴 `has_text === false` 是**正常状态**（图片没有文字层 / 扫描件 / 解析失败），
        ⛔ 不是"读失败"：读失败走非 2xx ⇒ 下面那个 `catch`。 */
     if (!d.has_text) {
-      pvNote.value = noTextNote(r)
+      pvNote.value = prefix + noTextNote(r)
       pv.value = 'none'
       return
     }
     pvText.value = d.text || ''
+    /* 🔴 截断标记要**留着**：页内编辑的入口靠它关上（见 `canEdit`）。 */
+    pvTruncated.value = !!d.truncated
     /* ⚠️ 排版用的是 `marked` 的 `breaks: true`（模板里那个调用点）：上传件的解析产物是
        **纯文本**，而 markdown 默认把单个换行折成一个空格 ⇒ 那样排出来是一整坨。
        导出物本来就是 markdown（模型写的原文），`breaks` 对它几乎没有影响。 */
-    pvNote.value = d.truncated
+    pvNote.value = prefix + (d.truncated
       ? `内容太长，只显示了前 ${pvText.value.length} 字（共 ${d.chars} 字）—— 完整内容请下载原件。`
-      : '按文件里的文字重排显示 —— 标题 / 列表 / 表格与原文件对得上，字体与页边距不会一样。要看原样请下载。'
+      : '按文件里的文字重排显示 —— 标题 / 列表 / 表格与原文件对得上，字体与页边距不会一样。要看原样请下载。')
     pv.value = 'text'
   } catch (e) {
     pv.value = 'error'

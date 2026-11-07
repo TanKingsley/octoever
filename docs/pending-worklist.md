@@ -2179,9 +2179,10 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
       `apply_override` 补带 `visual`/`cover`（原先改过结构会静默丢配色/封面）·
       alembic `d4a7c2e9f1b8` · 装置 `test_report_cover.py` 10 条 + API 3 + 调度 1
 - [ ] ⚠️ 观感登记 **#340**（⛔ 写"已验"）
-- [ ] **本批未做（⛔ 不是「已决定不做」，仍可排期）**：雷达热力等新图型 · pptx·xlsx 换肤 ·
-      主题管理界面（现在是代码声明 + 计划下拉）· pdf 装帧（pdf 是另一套渲染）
+- [ ] **本批未做（⛔ 不是「已决定不做」，仍可排期）**：雷达热力等新图型 · ~~pptx 换肤~~ ·
+      **xlsx 换肤**（仍未做）· 主题管理界面（现在是代码声明 + 计划下拉）· pdf 装帧（pdf 是另一套渲染）
       —— 用户 2026-11-03 明确：**没有拍板过不做**，这四项是**本批范围外的待办**，不是决策结论。
+      🆕 **pptx 换肤已于 2026-11-07 落地**（连同 16:9 版式重画，见下方「导出 pptx 版式重画」）。
 
 ### MCP stdio · 包缓存自愈（独立项）—— ✅ 2026-10-29 已落
 
@@ -2390,7 +2391,297 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   **没有间距变异**。pytest 侧变异 28 → 29（`scripts/mutate.py` 另一套账，⛔ 不进前端 1218）。
 - ✅ **拆壳已收口**：十四块全落（①~④ 四组整屏都在子件里，父屏只剩状态机与接缝）。
   `.vue` 改了 ⇒ `npm run build` 产物随本批提交；四组交互**未经真机点击**（见未验清单 #431~#434）。
-- 📄 全局方向（四条，含拆壳/五态/性能键盘）与实测数据：**`docs/agent-ui-global-optimization.md`**。
+- ✅ **文件屏左栏 · 卡片等高 60px**（2026-11-07，未提交；⚠️ 目视未验 ⇒ 未验清单 #440）。
+  用户原话：「左栏每一张卡片是不是可以同等高度」，拍板方案 = **固定 60px + 状态徽标**。
+  - `.fl-row` 行高**写死** 60px（⛔ `min-height`：它只抬不压，"等高"就成空话）；
+    `.fl-split .fl-row` 由 `wrap` 改 `nowrap`（折行会把「下载/删除」推到第二行、被 60px 裁掉）。
+  - 元数据行加 `.fl-meta`（`nowrap` + `ellipsis`）—— 内容是变长的（有没有「解析出 N 字」），
+    一折行就是两行，而高度写死 ⇒ 第二行被吃掉半截。
+  - 「解析失败」从各占一行的 `<div>` 改成 `.fl-top` 里的**行内徽标**，服务端那句 `error`
+    **原文仍挂在 `:title`**（⛔ 不是只画个标记）。
+  - 🆕 2026-11-07（用户：「我觉得不需要这个标识」）：另一枚中性灰「已卸下」（`.fl-detached`）
+    **整条撤下** —— 模板、CSS（含与 `.fl-bad` 共用的那条规则里的份额）、Ⓕ13 断言、
+    变异 F14 一起走；Ⓕ51 收窄到只剩「解析失败」，变异 F58 重锚到那颗 `.fl-bad`。
+    ⚠️ 服务端 `detached_at` **照旧返回**：它决定注入面（模型还读不读这份），⛔ 不是给
+    文件屏看的。`filesview_struct_check.js` 130 → **129**、变异 -1、合计 **1993 → 1992**。
+  - 装置：`filesview_struct_check.js` **114 → 118 条**（Ⓕ49~Ⓕ52）、变异 **+5**（F55~F59 如期红）；
+    `filesview_render_smoke_check.js` 的 R6/R7 锚点跟着改成新形状（`--only R6,R7` 如期红）。
+    四处计数已同步（28 份 / **1978** 条）。
+  - 🔴 **60px 装不装得下两行只有真浏览器能答** —— 判据只证明"写死了 60px"，证明不了"没被裁"。
+
+- ✅ **文件屏 · 页内编辑，第一批只放 `.md` / `.txt`**（2026-11-07，未提交；⚠️ 零目视 ⇒ 未验清单 #439）。
+  后端 `agent/attachments.py::replace_text()` + `PUT /agent/attachments/{conv}/{id}/content`；
+  前端 `FilesView.vue`（`editing` / `draft` / `draftBase` / `baseStamp` / `armedCancel`）+
+  `stores/app.js::saveAttachmentText` + `agent.css`（`.pv-edit` / `.pv-edit-foot`）。
+  - **语义**：**就地覆盖原文件**（⛔ 不是复制一份 —— 复制会让旧的那份继续挂在对话里、
+    模型同时读到新旧两版，而界面看不出来）。第一次保存前留一份 `{id}.orig.{ext}` 快照，
+    仍可下载；并发用 `updated_at` 做乐观锁（409 且**留在编辑态**，用户刚打的字不丢）。
+  - 🔴🔴 **两条静默失效已各配判据**：① 只写原字节、不重算 `.parsed.txt` ⇒ 界面新、**模型下一轮
+    读到的还是旧的**，零报错（Ⓕ44）；② 向量片的 id 是 `{附件id}#{序号}`，内容变了而片数没变
+    ⇒ `_sync` 认为「什么都不缺」⇒ 永远召回旧片段（`replace_text` 末尾整份 `_purge_vectors`，
+    pytest 第 9 节钉住）。
+  - 🔴 **为什么先只放两个后缀**：能不能页内改 = 「显示的文本能否映射回原位」×「写回的文件是否等价」。
+    `csv` 过不了第二关（`_parse_csv` 只留前 51 行）；`docx` / `xlsx` / `pdf` 的解析产物都是有损的
+    （映射与保真两关都过不了）。`REWRITABLE_EXTS` 就是那道名单（Ⓕ46）。
+  - ⛔ **截断过的预览不许进编辑态**（Ⓕ40）：`PREVIEW_MAX_CHARS` 之外的内容根本没读进来，
+    保存一次就是把后半段删掉，而界面会说「已保存」。
+  - 装置：`filesview_struct_check.js` **104 → 114 条**（Ⓕ39~Ⓕ48）、变异 **+10**（F45~F54，
+    `--only` 逐条如期红）；四处计数已同步（28 份 / **1974** 条）。
+    pytest `tests/test_agent_attachments.py` 第 9 节 **8 条**（含落表失败时磁盘回滚、
+    向量注销、`<html` 开头源码的逐字节往返、端点 200/409/400/404）。
+  - 🔴 **待办：重启 :8000** —— 这是新端点，旧进程只有 404。
+  - 🚧 **下一批（未开工）**：`docx` 段落级页内改（`<w:t>` 逐段替换），需要 5~8 人日。
+    （原先规划的 `xlsx` 单元格级已落地，见下一条。）
+
+- ✅ **文件屏 · 右栏预览整块修好 + `xlsx` 单元格级就地改**（2026-11-07，未提交；⚠️ 未目验 ⇒ 未验清单 #441）。
+  - 🔴🔴 **先修的是我自己上一批造的回归**：`FilesView.vue` 里「这一份能页内改」那句提示
+    （`pvNote`）被我写成了预览链上的 `v-else-if` ⇒ `image` / `pdf` / `sheet` / `docx`
+    **四个分支全部不可达**，右栏只剩一行提示、Vue 一条警告都不报。修法 = 编辑态与预览态
+    两个互斥的 `<template>` 块，`pvNote` 回**独立** `v-if` + 新的 `v-if` 链。
+    更糟的是旧判据 Ⓕ48 把**错误形状**逐字钉住了（写成 `v-else-if` 才绿）⇒ 已重写为
+    「两个块 + `pvNote` 独立 + `pv === 'loading'` 是新链首项」，变异 F54 同步改成把
+    `v-if` 换回 `v-else-if`（原变异改的是不存在的串，等于没测）。
+  - 后端：`utils/xlsx_patch.py::patch_cell()`（zip 内**只换 `sheetN.xml` 一个 part**，
+    其余 part 逐字节不动 —— 图表 / 图片 / 条件格式 / 样式表全部原样）+ `attachments.py::replace_cell()`
+    + `PUT /agent/attachments/{conv}/{id}/cell`。与 md/txt 一条同构：重算 `.parsed.txt`、
+    首存前留 `{id}.orig.xlsx`、`updated_at` 乐观锁 409、整份 `_purge_vectors`。
+  - 前端：`SheetPreview.vue` 内联输入框（点一格 → 聚焦 → Enter/blur 保存、Esc 取消），
+    `onSave` 是**函数 prop 不是事件** —— 只有等得到"成没成"，失败才能**留在输入框里**
+    （用户刚打的字最贵）。写成功后就地改模型而**不重解析**（重解析会因 `watch(model)`
+    把页签弹回第一张）。
+  - 🔴🔴 **回填的必须是未格式化值**：`lib/sheet.js` 现在对每格多带一个 `cell.raw`
+    （第二遍 `sheet_to_json({raw:true})`）。拿显示串 `cell.v` 回填再保存的话，
+    `"1,234.50"` / `"2026/11/7"` 会被当**文本**写进文件（数字变字符串、日期废掉），
+    而界面说「已保存」。代价如实记着：改日期时输入框里是 Excel 的**序列号**。
+  - 边界：`value` 必须是 `str`（`null` ⇒ 400，只有 `""` 才是清空）；单格上限
+    `MAX_CELL_CHARS = 32767`（超了 Excel 会弹"修复"对话框）；`.xls` 不进（OLE2 无结构写实现，
+    Ⓕ56 钉着 `=== 'xlsx'`）；损坏 zip ⇒ `BadZipFile` 转成 400 人话而非 500。
+  - 装置：`filesview_struct_check.js` **114 → 123**（Ⓕ53~Ⓕ57）、变异 **+5**（F60~F64）；
+    `sheetpreview_smoke_check.js` **15 → 18**（⑪/⑪b/⑪c，⑪b 是反控）、变异 S7/S8（S6 锚点随新标记更新）；
+    四处计数已同步（28 份 / **1986** 条）；`run_all` 28/28 绿、`npm run build` 通过。
+    pytest：`tests/test_xlsx_patch.py` 25 条 + `test_agent_attachments.py` 新增第 10 节 9 条
+    （逐 part 不变、坏 ref 不动字节、截断文件不崩、落表失败磁盘回滚、端点 200/409/400×4）。
+  - 🔴🔴 **保存成功后「再点回来就打不开」（用户实测报的，已修）**：两条写回路径返回的是
+    `_row_dict`，**没有 `conversation_id`**；而文件屏拿这个返回值**顶替列表行**
+    ⇒ 右栏之后拼出 `/attachments/undefined/<id>` ⇒ 404「会话不存在」+「读不到这份文件的内容」。
+    文件本身一个字节没坏，看着却像刚保存就丢了。修法 = `_write_row_dict()`
+    （`_row_dict` + `conversation_id`），`.md/.txt` 与 `.xlsx` **两条一起**走它；
+    判据 = 两条端点用例各 `assert new["conversation_id"] == conv`。
+  - ⚠️ **「点一格 → 存进去」这一段没有自动化覆盖**（只有 SSR 烟测证明输入框会渲染出来）。
+  - 🔴 **待办：重启 :8000** —— `PUT …/cell` 是新端点，旧进程只有 404。
+
+- ✅ **文件屏右栏 · PDF / Word 缩放**（2026-11-07，纯前端，未提交；⚠️ 未目验 ⇒ 未验清单 #442）。
+  用户原话：「doc、pdf 预览的时候显示区域为啥有点小呢，而且并不能放大缩小展示」。
+  - 根因两条，**都在默认值上**，⛔ 不是缺按钮：PDF 走浏览器自带阅读器，默认是"整页"(fit page)
+    ⇒ 纸在宽而矮的框里居中，**左右各留一条阅读器自己的深灰底**（浅色主题下也是深的，
+    用户说的"黑边"就是它）；Word 的纸按原始像素宽排（A4 ≈ 794px），栏宽不够时只能横向滚。
+  - 🔴 所以默认给了**「适应宽度」**：PDF 走 `#zoom=page-width`（⛔ 不是数字 —— 数字就是
+    "居中 + 两条边"），Word 由组件按栏宽算。两只「适应宽度」按钮都亮着就对了
+    （Ⓕ59 里那句 `fitWidth.value ? '#zoom=page-width'`，变异 F71）。
+  - PDF：`#zoom=` 这条 PDF Open Parameter（拼在 `attachmentInlineUrl` 后面）。🔴 **必须换 `key`**
+    逼 iframe 重建 —— 只改 hash 时浏览器只当锚点跳转，已加载的 PDF **不会**重新排版，
+    表现是按钮点了没反应且零报错（Ⓕ59 / 变异 F65、F66）。
+  - Word：`DocxPreview` 收 `zoom`（百分比）+ `fit`（**模式**），「适应宽度」由组件按栏宽实时算，
+    并用 `@fit-scale` 把**实际百分比**报回父屏 —— 折成一个数字送进去的话，窗口一变它就停在
+    旧值上，而按钮还亮着（Ⓕ60 / 变异 F70）。
+  - 🔴 缩放用 CSS `zoom`，⛔ 不用 `transform:scale`：后者只放大画面、内容仍按原尺寸占位
+    ⇒ 放大后右侧一片空白还滚不到（Ⓩ9 / 变异 F67）。
+  - 🔴🔴 **2026-11-07 二次现场（用户：「doc 呢，没能全屏啊」）**：`DocxPreview` 传的是
+    `className: 'pv-docx-page'` ⇒ docx-preview 把包装层渲染成 `.pv-docx-page-wrapper`；
+    而 `agent.css` 里从 2026-10-25 起写的是它的**默认**类名 `.docx-wrapper`
+    ⇒ 那两条覆盖（透明底、去投影、30px 内边距）与 `zoom:var(--docx-zoom,1)` **一条都没匹配上**，
+    Word 一直顶着它自带的灰底 + 白色小纸居中、字号原尺寸。PDF 那半当时已好，所以只报 Word。
+    Ⓩ9 原先只看"CSS 里有没有 `zoom`" ⇒ **照样绿**：判据改成把组件的 `className:`
+    与 CSS 选择器**逐字钉在一起**（新变异 F72 = 只改组件那一行、CSS 不跟）。
+    另：`measure()` 里 `querySelector('section')` 收窄成 `section.pv-docx-page`，
+    且栏宽量到 0（`v-show` 刚翻开那一帧）时限 30 帧重试 —— 拿 0 会永远回落 100%。
+  - 🆕 纸面透明 + 去投影之后与栏底连成一片 ⇒ 给纸留一道 **1px `--c-border-light`** 边
+    （用户：「稍微加一点点边框即可」；Ⓩ13 / 变异 F73）。纸是 `box-sizing:border-box`，
+    这道边吃的是纸内 1px，⛔ 不会把纸撑出栏宽。
+  - 🆕🔴 **Ctrl+滚轮缩放**（用户：「点击到对应预览区域，然后通过 ctrl+鼠标来实现放大缩小」）：
+    监听挂在 `DocxPreview` 的滚动容器 `@wheel.ctrl.prevent` ⇒ `zoomStep` ⇒ 父屏
+    `stepZoom(dir, 10)`（按钮仍是 25%）。🔴 `.ctrl` 是**载荷不是口味**：去掉它，普通滚轮
+    也会被 `.prevent` 吃掉 ⇒ 长文档滚不动、零报错（变异 F74）。PDF 那半接不了
+    （阅读器 iframe 里的滚轮不冒泡），但 Chrome/Edge 阅读器自己认 Ctrl+滚轮。
+  - 换文件复位缩放（Ⓕ61 / 变异 F68）；缩放条只给 PDF / Word（Ⓕ58 / 变异 F69）。
+  - 装置：`filesview_struct_check.js` **123 → 130**、变异 **+10**（F65~F74）计数已同步
+    （28 份 / **1993** 条）；`--docx-zoom` 已在 CSS 里声明（否则 `test_agent_css_scale.py`
+    的 token 闸当场红 —— 那个闸是对的：`var()` 引用不存在的 token 时整条声明静默失效）。
+  - ⚠️ **PDF 那半条依赖浏览器内核认 `#zoom=`**（Chrome / Edge 认，别的可能不认）。
+    不认的表现是按钮点了页面纹丝不动、零报错 —— 机器验不了，只能目验。
+
+- ✅ **文件屏右栏 · PPT 渲染后预览（.pptx → 服务端转 PDF）**（2026-11-07，**未提交**；
+  后端改了 `.py` ⇒ **需要重启 :8000**；⚠️ 未目验 ⇒ 未验清单 #443）。
+  用户原话：「目前生成的 ppt 可以渲染之后预览吗」。之前 `.pptx` 落在文本重排那一档，
+  看到的是 `_parse_pptx` 逐页抠出来的文字（版式 / 位置 / 图片全丢，像一份大纲）。
+  - 路线：**服务端转 PDF，复用已经通了的阅读器链路**（⛔ 不在前端渲染 pptx ——
+    浏览器侧没有成熟的 pptx 渲染器，PDFXjs 那一族复杂版式基本不保真）。
+  - 新模块 `utils/office_render.py`：白名单 `RENDERABLE_EXTS={"pptx"}`（docx/xlsx/pdf
+    各自已有更好的本地预览，⛔ "soffice 认什么就放什么"）、`TIMEOUT_S=60`、模块级串行锁、
+    **唯一临时 profile**（`-env:UserInstallation`，⛔ 不碰服务器既有用户目录、不受上次崩溃的锁文件影响）、
+    源文件先**复制进临时目录**再转（⛔ 不在 `data/` 下留 `.~lock.*`）。
+  - 🔴🔴 **失败一律是可读错误码**：`no_engine` / `failed` / `timeout` / `unsupported`。
+    合成一句"转不出来"的话，「服务器没装引擎」（整台机器的事，找管理员）与
+    「这份文件坏了」（换一份）就分不开了。
+  - 🔴🔴 **先写 `.part` 再 `os.replace`**：半截 pdf 会被 `is_fresh` 当成缓存**永久**发出去
+    （阅读器报"文件已损坏"，重开一百次都一样）；外加 `%PDF-` 魔数闸。
+  - 存储：`RENDER_SUFFIX = ".render.pdf"`，**派生件**（缓存，⛔ 不是事实来源），
+    与 `.parsed.txt` 同族 ⇒ `delete()` 的 `targets` 里必须一起删
+    （否则用户删掉一份敏感 pptx，转换出来的 pdf 还躺在盘上 —— 同 2026-10 那次
+    "行删了、旁挂还在"的事故）。
+  - 两条端点（`routes_agent.py`）：`GET …/{id}/render`（JSON 结论，`ok:false` 走 **200**）
+    + `GET …/{id}/render.pdf`（`application/pdf` + `inline`，**同源** ⇒ 阅读器不会被 CSP 拒嵌，
+    同 `attachmentInlineUrl` 那条的理由）。转换走 `asyncio.to_thread`（同步阻塞活，⛔ 堵事件循环）。
+  - 前端：`FilesView` 的 `.pptx` 分支 **先 prepare、`ok:true` 才 `pv='pdf'`**（复用阅读器 +
+    现成的缩放条）；`pdfSrc` 按**后缀**选 `…/render.pdf` 或 `…?inline=1`（两档都叫 `pdf`，
+    ⛔ 按 `pv` 分）；转不成 ⇒ **退回文字预览并写明原因**（⛔ 空白横幅）。
+    store 加 `prepareAttachmentRender` / `attachmentRenderUrl` 两条（路径只拼一份）。
+  - 装置：`tests/test_office_render.py` 6 条（假 `soffice` 脚本；真引擎不在 CI 镜像里）
+    + `test_agent_attachments.py` 6 条（整份 108 条全过）；
+    `filesview_struct_check.js` **129 → 134**（Ⓕ63~Ⓕ67，含**前端白名单与
+    `RENDERABLE_EXTS` 逐项相等**这条跨文件判据）、变异 **F75~F79 五条如期红**；
+    顺手修掉 5 条早就失效的旧锚点（F15/F16/F23/F38/F42，`--preflight` 原来报
+    "原文一次都没出现"）；计数已同步（28 份 / **1997** 条）。
+    pytest 变异 **R1~R4 四条如期红**（漏删转换件 / 摘掉魔数闸 / 缓存不判 mtime /
+    `…/render.pdf` 不判白名单）；模块闸用例点名补了 `/render` 与 `/render.pdf`。
+  - 🔴 **部署面**：`Dockerfile`（`python:3.11-slim-bookworm`）**没有装 LibreOffice**
+    ⇒ 生产上默认会走 `no_engine` 那一档（文字预览 + 说明）。要上渲染预览必须在镜像里
+    加安装（`libreoffice-impress` 一类，镜像会大几百 MB）。本机 macOS 有
+    `/opt/homebrew/bin/soffice`，所以本地验得到 ①。
+    ⚠️ `.doc`（97-2003）的降级解析找的是**同一个** `soffice` —— 装了它两处同时可用。
+
+- ✅ **导出 pptx 版式重画（"太丑"那一批）**（2026-11-07，**未提交**；后端 `.py` 改了 ⇒
+  **需要重启 :8000**）。用户原话：「目前生成的 ppt 太丑了，能优化吗」。
+  - 四个真病根（前两条比配色更致命）：
+    ① python-pptx 默认模板是 **4:3**、坐标全按 10×7.5 英寸排 ⇒ 投影仪上两条黑边、版式溢出；
+    ② 分页只认 `#` ⇒ 报告模板「`# 标题` + `## 章节`」**整份挤成一页**；
+    ③ `Table Grid` 裸表 + ECharts 默认色板；④ 图片绝对定位、与文字重叠。
+  - 版式：**16:9**（13.333×7.5）· 封面（左侧色条 + 40pt 大标题 + accent 细线 + 副标题）·
+    内容页（accent 短条 + 26pt 标题 + 发丝线 + 页脚「标题 / 页码」）·
+    指标条（圆角卡片，`tint(accent, .10)`）· 表格（表头底白字、斑马纹、细边框、
+    **按内容量选字号** 14→9pt、数字列右对齐）· 图片居中加细边框。
+  - 🔴 放不下**拆页**（标题加「（续）」、正文 14pt），⛔ 不缩到豆腐块 —— 投影上小字=没字。
+  - 🔴 **演示稿没有"无色版"**：`theme=None` 用 `doc_theme.DEFAULT_THEME`（business）；
+    docx/pdf 的 `theme=None` 仍是逐字节一致的历史行为，⛔ 别把兜底扩散过去。
+  - 🔴 `_plain` 剥掉行首 `>`（报告正文首行 `> 报告模板：…` 的引用符会原样印上封面）；
+    只影响 `_plain`（docx/pdf 的正文段落走 `_runs`/`_html` ⇒ 历史字节不变）。
+  - 装置：`test_doc_export.py` +4 条（16:9 & 主题上色 / 无主题兜底色 / 报告形状封面 /
+    长节拆页）；变异 **D5~D9 五条如期红**（只按 # 分页 / 退回 4:3 / 表头底色用斑马纹 /
+    首屏不排封面 / 不剥引用符）。7 份 grep 出的相关测试文件全过
+    （doc_export 38 + report_theme 15 + spec/layout/chart 231 + cover 11）。
+  - ⚠️ 视觉我用 `/opt/homebrew/bin/soffice` → PDF → PNG 逐页看过（封面/指标条/表格/图片/续页）；
+    **App 里点导出那条路未目验**。`Dockerfile` 仍无 LibreOffice（那是渲染预览那条的事，
+    与导出无关 —— 导出只用 python-pptx，不需要 soffice）。
+
+- ✅ **新增导出格式「网页演示稿 `.html`」+ 文件屏内预览**（2026-11-07，**未提交**；后端 `.py`
+  改了 ⇒ **需要重启 :8000**；前端 `npm run build` 已跑、产物未提交，**硬刷新即可**）。
+  用户原话：「用 HTML 当演示/预览的载体」。目的：**不依赖 LibreOffice 也能在 App 里看到
+  真版式**（pptx 预览那条要求服务器装 soffice，Docker 里没有）。
+  - 生成：`doc_export._write_html_deck()` —— **纯字符串、同步、零依赖**（调度链路与
+    `_missing("html")` 都因此为空）。版式**与 pptx 同源**：同一套 `_pptx_sections` +
+    `_kpi_group` + `_pptx_split`（14pt 拆页）⇒ 封面/内容页/指标条/表格分页规则**逐条一致**。
+  - 页面：`<style>` 全内联、`aspect-ratio:16/9`、`scroll-snap` 竖滚翻页、方向键 /
+    PageDown/PageUp/Home/End 内联脚本；`@media print` 走 `@page{size:A4 landscape}`。
+    ⛔ 无任何外链（`<link>` / `<script src>` / 网络字体 / CDN）—— 产物要能离线双击打开。
+  - 🔴 模型文本一律转义后输出（`<script>alert(1)</script>` 实测被转成字面量）；
+    图片走 `data:` URI 内联；数字列按 `_NUM_CELL_RE` 右对齐 + `tabular-nums`。
+  - 🔴 **主题不是可选装饰**：`theme=None` 回落 `DEFAULT_THEME`（业务蓝）；CSS 里
+    `primary/accent/head_bg/head_fg/tint(accent,.10)` 全部由 `doc_theme` 生成 ——
+    `test_report_theme` 的 `_WRITERS` AST 闸门同步把 8 个 `_deck_*` 函数纳入
+    （写死 hex / `RGBColor` 照样红）。
+  - 接口面三处：`EXPORT_FORMATS` 加 `html` · `REPORT_FORMATS` 加 `html`（报告模板可选；
+    三条报错文案同步改成 `pdf/pptx/html/png`） · `runner.render_chart` 把 `html` 并进
+    "要画图"那一档 · `_MEDIA_TYPES["html"]="text/html; charset=utf-8"`
+    （下载走 `Content-Disposition: attachment`，⛔ 不在站内当页面渲染）。
+  - 前端：`ReportsView` 导出下拉新增「网页演示（.html）」；`FilesView` 新增 `pv==='deck'`
+    一档 —— **先用 `attachmentBlob()` 取文本，再用 `<iframe :srcdoc>` 沙箱渲染**。
+    🔴🔴 **为什么必须 `srcdoc`**：同源的 `text/html` 响应带 `X-Frame-Options: DENY` +
+    `default-src 'self'`（`middleware/security.py`），`blob:` 文档**继承创建者页面的 CSP**
+    ⇒ 两种常规 iframe 都被拦。`srcdoc` 不走 `frame-src`，配 `sandbox="allow-scripts"`
+    （**刻意不给 `allow-same-origin`**）⇒ 稿子的脚本在**不透明源**里跑，读不到 App 的
+    cookie / DOM。⛔ 绝不能改成 `v-html`（那等于在 App 源里执行稿内脚本）。
+    ⚠️ 该分支必须排在 `ext === 'pdf'` **之前** —— 结构检查里 `pdfSeg` 是 pdf→isImage 的
+    切片，把 html 分支塞进去会连带失败。
+  - 装置：`test_doc_export.py` +5 条（自包含 3 页含封面 / 无外链 / 指标条+数字右对齐 /
+    模型文本转义 / 图片 data-URI）；变异 **D10~D13 四条如期红**（指标条恒不渲染 /
+    封面类名摘掉 / 图片分支变空壳 / 段落转义摘掉）。前端
+    `filesview_struct_check.js` **134 → 135 条**（Ⓕ80：`srcdoc`+`sandbox` 且**不含**
+    `allow-same-origin`、html 分支在 `attachmentBlob` 之后置 `deck`、⛔ 无 `v-html`），
+    变异 **F80 如期红**且逐字节还原。`run_all` **28 份 / 1998 条**全绿。
+  - ⚠️ 我用 playwright 截了封面 / 指标条 / 表格三页看过（深蓝左条、accent 细线、引用符
+    已剥、表头白字斑马纹）；**App 里 FilesView 的 deck 预览未目验**（⇒ `pending-browser-verification`）。
+  - ⚠️ 已知未做：`doc_parser` **没有 html 分支** —— 导出的 `.html` 若被重新上传进会话，
+    会落到纯文本档（标签原样显示）。本条只服务「导出 + 预览」，不影响判据。
+
+- ✅ **文件分享（匿名只读链接 · 可设时长）**（2026-11-07，**未提交**；后端 `.py` 改了 ⇒
+  **需要重启 :8000**；新表 `file_shares` ⇒ alembic 托管的库要 `alembic upgrade head`；
+  前端 `npm run build` 已跑、产物未提交；⚠️ 未目验 ⇒ 未验清单 #445）。
+  用户原话：「我想在所有的文件，都加上一个分享的按钮，可以设定分享的时间」；
+  三处口径由用户拍板：**任何拿到链接的人**（无需登录）· **预设几档**（1 小时 / 1 天 /
+  7 天 / 30 天 / 永久）· 分享页**在线预览 + 下载**。
+  - 模型照抄既有卡片/看板分享：**sid 即凭证**（`uuid4().hex`，128bit）· 到期按
+    「不存在或已过期」一律 404（⛔ 不暴露"这条存在过"）· 撤销仍要登录且只认建链接的人。
+  - 新表 `file_shares`（`models/utilities.py`）+ 迁移 `b8f2d4e6c1a3`（幂等 `_has_table` 守卫，
+    **当前唯一 head**）；`utils/file_share_store.py` 收全部读写。
+  - 🔴🔴 **`expires_at` 三态**：`NULL` = **永久**（选「永久」落 0 小时）/ 未来 / 过去。
+    把 NULL 当过期 ⇒ 永久链接当场打不开，且任何地方都不报错。
+  - 🔴🔴 **公开面只回这一份文件**：`public_dict` 不带 tenant / owner / 会话 id / 附件 id；
+    `path_for` 只用记录自己的四元组拼路径（`shared_path`，三道穿越判），⛔ 不接受调用方传路径。
+  - 🔴🔴 **内联白名单不含 `text/html` / `image/svg+xml`**（能在本站源里执行脚本）；
+    `.html` 演示稿的分享页预览走「取文本 + iframe `srcdoc` 沙箱」，与文件屏同一条口径。
+    `Cache-Control: no-store` —— 否则浏览器/CDN 一缓存，到期就形同虚设。
+  - 级联：删附件 / 清空会话 / TTL purge / 空间注销 **四条都撤链接**
+    （`attachments.py` 里懒引用 `file_share_store`，失败只 warning ⛔ 不带崩删除）。
+  - 模块闸：公开读面 `GET /api/v1/file-shares/…` 进 `NON_MODULE_ROUTES`
+    （模块关掉时链接照样能打开）；建/撤仍在 `/api/v1/agent/attachments/…` 的 `_GATE` 下。
+  - 前端：`FilesView` 每行 下载 / **分享** / 删除；浮层 `Teleport` 到 body，**点开先读**
+    当前状态（⛔ 打开就生成）；五档时长；链接显示 `location.origin + /fs/{sid}`（复制绝对
+    地址，走 `lib/clipboard.js` 两路复制）；撤销**两击**（⛔ `confirm()`）。
+  - 公开页 `static/fileshare.html`（`/fs/{sid}`）：文件名 / 大小 / 有效期 + 下载；
+    预览分 `pdf` / `image` / `text` / `html`（srcdoc 沙箱）/ 仅下载五档。
+  - 🆕 2026-11-07 用户：「分享出去的文件都支持预览吗？能做到吗。再就是预览页面能不能
+    占据屏幕大点」—— 两件一起做了：
+    - **页面铺满视口**：`100dvh` 三行布局（顶栏 / 预览 / 无），`min-height:0` 让 iframe
+      自己滚；旧的 980px 居中卡片撤掉；另加「全屏」按钮（`requestFullscreen`）。
+    - **原字节读不了的档也有预览**：`public_dict` 多下发两个**服务端判出来的事实** ——
+      `text_preview`（`{id}.parsed.txt` 在）与 `render_pdf`（后缀可转**且**这台机器装了
+      `soffice`）。`raw` 端点加 `?as=text`（发解析产物，`X-Truncated: 1` 如实标截断）
+      与 `?as=pdf`（`ensure_pdf` 转到 `{id}.render.pdf`，匿名面也有全局串行闸 + 缓存）；
+      新增 `GET /api/v1/file-shares/{sid}/prepare`（JSON 说结论，照
+      `prepare_attachment_render` 的先例）。
+    - 页面选路：pdf/图片/纯文本/html 照旧 → **docx 在页内真排版** → `render_pdf` 先试 PDF
+      → `text_preview` 给文字（**必须写明「版式没有保留」**）→ 都没有才「只能下载」。
+    - 🆕 **docx 走 docx-preview**（用户当天分享一份 `.docx` 报告，看到"文字、版式不保留"
+      后回「？？」）：与「文件」屏**同一个库、同一组选项**（`renderHeaders/Footers/
+      Footnotes/Endnotes=false`、`useBase64URL=true`、按分页符断页），「适应宽度」量纸原宽
+      再算比例（量前先把 zoom 归 1）。库是**仓库自带**的两份：
+      `static/js/lib/jszip`（3.10.2）+ `static/js/lib/docx-preview`（0.4.1），
+      🔴 **必须先 jszip 后 docx-preview**（后者加载时读 `window.JSZip`）。
+      这条路**不依赖服务器装 LibreOffice**（生产镜像没有）。`.doc`（OLE2）它读不了，仍退文字。
+    - 路径复用同一份实现：`attachments.py` 新增 `shared_text_path` / `shared_render_path`，
+      `text_path_of` / `render_pdf_path_of` 委托过去（同 `path_of` → `shared_path`）。
+    - 🆕 **`.md` 默认给渲染后的样子**（用户当天追问「分享出去之后还能看到渲染后的效果吗」）：
+      顶栏多一颗「源码 / 渲染」切换。库**只用仓库自带的** `lib/marked` + `lib/dompurify`
+      （CSP `script-src 'self'`，⛔ CDN），按需注入、加载失败退纯文本。
+      🔴 与前端 `lib/md.js` 同源的两道安全：① 源文本 `<` 全转义（根除原始标签注入）；
+      ② `DOMPurify.sanitize`（拦 `javascript:` 这类**不含 `<`** 的 URL 注入）——⛔ 少一道都不算数。
+      正文排成 900px 可读栏，外链一律 `target=_blank rel=noopener`。
+  - 🆕🔴 **时长档"点击没反应"**（用户报障）：`.tk-btn` **全仓没有通用的 `on` 规则**
+    （只有 `.pv-sheet-tabs` / `.rpt-wiz-cardfoot` 两处按屏私有）⇒ 点档位只换了内存里的
+    `shareHours`、屏上一个像素不动，看着就是按钮坏了。补 `.fl-share-opts .tk-btn.on`
+    与 `.fl-row .tk-btn.on`；结构检查 Ⓕ87 + 变异 F86 钉住。
+  - 🆕🔴 **分享管理不同步**（用户报障）：`GET /shares/list` 现在**合并**卡片/整板与文件分享
+    （文件那条 `kind:"file"`、`question=filename`、**带 `url:"/fs/{sid}"`**）；
+    新增 `DELETE /api/v1/file-shares/{sid}`（登录、按租户、**含已过期**）。
+    门户 `share-list-modal` 按 `kind` 选端点与地址（删除 ⛔ 再拼 `/shares/...`，
+    复制 ⛔ 再拼 `/share/...`），徽标多一档「文件」。
+  - 装置：`tests/test_file_share.py` **31 条**（存储层/预览事实 12 + 公开端点 10 + 登录面/管理面 6
+    + 分享页形状 3；`?as=text` / `?as=pdf` / `/prepare` 三条都有用例，转换用假 `ensure_pdf`）；
+    `test_agent_attachments.py` / `test_module_routes_coverage.py` / `test_agent_css_scale.py`
+    **全绿**；`filesview_struct_check.js` **135 → 142**（Ⓕ81~Ⓕ87）、变异 **F81~F86 六条如期红**；
+    计数四处已同步（28 份 / **2005** 条）。
+
+- 📄 全局方向（四条，含拆壳/五态/性能键盘）与实测数据：**`docs/agent-ui-global-optimization.md`**.
 
 _以下为立项时的原始判断（2026-11-06，保留作对照）_
 

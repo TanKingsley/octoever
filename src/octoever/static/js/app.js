@@ -5486,18 +5486,26 @@ app.component('share-list-modal', {
     expiryStyle(s) { if(!s.expires_at) return {color:'var(--success)',fontWeight:600}; if(s.expires_at<this.nowStr()) return {color:'var(--danger)',fontWeight:600}; return {color:'var(--text-dim)'}; },
     expiredCount() { var n=this.nowStr(); return this.shares.filter(s=>s.expires_at&&s.expires_at<n).length; },
     delClick(s) {
-      if (this.delArmId===s.id) { this.delArmId=null; this.del(s.id); return; }
+      if (this.delArmId===s.id) { this.delArmId=null; this.del(s); return; }
       this.delArmId=s.id; var self=this;
       setTimeout(function(){ if(self.delArmId===s.id) self.delArmId=null; }, 3000);
     },
-    async del(sid) { try{ await fetch('/api/v1/shares/'+sid,{method:'DELETE'}); await this.load(); }catch(e){} },
+    /* 🆕 2026-11-07 文件分享：删除端点与打开地址都按 `kind` 分 ——
+       文件那条是 `/api/v1/file-shares/{sid}` + `/fs/{sid}`，卡片/整板是另一套。
+       ⛔ 别再按 id 拼 `/shares/...`：文件分享会 404，而列表里看着一切正常。 */
+    delUrl(s) { return s.kind==='file' ? '/api/v1/file-shares/'+s.id : '/api/v1/shares/'+s.id; },
+    async del(s) { try{ await fetch(this.delUrl(s),{method:'DELETE'}); await this.load(); }catch(e){} },
     async clearExpired() {
       var n=this.nowStr();
       var expired=this.shares.filter(s=>s.expires_at&&s.expires_at<n);
-      for (const s of expired) { try{ await fetch('/api/v1/shares/'+s.id,{method:'DELETE'}); }catch(e){} }
+      for (const s of expired) { try{ await fetch(this.delUrl(s),{method:'DELETE'}); }catch(e){} }
       await this.load();
     },
-    copy(sid) { navigator.clipboard.writeText(location.origin+'/share/'+sid); this.copiedId=sid; var self=this; setTimeout(function(){ if(self.copiedId===sid) self.copiedId=null; }, 2000); },
+    kindText(k) { return k==='board'?'整板':k==='file'?'文件':'卡片'; },
+    kindStyle(k) { return k==='board'?{color:'var(--primary)',background:'var(--primary-light)'}
+      :k==='file'?{color:'#15803d',background:'#dcfce7'}
+      :{color:'#b45309',background:'#fef3c7'}; },
+    copy(s) { navigator.clipboard.writeText(location.origin+(s.url||'/share/'+s.id)); this.copiedId=s.id; var self=this; setTimeout(function(){ if(self.copiedId===s.id) self.copiedId=null; }, 2000); },
   },
   mounted() { this.load(); },
   watch: { open(v) { if(v)this.load(); } },
@@ -5509,13 +5517,13 @@ app.component('share-list-modal', {
     </div>
     <div v-if="loading" style="text-align:center;padding:30px"><span class="spinner"></span></div>
     <div v-else style="overflow-y:auto;flex:1">
-      <div v-if="!shares.length" style="text-align:center;padding:40px;color:var(--text-muted);font-size:13px">暂无分享记录，看板卡片或查询结果点击「分享」即可创建</div>
+      <div v-if="!shares.length" style="text-align:center;padding:40px;color:var(--text-muted);font-size:13px">暂无分享记录，看板卡片、查询结果或「文件」屏里的文件点击「分享」即可创建</div>
       <div v-for="s in shares" :key="s.id" style="display:flex;align-items:center;padding:9px 10px;border-bottom:1px solid var(--border);gap:10px;font-size:11px">
-        <span v-if="s.kind" style="flex-shrink:0;font-size:9px;padding:1px 7px;border-radius:8px;font-weight:600" :style="s.kind==='board'?'color:var(--primary);background:var(--primary-light)':'color:#b45309;background:#fef3c7'">{{ s.kind==='board'?'整板':'卡片' }}</span>
+        <span v-if="s.kind" style="flex-shrink:0;font-size:9px;padding:1px 7px;border-radius:8px;font-weight:600" :style="kindStyle(s.kind)">{{ kindText(s.kind) }}</span>
         <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="s.question">{{ s.question||(s.kind==='board'?'整板分享':'未命名卡片') }}</span>
         <span style="font-size:9px;color:var(--text-dim);flex-shrink:0">{{ s.created_at?.slice(0,10) }}</span>
         <span style="font-size:10px;flex-shrink:0" :style="expiryStyle(s)">{{ expiryText(s) }}</span>
-        <button @click="copy(s.id)" title="复制链接" style="flex-shrink:0;font-size:10px;padding:3px 8px;border:1px solid;border-radius:5px;cursor:pointer" :style="{color:copiedId===s.id?'var(--success)':'var(--primary)',borderColor:copiedId===s.id?'var(--success)':'var(--primary)',background:'none'}">{{ copiedId===s.id?'已复制':'复制' }}</button>
+        <button @click="copy(s)" title="复制链接" style="flex-shrink:0;font-size:10px;padding:3px 8px;border:1px solid;border-radius:5px;cursor:pointer" :style="{color:copiedId===s.id?'var(--success)':'var(--primary)',borderColor:copiedId===s.id?'var(--success)':'var(--primary)',background:'none'}">{{ copiedId===s.id?'已复制':'复制' }}</button>
         <button @click="delClick(s)" :title="delArmId===s.id?'确认删除':'删除'" style="flex-shrink:0;font-size:10px;padding:3px 8px;border:1px solid;border-radius:5px;cursor:pointer;font-weight:600" :style="delArmId===s.id?{color:'#fff',background:'var(--danger)',borderColor:'var(--danger)'}:{color:'var(--danger)',borderColor:'var(--danger)',background:'none'}">{{ delArmId===s.id?'确认删除':'删除' }}</button>
       </div>
     </div>

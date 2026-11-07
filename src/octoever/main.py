@@ -773,6 +773,18 @@ if static_dir.exists():
         content = content.replace(_CACHE_VER_PLACEHOLDER, _cache_version())
         return Response(content=content, media_type="text/html")
 
+    @app.get("/fs/{sid}", include_in_schema=False)
+    async def file_share_page(sid: str):
+        """🆕 2026-11-07 **文件分享页**（匿名只读）。
+
+        只回一个静态壳：sid 由前端从地址栏取，再去 `/api/v1/file-shares/{sid}`
+        拿元数据与字节。⛔ 服务端**不在这里**判过期 / 判存在 —— 壳与数据分开，
+        过期时前端能显示一句"链接已失效"，而不是一个 404 页。
+        """
+        content = (static_dir / "fileshare.html").read_text()
+        content = content.replace(_CACHE_VER_PLACEHOLDER, _cache_version())
+        return Response(content=content, media_type="text/html")
+
 
 def _init_wizard():
     """交互式配置向导 ── 生成 .env 文件。"""

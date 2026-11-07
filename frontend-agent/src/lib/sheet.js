@@ -115,10 +115,25 @@ export function normalizeWorkbook(wb, caps = SHEET_CAPS) {
     const raw = XLSX.utils.sheet_to_json(ws, {
       header: 1, raw: false, defval: '', blankrows: true,
     })
-    const rows = raw.slice(0, caps.maxRows).map(r => {
+    /* 🔴 `raw`（**未格式化**的值）必须跟着每格一起给 —— 页面内改格子时回填的是它，
+       ⛔ 不是 `v`。`v` 是 `raw:false` 的**显示串**：数字 `1234.5` 在千分位格式下是
+       `"1,234.50"`、日期是 `"2026/11/7"`。拿显示串回填再保存，服务端会把
+       `"1,234.50"` 当**文本**写进单元格（`_looks_numeric` 过不了逗号）——
+       数字变成字符串、日期变不成日期，而界面上「已保存」。
+       ⚠️ 代价如实记着：日期在文件里本来就是个**序列号**，改它时输入框里显示的就是
+       那个数字（如 `45678`）。这是 Excel 的存储形态，不是显示 bug。 */
+    const rawVals = XLSX.utils.sheet_to_json(ws, {
+      header: 1, raw: true, defval: null, blankrows: true,
+    })
+    const rows = raw.slice(0, caps.maxRows).map((r, ri) => {
       const out = []
+      const rv = rawVals[ri] || []
       for (let c = 0; c < Math.min(colsTotal, caps.maxCols); c++) {
-        out.push(normCell(r[c], caps))
+        const cell = normCell(r[c], caps)
+        const x = rv[c]
+        cell.raw = (x === null || x === undefined || typeof x === 'object')
+          ? cell.v : x
+        out.push(cell)
       }
       return out
     })

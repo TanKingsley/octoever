@@ -90,7 +90,7 @@ assert(!!bComp && bComp.status === 0 && !!compFile,
 async function main() {
   if (!libFile || !compFile || (bLib && bLib.status !== 0) || (bComp && bComp.status !== 0)) {
     // ⛔ 不抛：报红，让"构建失败"这件事在 ✗ 行里看得见（早退也必须走 report()）。
-    for (const n of ['②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩']) {
+    for (const n of ['②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪']) {
       assert(false, `${n} 🔴 上面两条构建没成功，没法判（记红，⛔ 不记"跳过"）`)
     }
     return
@@ -107,8 +107,8 @@ async function main() {
   // ⚠️ 用本仓 node_modules 里的那份（⛔ 不是另装一个）：夹具必须与线上同一版行为。
   const XLSX = require(path.join(ROOT, 'node_modules', 'xlsx'))
 
-  async function render(model) {
-    const app = createSSRApp(Comp, { model })
+  async function render(model, extra = {}) {
+    const app = createSSRApp(Comp, { model, ...extra })
     try { return { html: await renderToString(app), err: null } }
     catch (e) { return { html: '', err: e } }
   }
@@ -221,6 +221,22 @@ async function main() {
   assert(r1.html.includes('第二张') && /class="rn"[^>]*>1</.test(r1.html),
     '⑩ 🔴 两张表的**页签**与行号列真的渲出来了 —— 模型对、模板没接上的话，'
     + '用户只看到一张表、且没有任何"位置"')
+
+  /* ⑪ 🆕 2026-11-07 改一格：`editable` 真的接到了模板上，且回填用的是**存储值**。
+     ⚠️ 这条钉的是一次真事故：`cellTitle` 里写了裸 `editable.value`（props 必须在
+     `props.editable` 上）⇒ 整块渲染抛 `editable is not defined`，而 build 与
+     结构断言**全绿**（那是运行期错误）。 */
+  const ed = await render(m1, { editable: true })
+  const ro = await render(m1, { editable: false })
+  assert(!ed.err && /class="[^"]*cell-on/.test(ed.html),
+    '⑪ 🔴 `editable` 为真时格子带 `cell-on`（可改要看得出来）—— 传了 prop 却没接进模板'
+    + `（实得 err=${ed.err ? String(ed.err.message).split('\n')[0] : '无'}）`)
+  assert(!ro.err && !/cell-on/.test(ro.html),
+    '⑪b 🔴 阳性对照：`editable` 为假时**没有** `cell-on` —— 少了这条，上面那句'
+    + '"可改看得出来"可能只是类名常显（恒真）')
+  assert(String(s0.rows[1][2].raw) === '46320',
+    '⑪c 🔴 日期格的 `raw` 是**存储值** 46320（⛔ 显示串 `2026-10-25`）—— 回填显示串再'
+    + `保存，日期就变成文本了（实得 ${JSON.stringify(s0.rows[1][2].raw)}）`)
 }
 
 function report() {
@@ -275,9 +291,20 @@ const MUTATIONS = [
 
   ['S6 单元格改用 `v-html`（上传表格里的标签在本源里变成元素）',
    'src/components/SheetPreview.vue',
-   [['            <td v-for="(cell, ci) in row" :key="ci"\n'
-     + '                :title="cell.title || null">{{ cell.v }}</td>',
-     '            <td v-for="(cell, ci) in row" :key="ci"\n'
-     + '                :title="cell.title || null" v-html="cell.v"></td>']],
+   [['              <template v-else>{{ cell.v }}</template>',
+     '              <template v-else><span v-html="cell.v"></span></template>']],
    '⑤ 🔴'],
+
+  ['S7 🆕 可改的格子看不出来（`cell-on` 类没了 ⇒ 用户不知道哪里能点）',
+   'src/components/SheetPreview.vue',
+   [["                :class=\"{ 'cell-on': editable && !saving }\"\n",
+     "                :class=\"{}\""]],
+   '⑪ 🔴'],
+
+  ['S8 🆕 回填改成显示串（`cell.raw = cell.v` ⇒ 日期/千分位写回去变成文本）',
+   'src/lib/sheet.js',
+   [["        cell.raw = (x === null || x === undefined || typeof x === 'object')\n"
+     + "          ? cell.v : x\n",
+     "        cell.raw = cell.v\n"]],
+   '⑪c 🔴'],
 ]
