@@ -1990,75 +1990,12 @@
     </section>
 
     <!-- ══════════════════════════════════════════════════════════ 运行记录 -->
-    <section v-else class="rpt-sec">
-      <h3 class="rpt-h3">运行记录</h3>
-      <p class="rpt-hint">每次生成（对话 / 即时 / 定时）都留一行，失败也在。点开看每个槽位取到了什么。</p>
-
-      <div v-if="runState === 'loading'" class="tk-dim">正在读取运行记录…</div>
-      <div v-else-if="runState === 'error'" class="chat-banner err" style="margin:0;">
-        <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
-        <div><b>运行记录读取失败</b><br>{{ runErr }}</div>
-        <button class="tk-btn" @click="loadRuns">重试</button>
-      </div>
-      <div v-else-if="!runs.length" class="tk-dim">还没有运行记录。</div>
-      <!-- 🆕 R3：运行记录 = 表格（时间 / 触发 / 模板 / 状态 / 缺口 / 谁），点行展开逐槽位证据。
-           🔴 失败也在表里，⛔ 不筛掉 —— 证据链的价值就在于"坏的那次也留痕"。
-           🆕 批 C：「缺口」列的数由服务端从 `gaps_json` **现算**下发（`gap_count` + `gap_note`）。
-           🔴 三态：`0` = 这次一个缺口都没有 · 非 0 = 有几个槽位缺数据 ·
-           **不是数字** = 不知道（旧记录 / 这次没采 / 记录读不出来），此时照 `gap_note` 写一句，
-           ⛔ 别画成 0 —— "没有记录"与"没有缺口"是两件相反的事。
-           ⚠️ 仍然**没有「耗时」列**：这张表压根没存开始/结束时间，⛔ 别用 `created_at` 反推。 -->
-      <div v-else class="rpt-tablewrap">
-        <div class="rpt-tablecard">
-        <table class="rpt-table rpt-runs">
-          <thead>
-            <tr>
-              <th>时间</th><th>触发</th><th>模板 / 标题</th><th>状态</th><th>缺口</th><th>谁</th>
-              <th class="rpt-th-act">明细</th>
-            </tr>
-          </thead>
-          <tbody>
-            <template v-for="r in runs" :key="r.id">
-              <tr class="rpt-tr" :class="{ open: auditRow && auditRow.id === r.id }"
-                  tabindex="0" @click="openAudit(r)"
-                  @keydown.enter.prevent="openAudit(r)">
-                <td class="rpt-td-name">
-                  <span class="rpt-caret" aria-hidden="true">▸</span>{{ r.created_at }}
-                </td>
-                <td>{{ triggerText(r.trigger) }}</td>
-                <td>{{ r.title || templateName(r.report_id) }}</td>
-                <!-- 🔴 三档不是两档：`partial` = 有槽位缺数据但整份出来了，
-                     把它写成「成功」是谎报「一份都没有缺」。 -->
-                <td><span class="rpt-st" :class="runStatusCls(r.status)">{{ runStatusText(r.status) }}</span></td>
-                <!-- 🆕 批 C：缺口数。判据是 `typeof === 'number'`（⛔ 不是 `=== null`）：
-                     老后端根本没有这个字段，`undefined` 会被"非 null"放行 ⇒ **整列谎报「无」。**
-                     不知道就照实写「不知道」，⛔ 不写 0（见 `_gap_count_of` 的三态）。 -->
-                <td>
-                  <span v-if="typeof r.gap_count !== 'number'" class="tk-dim">{{ r.gap_note || '未记录' }}</span>
-                  <span v-else-if="r.gap_count" class="rpt-gap-n">{{ r.gap_count }}</span>
-                  <span v-else class="tk-dim">无</span>
-                </td>
-                <td>{{ r.username }}</td>
-                <td class="rpt-td-act">
-                  <!-- 🆕 BR-5：产物下载。`has_file` 由服务端给（`''` = 没有归档文件，
-                       归档失败 / 早于本次升级那次 / 生成时没落盘），⛔ 别用 status 反推
-                       「成功就一定有文件」。 -->
-                  <!-- 🔴 `@click.stop`：整行 `@click` 是「看审计」，不拦就一点下载
-                       顺手把审计详情也展开/收起（本仓在报告屏踩过一次）。 -->
-                  <a v-if="r.has_file" class="rpt-dl"
-                     :href="app.reportRunFileUrl(r.id)" download
-                     :title="'下载 #' + r.id + ' 的产物'"
-                     @click.stop>下载</a>
-                  <span class="rpt-act-sep" v-if="r.has_file"> · </span>
-                  {{ auditRow && auditRow.id === r.id ? '审计详情已打开' : '看审计' }} · #{{ r.id }}
-                </td>
-              </tr>
-            </template>
-          </tbody>
-        </table>
-        </div><!-- /.rpt-tablecard -->
-      </div>
-    </section>
+    <!-- 🧩 拆壳（2026-11-07）：这一节整体搬进 `components/ReportRunsTable.vue`。
+         它自带三个态 + 表格 + 行上两个动作，与左栏/右栏的表单状态零耦合。
+         ⚠️ 搬动时交互与样式一句没改；结构检查靠 `SOURCES` 合并读那一份。 -->
+    <ReportRunsTable v-else :state="runState" :err="runErr" :rows="runs"
+                     :templates="templates" :active-id="auditRow && auditRow.id"
+                     @retry="loadRuns" @open="openAudit" />
 
 
     <!-- ══════════════════════════════════════════ 指标预览弹窗（🆕 批 B / PRD §5.3）
@@ -2386,13 +2323,17 @@ import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import ReportAuditDialog from '../components/ReportAuditDialog.vue'
 import ReportFreeDrawer from '../components/ReportFreeDrawer.vue'
+import ReportRunsTable from '../components/ReportRunsTable.vue'
 import { relTime } from '../lib/reltime.js'
 /* 🆕 批 B：预览弹窗的「图表」Tab。🔴 只用 `mountOption` 把**服务端给的** option 画出来，
    ⛔ 这里（或任何前端）都不建 option —— 见 `lib/chart.js` 模块头那条红线。 */
 import { mountOption } from '../lib/chart.js'
 /* 🆕 2026-10-30：纯文案映射与剪贴板实现搬去 `lib/`（审计详情弹窗拆成组件时要共用）。
    ⚠️ 模板里的调用名**没变** —— 只是定义从本文件挪走。 */
-import { runStatusText, runStatusCls, slotKindText, triggerText, nextFireText, templateNameOf } from '../lib/report-text.js'
+/* 🔴 `runStatusText` / `runStatusCls` / `triggerText` 自 2026-11-07 起只有
+   `ReportRunsTable.vue` 在用（运行记录那一节已拆出去）⇒ 本文件不再导入它们。
+   `templateNameOf` 仍在本文件（计划表里的「哪份」）。 */
+import { slotKindText, nextFireText, templateNameOf } from '../lib/report-text.js'
 import { writeClipboard } from '../lib/clipboard.js'
 /* 🆕 2026-11-04：预览里的示意图（Mermaid）。🔴 与对话屏 / 「文件」屏用**同一份**
    `lib/mermaid.js`（它自己从 `/static` 取那份 `mermaid.min.js`，⛔ 不装 npm 包）；

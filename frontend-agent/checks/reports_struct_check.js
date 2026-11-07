@@ -64,7 +64,7 @@ const strip = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm
    ⚠️ 顺序有意义：`tplSrc.indexOf(A) < tplSrc.indexOf(B)` 这类"先后"断言只在同一份文件内比较；
    跨文件比先后没有意义（拼接口处会得到假结论）。 */
 const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
-  'src/components/ReportFreeDrawer.vue']
+  'src/components/ReportFreeDrawer.vue', 'src/components/ReportRunsTable.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 const descs = sources.map((s) => ({ ...s, desc: sfc.parse(s.src, { filename: s.rel }).descriptor }))
 const src = sources[0].src
@@ -3004,7 +3004,7 @@ const MUTATIONS = [
    '不再用 `.ext-sk-mask`'],
 
   ['RM7 🔴 运行记录凭空加一列「耗时」（后端没这个字段 ⇒ 只能编）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportRunsTable.vue',
    [['<th>时间</th><th>触发</th><th>模板 / 标题</th><th>状态</th><th>缺口</th><th>谁</th>',
      '<th>时间</th><th>触发</th><th>模板 / 标题</th><th>状态</th><th>耗时</th><th>缺口</th><th>谁</th>']],
    '不许有「耗时」列'],
@@ -3357,19 +3357,19 @@ const MUTATIONS = [
    '起止时间必须灰着'],
 
   ['RB6 🔴🔴 下载入口改用 `status` 反推（归档失败那次照样出按钮 ⇒ 点了 404）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportRunsTable.vue',
    [['<a v-if="r.has_file" class="rpt-dl"', '<a v-if="r.status === \'ok\'" class="rpt-dl"']],
    '下载入口必须 `v-if="r.has_file"`'],
 
   ['RB7 🔴🔴 视图里自己拼下载路径（两处各拼一次，路由一改就是"点得动、404"）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportRunsTable.vue',
    [[':href="app.reportRunFileUrl(r.id)" download',
      ':href="\'/api/v1/reports/runs/\' + r.id + \'/file\'" download']],
    '视图里再拼一份路径'],
 
   ['RB8 🔴🔴 下载链接漏 `@click.stop`（一点下载顺手开关审计详情）',
-   'src/views/ReportsView.vue',
-   [['                     @click.stop>下载</a>', '                     >下载</a>']],
+   'src/components/ReportRunsTable.vue',
+   [['                   @click.stop>下载</a>', '                   >下载</a>']],
    '下载链接必须 `@click.stop`'],
 
   ['RB9 🔴 store 漏导出 `reportRunFileUrl`（模板拿到 `undefined`，点下载 404）',
@@ -3666,9 +3666,9 @@ const MUTATIONS = [
 
   ['WI14 🔴 模板卡说明又限了 `max-width`（每行提前折行，右端空一片）',
    '../src/octoever/static/css/agent.css',
-   [['.rpt-tpl-desc{font-size:12.5px;line-height:1.75;color:var(--rp-ink-3);\n'
+   [['.rpt-tpl-desc{font-size:var(--rpt-fs-lede);line-height:1.75;color:var(--rp-ink-3);\n'
      + '  margin:8px 0 0}',
-     '.rpt-tpl-desc{font-size:12.5px;line-height:1.75;color:var(--rp-ink-3);\n'
+     '.rpt-tpl-desc{font-size:var(--rpt-fs-lede);line-height:1.75;color:var(--rp-ink-3);\n'
      + '  margin:8px 0 0;max-width:88ch}']],
    '模板卡说明⛔ 限 `max-width`'],
 
@@ -4085,7 +4085,7 @@ const MUTATIONS = [
 
   /* ── 🆕 批 C：运行记录「缺口」列 ── */
   ['RU9 🔴🔴 缺口列改用 `=== null` 判"不知道"（老后端 `undefined` 整列谎报「无」）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportRunsTable.vue',
    [["typeof r.gap_count !== 'number'", "r.gap_count === null"]],
    '缺口」列必须按 `typeof r.gap_count !== "number"`'],
 
@@ -4193,7 +4193,7 @@ const MUTATIONS = [
 
   ['RF3 🔴 模板标题退回 15px（比左栏行名还小，看不出在看哪份）',
    '../src/octoever/static/css/agent.css',
-   [['.rpt-tpl-title{font-family:"Noto Serif SC","Songti SC",Georgia,serif;\n  font-size:21px;font-weight:700',
+   [['.rpt-tpl-title{font-family:"Noto Serif SC","Songti SC",Georgia,serif;\n  font-size:var(--rpt-fs-kpi);font-weight:700',
      '.rpt-tpl-title{font-size:15px;font-weight:700']],
    '模板标题要**明显大于左栏模板行的字**'],
 
