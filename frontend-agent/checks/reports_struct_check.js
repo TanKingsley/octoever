@@ -86,7 +86,12 @@ const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
      六个"生效图型/输出"判定仍留父屏。
      ⚠️ 这块一搬，四组组头不再都在 `ReportsView.vue` 里 ⇒ 「组序号点状态」那条判据
      从**按文档顺序**改成**按 `gi-*` 组名配对**（顺序依赖是拆壳最容易被静默破坏的那种）。 */
-  'src/components/ReportStructureGroup.vue']
+  'src/components/ReportStructureGroup.vue',
+  /* 🧩 2026-11-07 拆壳第十四块：① 绑定指标槽位整组搬出去了（组头 / 缺失说明 / 逐槽位行：
+     输出形式 / 图型 / 地图包 / 指标药丸与草稿框 / 补图 / 分组列 / 口径 / 取数原因）。
+     `drafts` 与 `pickKey` 仍留父屏（候选面板 `ReportMetricPicker` 还在这边）；
+     二十二个"这个指标认不认得 / 能不能画 / 缺哪一列"的判定走函数 props —— 单一口径留父屏。 */
+  'src/components/ReportBindingsGroup.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 /** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
 const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
@@ -3100,13 +3105,13 @@ const MUTATIONS = [
    '只改输出时要发顶层 `slot_outputs` 且**不带 `sections`**'],
 
   ['OUT6 🔴🔴 ① 行的输出下拉拿短名当键（同名槽位互相覆盖，且后端认不出槽位）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['setPlanSlotOutput(r.key, $event.target.value)',
      'setPlanSlotOutput(r.label, $event.target.value)']],
    '输出形式要能逐槽位选'],
 
   ['OUT7 🔴🔴 ① 行那颗下拉换了类名（`.rpt-outsel` 只剩模板/计划两个结构编辑器，出厂模板上又没入口了）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['<select :id="\'rb-out-\' + r.key" class="rpt-outsel"',
      '<select :id="\'rb-out-\' + r.key" class="rpt-outsel-row"']],
    '输出形式要能逐槽位选'],
@@ -3123,7 +3128,7 @@ const MUTATIONS = [
    '计划级输出必须是独立状态'],
 
   ['CHR1 🔴🔴 ① 行的图型下拉拿短名当键（同名槽位互相覆盖，且后端认不出槽位）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['setPlanSlotKindOf(r.key, $event.target.value)',
      'setPlanSlotKindOf(r.label, $event.target.value)']],
    '① 每一行要有**计划级图型**下拉'],
@@ -3281,7 +3286,7 @@ const MUTATIONS = [
    '选了分组列要立刻复验'],
 
   ['COL1 🆕🔴 「画不出图」退回灰字（是**问题**不是提示；用户要求红色）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['<p v-if="chartHint(r.key)" class="rpt-hint rpt-hint-bad">',
      '<p v-if="chartHint(r.key)" class="rpt-hint">']],
    '警示色'],
@@ -3314,8 +3319,8 @@ const MUTATIONS = [
    '只出表'],
 
   ['COL8 🆕🔴 取数失败后没有「再试一次」（错误态里只剩一句红字，得刷新整页）',
-   'src/views/ReportsView.vue',
-   [['                              @click="fetchSlotSample(r.key)">再试一次</button>',
+   'src/components/ReportBindingsGroup.vue',
+   [['                      @click="fetchSlotSample(r.key)">再试一次</button>',
      '                              >再试一次</button>']],
    '再试一次'],
 
@@ -3892,13 +3897,13 @@ const MUTATIONS = [
 
   /* ── 🆕 批 A ── */
   ['RA1 🔴 药丸只写名字（版本 / 责任人小字静默消失）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['<span v-if="metricMeta(n)" class="rpt-chip-meta">{{ metricMeta(n) }}</span>',
      '<span class="rpt-chip-meta"></span>']],
    '药丸的「版本 · 责任人」必须读**已加载的**'],
 
   ['RA2 🔴 没有口径也画「口径：」（把"字典里没有"说成"口径是空的"）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['<p v-if="_bindingDefs(r.key).length" class="rpt-bind-def">',
      '<p class="rpt-bind-def">']],
    '口径一行只在**查到 ≥1 条**时才渲染'],
@@ -3985,10 +3990,10 @@ const MUTATIONS = [
    '回车也**只绑用户真选中的那条**'],
 
   ['PB3 🔴 草稿框去掉 @click（关掉后再点一下纹丝不动）',
-   'src/views/ReportsView.vue',
-   [['                           @focus="openPicker(r.key, $event.target)"\n'
-     + '                           @click="openPicker(r.key, $event.target)"',
-     '                           @focus="openPicker(r.key, $event.target)"']],
+   'src/components/ReportBindingsGroup.vue',
+   [['                   @focus="openPicker(r.key, $event.target)"\n'
+     + '                   @click="openPicker(r.key, $event.target)"',
+     '                   @focus="openPicker(r.key, $event.target)"']],
    '草稿框要**单独**挂 `@click`'],
 
   ['DG1 🔴🔴 组序退回"出现顺序"（注册表插一条模板就静默换组序）',
@@ -4100,7 +4105,7 @@ const MUTATIONS = [
    '折叠组是一张**卡**'],
 
   ['RU3 🔴 槽位行不再随"有没有绑"换描边（空着的和绑好的长得一样）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [[':class="{ filled: _bindingNames(r.key).length,', ':class="{ filled: false,']],
    '空槽位虚线、绑上了实线'],
 
@@ -4134,8 +4139,8 @@ const MUTATIONS = [
    '编辑卡占 **2/3**'],
 
   ['SG4 🔴 序号又回到组头（一份信息两套编号，还占掉图标的位置）',
-   'src/views/ReportsView.vue',
-   [['              <span class="rpt-gicon gi-binds" :class="bindsState" aria-hidden="true" v-html="Icons.crosshair"></span>',
+   'src/components/ReportBindingsGroup.vue',
+   [['      <span class="rpt-gicon gi-binds" :class="bindsState" aria-hidden="true" v-html="Icons.crosshair"></span>',
      '              <span class="rpt-gnum">①</span><span class="rpt-gicon gi-binds" :class="bindsState" aria-hidden="true" v-html="Icons.crosshair"></span>']],
    '序号'],
 
@@ -4231,7 +4236,7 @@ const MUTATIONS = [
    '选中那一张必须**内描边 + 右上角 ✓**'],
 
   ['GI2 🆕🔴 ① / ③ 的图标被换回原来的那两枚（用户点名的"换成不一样的"没做，而屏上一切正常）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['<span class="rpt-gicon gi-binds" :class="bindsState" aria-hidden="true" v-html="Icons.crosshair"></span>',
      '<span class="rpt-gicon gi-binds" :class="bindsState" aria-hidden="true" v-html="Icons.nodes"></span>']],
    '① 与 ③ 的图标必须是**两枚新字形**'],
@@ -4331,7 +4336,7 @@ const MUTATIONS = [
    '筛选行只剩「全部」计数'],
 
   ['RI2 🔴 界面文案里塞回表情图标（状态又靠 emoji 表达）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['<p class="rpt-gdesc">槽位决定这份报告在本空间里取哪些数。',
      '<p class="rpt-gdesc">⚠️ 槽位决定这份报告在本空间里取哪些数。']],
    '界面文案里⛔ 再出现表情图标'],
@@ -4343,18 +4348,18 @@ const MUTATIONS = [
 
   /* ── 🆕 第五轮：绑定槽位 = 清单项 ── */
   ['RQ1 🔴 槽位退回「标签 + 输入框」的表单行（把"挑指标"说成"填字段"）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['<div class="rpt-bind-head">',
      '<label :for="\'rb-\' + r.key">{{ r.heading }} · {{ r.label }}</label>\n                  <div class="rpt-bind-head">']],
    '槽位是**清单项**'],
 
   ['RQ2 🔴 空槽位占位语退回工程口径（要用户先学会「逗号分隔」）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [["'未绑定 —— 点击选择指标'", "'指标名或 id；多个用逗号分隔'"]],
    '空槽位的占位语要**直接给动作**'],
 
   ['RQ3 🔴🔴 把「写 0」那一档做回组头（把「没取到」说成「就是 0」）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['不会当成 0。</p>',
      '不会当成 0。</p>\n              <div class="rpt-policy" role="radiogroup" aria-label="没绑上的槽位在报告里怎么写">'
      + '<span class="rpt-policy-q">没绑上的槽位，报告里</span><span class="rpt-seg">'
@@ -4364,7 +4369,7 @@ const MUTATIONS = [
    '只有一档真能选'],
 
   ['RQ3b 🔴 说明句丢掉「不会当成 0」（读者只剩「标缺数据」，不知道 0 从哪来）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['，不会当成 0。', '。']],
    '留空槽位那句是**说明**不是错误'],
 
@@ -4492,7 +4497,7 @@ const MUTATIONS = [
 
   /* ── 🆕 第八轮：组标题完成度 ── */
   ['RR1 🔴 摘要药丸不绑状态（序号点是绿的、旁边那行还是灰字，两处各说各的）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [["<span class=\"rpt-gsum\" :class=\"bindsState\">", "<span class=\"rpt-gsum\">"]],
    '四组的序号点与摘要药丸必须由**同一个状态**驱动'],
 
@@ -4920,7 +4925,7 @@ const MUTATIONS = [
    '兼带上 `.bad`'],
 
   ['R1 🆕🔴 必选签写成 `v-if="r.required"`（「可选」静默消失，只剩必选能看见）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['<span v-if="typeof r.required === \'boolean\'" class="rpt-bind-req"',
      '<span v-if="r.required" class="rpt-bind-req"']],
    '槽位要标「必选 / 可选」'],
@@ -5031,7 +5036,7 @@ const MUTATIONS = [
    '标红 + 禁点'],
 
   ['BC4 🆕🔴 槽位行不再当场说原因（「已绑定 N/N」全绿，生成后才缺数据）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['<p v-if="slotIssue(r.key)" class="rpt-hint warn rpt-bind-warn">', '<p v-if="false" class="rpt-hint warn rpt-bind-warn">']],
    '槽位行下当场说清'],
 
@@ -5109,7 +5114,7 @@ const MUTATIONS = [
    '三颗动作按钮'],
 
   ['BG4 🆕🔴 缺口那几行不挂 `need`（提示只留在页内一句话，滚走了就看不见）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['need: gapWarn.includes(r.key) && !_bindingNames(r.key).length', 'need: false']],
    '缺口那几行要挂上 `need`'],
 
@@ -5145,7 +5150,7 @@ const MUTATIONS = [
    '同键集'],
 
   ['CK6 🆕🔴🔴 计划级图型下拉不再渲染数据前提（函数还在、模板没挂 ⇒ 屏上一个字都没有而全绿）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportBindingsGroup.vue',
    [['<p v-if="slotKindHint(planSlotKindOf(r.key))" class="rpt-kindhint">',
      '<p v-if="false" class="rpt-kindhint">']],
    '三处图型下拉'],

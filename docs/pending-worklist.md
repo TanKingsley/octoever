@@ -2250,7 +2250,7 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   TaskCard/ConversationList 的 empty）来自关键词粗扫，**逐屏读代码后全数撤回** ——
   五屏的三态都在。真缺口只有一处：定时计划删除在两击武装后到行消失之间界面一字不变
   （网络慢 ⇒ 再点 ⇒ 第二发 DELETE 404 ⇒ 提示"删除失败"，而它其实已删）。已补「删除中」档。
-- 🟡 **第 4 刀（拆壳）· 十三块已落**（`ReportsView.vue` 6517 → **4815 行**）：
+- 🟡 **第 4 刀（拆壳）· 十四块已落 —— 拆完了**（`ReportsView.vue` 6517 → **4619 行**）：
   1. 运行记录 → `components/ReportRunsTable.vue`
   2. 导出配置弹窗 → `components/ReportExportDialog.vue`（六个 `defineModel`，模板逐字未改）
   3. 定期计划（三态 + 四张统计卡 + 表格 + 展开行）→ `components/ReportPlansTable.vue`
@@ -2348,6 +2348,29 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
       变异 **5 条**目标文件重定向（RM9 / DGF8 / TM3b / TM3d / CK11；RM9 原来写了两处，
       父屏那处在 `.rpt-tplstruct` 里、检查本就排除 ⇒ 收成子件一处，缩进 20 → 12），
       `--only` 5 条 + 受判据改写影响的 SG4 / SG2 / GI2 各自如期红。
+  14. **① 绑定指标槽位**（组头 / 缺失说明 / 逐槽位行：状态点 / 必选签 / 输出形式 / 图型 /
+      地图包 / 指标药丸与草稿框 / 画图提示 / 补图控件 / 分组列 / 口径 / 取数原因 /
+      结果槽位说明）→ `components/ReportBindingsGroup.vue`（2026-11-07）。
+      ⚠️ **本组没有 `v-if`**（普通用户也要能绑：试跑按他自己的权限取数）—— 与 ② / ④ 不同，
+      父屏挂载标签上也没有开关。
+      🔴 `drafts`（草稿输入）与 `pickKey`（候选面板开着哪个槽位）**留父屏**：弹层
+      `ReportMetricPicker` 还在这边，子件只把"要开面板 / 选了 / 回车 / 失焦"回抛（13 个 emit）。
+      🔴 二十二个只读判定走**函数 props**（`_bindingNames` / `_bindingDefs` /
+      `bindingState` / `bindingText` / `metricLookup` / `metricMeta` / `planSlotOutput` /
+      `planSlotKindOf` / `planSlotMapOf` / `inheritOutputHint` / `inheritKindHintRow` /
+      `slotKindHint` / `slotIssue` / `chartHint` / `colPickEligible` / `sampleOf` /
+      `sampleColsOf` / `slotColPickOf` / `dimPickEligible` / `dimSlots` / `dimOptionsOf` /
+      `planDimOf`）—— 它们读父屏的 `form.bindings` / `metrics` / `planOutputs` /
+      `planCharts` / `planDims` / `samples` / `bindChecks`；"这个名字认不认得"只许一个口径。
+      ⚠️ `_bindingNames` / `_bindingDefs` 带下划线，**不做 prop 名**（Vue 对 `_` 开头的
+      props 有保留前缀告警）⇒ prop 叫 `bindingNames` / `bindingDefs`，子件里保留同名薄壳，
+      模板逐字不动。
+      子件里 `SLOT_KIND_OPTIONS` / `SLOT_OUTPUT_OPTIONS` 改名 prop `slotKindOptions` /
+      `slotOutputOptions`，父屏 const 名字不变。
+      变异 **21 条**目标文件重定向（OUT6 / OUT7 / CHR1 / COL1 / COL8 / RA1 / RA2 / SG4 /
+      GI2 / RQ1 / RQ2 / RQ3 / RQ3b / R1 / BC4 / BG4 / RU3 / PB3 / RR1 / CK6 / RI2；
+      COL8 锚点缩进 30 → 22、SG4 14 → 6、PB3 27 → 19 空格同步改），`--only` 23 条
+      （RA1 / RA2 各有两条同名变异）逐条如期红。
   ⛔ **别把四组整块搬进一个 `ReportEditor.vue`**：那是把同一团东西换个文件，接缝一个没少；
   拆的价值在"一组能独立改"，不在行数。
 
@@ -2361,7 +2384,8 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   先看屏（登记在 `tests/test_agent_css_scale.py` 的注释里，⛔ 别为了闸门好看去改）。
   同批修了两条既有假绿（B20 / B23 的锚点已对不上源码）、补一条 B29 —— 此前报告屏那半边
   **没有间距变异**。pytest 侧变异 28 → 29（`scripts/mutate.py` 另一套账，⛔ 不进前端 1218）。
-- ⚠️ **仍欠**：拆壳只剩 ① 绑定（回执 / 预览 / ④ 运行设置 / ② 结构已落，见第 10~13 块）。
+- ✅ **拆壳已收口**：十四块全落（①~④ 四组整屏都在子件里，父屏只剩状态机与接缝）。
+  `.vue` 改了 ⇒ `npm run build` 产物随本批提交；四组交互**未经真机点击**（见未验清单 #431~#434）。
 - 📄 全局方向（四条，含拆壳/五态/性能键盘）与实测数据：**`docs/agent-ui-global-optimization.md`**。
 
 _以下为立项时的原始判断（2026-11-06，保留作对照）_
