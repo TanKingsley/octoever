@@ -179,9 +179,15 @@
       </div>
     </main>
 
+    <!-- 🔴 白字压在 `--c-success`/`--c-danger` 实底上只有约 2.5:1（低于 AA），且这两枚
+         token 深浅两套主题同值。改用仓库自己那对"浅底 + 深字"，与 `.ev-msg` / `.ext-msg`
+         同一口径。⚠️ 注释⛔ 写进 `:style` 表达式里 —— `@vue/compiler-core` 解析不了表达式内的块注释。 -->
     <div class="toast-container" style="position:fixed;top:16px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:6px;">
       <div v-for="(t, i) in app.toasts" :key="i"
-           :style="{ padding:'10px 18px', borderRadius:'8px', fontSize:'13px', color:'#fff', boxShadow:'0 4px 12px rgba(0,0,0,.15)', background: t.ty === 'error' ? 'var(--c-danger)' : 'var(--c-success)' }">
+           :style="{ padding:'10px 18px', borderRadius:'8px', fontSize:'13px',
+                     boxShadow:'0 4px 12px rgba(0,0,0,.15)',
+                     color: t.ty === 'error' ? 'var(--c-danger-text)' : 'var(--c-success-text)',
+                     background: t.ty === 'error' ? 'var(--c-danger-light)' : 'var(--c-success-light)' }">
         {{ t.msg }}
       </div>
     </div>

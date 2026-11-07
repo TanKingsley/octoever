@@ -14,7 +14,10 @@ export function runStatusText(s) {
 export function runStatusCls(s) {
   if (s === 'failed') return 'failed'
   if (s === 'partial') return 'warn'
-  return 'ok'
+  if (s === 'ok') return 'ok'
+  /* 🔴 认不出的状态（老服务端 / 截断载荷 / 空串）⛔ 不许画成成功：
+     `runStatusText` 对它说的是"未知"，颜色却给绿 ⇒ 屏上"未知"长得像"一切正常"。 */
+  return 'warn'
 }
 
 export function slotKindText(k) {

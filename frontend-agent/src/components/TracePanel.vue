@@ -31,7 +31,7 @@
            筛完再导，拿到的文件会**静默**缺掉没命中的那些，而排障恰恰要看全量。
            当前筛选只作为 `filter_at_export` 记进文件（"导出时你在看什么"）。 -->
       <button class="tp-export" :disabled="!turns.length" @click="doExport"
-              title="导出本线程**全部**轮次的 trace（当前筛选不影响导出范围）">导出 JSON</button>
+              title="导出本线程全部轮次的 trace（当前筛选不影响导出范围）">导出 JSON</button>
     </div>
 
     <!-- 边界提示行：**收成一行、可展开**（2026-09-24 用户拍的）。
@@ -54,7 +54,7 @@
         <div>· <strong>截断 ≠ 脱敏</strong>：<code>args</code> <strong>从不脱敏</strong>（只截 160 字）；
           <code>summary</code> 截 120 字，是否脱敏取决于该能力包配没配掩码规则，未配（默认）就是原文。</div>
         <div>· 只看得到<strong>你自己的线程</strong>（服务端按租户 + 用户过滤，超管也不例外）。</div>
-        <div>· <strong>没有「模型思考」栏</strong>：思考（<code>reasoning_content</code>）**不落库**
+        <div>· <strong>没有「模型思考」栏</strong>：思考（<code>reasoning_content</code>）<strong>不落库</strong>
           （只在实时那一轮推给左边对话流），`trace` 的每一行也不带它 ⇒ 历史轮次无从还原。
           它是有意不做的，不是漏了。
           🆕 但每轮标题下面那行是<strong>模型说的话</strong>（落库的正文，截 200 字）——

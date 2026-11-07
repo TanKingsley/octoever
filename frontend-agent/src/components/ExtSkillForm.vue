@@ -418,7 +418,7 @@
           </div>
 
           <div class="ext-dim" style="margin-bottom:6px">
-            🔴 点下去会<strong>真的出网</strong>调一次，用的是上面这份<strong>还没保存</strong>的配置；
+            点下去会<strong>真的出网</strong>调一次，用的是上面这份<strong>还没保存</strong>的配置；
             但它<strong>不影响</strong>生产可用性（每日额度 / 熔断 / 调用量都不动）。
             <!-- 🆕 批 15：一个包装 N 个工具，试跑只调**一个** ⇒ 必须明说调的是哪个。
                  ⛔ 不能只靠上面那个焦点下拉 —— 它在这一屏的**很远处**（工具那一栏），
@@ -462,7 +462,7 @@
           <div v-if="runOut" class="cap-run-out">
             <div class="ext-msg" :class="runOut.ok === false ? 'err' : (runOut.ok ? 'ok' : '')">
               <template v-if="runOut.ok === null">
-                ℹ️ 只取了入参清单，<strong>还没有真的调用</strong> —— 填好参数后点「试跑一次」。
+                只取了入参清单，<strong>还没有真的调用</strong> —— 填好参数后点「试跑一次」。
               </template>
               <template v-else-if="runOut.ok">● 对方正常应答（{{ runOut.elapsed_ms }} ms）</template>
               <template v-else>❌ {{ runOut.error || '调用失败' }}</template>
@@ -484,7 +484,7 @@
         <!-- 🔴 灰按钮**必须自己说差哪一格**（判据与 `canSubmit` 同源：`_missing`）——
              一个点不动的按钮 + 屏上不提任何要求 = 用户只能问"是什么没有填写"。 -->
         <div v-if="submitHint" class="ext-msg err" style="flex-basis:100%;margin:0 0 4px">{{ submitHint }}</div>
-        <span class="ext-dim">🔴 数据出境口径（`data_egress`）在<strong>工具行</strong>上，不在这里 —— 它是<strong>一句声明</strong>（默认「含业务数据」），一个远端工具声明一次，不影响装不装。</span>
+        <span class="ext-dim">数据出境口径（`data_egress`）在<strong>工具行</strong>上，不在这里 —— 它是<strong>一句声明</strong>（默认「含业务数据」），一个远端工具声明一次，不影响装不装。</span>
         <button class="ext-btn" @click="cancel">取消</button>
         <button class="ext-btn primary" @click="submit" :disabled="canSubmit === false">
           <span v-html="Icons.check"></span> 确定

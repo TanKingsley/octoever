@@ -145,7 +145,7 @@
 
     <!-- 候选结果 -->
     <div v-if="wizState === 'error'" class="rpt-gaps">
-      <b>生成候选失败</b>：{{ wizErr }}
+      <b>{{ wizErrTitle }}</b>：{{ wizErr }}
     </div>
     <div v-if="wizState === 'loading'" class="rpt-wiz-loading">
       <span class="tk-spin" style="width:14px;height:14px"></span>
@@ -384,6 +384,10 @@ const WIZ_STEPS = [
 const wizStep = ref(1)
 const wizState = ref('idle')      // idle | loading | ok | error
 const wizErr = ref('')
+/* 🔴 失败横幅必须说**是哪一步**失败。原来写死「生成候选失败」，而确认那一步的
+   `catch` 也复用它 ⇒ 候选明明生成好了、只是确认时断了，屏上却说生成失败，
+   候选列表还好好地在下面 —— 用户会去重新生成，白等一轮。 */
+const wizErrTitle = ref('生成候选失败')
 const wizOut = ref(null)          // { candidates, notes, ok_count, total }
 const wizNote = ref('')           // 「用这条」的结果 —— 绑上了 / 为什么绑不了
 const wizConfirming = ref(false)
@@ -507,6 +511,7 @@ async function runWizard() {
   if (wizState.value === 'loading') return
   wizState.value = 'loading'
   wizErr.value = ''
+  wizErrTitle.value = '生成候选失败'
   wizOut.value = null
   wizNote.value = ''
   sel.value = []      // 旧勾选的 id 与新候选对不上，见那行注释
@@ -568,6 +573,7 @@ async function confirmWizard() {
   }))
   wizConfirming.value = true
   wizErr.value = ''
+  wizErrTitle.value = '确认失败'
   try {
     const out = await app.reportWizardConfirm({
       template_id: props.templateId || 'data_overview',
@@ -575,7 +581,7 @@ async function confirmWizard() {
     })
     emit('apply', { out, twoPass: wizTwoPass.value })
   } catch (e) {
-    wizErr.value = (e && e.message) || '确认失败'
+    wizErr.value = (e && e.message) || '服务端没有给出原因'
     wizState.value = 'error'
   } finally {
     wizConfirming.value = false
@@ -584,6 +590,7 @@ async function confirmWizard() {
 
 /** 父屏铺表单失败时（模板列表里没有这份）回灌一句错误 —— 与 `pvDlg.mount()` 同一套路。 */
 function fail(msg) {
+  wizErrTitle.value = '结构没能铺进表单'
   wizErr.value = msg
   wizState.value = 'error'
 }

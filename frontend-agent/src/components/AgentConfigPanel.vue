@@ -49,7 +49,7 @@
                而他下一步的动作（重写一份）会把真提示词覆盖掉。 -->
           <div v-if="!prompt.loaded" class="cfg-none">正在读取提示词…</div>
           <div v-else-if="prompt.failed" class="cfg-miss">
-            ⛔ 读不到提示词 —— 这<strong>不是</strong>「本空间没有提示词」。刷新重试。
+            读不到提示词 —— 这<strong>不是</strong>「本空间没有提示词」。刷新重试。
           </div>
           <template v-else>
             <!-- 全文回显（不截断、不加省略号）：种子只有 18 行，而截断会让用户

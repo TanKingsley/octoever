@@ -136,7 +136,7 @@
                代价要说清：窄屏用户不点浮层就看不到这条红线警示。 -->
           <span class="ext-title-note">
             <span v-html="Icons.shield" class="ext-title-note-ico"></span>
-            <span class="ext-title-note-txt">🔴 开通后模型可能把<strong>业务数据</strong>当入参发给第三方：每个工具都要<strong>先勾选启用、再给它一个启用中的能力包</strong>，内网地址默认全部拒绝。</span>
+            <span class="ext-title-note-txt">开通后模型可能把<strong>业务数据</strong>当入参发给第三方：每个工具都要<strong>先勾选启用、再给它一个启用中的能力包</strong>，内网地址默认全部拒绝。</span>
             <button class="ext-btn" @click="noticeOpen = true">查看完整安全说明</button>
           </span>
           <!-- 🆕 第六十二批：**这张卡自己那颗保存按钮**（范围 = 只这卡的两格：
@@ -2211,7 +2211,10 @@ async function exportServers() {
     a.href = url
     a.download = 'mcp_servers_' + new Date().toISOString().slice(0, 10) + '.json'
     document.body.appendChild(a); a.click(); a.remove()
-    URL.revokeObjectURL(url)
+    /* 🔴 不能同步撤销（2026-11-07）：`click()` 只是**开始**下载，浏览器还没把 blob
+       读走，此时 `revokeObjectURL` 会让这次导出一句话都没有地失败。
+       与 `SkillUploadView` 同一口径：留足够长再撤销。 */
+    setTimeout(() => URL.revokeObjectURL(url), 60000)
     srvOk.value = true
     srvMsg.value = `● 已导出勾选的 ${srvPicked.value.size} 个服务（不含凭据）`
   } catch (e) {

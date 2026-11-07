@@ -83,15 +83,22 @@
           <div class="ev-card-h">
             <span v-html="Icons.history" class="ev-h-ico"></span>
             <span>历次回放</span>
-            <button class="tk-btn sm ev-h-act" @click="loadRuns">
-              <span v-html="Icons.refresh"></span> 刷新
+            <button class="tk-btn sm ev-h-act" :disabled="runsBusy" @click="loadRuns">
+              <span v-html="Icons.refresh"></span> {{ runsBusy ? '读取中…' : '刷新' }}
             </button>
           </div>
 
           <div v-if="!setId" class="empty-fill" style="padding:18px 0;">
             <div class="es">先选一个评估集。</div>
           </div>
-          <div v-else-if="!runs.length" class="empty-fill" style="padding:18px 0;">
+          <!-- 🔴 三态必须分开：读取中 / 读失败 / 真的没跑过。
+               原来只有"没跑过"一支 ⇒ 请求在途时、以及读取失败后
+               （catch 把 `runs` 清成 `[]`）都会说"这个集合还没跑过"，
+               而下面那条红色的「回放列表读取失败」同时还在 —— 两句话互相打脸。 -->
+          <div v-else-if="runsBusy && !runs.length" class="empty-fill" style="padding:18px 0;">
+            <div class="es">正在读取回放记录…</div>
+          </div>
+          <div v-else-if="!runs.length && !runsMsg" class="empty-fill" style="padding:18px 0;">
             <div class="es">这个集合还没跑过 —— 用下面的「开始回放」。</div>
           </div>
           <div v-else class="ev-runs">
@@ -232,7 +239,7 @@
             <div class="ev-help" style="margin-top:0;">
               每一段是<b>当时</b>的事实（技能正文版本 + 当时的勾选）。带<b>「改」</b>字的是
               <b>配置变更</b>，补在尾端：<b>改了还没跑回放</b>的那一次。
-              <b>⛔ 本屏不算「改前改后差多少」</b>，<b>「哪边好」由人看</b>。
+              <b>本屏不算「改前改后差多少」</b>，<b>「哪边好」由人看</b>。
             </div>
             <!-- 🆕 默认只看尾部：全部铺开会把页面拉成一长条"历史档案"。
                  窗口从**倒数第二次回放**开始（保证至少有一组完整的前后）。
@@ -397,7 +404,7 @@
                  两者要采取的处置完全相反（一个去修接口，一个去加用例）。 -->
             <div v-if="!report.summary" class="chat-banner err" style="margin:0 0 12px;">
               <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>
-              <div><b>这份报告没有带摘要</b> —— 下面的数字全是空的，<b>⛔ 别当成 0 读</b>。
+              <div><b>这份报告没有带摘要</b> —— 下面的数字全是空的，<b>别当成 0 读</b>。
                 这是接口形状对不上（服务端该回 <code>summary</code>），不是"这次跑得少"。</div>
             </div>
             <div class="ev-block-h">成效分桶</div>
@@ -439,7 +446,7 @@
               </div>
               <div class="ev-help">
                 评分是<b>人的判断</b>，在「逐条对比」里逐条打；这里只做计数，
-                <b>⛔ 不折算成分数，也不产出胜负</b>。评分是可选的。
+                <b>不折算成分数，也不产出胜负</b>。评分是可选的。
               </div>
             </template>
             <div v-else class="ev-help">
@@ -662,6 +669,10 @@ const setMsg = ref('')
 const caseMsg = ref('')
 const histMsg = ref('')
 const runsMsg = ref('')
+/* 🔴 读取进行中（只给"非静默"刷新打标：轮询失败时不能把屏幕闪成空态）。
+   计数而不是布尔 —— 切集合时两次请求会并发，先回来的那次不能提前关掉。 */
+const runsBusy = ref(false)
+let _runsInflight = 0
 const reportMsg = ref('')
 const cmpMsg = ref('')
 const runMsg = ref('')
@@ -1173,6 +1184,9 @@ async function refreshRuns(silent) {
      直接吞掉（而它顺带排的那次轮询，看的还是旧集合的 `runs` ⇒ 可能根本不排）
      —— 表现是"切过去之后列表一直空着"。并发靠下面的 `sid` 判定兜住。 */
   const sid = setId.value
+  /* 在途计数：切集合会并发两次请求，谁先回来都不能把"读取中"提前关掉。 */
+  _runsInflight += 1
+  if (!silent) runsBusy.value = true
   try {
     const d = await app.evalListRuns(sid)
     /* ⚠️ 同 `loadCases`：在途时切了集合 ⇒ 这一份不能写到屏幕上。 */
@@ -1197,6 +1211,8 @@ async function refreshRuns(silent) {
       runsMsg.value = (e && e.message) || '回放列表读取失败'
     }
   } finally {
+    _runsInflight -= 1
+    if (!_runsInflight) runsBusy.value = false
     schedulePoll()
   }
 }
