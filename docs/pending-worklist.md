@@ -2597,6 +2597,45 @@ _以下为立项时的原始判断（2026-11-06，保留作对照）_
 
 ---
 
+### [x] F-9 前端体检 · 性能第一批 —— **已落 2 条（2026-11-07，未提交；⚠️ 未目验 ⇒ #429）**
+
+体检的性能子报告列了 11 条，本批只落**改动面最小、收益可度量**的两条；其余仍在待办
+（见本节末尾），⛔ 别把这条读成"性能做完了"。
+
+- ① **markdown 逐条重渲染**（`lib/md.js`）：对话屏是 `v-html="render(m.answer)"` 写在 `v-for` 里
+  ⇒ 流式时每个 SSE 增量都会把**整条线程**（恢复线程最多 200 轮）的每条助手消息重跑一遍
+  `marked.parse` + `DOMPurify.sanitize`，而其中只有最后一条在变。加**结果缓存**（Map，200 条，
+  命中挪队尾按插入序淘汰）。🔴 键**必须含 `opts`**：`FilesView` 传 `{breaks:true}`、对话屏不传，
+  只按原文做键会把两边的 HTML 串味，而屏上看着都"渲染得好好的"。
+  ⚠️ 缓存的是**消毒后**的 HTML（再 sanitize 一遍结果不变）；⛔ 别改成缓存 `marked.parse` 的
+  中间结果 —— 那才是安全防线所在。
+- ② **九屏全打进入口块**（`App.vue`）：除对话屏外八屏改 `defineAsyncComponent(() => import(...))`。
+  入口块 **614.44 kB → 281.75 kB**（gzip **220.90 → 103.99 kB**）；按需块：ReportsView 187.18、
+  ExtView 60.78、EvalView 35.54、AgentStatsView 13.48、FilesView 12.28、SkillUploadView 11.01、
+  ToolsView 10.55、TasksView 2.41 kB。对话屏**刻意保持静态导入**（首屏就是它，异步化只会多一帧空白）。
+
+**连带的装置修正（⛔ 不是判据放宽）**：
+- 「产物里有 …」这一类指纹断言原来只读入口块 `index.<hash>.js`。代码分割后本屏的静态类名
+  住在**自己的按需块**里 ⇒ 5 份检查（`step5` / `step2b` / `toolsview_list_detail` /
+  `agentstats` / `skillsupload`）改成**拼所有 `dist/js/*.js`** 再 grep。
+  ⚠️ `bundles.length === 1`（入口块唯一）那条**不动** —— 那是另一件事。
+- `agentstats` / `skillsupload` 的「`App.vue` 导入了它」改成**两种形态都收**
+  （静态 `import` 或 `defineAsyncComponent` 里的 `import(...)`）。⛔ 别放宽成"提到文件名就算"。
+- 🔴 顺带修掉一条**在 HEAD 上就空转**的变异 **N12**（`skillsupload`）：红串原挂
+  `'写在按钮之前'`，而那句话在 `SkillUploadView.vue:217` 的说明正文里**又出现一次**
+  ⇒ 删掉 `<summary>` 之后按字面 grep 的那条断言照旧绿（第 25 条陷阱：匹配到邻居）。
+  改挂按 `indexOf` 判层次的那条断言（`'住在 `<summary>` 里'`）。
+
+验证：`run_all` **27 份 / 1937 条全绿**；`--preflight` 四份受影响检查全部"恰好命中 1 次"；
+`step2b`(77) / `toolsview`(113) / `agentstats`(42) / `skillsupload`(43) / `step5` 全量变异逐条如期红、
+逐字节还原后复跑全绿。未改 `.py`（**不需要重启 :8000**）。
+
+**仍未做（体检性能清单余下 9 条，均未复核过行号）**：`v-mermaid` 的 `updated` 全量重扫 ·
+滚动热路径 `querySelectorAll` · 重复的 `GET /agent/config` · 串行 bootstrap 改 `Promise.all` ·
+`ExtView` 每次按键 `JSON.stringify` · ReportsView 逐条并发 POST 绑定（批端点可收 500 条）·
+`AgentStatsView` 两遍 `tenantBuckets` · ReportsView 9 个 deep watch · TracePanel 聚合重算。
+
+
 ## 4. 明确不做（防止被误领）
 
 | 事项 | 理由 |

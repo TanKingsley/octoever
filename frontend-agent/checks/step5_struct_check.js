@@ -799,7 +799,15 @@ function walkJs(n, fn) {
     assert(fs.existsSync(p), `④ index.html 指的 ${m[1]} 真的存在（hash 与产物一致）`)
     // 🔴 先判存在再读：直接读不存在的文件会**抛栈**，于是"红了"但一条 ❌ 都没有
     //    （变异 M8 实测：看着像失败，其实只是崩了，下一句断言永远不跑）。
-    const js = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : ''
+    /* 🔄 🆕 2026-11-07：八屏改成 `defineAsyncComponent`（`App.vue`）之后，源码不再
+       全躺在入口块里 —— 只读 index.html 指的那一个文件，`④` 会把这些屏幕的字面量
+       判成"没进产物"（**假红**）；反过来，哪天某个字面量从入口块搬进按需块，
+       负断言（`!js.includes(...)`）还会**静默放行**（假绿）。
+       ⇒ 指纹改成扫**整个 `js/` 目录**：入口块 + 全部按需块，拼起来再判。
+       ⚠️ "index.html 指的 hash 真的存在"那一条**不动** —— 它守的是另一件事。 */
+    const jsDir = path.join(dist, 'js')
+    const js = fs.readdirSync(jsDir).filter(n => n.endsWith('.js'))
+      .map(n => fs.readFileSync(path.join(jsDir, n), 'utf8')).join('\n')
     /* ⚠️ 指纹必须挑**构建后逐字保留**的静态 class 字面量：函数名会被压缩改名。
        🆕 2026-09-29 反转批：`pendingNewSkill` 那个跨屏标记**已经不存在了**（通道拆了），
        换成 `ext-sk-hd` —— 它是本批新加的能力包块抬头，⛔ 忘了 `npm run build` 时

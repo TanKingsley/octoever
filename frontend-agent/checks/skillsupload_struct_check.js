@@ -94,7 +94,12 @@ const MUTATIONS = [
    'src/views/SkillUploadView.vue',
     [['        <summary><span><strong>同一个版本号的内容必须一字不变</strong> —— 改了内容就升 <code>version</code> 再传</span></summary>',
       '        <summary><span>版本规矩</span></summary>']],
-   '写在按钮之前'],
+   /* 🔴 🆕 2026-11-07 改锚：原来是 `'写在按钮之前'`（V2 那条**按字面 grep** 的断言）。
+      那句话在 `SkillUploadView.vue:217` 的说明正文里**又出现了一次** ⇒ 删掉 `<summary>`
+      之后它照旧匹配得上（第 25 条陷阱：断言匹配到邻居）。真守住位置的只有下面那条
+      **按 `indexOf` 判层次**的断言，所以红串改挂它。
+      ⚠️ 这条在 HEAD 上就已经是空转的（被 `App.vue` 那条红挡在后面没露出来）。 */
+   '住在 `<summary>` 里'],
 
   /* ══ 🆕 2026-10-05「卡头那组键」══
      ⚠️ 四条的红串都挑了**只可能出现在自己那条判据里**的字：`fails` 只收"不符行"，
@@ -353,7 +358,8 @@ assert(!/key: 'upload'[^\n]*\bmoduleOn\b/.test(cfgBlock),
 // ── ② 主区那一屏 ───────────────────────────────────────────────────
 assert(/<SkillUploadView v-if="app\.activeTab === 'upload'" \/>/.test(appv.src),
   '主区挂了这一屏（`tabs` 与主区必须逐一同步：漏一个的症状是"点了没反应"，不是报错）')
-assert(/import SkillUploadView from '\.\/views\/SkillUploadView\.vue'/.test(appv.src), '`App.vue` 导入了它')
+/* 🆕 2026-11-07：八屏改成 `defineAsyncComponent`（按需块）⇒ 静态 `import` 那一行没了。 */
+assert(/import SkillUploadView from '\.\/views\/SkillUploadView\.vue'|defineAsyncComponent\(\(\) => import\('\.\/views\/SkillUploadView\.vue'\)\)/.test(appv.src), '`App.vue` 导入了它')
 
 // ── ③ store：三个函数与它们各自的纪律 ──────────────────────────────
 function fnBody(name) {
@@ -767,7 +773,13 @@ assert(!appv.err, '`App.vue` 编得过（新加的 import / 那一行 push 写�
 const distJs = path.join(DIST, 'js')
 const bundles = fs.readdirSync(distJs).filter(f => /^index\..+\.js$/.test(f))
 assert(bundles.length === 1, 'dist 里恰好一个 index.<hash>.js（实际：' + bundles.join(', ') + '）')
-const js = bundles.length ? fs.readFileSync(distJs + '/' + bundles[0], 'utf8') : ''
+/* 🔄 🆕 2026-11-07：八屏改成 `defineAsyncComponent`（`App.vue`）之后，本屏的静态类名
+   住在**自己的按需块**里，入口块里一个都没有 ⇒ 只读入口块会把"真的进了构建"判成红。
+   ⚠️ `bundles.length === 1`（入口块唯一）**不动** —— 那是另一件事。 */
+const js = bundles.length
+  ? [bundles[0], ...fs.readdirSync(distJs).filter(f => f.endsWith('.js') && f !== bundles[0])]
+      .map(f => fs.readFileSync(distJs + '/' + f, 'utf8')).join('\n')
+  : ''
 assert(js.indexOf('/api/v1/admin/agent/skills') >= 0,
   '产物里有那个端点（改了源码忘了重建 ⇒ 线上仍是旧那份）')
 assert(js.indexOf('skv-view') >= 0, '产物里有 `.skv-view`（这一屏真的进了构建）')

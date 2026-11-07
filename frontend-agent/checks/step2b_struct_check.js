@@ -1003,7 +1003,15 @@ let SFC_SRC = ''
     const p = path.join(dist, 'js', m[1])
     // 🔴 先判存在再读：直接读不存在的文件会**抛栈**，于是"红了"但一条 ❌ 都没有。
     assert(fs.existsSync(p), `⑥ index.html 指的 ${m[1]} 真的存在（hash 与产物一致）`)
-    const js = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : ''
+    /* 🔄 🆕 2026-11-07：八屏改成 `defineAsyncComponent`（`App.vue`）之后，源码不再
+       全躺在入口块里 —— 只读 index.html 指的那一个文件，`⑥` 会把这些屏幕的字面量
+       判成"没进产物"（**假红**）；反过来，哪天某个字面量从入口块搬进按需块，
+       负断言（`!js.includes(...)`）还会**静默放行**（假绿）。
+       ⇒ 指纹改成扫**整个 `js/` 目录**：入口块 + 全部按需块，拼起来再判。
+       ⚠️ "index.html 指的 hash 真的存在"那一条**不动** —— 它守的是另一件事。 */
+    const _allJsDir = path.join(dist, 'js')
+    const js = fs.readdirSync(_allJsDir).filter(n => n.endsWith('.js'))
+      .map(n => fs.readFileSync(path.join(_allJsDir, n), 'utf8')).join('\n')
     for (const s of ['configurable_external', 'disabled_skills',
                      'space_disabled', 'pack_gone', 'pack_gone_unknown',
                      // 🆕 批 6 / 🔄 S3′「技能」：`skill_ids` = 实发键名（写面），

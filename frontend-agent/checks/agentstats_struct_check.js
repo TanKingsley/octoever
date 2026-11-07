@@ -717,7 +717,10 @@ assert(statsLine && !/驾驶舱/.test(statsLine),
   '⛔ 名字里没有「驾驶舱」—— 那个名字已被门户 `/admin` 的爬虫总览占用（`manual.md`），而"业务版驾驶舱"是 `TracePanel.vue` 抬头写明的阶段 3 另一件事')
 assert(/<AgentStatsView v-if="app\.activeTab === 'stats'" \/>/.test(appv.src),
   '主区挂了这一屏（`tabs` 与主区必须逐一同步：漏一个的症状是"点了没反应"，不是报错）')
-assert(/import AgentStatsView from '\.\/views\/AgentStatsView\.vue'/.test(appv.src), 'App.vue 导入了它')
+/* 🆕 2026-11-07：八屏改成 `defineAsyncComponent`（按需块）⇒ 静态 `import` 那一行没了。
+   ⛔ 别把这条放宽成"提到文件名就算"：`defineAsyncComponent` 里漏掉 `import(...)` 的
+   话这条屏根本不会被打进产物，而路由表 `tabs` 里还挂着它 ⇒ 点了是一片空白。 */
+assert(/import AgentStatsView from '\.\/views\/AgentStatsView\.vue'|defineAsyncComponent\(\(\) => import\('\.\/views\/AgentStatsView\.vue'\)\)/.test(appv.src), 'App.vue 导入了它')
 // ⚠️ 逐字匹配：`App.vue` 那句里的数字**不许加 `**` 加粗**（`**七个**图标` 会让这条红，
 //    而它红了看起来正像"数没跟着改"—— 我在 2026-10-05 改名那批上踩过一次）。
 assert(/九个图标形状互不相似/.test(appv.src),
@@ -732,7 +735,13 @@ assert(/九个图标形状互不相似/.test(appv.src),
 const distJs = path.join(DIST, 'js')
 const bundles = fs.readdirSync(distJs).filter(f => /^index\..+\.js$/.test(f))
 assert(bundles.length === 1, 'dist 里恰好一个 index.<hash>.js（实际：' + bundles.join(', ') + '）')
-const js = bundles.length ? fs.readFileSync(distJs + '/' + bundles[0], 'utf8') : ''
+/* 🔄 🆕 2026-11-07：八屏改成 `defineAsyncComponent`（`App.vue`）之后，本屏的静态类名
+   住在**自己的按需块**里，入口块里一个都没有 ⇒ 只读入口块会把"真的进了构建"判成红。
+   ⚠️ `bundles.length === 1`（入口块唯一）**不动** —— 那是另一件事。 */
+const js = bundles.length
+  ? [bundles[0], ...fs.readdirSync(distJs).filter(f => f.endsWith('.js') && f !== bundles[0])]
+      .map(f => fs.readFileSync(distJs + '/' + f, 'utf8')).join('\n')
+  : ''
 assert(js.indexOf('/api/v1/admin/agent/stats') >= 0,
   '产物里有那个端点（改了源码忘了重建 ⇒ 线上仍是旧那份）')
 assert(js.indexOf('stv-scope') >= 0, '产物里有 `.stv-scope`（这一屏真的进了构建）')

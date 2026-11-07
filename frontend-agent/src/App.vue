@@ -195,18 +195,26 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount, provide } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, provide, defineAsyncComponent } from 'vue'
 import { useAppStore } from './stores/app.js'
 import { Icons } from './components/icons.js'
+/* 🔴 只有**对话**这一屏静态引入：它是默认落点，异步化等于把首屏白屏时间往后挪。
+   其余八屏**一次只显示一屏**（下面每条 `v-if` 都钉着 `activeTab`）⇒ 全静态引入
+   会让第一次打就开始下载并解析报告屏（`ReportsView` 5.3k 行）与外部工具屏，
+   而这些字节多数会话一次都用不上。改成 `defineAsyncComponent` 后，Vite 会为每个
+   `import()` 单独切块（并自动预加载它自己的依赖）。
+   ⚠️ 换屏时会有一帧空白（等 chunk）——这是"点一下才下载"的必然代价；
+   ⛔ 别为此给每屏加 `loadingComponent` 占位：本仓的空态纪律要求"说清为什么空"，
+   而"正在下载代码"对用户是一句纯噪音。 */
 import ChatView from './views/ChatView.vue'
-import TasksView from './views/TasksView.vue'
-import ToolsView from './views/ToolsView.vue'
-import FilesView from './views/FilesView.vue'
-import ReportsView from './views/ReportsView.vue'
-import ExtView from './views/ExtView.vue'
-import SkillUploadView from './views/SkillUploadView.vue'
-import AgentStatsView from './views/AgentStatsView.vue'
-import EvalView from './views/EvalView.vue'
+const TasksView = defineAsyncComponent(() => import('./views/TasksView.vue'))
+const ToolsView = defineAsyncComponent(() => import('./views/ToolsView.vue'))
+const FilesView = defineAsyncComponent(() => import('./views/FilesView.vue'))
+const ReportsView = defineAsyncComponent(() => import('./views/ReportsView.vue'))
+const ExtView = defineAsyncComponent(() => import('./views/ExtView.vue'))
+const SkillUploadView = defineAsyncComponent(() => import('./views/SkillUploadView.vue'))
+const AgentStatsView = defineAsyncComponent(() => import('./views/AgentStatsView.vue'))
+const EvalView = defineAsyncComponent(() => import('./views/EvalView.vue'))
 import AgentConfigPanel from './components/AgentConfigPanel.vue'
 import { useColumnResize } from './lib/useColumnResize.js'
 

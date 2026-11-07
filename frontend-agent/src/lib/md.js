@@ -28,7 +28,33 @@ import DOMPurify from 'dompurify'
    `{breaks:true}`（「文件」屏预览解析出来的**纯文本**时要它，见那边注释）——
    ⛔ **别把它改成对 `marked` 做全局 `use()`**：那是全局配置，会把对话屏那份一起改掉。
 */
+/* 🆕 2026-11-07：**结果缓存**。
+   对话屏的模板是 `v-html="render(m.answer)"` 写在 `v-for` 里 ⇒ 每来一个 SSE 增量
+   （流式时一秒几十次），整条线程的每条助手消息都会重跑一次 `marked.parse` +
+   `DOMPurify.sanitize`（恢复线程最多 200 轮），而其中**只有最后一条在变**。
+   ⇒ 键必须同时含**原文**与 **`opts`**：`FilesView` 传 `{breaks:true}`、对话屏不传，
+   只按原文做键会把两边的 HTML **串味**，而屏上看着都"渲染得好好的"。
+   ⚠️ 缓存的是**消毒后**的 HTML —— 它已经是纯字符串，再 sanitize 一遍结果不变；
+   ⛔ 别改成缓存 `marked.parse` 的中间结果（那才是安全防线所在）。
+   容量按插入序淘汰（Map 天然记序），200 条足够覆盖一屏，也不会把整段历史钉在内存里。 */
+const _mdCache = new Map()
+const _MD_CACHE_MAX = 200
+
 export function renderMarkdown(raw, opts) {
+  const key = String(raw || '') + '\u0000' + (opts ? JSON.stringify(opts) : '')
+  const hit = _mdCache.get(key)
+  if (hit !== undefined) {
+    /* 命中挪到队尾 = 新鲜度；否则滚过去的旧消息会先被淘汰，而它在屏幕上还在。 */
+    _mdCache.delete(key); _mdCache.set(key, hit)
+    return hit
+  }
+  const out = _renderMarkdown(String(raw || ''), opts)
+  if (_mdCache.size >= _MD_CACHE_MAX) _mdCache.delete(_mdCache.keys().next().value)
+  _mdCache.set(key, out)
+  return out
+}
+
+function _renderMarkdown(raw, opts) {
   const src = String(raw || '').replace(/</g, '&lt;')
   let html
   try { html = marked.parse(src, opts) } catch (e) {

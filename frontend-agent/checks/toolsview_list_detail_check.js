@@ -1864,6 +1864,14 @@ if (named) {
   // ⚠️ 先判存在再读：直接 read 会在变异里"崩"而不是"红"。
   assert(fs.existsSync(p), `④ index.html 点名的那个产物**存在**（${named[1]}）`)
   try { bundle = fs.readFileSync(p, 'utf8') } catch (e) { bundle = '' }
+  /* 🔄 🆕 2026-11-07：八屏改成 `defineAsyncComponent`（`App.vue`）之后，屏级静态类名
+     住在**各自的按需块**里，入口块里一个都没有 ⇒ 只读入口块会把这些指纹判成"没进产物"。
+     ⚠️ 上面的 `bundles.length === 1` / "index.html 点名的那份存在"**不动**：它们守的是
+     "产物与 hash 一致"，与"字面量在哪一块"是两件事。 */
+  try {
+    const rest = fs.readdirSync(jsDir).filter(f => f.endsWith('.js') && f !== named[1])
+    bundle += '\n' + rest.map(f => fs.readFileSync(path.join(jsDir, f), 'utf8')).join('\n')
+  } catch (e) { /* 读不到就不拼：上面的断言会照常红 */ }
 }
 assert(bundle !== '' && bundle.includes('tv-desc') && bundle.includes('tools-detail'),
   '④ 🔴 产物里有列表改版的 `tv-desc` / `tools-detail` ⇒ 列表真的进了线上那份'
