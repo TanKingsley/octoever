@@ -560,6 +560,21 @@
  *    ⇒ `--preflight` **382/382 恰好命中 1 次**；上面 9 条逐条 `--only` 实测如期红、
  *    逐字节还原、还原后复跑全绿。⚠️ 全局变异总数**未重算**（⛔ 别在 824 上加减）。
  *    ⚠️ 本批**没有 `.py` 改动**（不用重启）；改了 `.vue` ⇒ **产物已重建**。
+ *
+ *    🆕 2026-11-07（F-1：报告屏**拆壳**第三、四块）：
+ *    `SOURCES` 再加两份 —— `components/ReportPlansTable.vue`（定期计划那一节）与
+ *    `components/ReportActionsBar.vue`（右栏操作条）。断言仍 **438**（搬家不加判据）。
+ *    🔴 **新陷阱（本轮才遇到）**：「某元素**不在**某容器里」这类判据拆完会**恒真** ——
+ *    两者已不在同一棵 AST 里，`!parentsOf(a).includes(b)` 永远成立。第 4 块的
+ *    "操作条分属滚动区之外"因此从 AST 改成判**父屏的写法**：`<ReportActionsBar>` 必须写在
+ *    `<!-- /.rpt-editor-scroll -->` **之后**；⚠️ 且要先用 `indexOf` 判那个标记**存在**
+ *    （返回 `-1` 时"在它之后"同样恒真 ⇒ 删掉标记就能骗过）。同一条判据统一由 SR27 持有，
+ *    `rpt-actions-bar` 那条只留"形状"（类名 / `rpt-footacts` / `margin-left:auto`）。
+ *    变异本份 382→**383**（SR27 重写成"把收尾的 `</div>` 挪到组件后面"＝把操作条关进滚动区），
+ *    另**重指 7 条**随迁锚点（RY1/RF4/RI3/AB1~AB4）。RY1 的锚点与子件注释撞车（出现 2 次），
+ *    改用 `@click="previewNow(false)">` 唯一化 —— **注释里写着同一条表达式时，锚点必须带上
+ *    足够上下文**，否则 preflight 直接报"出现了 2 次"。
+ *    ⇒ `--preflight` **383/383**；`npm run test` 438 条全绿；产物已重建。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')
