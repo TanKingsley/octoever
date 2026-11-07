@@ -2250,7 +2250,7 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   TaskCard/ConversationList 的 empty）来自关键词粗扫，**逐屏读代码后全数撤回** ——
   五屏的三态都在。真缺口只有一处：定时计划删除在两击武装后到行消失之间界面一字不变
   （网络慢 ⇒ 再点 ⇒ 第二发 DELETE 404 ⇒ 提示"删除失败"，而它其实已删）。已补「删除中」档。
-- 🟡 **第 4 刀（拆壳）· 七块已落**（`ReportsView.vue` 6517 → **5878 行**）：
+- 🟡 **第 4 刀（拆壳）· 八块已落**（`ReportsView.vue` 6517 → **5384 行**）：
   1. 运行记录 → `components/ReportRunsTable.vue`
   2. 导出配置弹窗 → `components/ReportExportDialog.vue`（六个 `defineModel`，模板逐字未改）
   3. 定期计划（三态 + 四张统计卡 + 表格 + 展开行）→ `components/ReportPlansTable.vue`
@@ -2258,13 +2258,30 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   5. 指标候选浮层（`Teleport` + 视口定位）→ `components/ReportMetricPicker.vue`
   6. 指标预览弹窗（四 Tab + ECharts 实例）→ `components/ReportPreviewDialog.vue`
   7. 模板库左栏（搜索 / 分组 / 模板行 / 改名 / 删除 / 新建空白）→ `components/ReportTemplateRail.vue`
+  8. **指标向导**（四步问卷 / 候选表 / 试跑回执 / 两遍式开关 / 确认）→ `components/ReportWizard.vue`
+     （2026-11-07，`16c9e380`）。子件自己**不写 `v-if`**，挂载开关只归父屏；与父屏只剩四个接缝：
+     `wizOpen`（挂载）· `wizSel`（勾选，预览弹窗的 `pvPick`/`pvUnpick` 也改它，⛔ 不能搬走）·
+     `wizRange`/`wizRangeErr`（`previewOverride()` 与两处试跑闸要用，从 computed 改 ref、
+     子件 `watch(immediate)` 回灌）· `apply` 事件（铺表单仍留在父屏：先换模板再盖的那个顺序
+     + `form` 三处键集合相等，都不该搬）。`GRAIN_TEXT`/`grainText` 搬进 `lib/report-text.js`
+     （父屏 `pvGrain` 与子件共用一份）。
+     🔴 **拆壳的新形态陷阱**：「向导住在 `.rpt-pane` 里」原来靠 `parentsOf(wiz[0]).some(...)`
+     一条判据同时守"唯一"和"位置"，搬走后父链在**另一个文件**里，`some(...)` **静默为假**。
+     已拆成两条：① 子件只有一个 section 且 `exp(...,'if') === ''`；② 父屏的
+     `<ReportWizard v-if="wizOpen">` 自己 `parentsOf(...).some(hasCls 'rpt-pane')` + 显式 import 一条。
+     ⚠️ **有意的行为变化**：关掉再打开，问卷答案清空（子件随 `v-if` 卸载）。与旧
+     `closeWizard` 里「刻意不留草稿」那条注释一致；`wizSel` 仍不清。
+     变异：21 条锚点随正文搬进子件并重新对齐缩进（`RM6` 改成"mask 类挂回 section"、
+     `WI9`/`WI11` 因原文是字符串拼接改写成单个字面量）；新增 `RX2b`（子件有了选择却没 emit 回去）。
   `reports_struct_check.js` 的 `SOURCES` 每块同批加进新组件（合并读多个 SFC），
   变异锚点跟着搬。**⚠️ 拆壳的通用陷阱（两次踩到）**：把"某个元素不在某容器里"这类判据
   留在 AST 里 —— 拆完两者已不在同一棵树，`!parentsOf(a).includes(b)` **恒真**；
   必须改成判**父屏的写法**（组件标签在某个注释/容器之后），且先用 `indexOf` 判标记**存在**
   （返回 `-1` 时"在它之后"恒真 ⇒ 删掉标记就能骗过）。第 4 块由 SR27 统一判"分属两个区域"。
-  `--preflight` 383/383 恰好命中 1 次；`npm run test` **438 条全绿**。
-  **⛔ 剩下的只有模板库右栏** —— 向导（~318 行）与编辑器（~1250 行），单独分批。
+  `--preflight` 384/384 恰好命中 1 次；`npm run test` **440 条全绿**（断言 1935→1937、
+  变异 1214→1218，四处同步）。
+  **⛔ 剩下的只有模板库右栏的编辑器**（~1250 行）：`form` / `struct` / `spec_override` /
+  草稿三处重建全在它里面，接缝比向导多，**单独一批、动手前先只读勘察**。
 
   ⚠️ 第 6 块是**纯展示件**：`pvGrain` / `pvWindow` / `pvKindOpt` / `pvRec*` / `pvFootHint`
   仍只在父屏算一份，子件不重新推导；唯一有状态的是 **ECharts 实例**（ref + dispose 在子件，
