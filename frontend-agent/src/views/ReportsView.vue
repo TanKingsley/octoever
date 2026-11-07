@@ -2044,31 +2044,14 @@
   <ReportFreeDrawer :open="freeOpen" :can-plan="canPlan" @close="freeOpen = false"
                       @generated="onFreeGenerated" />
 
-  <!-- 🆕 批 B2：指标候选面板。🔴 必须 Teleport 到 body（`.rpt-view` 是滚动容器，
-       面板若挂在表单里会被裁）+ `position:fixed` 视口定位（`absolute` 一样会被裁）。 -->
-  <Teleport to="body">
-    <div v-if="pickKey" class="rpt-pick" role="listbox" aria-label="指标候选"
-         :style="{ top: pickPos.top + 'px', left: pickPos.left + 'px',
-                   width: pickPos.width + 'px', maxHeight: pickPos.maxH + 'px' }">
-      <div v-if="!pickOptions.length" class="rpt-pick-empty">
-        {{ metricOptions.length
-          ? '没有匹配的候选 —— 直接敲名字后回车也能绑（字典里没有的会被标红）'
-          : '指标字典没读到 —— 直接敲名字后回车' }}
-      </div>
-      <!-- 🆕 2026-11-01：挂不上这个槽位的候选**标红并禁点**，原因原样写在行里。
-           🔴 只标不拦是不够的：用户选完照样生成，只在正文里看到「⚠️ 缺数据」。 -->
-      <button v-for="(m, i) in pickOptions" :key="m.id" type="button" class="rpt-pick-row"
-              :class="{ on: i === pickIndex, bad: pickBad(m) }" role="option"
-              :aria-selected="i === pickIndex" :disabled="pickBad(m)"
-              @mousedown.prevent="choosePick(m)" @mouseenter="pickIndex = i">
-        <span class="rpt-pick-name">{{ m.name }}</span>
-        <span v-if="metricMeta(m.name)" class="rpt-pick-meta">{{ metricMeta(m.name) }}</span>
-        <!-- 🔴 口径原样显示；没有就**不占行**（⛔ 写「—」） -->
-        <span v-if="m.definition" class="rpt-pick-def">{{ m.definition }}</span>
-        <span v-if="pickBad(m)" class="rpt-pick-bad">{{ pickChecks[m.name].reason }}</span>
-      </button>
-    </div>
-  </Teleport>
+  <!-- 🆕 批 B2：指标候选面板（拆壳第五块 → `components/ReportMetricPicker.vue`）。
+       🔴 它自己 `Teleport` 到 body、`position:fixed` 定位：`.rpt-view` 是滚动容器，
+       挂在表单里的浮层会被裁。位置由这边的 `placePicker()` 算好传进去。 -->
+  <ReportMetricPicker :pick-key="pickKey" :pick-options="pickOptions"
+                      :pick-checks="pickChecks" :pick-pos="pickPos"
+                      :metric-options="metricOptions"
+                      :bad-of="pickBad" :meta-of="metricMeta"
+                      v-model:pick-index="pickIndex" @choose="choosePick" />
 
   </div>
 
@@ -2084,6 +2067,7 @@ import ReportRunsTable from '../components/ReportRunsTable.vue'
 import ReportExportDialog from '../components/ReportExportDialog.vue'
 import ReportPlansTable from '../components/ReportPlansTable.vue'
 import ReportActionsBar from '../components/ReportActionsBar.vue'
+import ReportMetricPicker from '../components/ReportMetricPicker.vue'
 import { relTime } from '../lib/reltime.js'
 /* 🆕 批 B：预览弹窗的「图表」Tab。🔴 只用 `mountOption` 把**服务端给的** option 画出来，
    ⛔ 这里（或任何前端）都不建 option —— 见 `lib/chart.js` 模块头那条红线。 */

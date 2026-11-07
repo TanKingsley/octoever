@@ -66,7 +66,7 @@ const strip = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm
 const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
   'src/components/ReportFreeDrawer.vue', 'src/components/ReportRunsTable.vue',
   'src/components/ReportExportDialog.vue', 'src/components/ReportPlansTable.vue',
-  'src/components/ReportActionsBar.vue']
+  'src/components/ReportActionsBar.vue', 'src/components/ReportMetricPicker.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 /** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
 const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
@@ -3888,8 +3888,9 @@ const MUTATIONS = [
 
   /* ── 🆕 批 B2：指标候选面板 ── */
   ['RB6 🔴🔴 候选行改成 @click（input 先 blur 把草稿落成名字，点选丢失）',
-   'src/views/ReportsView.vue',
-   [['@mousedown.prevent="choosePick(m)"', '@click="choosePick(m)"']],
+   'src/components/ReportMetricPicker.vue',
+   [['@mousedown.prevent="choosePick(m)" @mouseenter="pickIndex = i">',
+     '@click="choosePick(m)" @mouseenter="pickIndex = i">']],
    '候选行必须 `@mousedown.prevent`'],
 
   ['RB7 🔴🔴 面板不再跟着滚动重算（滚一下它就"留在原地"）',
@@ -4967,7 +4968,7 @@ const MUTATIONS = [
    '只认 `ok === false`'],
 
   ['BC3 🆕🔴 选择面板里挂不上的候选只标红不禁点（选进去，生成后正文缺数据）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportMetricPicker.vue',
    [[' :aria-selected="i === pickIndex" :disabled="pickBad(m)"', ' :aria-selected="i === pickIndex"']],
    '标红 + 禁点'],
 
