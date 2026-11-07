@@ -1927,8 +1927,9 @@
                   <!-- 🔴 删除是**武装态**（第一次点只换字），与文件屏同一条纪律：
                        定时计划删掉就没了，而误点一下的代价是「以后每周都不再来了」。
                        ⚠️ 样式必须同时写 `.armed` 与 `.armed:hover`（见 `agent.css` 那段）。 -->
-                  <button class="tk-btn danger" :class="{ armed: armedDel === p.id }" @click="delPlan(p)">
-                    {{ armedDel === p.id ? '再点一次确认删除' : '删除' }}
+                  <button class="tk-btn danger" :class="{ armed: armedDel === p.id }"
+                          :disabled="busyPlan === p.id" @click="delPlan(p)">
+                    {{ busyPlan === p.id ? '删除中…' : (armedDel === p.id ? '再点一次确认删除' : '删除') }}
                   </button>
                 </td>
               </tr>
@@ -6457,14 +6458,19 @@ async function togglePlan(p) {
 }
 
 /** 删除 = **两下**。第一下只把按钮换成"再点一次确认删除"（`armedDel`），
- *  第二下才真删；换任何一条计划/做任何别的动作都会解除武装。 */
+ *  第二下才真删；换任何一条计划/做任何别的动作都会解除武装。
+ *  🔴 第二下之后还有**一档「删除中」**（复用 `busyPlan`，与 `togglePlan` 同一把锁）：
+ *  在此之前从点击到那一行消失之间**界面一个字都不变**，网络慢时人会以为没点上而再点一次
+ *  —— 第二发 DELETE 回来是 404，提示语是"删除失败"，而它其实已经删掉了。 */
 async function delPlan(p) {
+  if (busyPlan.value) return
   if (armedDel.value !== p.id) {
     armedDel.value = p.id
     note.value = '再点一次「确认删除」—— 已生成过的报告不会被删，只是以后不再自动跑。'
     return
   }
   armedDel.value = ''
+  busyPlan.value = p.id
   note.value = ''
   err.value = ''
   try {
@@ -6474,6 +6480,8 @@ async function delPlan(p) {
     await loadPlans()
   } catch (e) {
     err.value = (e && e.message) || '删除失败'
+  } finally {
+    busyPlan.value = ''
   }
 }
 
