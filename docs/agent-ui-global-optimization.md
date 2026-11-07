@@ -156,7 +156,7 @@
 
 **代价**：3~5 人日，**收益主要给后续改动**，不给当前用户。⇒ 排在方向 2 之后。
 
-**进度（2026-11-07）· 四块已落**（`ReportsView.vue` 6517 → **6188 行**）：
+**进度（2026-11-07）· 五块已落**（`ReportsView.vue` 6517 → **6172 行**）：
 
 | 块 | 去向 | props / emit |
 |---|---|---|
@@ -164,6 +164,7 @@
 | 2 导出配置弹窗 | `components/ReportExportDialog.vue` | 6 props + **六个 `defineModel`**（模板逐字未改） |
 | 3 定期计划 | `components/ReportPlansTable.vue` | 11 / 8 |
 | 4 右栏操作条 | `components/ReportActionsBar.vue` | 7 / 4 |
+| 5 指标候选浮层 | `components/ReportMetricPicker.vue` | 7 + `defineModel` / 1 |
 
 三条**必须记住**的接缝：
 
@@ -183,7 +184,8 @@
 （不是本批引入）：`--only` 只验指定的那几条，**不 preflight 就不知道有锚点已经空转**。
 
 **还剩**：模板库（1790 行，最大也最纠缠）· 指标预览弹窗（与 `pvChartEl` / `mountOption`
-的图表实例生命周期强耦合）· 指标候选浮层（约 30 行，`Teleport` + 视口定位）—— 逐块另起。
+的图表实例生命周期强耦合，且 `PV_TABS` / `pvKindOpt` / 推荐图型等 7 条变异锚在它上面 ——
+搬之前先想清楚"状态留在父屏、图表实例搬进子件"这一刀切在哪）。
 
 ### 方向 4 · 性能与键盘：只做**有判据**的那几件
 

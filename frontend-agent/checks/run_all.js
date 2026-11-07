@@ -575,6 +575,14 @@
  *    改用 `@click="previewNow(false)">` 唯一化 —— **注释里写着同一条表达式时，锚点必须带上
  *    足够上下文**，否则 preflight 直接报"出现了 2 次"。
  *    ⇒ `--preflight` **383/383**；`npm run test` 438 条全绿；产物已重建。
+ *
+ *    🆕 2026-11-07（F-1：报告屏**拆壳**第五块）：指标候选浮层 → `components/ReportMetricPicker.vue`
+ *    （`Teleport` + `position:fixed` 整块；位置仍由父屏 `placePicker()` 算好传入）。断言仍 **438**。
+ *    `pickIndex` 走 `defineModel`；`pickBad` / `metricMeta` 在子件里是**同名薄壳**，实现仍只
+ *    在父屏一份（`:bad-of` / `:meta-of` 传下来）—— ⛔ 别把实现搬进子件再让父屏引用它。
+ *    变异 RB6 / BC3 改指子件。**又一次撞上注释**：`@mousedown.prevent="choosePick(m)"` 在
+ *    子件注释里也写了一遍 ⇒ 锚点带上 `@mouseenter="pickIndex = i">` 才唯一。
+ *    （与上一块 RY1 同一个坑：**注释里复述被钉的表达式，等于给锚点埋了个替身**。）
  */
 const { spawnSync } = require('child_process')
 const path = require('path')
