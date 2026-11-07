@@ -80,7 +80,13 @@ const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
   /* 🧩 2026-11-07 拆壳第十二块：④ 运行设置整组搬出去了（计划名称 / 周期 / 统计区间 /
      收件人 / 呈现与提醒）。`form` 整个对象进子件，父屏仍是唯一真值；`schedPeriod` /
      `schedTime` 从 `form.cron` 反解的**唯一**口径留在父屏，子件只画。 */
-  'src/components/ReportScheduleGroup.vue']
+  'src/components/ReportScheduleGroup.vue',
+  /* 🧩 2026-11-07 拆壳第十三块：② 模板结构整组搬出去了（只读大纲 / 章节与槽位编辑器 /
+     计划级示意图勾选）。`struct` / `cur` / `planDiagrams` 直接进子件；增删与重建、
+     六个"生效图型/输出"判定仍留父屏。
+     ⚠️ 这块一搬，四组组头不再都在 `ReportsView.vue` 里 ⇒ 「组序号点状态」那条判据
+     从**按文档顺序**改成**按 `gi-*` 组名配对**（顺序依赖是拆壳最容易被静默破坏的那种）。 */
+  'src/components/ReportStructureGroup.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 /** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
 const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
@@ -1956,12 +1962,24 @@ assert(/const asideNext = computed\(\(\) => \{[\s\S]{0,240}return schedNextText\
 /* ── 10n. 🆕 2026-10-30（第八轮）：组标题的序号点 + 完成度药丸 ────────────── */
 const gnums = byCls('rpt-gicon')
 const gsums = byCls('rpt-gsum')
-const gnumCls = gnums.map((n) => String(exp(n, 'bind', 'class') || ''))
+/* 🧩 2026-11-07 拆壳第十三块：② 搬进 `ReportStructureGroup.vue` 之后，四组组头**不再都在
+   同一个文件里** ⇒ 按文档顺序取下标（`gnums[1]`）会静默错位（从 struct 变成 prompt），
+   而这条判据看起来还是绿的。改成**按组名配对**：每个 `rpt-gicon` 自带 `gi-*`，
+   摘要药丸回到它所在的那颗组头里找图标。 */
+const GI_STATE = { binds: 'bindsState', struct: 'structState', prompt: 'promptState', sched: 'schedState' }
+const giOf = (n) => (String(attr(n, 'class') || '').match(/\bgi-([a-z]+)\b/) || [])[1] || ''
+const gsumStateOf = (n) => {
+  const head = parentsOf(n).find((p) => hasCls(p, 'rpt-ghead'))
+  const icon = head ? gnums.find((g) => parentsOf(g).includes(head)) : null
+  return icon ? String(exp(icon, 'bind', 'class') || '') : ''
+}
 assert(gnums.length === 4 && gsums.length === 4
-  && gnumCls.join() === 'bindsState,structState,promptState,schedState'
-  && gsums.map((n) => String(exp(n, 'bind', 'class') || '')).join() === gnumCls.join(),
+  && gnums.map(giOf).sort().join() === Object.keys(GI_STATE).sort().join()
+  && gnums.every((n) => GI_STATE[giOf(n)] === String(exp(n, 'bind', 'class') || ''))
+  && gsums.every((n) => gsumStateOf(n) && gsumStateOf(n) === String(exp(n, 'bind', 'class') || '')),
   '🆕 第八轮：四组的序号点与摘要药丸必须由**同一个状态**驱动（bindsState / schedState / '
-  + 'structState / promptState）—— 各算一遍时迟早一处绿一处灰，而屏上分不清哪个可信')
+  + 'structState / promptState）—— 各算一遍时迟早一处绿一处灰，而屏上分不清哪个可信'
+  + '（⚠️ 拆壳后按 `gi-*` 组名配对，⛔ 别再按文档顺序取下标）')
 assert(/return total && boundCount\.value >= total \? 'done' : 'idle'/.test(script)
   && /String\(form\.value\.cron \|\| ''\)\.trim\(\) \? 'done' : 'warn'/.test(script)
   && /structErr\.value \? 'warn' : 'done'/.test(script)
@@ -2135,7 +2153,8 @@ assert(gIcons.length === 4
    `background`；完成态**不刷底**（刷了就把四块身份色整排盖成同一种绿 —— 用户报的那个
    「③④ 颜色一样」就是这么来的），待修态刷**明显更深**的琥珀。 */
 const GI_KEYS = ['gi-binds', 'gi-struct', 'gi-prompt', 'gi-sched']
-assert(gnums.every((n, i) => String(attr(n, 'class') || '').split(/\s+/).includes(GI_KEYS[i])),
+/* ⚠️ 同样按组名判（见上面 `giOf`）：拆壳后四块不在同一个文件里，下标不再对得上。 */
+assert(gnums.every((n) => String(attr(n, 'class') || '').split(/\s+/).some((c) => GI_KEYS.includes(c))),
   '🆕 四组组头图标各有身份类（gi-binds / gi-sched / gi-struct / gi-prompt）—— '
   + '四块同色时折叠起来只能靠读标题分清')
 const _giRules = GI_KEYS.map((k) => {
@@ -2159,8 +2178,8 @@ assert(_giPct > 0 && _warnPct >= _giPct + 16 && !gnumDoneBg,
   + (gnumDoneBg ? '是' : '否') + '）—— ②③④ 一进屏就是 `done`，它一刷底，四块身份色被整排'
   + '刷成同一种绿（用户就是这样看到「③ 模板结构 / ④ 叙述文风 颜色一样」的）；'
   + '待修态只换底、且必须明显深于身份底（实测 身份 ' + _giPct + '% / 待修 ' + _warnPct + '%）')
-assert(/Icons\.crosshair/.test(String(exp(gnums[0], 'html') || ''))
-  && /Icons\.list/.test(String(exp(gnums[1], 'html') || '')),
+const giIcon = (k) => String(exp(gnums.find((n) => giOf(n) === k) || {}, 'html') || '')
+assert(/Icons\.crosshair/.test(giIcon('binds')) && /Icons\.list/.test(giIcon('struct')),
   '🆕 ① 与 ③ 的图标必须是**两枚新字形**（① `crosshair` / ③ `list`，用户点名）—— '
   + '⛔ 不是把 `nodes` / `database` 互相对调：`nodes` 在侧栏是「外部工具」、'
   + '`database` 是库表，换过来两个意思都会串')
@@ -2972,11 +2991,9 @@ const MUTATIONS = [
    '复位的折叠状态'],
 
   ['RM9 🔴 写作要求不再只在「让模型写一段」时出现（每章都挂一个空输入框）',
-   'src/views/ReportsView.vue',
-   [['\n                  <div v-if="sec.narrative" class="rpt-struct-hint">',
-     '\n                  <div class="rpt-struct-hint">'],
-    ['\n                    <div v-if="sec.narrative" class="rpt-struct-hint">',
-     '\n                    <div class="rpt-struct-hint">']],
+   'src/components/ReportStructureGroup.vue',
+   [['            <div v-if="sec.narrative" class="rpt-struct-hint">',
+     '            <div class="rpt-struct-hint">']],
    '只在勾了「让模型写一段」时出现'],
 
   ['RM10 🔴🔴 写作要求填了但不送（`overrideOf` 丢 `narrative_hint` ⇒ 一个字节都不上路）',
@@ -3169,7 +3186,7 @@ const MUTATIONS = [
    '预览容器要覆盖'],
 
   ['DGF8 🔴🔴 勾选区加回 `cur.editable` 门（出厂模板屏上一个勾都没有 —— 2026-11-04 的真实返工）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportStructureGroup.vue',
    [['v-if="!struct && activeSections.length" class="rpt-diagpick"',
      'v-if="!struct && cur.editable && activeSections.length" class="rpt-diagpick"']],
    '「跟随模板」时也要能勾示意图'],
@@ -4815,7 +4832,7 @@ const MUTATIONS = [
    '另存一份可改的副本」旁边'],
 
   ['TM3b 🆕🔴🔴 出厂模板的结构分支不设闸（屏上又出现章节编辑器和"改成自定义结构"）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportStructureGroup.vue',
    [['<template v-if="!cur.editable">', '<template v-if="true">']],
    '出厂模板的「模板结构」必须**只读**'],
 
@@ -4839,7 +4856,7 @@ const MUTATIONS = [
    '拨回「跟随模板」要把那份快照清掉'],
 
   ['TM3d 🆕🔴 只读分支把每章的写作要求删了（"只读"被做成"藏起来"，学不到写法）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportStructureGroup.vue',
    [['<div v-if="s.narrative" class="rpt-ohint">', '<div v-if="false" class="rpt-x">'],
     ['<div v-else class="rpt-ohint plain">', '<div v-else class="rpt-x">']],
    '只读地显示每章的写作要求'],
@@ -5139,7 +5156,7 @@ const MUTATIONS = [
    '独占下一行'],
 
   ['CK11 🆕🔴🔴 计划结构选「地图」不再出现地图包下拉（用户只能猜城市代码，包键空 ⇒ 保存 400）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportStructureGroup.vue',
    [['v-if="planSlotKind(sec.slots[li]) === \'map\' && mapOptions.length"',
      'v-if="planSlotKind(sec.slots[li]) === \'map\'"']],
    '三处选到「地图」时'],

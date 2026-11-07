@@ -604,170 +604,36 @@
             </div>
           </section>
 
-          <!-- 🆕 B2 模板结构（可选）—— 只有**能存计划**的人才改：
-               结构存在计划行上，⛔ 不改平台模板、⛔ 不影响别的计划。
-               放在①之后：先填数、后改骨架，改骨架是少数情况。 -->
-          <section v-if="canPlan" data-g="struct" class="rpt-group" :class="{ flash: flashKey === 'struct' }">
-            <button type="button" class="rpt-ghead" :aria-expanded="openGroups.struct"
-                    @click="toggleGroup('struct')">
-              <span class="rpt-gicon gi-struct" :class="structState" aria-hidden="true" v-html="Icons.list"></span>
-              <span class="rpt-gtitle">模板结构</span>
-              <span class="rpt-gsum" :class="structState">{{ struct ? '已改 ' + struct.length + ' 章' : (cur.editable ? '模板自带结构' : '出厂结构（只读）') }}</span>
-              <span class="rpt-gchev" aria-hidden="true">▾</span>
-            </button>
-            <div v-show="openGroups.struct" class="rpt-gbody">
-              <!-- 🆕 2026-10-31（按原型 `docs/报告模块配置页优化原型/config.jsx` 的 `secdesc`）：
-                   这句话原来是折在 `<details>说明</details>` 里的 —— 只有一句、还要点开才看得到，
-                   等于没有。原型把每组的一句话说明**直接铺在组头下面**。 -->
-              <!-- 🆕 2026-11-01（用户：「这个默认的模板，里面的模板结构应该不允许修改吧；
-                   只有说自己复制一份出来，才能看到模板结构，是不是更加合理呢」）：
-                   出厂模板这一组**只读** —— 章节由平台维护，改章节的唯一出口是
-                   「另存一份可改的副本」（存下来的是**可编辑的**模板）。
-                   🔴 别把计划级的那颗改结构键放回这一支（`editStructure`）：它会把出厂
-                   结构固化到计划上（`spec_override`），屏上看起来却像"在改平台模板"。 -->
-              <p class="rpt-gdesc">
-                <template v-if="cur.editable">改章节名、增删章节与槽位；不动平台模板，也不影响别的计划。<b>槽位名改了以后，原来的绑定会跟着搬到新名字下。</b></template>
-                <template v-else>出厂模板的章节由平台维护，这里只读。要改章节，先另存一份可改的副本 —— 改的是副本，不影响这份模板和其他计划。</template>
-              </p>
-              <template v-if="!cur.editable">
-                <ol class="rpt-outline">
-                  <li v-for="(s, i) in activeSections" :key="'sv' + i" class="rpt-oitem">
-                    <span class="rpt-ono">{{ String(i + 1).padStart(2, '0') }}</span>
-                    <div class="rpt-obody">
-                      <div class="rpt-otitle">{{ s.heading }}</div>
-                      <div class="rpt-ochips">
-                        <span v-for="label in s.slots" :key="label" class="rpt-oslot"
-                              :title="label"><span class="d" aria-hidden="true"></span>{{ label }}</span>
-                        <span v-if="!s.slots.length" class="rpt-oslot none">无需指标 · 文字章节</span>
-                      </div>
-                      <!-- 🆕 2026-10-31（用户：「相关的提示词需要显示出来啊，只读没问题，但是可以学习看看」）：
-                           只读也要把**每章的写作要求**摆出来 —— 它就是喂给模型写这一章的提示词片段
-                           （`narrative_hint`，随结构走）。⛔ 别改成输入框：这一支刻意零输入控件。 -->
-                      <div v-if="s.narrative" class="rpt-ohint">
-                        <span class="rpt-ohint-k">写作要求</span>
-                        <span class="rpt-ohint-v" :class="{ none: !s.narrative_hint }">{{ s.narrative_hint || '（没写 —— 模型只按文风与本报告的数据自己组织）' }}</span>
-                      </div>
-                      <div v-else class="rpt-ohint plain">
-                        <span class="rpt-ohint-k">不写叙述</span>
-                        <span class="rpt-ohint-v none">这章只出指标，没有模型写的文字</span>
-                      </div>
-                    </div>
-                  </li>
-                </ol>
-                <div class="rpt-actions" style="margin:10px 0 0;">
-                  <button type="button" class="tk-btn" :disabled="tplBusy" @click="openSaveAs()">
-                    另存一份可改的副本
-                  </button>
-                  <span class="rpt-hint">另存后要新建计划才会用上副本；跟随这份出厂模板的计划不会自动换过去。</span>
-                </div>
-              </template>
-
-              <template v-else>
-              <div v-if="!struct" class="rpt-actions" style="margin:0 0 10px;">
-                <button class="tk-btn" @click="editStructure">改成自定义结构</button>
-              </div>
-
-              <template v-else>
-                <div class="rpt-struct">
-                  <div v-for="(sec, si) in struct" :key="'st' + si" class="rpt-struct-sec">
-                    <div class="rpt-struct-head">
-                      <span class="tk-dim">第 {{ si + 1 }} 章</span>
-                      <input v-model="sec.heading" class="rpt-in" maxlength="40"
-                             :aria-label="'第 ' + (si + 1) + ' 章标题'"
-                             @focus="onHeadingFocus(sec)" @change="onHeadingChange(sec)" />
-                      <label class="rpt-struct-check">
-                        <input type="checkbox" v-model="sec.narrative" /> 让模型写一段
-                      </label>
-                      <!-- 🆕 2026-11-04：计划自己的结构 ⇒ `diagram` 写在章节对象上
-                           （走 `sections`，不发顶层 `diagram_sections`）。 -->
-                      <label v-if="sec.narrative" class="rpt-struct-check">
-                        <input type="checkbox" v-model="sec.diagram" /> 可画一张示意图
-                      </label>
-                      <button class="tk-btn rpt-x" :disabled="struct.length <= 1"
-                              @click="removeSection(si)">删掉这章</button>
-                    </div>
-                    <!-- 🆕 每章的写作要求（`narrative_hint`）—— **勾了「让模型写一段」才有意义**，
-                         所以只在勾上时出现。它进的是这一章叙述那一段的提示词，
-                         ⛔ 不改取数（取哪些数由 ① 的绑定决定），也⛔ 覆盖不了平台红线。 -->
-                    <div v-if="sec.narrative" class="rpt-struct-hint">
-                      <label :for="'rpt-nh' + si">写作要求</label>
-                      <input :id="'rpt-nh' + si" v-model="sec.narrative_hint" class="rpt-in"
-                             maxlength="200"
-                             :aria-label="'第 ' + (si + 1) + ' 章的写作要求'"
-                             placeholder="可留空 —— 例：先给结论，再列两条原因，最后一句提示风险" />
-                      <span class="rpt-hint">{{ String(sec.narrative_hint || '').length }}/200</span>
-                    </div>
-                    <div v-for="(lb, li) in sec.slots" :key="'st' + si + '-' + li"
-                         class="rpt-struct-slot">
-                      <input v-model="sec.slots[li]" class="rpt-in" maxlength="40"
-                             :aria-label="'第 ' + (si + 1) + ' 章的槽位 ' + (li + 1) + ' 名称'"
-                             @focus="onLabelFocus(sec, li)" @change="onLabelChange(sec, li)" />
-                      <select class="rpt-kindsel" :value="planSlotKind(sec.slots[li])"
-                              @change="setPlanSlotKind(sec.slots[li], $event.target.value)"
-                              :aria-label="'第 ' + (si + 1) + ' 章的槽位 ' + (li + 1) + ' 图型'">
-                        <option value="__inherit">跟随模板（{{ inheritKindHint(sec.slots[li]) }}）</option>
-                        <option value="auto">自动（按数据形状）</option>
-                        <option v-for="o in SLOT_KIND_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
-                      </select>
-                      <!-- 🆕 2026-11-05：地图包与图型同一处选。 -->
-                      <select v-if="planSlotKind(sec.slots[li]) === 'map' && mapOptions.length"
-                              class="rpt-mapsel" :value="planSlotMap(sec.slots[li])"
-                              @change="setPlanSlotMap(sec.slots[li], $event.target.value)"
-                              :aria-label="'第 ' + (si + 1) + ' 章的槽位 ' + (li + 1) + ' 地图包'">
-                        <option v-if="!planSlotMap(sec.slots[li])" value="">请选择地图包</option>
-                        <option v-for="m in mapOptions" :key="m.key" :value="m.key">{{ m.city }}（{{ m.key }}）</option>
-                      </select>
-                      <span v-else-if="planSlotKind(sec.slots[li]) === 'map'" class="rpt-kindhint">
-                        {{ mapStateHint || '正在读取地图包…' }}
-                      </span>
-                      <select class="rpt-outsel" :value="planSlotOutput(sec.heading + '.' + sec.slots[li])"
-                              @change="setPlanSlotOutput(sec.heading + '.' + sec.slots[li], $event.target.value)"
-                              :aria-label="'第 ' + (si + 1) + ' 章的槽位 ' + (li + 1) + ' 输出形式'">
-                        <option value="__inherit">跟随模板（{{ inheritOutputHint(sec.slots[li]) }}）</option>
-                        <option v-for="o in SLOT_OUTPUT_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
-                      </select>
-                      <button class="tk-btn rpt-x" @click="removeSlot(sec, li)">删掉</button>
-                      <!-- 🆕 2026-11-05：同上 —— 选图型的地方就要说清字段前提。 -->
-                      <p v-if="slotKindHint(planSlotKind(sec.slots[li]))" class="rpt-kindhint">{{ slotKindHint(planSlotKind(sec.slots[li])) }}</p>
-                    </div>
-                    <button class="tk-btn" @click="addSlot(sec)">+ 加一个槽位</button>
-                  </div>
-                </div>
-                <div class="rpt-actions" style="margin:0 0 8px;">
-                  <button class="tk-btn" :disabled="struct.length >= 20" @click="addSection">
-                    + 加一章
-                  </button>
-                  <button class="tk-btn" @click="resetStructure">恢复出厂结构</button>
-                </div>
-                <!-- 🔴 结构不合法时**当场说**并挡住保存：服务端也会 400，
-                     但让人等到点保存才知道，等于白填一遍。 -->
-                <p v-if="structErr" class="rpt-hint warn">结构还有问题：{{ structErr }}</p>
-              </template>
-              </template>
-
-              <!-- 🆕 2026-11-04：**跟随模板**时也能开示意图（出厂模板只读）。
-                   🔴 这一块必须在「只读出厂结构」与「可编辑结构」**两支之外** ——
-                   第一版误放进可编辑那支，结果只有自建模板能看到勾选，出厂模板屏上
-                   一个勾都没有（用户：「默认模版里面都没有吗」）。
-                   🔴 放在 `v-if` 与 `v-else` 之间也不行：Vue 会判 `v-else` 没有相邻的 `v-if`。
-                   🔴 不进 `sections` ⇒ 计划不固化结构：模板以后改章节仍然跟着变。
-                   没勾「让模型写一段」的章节没有正文可挂，勾了也不生效 ⇒ 置灰。 -->
-              <div v-if="!struct && activeSections.length" class="rpt-diagpick">
-                <div class="rpt-hint">
-                  示意图：勾选的章节允许模型在叙述里画一张结构图 / 流程图 / 思维导图。
-                  只画结构与流程，不画数字；没有值得画的结构时它不会硬画。
-                </div>
-                <div class="rpt-diagpick-list">
-                  <label v-for="s in activeSections" :key="'dg-' + s.heading" class="rpt-struct-check">
-                    <input type="checkbox" :checked="planDiagrams.includes(s.heading)"
-                           :disabled="!s.narrative"
-                           @change="togglePlanDiagram(s.heading, $event.target.checked)" />
-                    {{ s.heading }}<span v-if="!s.narrative" class="tk-dim">（不写叙述）</span>
-                  </label>
-                </div>
-              </div>
-            </div>
-          </section>
+        <!-- 🔴 拆壳（2026-11-07）第十三块：② 模板结构整组搬进 `ReportStructureGroup.vue`。
+             ⚠️ 挂载开关仍在这里（`v-if="canPlan"`），子件只管画。
+             🔴 `struct` / `cur` / `planDiagrams` 是对象/数组真值 ⇒ 直接传进去，子件改字段；
+             **增删与重建**（`editStructure` / `addSection` / `resetStructure` …）一律留在本屏 ——
+             它们要和 `form` / `wizSlotMeta` / 绑定搬迁一起动，拆两份必然漂。
+             ⚠️ `planSlotKind` / `inheritKindHint` / `slotKindHint` 等六个只读判定也留本屏：
+             "跟随模板是哪一档"只有一个口径。 -->
+        <ReportStructureGroup v-if="canPlan" :struct="struct" :cur="cur"
+                              :active-sections="activeSections"
+                              :struct-open="openGroups.struct" :flash-key="flashKey"
+                              :struct-state="structState" :struct-err="structErr"
+                              :tpl-busy="tplBusy" :plan-diagrams="planDiagrams"
+                              :map-options="mapOptions" :map-state-hint="mapStateHint"
+                              :slot-kind-options="SLOT_KIND_OPTIONS"
+                              :slot-output-options="SLOT_OUTPUT_OPTIONS"
+                              :plan-slot-kind="planSlotKind" :plan-slot-map="planSlotMap"
+                              :plan-slot-output="planSlotOutput"
+                              :inherit-kind-hint="inheritKindHint"
+                              :inherit-output-hint="inheritOutputHint"
+                              :slot-kind-hint="slotKindHint"
+                              @toggle-group="toggleGroup" @save-as="openSaveAs"
+                              @edit-structure="editStructure"
+                              @heading-focus="onHeadingFocus" @heading-change="onHeadingChange"
+                              @label-focus="onLabelFocus" @label-change="onLabelChange"
+                              @remove-section="removeSection" @add-section="addSection"
+                              @remove-slot="removeSlot" @add-slot="addSlot"
+                              @reset-structure="resetStructure"
+                              @set-slot-kind="setPlanSlotKind" @set-slot-map="setPlanSlotMap"
+                              @set-slot-output="setPlanSlotOutput"
+                              @toggle-plan-diagram="togglePlanDiagram" />
 
           <!-- ③ 叙述文风 —— 🔴 2026-10-31（用户：「这个口味就是文风」）：
                原来的「文风提示词」整层下线 ⇒ 这一段只剩 文风三档 + 撰写方式 + 平台红线。
@@ -1040,6 +906,7 @@ import ReportAside from '../components/ReportAside.vue'
 import ReportGenerateReceipt from '../components/ReportGenerateReceipt.vue'
 import ReportPreviewPanel from '../components/ReportPreviewPanel.vue'
 import ReportScheduleGroup from '../components/ReportScheduleGroup.vue'
+import ReportStructureGroup from '../components/ReportStructureGroup.vue'
 import { relTime } from '../lib/reltime.js'
 /* 🆕 批 B：预览弹窗的「图表」Tab。🔴 只用 `mountOption` 把**服务端给的** option 画出来，
    ⛔ 这里（或任何前端）都不建 option —— 见 `lib/chart.js` 模块头那条红线。 */

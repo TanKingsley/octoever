@@ -2250,7 +2250,7 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   TaskCard/ConversationList 的 empty）来自关键词粗扫，**逐屏读代码后全数撤回** ——
   五屏的三态都在。真缺口只有一处：定时计划删除在两击武装后到行消失之间界面一字不变
   （网络慢 ⇒ 再点 ⇒ 第二发 DELETE 404 ⇒ 提示"删除失败"，而它其实已删）。已补「删除中」档。
-- 🟡 **第 4 刀（拆壳）· 十二块已落**（`ReportsView.vue` 6517 → **4948 行**）：
+- 🟡 **第 4 刀（拆壳）· 十三块已落**（`ReportsView.vue` 6517 → **4815 行**）：
   1. 运行记录 → `components/ReportRunsTable.vue`
   2. 导出配置弹窗 → `components/ReportExportDialog.vue`（六个 `defineModel`，模板逐字未改）
   3. 定期计划（三态 + 四张统计卡 + 表格 + 展开行）→ `components/ReportPlansTable.vue`
@@ -2333,6 +2333,21 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
       父屏那两个 `const` 名字不变（检查按它们抠清单）。
       变异 **4 条**目标文件重定向（OUT14 / RK2 / RL2 / RL3；OUT14 锚点缩进 20 → 12、
       14 → 6 空格同步改），`--only` 4 条逐条如期红。
+  13. **② 模板结构**（出厂只读大纲 + 章节/槽位编辑器 + 计划级示意图勾选）→
+      `components/ReportStructureGroup.vue`（2026-11-07）。与 ④ 同一种切法：`struct` /
+      `cur` / `planDiagrams` 直接进子件（`v-model` 改字段与元素）；**增删与重建**
+      （`editStructure` / `addSection` / `removeSection` / `resetStructure` …）全留父屏。
+      六个只读判定走函数 props（`planSlotKind` / `planSlotMap` / `planSlotOutput` /
+      `inheritKindHint` / `inheritOutputHint` / `slotKindHint`）—— "跟随模板是哪一档"只有
+      父屏一个口径。子件里 `SLOT_KIND_OPTIONS` / `SLOT_OUTPUT_OPTIONS` 改名 prop，
+      父屏 const 不动。
+      🔴🔴 **拆壳的新形态陷阱（本批第一次踩）**：四组组头**不再都在一个文件里** ⇒
+      「组序号点状态」那条判据原来按**文档顺序**取下标（`gnums[1]` = struct），搬走后
+      下标变成 prompt 而判据**照样绿**。已改成**按 `gi-*` 组名配对**（gnums 用自带
+      `gi-*`，gsums 回到所在 `rpt-ghead` 里找图标）—— ⛔ 别再改回按下标。
+      变异 **5 条**目标文件重定向（RM9 / DGF8 / TM3b / TM3d / CK11；RM9 原来写了两处，
+      父屏那处在 `.rpt-tplstruct` 里、检查本就排除 ⇒ 收成子件一处，缩进 20 → 12），
+      `--only` 5 条 + 受判据改写影响的 SG4 / SG2 / GI2 各自如期红。
   ⛔ **别把四组整块搬进一个 `ReportEditor.vue`**：那是把同一团东西换个文件，接缝一个没少；
   拆的价值在"一组能独立改"，不在行数。
 
@@ -2346,7 +2361,7 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   先看屏（登记在 `tests/test_agent_css_scale.py` 的注释里，⛔ 别为了闸门好看去改）。
   同批修了两条既有假绿（B20 / B23 的锚点已对不上源码）、补一条 B29 —— 此前报告屏那半边
   **没有间距变异**。pytest 侧变异 28 → 29（`scripts/mutate.py` 另一套账，⛔ 不进前端 1218）。
-- ⚠️ **仍欠**：拆壳剩 ② 结构 + ① 绑定（回执 / 预览 / ④ 运行设置已落，见第 10~12 块）。
+- ⚠️ **仍欠**：拆壳只剩 ① 绑定（回执 / 预览 / ④ 运行设置 / ② 结构已落，见第 10~13 块）。
 - 📄 全局方向（四条，含拆壳/五态/性能键盘）与实测数据：**`docs/agent-ui-global-optimization.md`**。
 
 _以下为立项时的原始判断（2026-11-06，保留作对照）_
