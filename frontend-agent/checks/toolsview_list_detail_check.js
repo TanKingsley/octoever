@@ -1969,13 +1969,13 @@ const MUTATIONS = [
    '介绍格有 :title'],
 
   ['T2 CSS 删掉 text-overflow:ellipsis（截断失效但构建全绿）', '../src/octoever/static/css/agent.css',
-   [['min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-     'min-width:0;overflow:hidden;white-space:nowrap}']],
+   [['.tv-name,.tv-desc{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+     '.tv-name,.tv-desc{min-width:0;overflow:hidden;white-space:nowrap}']],
    '分享截断的规则体四件套齐全'],
 
   ['T13 CSS 删掉 white-space:nowrap（文字换行，列表不再一行一个）', '../src/octoever/static/css/agent.css',
-   [['min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-     'min-width:0;overflow:hidden;text-overflow:ellipsis}']],
+   [['.tv-name,.tv-desc{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+     '.tv-name,.tv-desc{min-width:0;overflow:hidden;text-overflow:ellipsis}']],
    '分享截断的规则体四件套齐全'],
 
   ['T3 第三列整格删掉（四格退回三格）', 'src/views/ToolsView.vue',
@@ -2522,7 +2522,12 @@ const MUTATIONS = [
 
   ['T94 页码药丸换成主色实心块（"看着也有个高亮"，但不是用户点名的那个控件）',
    '../src/octoever/static/css/agent.css',
-   [['background:var(--grad-page)', 'background:var(--c-accent)']],
+   [['.tv-pg-pill{display:inline-flex;align-items:center;padding:5px 13px;border-radius:var(--radius-sm);\n'
+     + '  font-size:12px;font-weight:600;line-height:1;color:var(--c-text);white-space:nowrap;\n'
+     + '  background:var(--grad-page)',
+     '.tv-pg-pill{display:inline-flex;align-items:center;padding:5px 13px;border-radius:var(--radius-sm);\n'
+     + '  font-size:12px;font-weight:600;line-height:1;color:var(--c-text);white-space:nowrap;\n'
+     + '  background:var(--c-accent)']],
    '页码是一枚**彩虹药丸**'],
 
   ['T95 彩虹的底写死成爬虫那五个原值之一（又回到"不跟主题走 + 白字读不清"那条路上）',
@@ -2552,8 +2557,10 @@ const MUTATIONS = [
   /* 🆕 T99/T100：用户看完第一版说「太暗」之后补的两条 —— 一条钉"字"，一条钉"底"。 */
   ['T99 药丸的字改回白（浅彩虹上白字最差 1.53:1 —— 正是用户那句「为啥这么暗」的另一半）',
    '../src/octoever/static/css/agent.css',
-   [['line-height:1;color:var(--c-text);white-space:nowrap;',
-     'line-height:1;color:#fff;white-space:nowrap;']],
+   [['.tv-pg-pill{display:inline-flex;align-items:center;padding:5px 13px;border-radius:var(--radius-sm);\n'
+     + '  font-size:12px;font-weight:600;line-height:1;color:var(--c-text);white-space:nowrap;',
+     '.tv-pg-pill{display:inline-flex;align-items:center;padding:5px 13px;border-radius:var(--radius-sm);\n'
+     + '  font-size:12px;font-weight:600;line-height:1;color:#fff;white-space:nowrap;']],
    '页码是一枚**彩虹药丸**'],
 
   ['T100 底混死白（`var(--c-surface)` → `#fff`）—— 底不跟主题翻了，深色下浅底配亮字读不见',

@@ -1699,6 +1699,10 @@ const MUTATIONS = [
    [['    <div v-else-if="state === \'error\'" class="chat-banner err" style="margin:0;">\n'
      + '      <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>\n'
      + '      <div><b>读取失败</b><br>{{ err }}</div>\n'
+     + '      <!-- 🆕 2026-10-07：顶上那颗「刷新」撤下之后，**这里是唯一的重试出口**。\n'
+     + '           🔴 ⛔ 别当装饰删掉：没有它，读失败之后用户能做的只剩"切走再切回来"，\n'
+     + '           而上面那句「请稍后重试」就成了一句**没有出口**的话 —— 界面看着照样完整。 -->\n'
+     + '      <button class="tk-btn fl-retry" @click="load()">重试</button>\n'
      + '    </div>\n'
      + '\n'
      + '    <div v-else-if="!rows.length" class="empty-fill">\n'
@@ -1711,11 +1715,15 @@ const MUTATIONS = [
      + '      <div class="es">去「对话」里把一份文档拖进输入框上方的那一条，或者让模型\n'
      + '        「把结果导出成 docx」—— 两种都会出现在这里。</div>\n'
      + '    </div>\n'
-     + '\n'
      + '    <div v-else-if="state === \'error\'" class="chat-banner err" style="margin:0;">\n'
      + '      <span v-html="Icons.alert" style="width:15px;height:15px;flex-shrink:0;margin-top:1px;"></span>\n'
      + '      <div><b>读取失败</b><br>{{ err }}</div>\n'
-     + '    </div>']],
+     + '      <!-- 🆕 2026-10-07：顶上那颗「刷新」撤下之后，**这里是唯一的重试出口**。\n'
+     + '           🔴 ⛔ 别当装饰删掉：没有它，读失败之后用户能做的只剩"切走再切回来"，\n'
+     + '           而上面那句「请稍后重试」就成了一句**没有出口**的话 —— 界面看着照样完整。 -->\n'
+     + '      <button class="tk-btn fl-retry" @click="load()">重试</button>\n'
+     + '    </div>\n'
+     + '']],
    'Ⓕ3 🔴🔴'],
 
   ['F3 🔴 删完本地删掉那一行、不重拉（"服务端其实没删成"永远看不出来）',
@@ -1788,8 +1796,8 @@ const MUTATIONS = [
 
   ['S5 🔴 漏导出其中一个动作（组件里是 undefined ⇒ 点击静默无反应）',
    'src/stores/app.js',
-   [['           detachAttachments, attachmentUrl, transcribeAudio,',
-     '           attachmentUrl, transcribeAudio,']],
+   [['           detachAttachments, attachmentUrl, attachmentInlineUrl, attachmentBlob,',
+     '           attachmentUrl, attachmentInlineUrl, attachmentBlob,']],
    'Ⓢ7 🔴'],
 
   ['S9 🔴🔴 `detachAttachments` 把"不带 ids 才是全部"那个哨兵写成 `ids || []`'
@@ -1900,8 +1908,8 @@ const MUTATIONS = [
 
   ['Z2 🔴 「文件」屏不自滚（内容把主区撑破，侧栏被顶上去）',
    '../src/octoever/static/css/agent.css',
-   [['.files-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}',
-     '.files-view{flex:1;padding:20px 24px 32px}']],
+   [['.files-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 14px;\n',
+     '.files-view{flex:1;padding:20px 24px 14px;\n']],
    'Ⓩ1 🔴'],
 
   ['Z3 🔴 长文件名不截断（两颗按钮被挤出可视区）',
@@ -2009,10 +2017,12 @@ const MUTATIONS = [
 
   ['Z5 🔴🔴 角标不写 `font-size`（折叠态继承 `font-size:0` ⇒ 整块看不见）',
    '../src/octoever/static/css/agent.css',
-   [['  border-radius:8px;background:var(--c-danger);color:var(--c-on-accent);\n'
-     + '  font-size:10px;font-weight:600;line-height:16px;text-align:center;',
-     '  border-radius:8px;background:var(--c-danger);color:var(--c-on-accent);\n'
-     + '  font-weight:600;line-height:16px;text-align:center;']],
+   [['  border-radius:var(--radius-sm);background:var(--c-danger);color:var(--c-on-accent);\n'
+     + '  font-size:11px;font-weight:600;line-height:1;display:inline-flex;align-items:center;\n'
+     + '  justify-content:center;font-variant-numeric:tabular-nums',
+     '  border-radius:var(--radius-sm);background:var(--c-danger);color:var(--c-on-accent);\n'
+     + '  font-weight:600;line-height:1;display:inline-flex;align-items:center;\n'
+     + '  justify-content:center;font-variant-numeric:tabular-nums']],
    'Ⓩ5 🔴🔴'],
 
   ['Z6 🔴 角标改成 `position:relative`（折叠/展开两种形态下位置差一大截）',
@@ -2071,8 +2081,10 @@ const MUTATIONS = [
 
   ['Z9 🔴 角标底色回退成 `--c-accent`（混进侧栏选中态的蓝里，不再像告警）',
    '../src/octoever/static/css/agent.css',
-   [['border-radius:8px;background:var(--c-danger);color:var(--c-on-accent);',
-     'border-radius:8px;background:var(--c-accent);color:var(--c-on-accent);']],
+   [['  border-radius:var(--radius-sm);background:var(--c-danger);color:var(--c-on-accent);\n'
+     + '  font-size:11px;font-weight:600;line-height:1;display:inline-flex',
+     '  border-radius:var(--radius-sm);background:var(--c-accent);color:var(--c-on-accent);\n'
+     + '  font-size:11px;font-weight:600;line-height:1;display:inline-flex']],
    'Ⓩ8 🔴'],
 
   ['A5 🔴🔴 附件条外层不再叫 `.att-strip`（两层塌成一层：滚动层与按钮同居）',
@@ -2279,9 +2291,13 @@ const MUTATIONS = [
 
   ['F35 🔴 自己拼 URL 取字节（绕过 store 的租户口径，且拿的是 `?inline=1` 的内联字节）',
    'src/views/FilesView.vue',
-   [['      const blob = await app.attachmentBlob(r.conversation_id, r.id)\n',
+   [['      const blob = await app.attachmentBlob(r.conversation_id, r.id)\n'
+     + '      const bytes = new Uint8Array(await blob.arrayBuffer())\n'
+     + "      const mod = await import('../lib/sheet.js')\n",
      '      const blob = await fetch(app.attachmentInlineUrl(r.conversation_id, r.id)'
-     + " + '?inline=1').then(x => x.blob())\n"]],
+     + " + '?inline=1').then(x => x.blob())\n"
+     + '      const bytes = new Uint8Array(await blob.arrayBuffer())\n'
+     + "      const mod = await import('../lib/sheet.js')\n"]],
    'Ⓕ27 🔴'],
 
   ['F36 🔴🔴 `sheetbad` 并进 `error`（"解析不了"被说成"读不到"，两者要用户做的事不同）',

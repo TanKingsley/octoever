@@ -4172,7 +4172,7 @@ const MUTATIONS = [
 
   ["M30 浮层丢掉 Esc（只剩两条关法，而输入框里按 Esc 从此什么都不发生）",
    "src/views/ExtView.vue", [
-    ["onMounted(() => window.addEventListener('keydown', _extOverlayEsc))\n", ""],
+    ["  window.addEventListener('keydown', _extOverlayEsc)\n", ""],
   ], ["监听器的挂与摘**成对**"]],
 
   ["M31 跳闸徽章挪进面板里（故障态跟着折叠一起藏：熔断从后端一路静默到界面）",
@@ -4227,8 +4227,8 @@ const MUTATIONS = [
 
   ["M38 两个浮层各挂一个 keydown 监听（将来多一个浮层必漏摘：每次进出本屏多一个监听器）",
    "src/views/ExtView.vue", [
-    ["onMounted(() => window.addEventListener('keydown', _extOverlayEsc))\n",
-     "onMounted(() => window.addEventListener('keydown', _extOverlayEsc))\nonMounted(() => window.addEventListener('keydown', _extOverlayEsc))\n"],
+    ["  window.addEventListener('keydown', _extOverlayEsc)\n",
+     "  window.addEventListener('keydown', _extOverlayEsc)\n  window.addEventListener('keydown', _extOverlayEsc)\n"],
   ], ["全屏只有一个 keydown 监听器"]],
 
   /* ⚠️ M39 在翻案批里**极性反转**：原来红的是"删掉了'后端不存这个状态'那句说明"，

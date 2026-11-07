@@ -353,7 +353,11 @@ const MUTATIONS = [
    [["    <div v-else-if=\"state === 'error'\" class=\"chat-banner err\" style=\"margin:0;\">\n"
      + "      <span v-html=\"Icons.alert\" style=\"width:15px;height:15px;flex-shrink:0;margin-top:1px;\"></span>\n"
      + "      <div><b>读取失败</b><br>{{ err }}</div>\n"
-     + "    </div>\n\n",
+     + "      <!-- 🆕 2026-10-07：顶上那颗「刷新」撤下之后，**这里是唯一的重试出口**。\n"
+     + "           🔴 ⛔ 别当装饰删掉：没有它，读失败之后用户能做的只剩\"切走再切回来\"，\n"
+     + "           而上面那句「请稍后重试」就成了一句**没有出口**的话 —— 界面看着照样完整。 -->\n"
+     + "      <button class=\"tk-btn fl-retry\" @click=\"load()\">重试</button>\n"
+     + "    </div>",
      ""]],
    '⑦ 🔴🔴'],
 
@@ -362,21 +366,31 @@ const MUTATIONS = [
    [["    <div v-else-if=\"state === 'error'\" class=\"chat-banner err\" style=\"margin:0;\">\n"
      + "      <span v-html=\"Icons.alert\" style=\"width:15px;height:15px;flex-shrink:0;margin-top:1px;\"></span>\n"
      + "      <div><b>读取失败</b><br>{{ err }}</div>\n"
-     + '    </div>\n\n'
-     + '    <div v-else-if="!rows.length" class="empty-fill">\n'
-     + '      <div class="eh">还没有文件</div>\n'
-     + '      <div class="es">去「对话」里把一份文档拖进输入框上方的那一条，或者让模型\n'
-     + '        「把结果导出成 docx」—— 两种都会出现在这里。</div>\n'
-     + '    </div>',
-     '    <div v-else-if="!rows.length" class="empty-fill">\n'
-     + '      <div class="eh">还没有文件</div>\n'
-     + '      <div class="es">去「对话」里把一份文档拖进输入框上方的那一条，或者让模型\n'
-     + '        「把结果导出成 docx」—— 两种都会出现在这里。</div>\n'
-     + '    </div>\n\n'
+     + "      <!-- 🆕 2026-10-07：顶上那颗「刷新」撤下之后，**这里是唯一的重试出口**。\n"
+     + "           🔴 ⛔ 别当装饰删掉：没有它，读失败之后用户能做的只剩\"切走再切回来\"，\n"
+     + "           而上面那句「请稍后重试」就成了一句**没有出口**的话 —— 界面看着照样完整。 -->\n"
+     + "      <button class=\"tk-btn fl-retry\" @click=\"load()\">重试</button>\n"
+     + "    </div>\n"
+     + "\n"
+     + "    <div v-else-if=\"!rows.length\" class=\"empty-fill\">\n"
+     + "      <div class=\"eh\">还没有文件</div>\n"
+     + "      <div class=\"es\">去「对话」里把一份文档拖进输入框上方的那一条，或者让模型\n"
+     + "        「把结果导出成 docx」—— 两种都会出现在这里。</div>\n"
+     + "    </div>",
+     "    <div v-else-if=\"!rows.length\" class=\"empty-fill\">\n"
+     + "      <div class=\"eh\">还没有文件</div>\n"
+     + "      <div class=\"es\">去「对话」里把一份文档拖进输入框上方的那一条，或者让模型\n"
+     + "        「把结果导出成 docx」—— 两种都会出现在这里。</div>\n"
+     + "    </div>\n"
      + "    <div v-else-if=\"state === 'error'\" class=\"chat-banner err\" style=\"margin:0;\">\n"
      + "      <span v-html=\"Icons.alert\" style=\"width:15px;height:15px;flex-shrink:0;margin-top:1px;\"></span>\n"
-     + '      <div><b>读取失败</b><br>{{ err }}</div>\n'
-     + '    </div>']],
+     + "      <div><b>读取失败</b><br>{{ err }}</div>\n"
+     + "      <!-- 🆕 2026-10-07：顶上那颗「刷新」撤下之后，**这里是唯一的重试出口**。\n"
+     + "           🔴 ⛔ 别当装饰删掉：没有它，读失败之后用户能做的只剩\"切走再切回来\"，\n"
+     + "           而上面那句「请稍后重试」就成了一句**没有出口**的话 —— 界面看着照样完整。 -->\n"
+     + "      <button class=\"tk-btn fl-retry\" @click=\"load()\">重试</button>\n"
+     + "    </div>\n"
+     + ""]],
    '⑦ 🔴🔴'],
 
   // ── ⑧ 阳性对照（少了它 ⑦ 那句"不出现"就是恒真）─────────────────────────
@@ -456,7 +470,7 @@ const MUTATIONS = [
      的变异 —— 只改调用点（R13）证明不了 import 那处。 */
   ['R14 import 那处锚点断了（`onServerPrefetch` 没引进来 ⇒ setup 一跑就抛）',
    'src/views/FilesView.vue',
-   [["import { ref, onMounted } from 'vue'", "import { ref } from 'vue'"]],
+   [["import { ref, shallowRef, onMounted } from 'vue'", "import { ref, shallowRef } from 'vue'"]],
    '① 🔴'],
 
   /* 🔴 这一条**不碰任何取值**，它守的是「构建失败这件事**看得见**」。
