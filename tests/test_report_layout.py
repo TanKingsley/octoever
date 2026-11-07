@@ -135,7 +135,9 @@ def test_official_numbers_headings_by_level_and_resets_children():
 ### 乙一
 """
     texts = _texts(_doc(export(content, "docx", title="报告", layout="official")))
-    ordered = [t for t in texts if t.startswith(("一、", "二、", "（", "1.", "2."))]
+    # 「更新域」那条是目录域的占位文字（也以「（」开头）⇒ 不参与层级序号
+    ordered = [t for t in texts if t.startswith(("一、", "二、", "（", "1.", "2."))
+               and "更新域" not in t]
     assert ordered == ["（一）甲", "1.甲一", "一、第二部分", "（一）乙", "1.乙一"]
 
 
@@ -404,7 +406,7 @@ def test_brief_has_official_typography_but_no_numbering_or_captions():
 #  4. 兑现范围如实：非 docx 不许宣称公文版式
 # ══════════════════════════════════════════════════════════
 
-@pytest.mark.parametrize("fmt", ["pdf", "pptx", "md"])
+@pytest.mark.parametrize("fmt", ["pdf", "pptx", "md", "png"])
 @pytest.mark.parametrize("layout", ["official", "brief"])
 def test_export_refuses_non_docx_layout(fmt, layout):
     from octoever.utils.doc_export import ExportError, export
@@ -463,6 +465,153 @@ def test_case_trend_template_declares_official_but_headings_stay_bare():
         assert "、" not in sec.heading[:2]
 
 
+#: 目录样本：4 个标题（够 3 条 ⇒ 该有目录）。
+_MD_TOC = """# 目录样本
+
+## 第一章
+
+### 第一节
+
+正文一。
+
+## 第二章
+
+正文二。
+
+## 第三章
+
+正文三。
+"""
+
+#: KPI 样本：三个单值指标（`report.builder` 对单值指标的原样输出）。
+_MD_KPI = """# 卡片样本
+
+## 总体情况
+
+- **案件总数**：128 起
+- **涉案金额**：3450 万元
+- **受害人数**：96
+
+正文。
+"""
+
+
+def _toc_in(d) -> bool:
+    return "TOC \\o" in d.element.xml
+
+
+def _outline(p):
+    pPr = p._p.pPr
+    if pPr is None:
+        return None
+    el = pPr.find(qn("w:outlineLvl"))
+    return None if el is None else int(el.get(qn("w:val")))
+
+
+def test_styled_reports_get_a_table_of_contents_field():
+    """🔴 「不能只有封面与页码」⇒ 章节 ≥ 3 条时给一张**真目录域**。
+
+    域而不是预生成的条目：页码由 Word 按实际分页算，⛔ 我们编不出来。
+    `w:updateFields` 不同批写上，用户打开看到的只是一行占位文字。
+    """
+    from octoever.utils.doc_export import export
+
+    for layout in ("brief", "official"):
+        d = _doc(export(_MD_TOC, "docx", title="目录样本", layout=layout))
+        assert _toc_in(d), layout
+        assert d.settings.element.find(qn("w:updateFields")) is not None, layout
+        assert any(p.text == "目　录" for p in d.paragraphs), layout
+
+
+def test_toc_is_skipped_when_there_are_too_few_headings():
+    """两条标题的目录比没有更像排版错误 ⇒ 少于 3 条不生成。"""
+    from octoever.utils.doc_export import export
+
+    d = _doc(export(_MD_LEVELS, "docx", title="层级样本", layout="official"))
+    assert not _toc_in(d)
+    assert d.settings.element.find(qn("w:updateFields")) is None
+
+
+def test_headings_carry_outline_levels_for_the_toc():
+    """🔴 我们的标题是**直排格式**（不套内置 Heading 样式）⇒ 不挂 `w:outlineLvl`，
+    `TOC \\u` 一条都收不到，更新域之后目录空白且 Word 不报错。"""
+    from octoever.utils.doc_export import export
+
+    d = _doc(export(_MD_TOC, "docx", title="目录样本", layout="official"))
+    paras = {p.text: p for p in d.paragraphs}
+    assert _outline(paras["一、第一章"]) == 0
+    assert _outline(paras["（一）第一节"]) == 1
+    assert _outline(paras["正文一。"]) is None
+
+
+def test_chapters_start_on_a_new_page_except_the_first():
+    """章节分页：每个一级标题另起一页；**第一个除外** —— 封面/目录已分过页，
+    再分一次就是首章前一张空白页。"""
+    from octoever.utils.doc_export import export
+
+    d = _doc(export(_MD_TOC, "docx", title="目录样本", layout="official"))
+    paras = {p.text: p for p in d.paragraphs}
+    assert not paras["一、第一章"].paragraph_format.page_break_before
+    assert paras["二、第二章"].paragraph_format.page_break_before is True
+    assert paras["三、第三章"].paragraph_format.page_break_before is True
+
+
+def test_single_value_metrics_become_colored_kpi_cards():
+    """单值指标排成一排**浅色卡片**（小字标签 + 大字值），而不是三行缩进段落。
+
+    🔴 三行 `- **名**：值` 在 `report.builder` 里是**三个各自独立**的列表块
+    （每个后面一个空行）⇒ 不合并就永远凑不出一排卡。
+    """
+    from octoever.utils.doc_export import export
+    from octoever.utils.doc_theme import THEMES, tint
+
+    d = _doc(export(_MD_KPI, "docx", title="卡片样本", layout="official",
+                    theme=THEMES["business"]))
+    assert len(d.tables) == 1
+    t = d.tables[0]
+    assert len(t.rows) == 1 and len(t.columns) == 3
+    cell = t.cell(0, 0)
+    assert "案件总数" in cell.text and "128 起" in cell.text
+    shd = cell._tc.tcPr.find(qn("w:shd"))
+    assert shd is not None and shd.get(qn("w:fill")) == tint(
+        THEMES["business"].accent, 0.12).lstrip("#")
+    # 值必须比标签大 —— 一样大就还是"表格"，不是指标卡
+    sizes = [r.font.size for p in cell.paragraphs for r in p.runs]
+    assert sizes == [Pt(9), Pt(16)]
+
+
+def test_a_lone_metric_stays_a_plain_list():
+    """只有一张卡时不合并（一张卡比一行缩进段落更怪）。"""
+    from octoever.utils.doc_export import export
+
+    md = "# 单值\n\n## 总体情况\n\n- **案件总数**：128 起\n\n正文。\n"
+    d = _doc(export(md, "docx", layout="official"))
+    assert d.tables == []
+
+
+def test_gap_rows_never_become_kpi_cards():
+    """`（该口径下没有数据）` 是空结果行 —— 摆成一颗 KPI 就等于把缺口装成数字。"""
+    from octoever.utils.doc_export import export
+
+    md = ("# 缺口\n\n## 总体情况\n\n"
+          "- **案件总数**：（该口径下没有数据）\n\n"
+          "- **涉案金额**：（该口径下没有数据）\n")
+    d = _doc(export(md, "docx", layout="official"))
+    assert d.tables == []
+
+
+def test_plain_keeps_no_toc_no_breaks_no_cards():
+    """🔴 `plain` 是历史行为：目录、分页、色块**一样都不许有**。"""
+    from octoever.utils.doc_export import export
+
+    d = _doc(export(_MD_TOC, "docx", layout="plain"))
+    assert not _toc_in(d)
+    assert "w:pageBreakBefore" not in d.element.xml
+    assert "w:outlineLvl" not in d.element.xml
+    d2 = _doc(export(_MD_KPI, "docx", layout="plain"))
+    assert d2.tables == []
+
+
 MUTATIONS = [
     ("L1 自定义出具单位被忽略（落款静默换成空间名）", [
         ("src/octoever/report/runner.py", [(
@@ -472,8 +621,8 @@ MUTATIONS = [
 
     ("L2 标题不再 `keep_with_next`（一页最后一行是标题、正文全在下一页）", [
         ("src/octoever/utils/doc_export.py", [(
-            "        _text(_para(st=st, keep=True), text,",
-            "        _text(_para(st=st), text,")]),
+            "        p = _para(st=st, keep=True)",
+            "        p = _para(st=st)")]),
     ], ["tests/test_report_layout.py::test_headings_are_spaced_and_never_orphaned"]),
 
     ("L3 表头不跨页重复（第二页起是没有列名的数字）", [
@@ -501,4 +650,40 @@ MUTATIONS = [
             "    if False:\n"
             "        return _write_docx_plain(blocks, title, theme=theme, cover=cover)")]),
     ], ["tests/test_report_layout.py::test_plain_gains_no_typography"]),
+
+    ("L7 标题不挂大纲级别（目录更新完是空白，Word 还不报错）", [
+        ("src/octoever/utils/doc_export.py", [(
+            "        _outline_level(p, level - 1)",
+            "        None")]),
+    ], ["tests/test_report_layout.py::test_headings_carry_outline_levels_for_the_toc"]),
+
+    ("L8 第一个章节也另起一页（首章前多一张空白页）", [
+        ("src/octoever/utils/doc_export.py", [(
+            "                new_page = chapter_seen",
+            "                new_page = True")]),
+    ], ["tests/test_report_layout.py::test_chapters_start_on_a_new_page_except_the_first"]),
+
+    ("L9 单值指标不合并成卡片（三个指标仍是三行缩进段落）", [
+        ("src/octoever/utils/doc_export.py", [(
+            "        if pairs is not None and 2 <= len(pairs) <= KPI_MAX:",
+            "        if False:")]),
+    ], ["tests/test_report_layout.py::test_single_value_metrics_become_colored_kpi_cards"]),
+
+    ("L10 不打开「打开时更新域」（目录页只剩一行占位文字）", [
+        ("src/octoever/utils/doc_export.py", [(
+            "        _enable_field_update(d)",
+            "        None")]),
+    ], ["tests/test_report_layout.py::test_styled_reports_get_a_table_of_contents_field"]),
+
+    ("L11 标题够 3 条也不生成目录", [
+        ("src/octoever/utils/doc_export.py", [(
+            "    if len(toc_entries) >= 3:",
+            "    if False:")]),
+    ], ["tests/test_report_layout.py::test_styled_reports_get_a_table_of_contents_field"]),
+
+    ("L12 空结果行被摆成 KPI 卡（把缺口装成一颗指标）", [
+        ("src/octoever/utils/doc_export.py", [(
+            '        if value[0] in "（(":',
+            "        if False:")]),
+    ], ["tests/test_report_layout.py::test_gap_rows_never_become_kpi_cards"]),
 ]

@@ -1119,8 +1119,8 @@ assert(/\.rpt-bind-out \.rpt-kindsel\{/.test(css),
    🔴 后端一直支持 pptx / md，界面没摆出来 ⇒ 用户只能改代码；
    🔴 非 docx 没有公文版式、也没有装帧层 ⇒ 选择时必须当场灰掉并说明，
       否则用户在屏上选了、每期跑到导出层才失败（或者更糟：静默降级）。 */
-assert(/const EXP_FORMATS = \[[\s\S]*?key: 'pptx'[\s\S]*?key: 'md'/.test(script),
-  '🆕🔴 导出格式要摆全 docx / pdf / pptx / md（后两个后端一直支持）')
+assert(/const EXP_FORMATS = \[[\s\S]*?key: 'pptx'[\s\S]*?key: 'md'[\s\S]*?key: 'png'/.test(script),
+  '🆕🔴 导出格式要摆全 docx / pdf / pptx / md / png（后三个后端一直支持）')
 const expOkFn = (script.match(/function expFmtOk\(key\)[\s\S]*?\n\}/) || [''])[0]
 assert(/key !== 'docx'/.test(expOkFn) && /expLayout\.value === 'plain'/.test(expOkFn)
   && /form\.value\.cover !== '1'/.test(expOkFn),
@@ -3563,11 +3563,11 @@ const MUTATIONS = [
    [["  if (value === '__inherit') return null", "  if (value === '__inherit') return {}"]],
    '「跟随模板」必须删掉 chart 键'],
 
-  ['RFT1 🆕🔴 导出格式只摆 docx / pdf（后端支持 pptx / md，用户只能改代码）',
+  ['RFT1 🆕🔴 导出格式只摆 docx / pdf（后端支持 pptx / md / png，用户只能改代码）',
    'src/views/ReportsView.vue',
    [["{ key: 'pptx', label: 'PPT（.pptx）' }", "{ key: 'docx', label: 'PPT（.pptx）' }"],
     ["{ key: 'md', label: 'Markdown（.md）' }", "{ key: 'pdf', label: 'Markdown（.md）' }"]],
-   '导出格式要摆全 docx / pdf / pptx / md'],
+   '导出格式要摆全 docx / pdf / pptx / md / png'],
 
   ['RFT2 🆕🔴 非 docx 也能选（公文版式/封面会静默丢失，而屏上看不出来）',
    'src/views/ReportsView.vue',

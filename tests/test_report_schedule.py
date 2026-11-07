@@ -351,8 +351,8 @@ def test_delivery_writes_inbox_for_usernames_and_mail_for_everyone(monkeypatch):
     mails: list = []
 
     class _Smtp:
-        def send_single(self, to, subject, body, attachment=None):
-            mails.append((to, subject, body, attachment))
+        def send_single(self, to, subject, body, attachment=None, *, attachments=None):
+            mails.append((to, subject, body, attachments))
             return "ok"
 
     import octoever.utils.email_scheduler as es
@@ -379,7 +379,7 @@ def test_delivery_writes_inbox_for_usernames_and_mail_for_everyone(monkeypatch):
                for _to, subject, _body, _att in mails)
     assert "夹具周报（本周）" in mails[0][2]
     # 🔴 每封信都必须带附件：正文里那句"文件在文件屏里"对裸邮箱收件人是假的
-    assert all(att and att[0] == "x.docx" for *_rest, att in mails)
+    assert all(atts and atts[0][0] == "x.docx" for *_rest, atts in mails)
 
 
 def test_a_username_without_email_is_inbox_only_not_a_sent_mail(monkeypatch):
@@ -762,6 +762,21 @@ MUTATIONS = [
         "    window = _plan_range(plan)\n    if False:",
         "tests/test_report_schedule.py::test_a_plan_range_is_used_as_the_period_and_not_rederived_from_cron",
     ),
+    # ── 🆕 F-4③：邮件另附 PDF 版 ──
+    (
+        "F4-1 邮件漏掉 PDF 副本（正文写着「另附 PDF」、附件里只有 docx）",
+        "src/octoever/report/delivery.py",
+        "    attachments = [a for a in (attachment, pdf_copy) if a]",
+        "    attachments = [a for a in (attachment,) if a]",
+        "tests/test_report_schedule.py::test_scheduled_mail_carries_the_pdf_copy",
+    ),
+    (
+        "F4-2 没有收件人也照样渲 PDF（每期白跑一次浏览器）",
+        "src/octoever/report/scheduler.py",
+        "            pdf_copy=bool(plan.recipients),",
+        "            pdf_copy=True,",
+        "tests/test_report_schedule.py::test_scheduled_run_asks_for_a_pdf_copy_only_when_someone_will_get_the_mail",
+    ),
 ]
 
 
@@ -955,3 +970,87 @@ def test_no_second_notification_when_the_creator_is_a_recipient(monkeypatch):
     plan = _make_plan(recipients=["alice"])
     asyncio.run(_new_scheduler()._run(plan, "202610300804"))
     assert _inbox("alice") == []
+
+
+# ══════════════════════════════════════════════════════════
+#  🆕 F-4③：定时邮件另附 PDF 版
+# ══════════════════════════════════════════════════════════
+
+def test_scheduled_run_asks_for_a_pdf_copy_only_when_someone_will_get_the_mail(monkeypatch):
+    """有收件人才渲 PDF —— 没人的计划渲出来只有自己看得见（还白跑一次浏览器）。"""
+    from octoever.report.spec import MetricSlot, ReportSpec, SectionSpec
+
+    def _fake_resolve(_tid, rid, ov=None):
+        return (ReportSpec(
+            id=rid, name="夹具周报", description="",
+            sections=(SectionSpec(heading="本周概况",
+                                  metrics=(MetricSlot(label="起数", metric="起数"),)),),
+            title_template="夹具周报（{period}）",
+            requires_modules=("nl2sql",),
+        ), "")
+
+    monkeypatch.setattr(sch, "resolve_for_tenant", _fake_resolve)
+    monkeypatch.setattr(sch, "_creator_available", lambda *a: True)
+
+    async def _no_deliver(*a, **kw):
+        pass
+
+    monkeypatch.setattr(sch.ReportScheduler, "_deliver", _no_deliver)
+    got: list = []
+
+    async def _gen(spec, **kw):
+        got.append(kw.get("pdf_copy"))
+        return {"ok": True, "status": "ok", "error": "", "title": "t"}
+
+    monkeypatch.setattr(sch, "generate_report", _gen)
+
+    asyncio.run(_new_scheduler()._run(_make_plan(recipients=["a@b.com"]), "202611070801"))
+    asyncio.run(_new_scheduler()._run(_make_plan(recipients=[]), "202611070802"))
+    assert got == [True, False], "有收件人 ⇒ 要 PDF 副本；没有 ⇒ 不渲（⛔ 恒 True 是白花钱）"
+
+
+def test_scheduled_mail_carries_the_pdf_copy(monkeypatch):
+    """一封邮件带两份（原件 + PDF），且正文**如实**写明另附了 PDF。"""
+    import octoever.alerts.inbox as inbox_mod
+    import octoever.utils.email_scheduler as es
+    from octoever.report import delivery
+
+    class _Inbox:
+        def __init__(self, tenant_id, owner):
+            pass
+
+        def add(self, item):
+            return True
+
+    monkeypatch.setattr(inbox_mod, "NotificationInbox", _Inbox)
+    monkeypatch.setattr(delivery, "load_attachment", lambda *a, **k: ("r.docx", b"PK\x03\x04"))
+    monkeypatch.setattr(delivery, "load_pdf_copy", lambda *a, **k: ("r.pdf", b"%PDF-"))
+    mails: list = []
+
+    class _Smtp:
+        def send_single(self, to, subject, body, attachment=None, *, attachments=None):
+            mails.append((subject, body, list(attachments or [])))
+            return "ok"
+
+    monkeypatch.setattr(es, "get_email_scheduler", lambda _tid: _Smtp())
+
+    out = delivery.deliver(
+        _TID, name="周报", error="", recipients=["bob@example.com"], owner="alice",
+        dedupe_key="k",
+        result={"ok": True, "title": "周报", "filename": "r.docx"})
+    assert out == [{"who": "bob@example.com", "ok": True, "channel": "email", "reason": ""}]
+    _subject, body, atts = mails[0]
+    assert [n for n, _ in atts] == ["r.docx", "r.pdf"], "原件在前、PDF 在后"
+    assert "另附 PDF 版" in body
+
+
+def test_pdf_copy_failure_is_told_in_the_body_not_hidden():
+    """PDF 没做成 ⇒ 正文写原因（⛔ 不写「另附 PDF」让人翻遍附件找不到）。"""
+    from octoever.report import delivery
+
+    title, body = delivery.build_body(
+        name="周报", error="", owner="alice", has_attachment=True, has_pdf=False,
+        pdf_error="RuntimeError: chromium 没装",
+        result={"ok": True, "title": "周报", "filename": "r.docx"})
+    assert "另附 PDF" not in body
+    assert "PDF 版没生成" in body and "chromium" in body

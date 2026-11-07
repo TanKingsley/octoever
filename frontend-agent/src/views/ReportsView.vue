@@ -5242,6 +5242,10 @@ const EXP_FORMATS = [
   // 用户只能改后端代码。两者同样**没有**公文版式与装帧层。
   { key: 'pptx', label: 'PPT（.pptx）' },
   { key: 'md', label: 'Markdown（.md）' },
+  // 🆕 长图：一整张竖图，适合微信/钉钉群里直接发。由浏览器排版后截屏
+  //（`export_async`），同样**没有**公文版式与装帧层；部署里没装 chromium 时
+  // 会在导出那一刻如实报「缺 playwright 与 chromium」。
+  { key: 'png', label: '长图（.png，群转发）' },
 ]
 const expOpen = ref(false)
 const expBusy = ref(false)

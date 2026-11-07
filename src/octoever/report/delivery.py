@@ -31,6 +31,32 @@ MAX_ATTACH_BYTES = 20 * 1024 * 1024
 _MAX_GAPS = 5
 
 
+def _load_one(tenant_id: str, owner: str, conv_id: str, att_id: str,
+              fallback_name: str, what: str) -> tuple[str, bytes] | None:
+    """按附件 id 把字节读出来；任何一步不成立都返回 `None`（原因由正文交代）。"""
+    try:
+        from ..agent.attachments import AgentAttachmentStore
+
+        store = AgentAttachmentStore(tenant_id, owner, conv_id)
+        row = store.find(att_id)
+        if row is None:
+            logger.warning(f"[report] {what} {att_id} 查不到，本次不带")
+            return None
+        disk = store.path_of(att_id, row.get("ext") or "")
+        if disk is None or not disk.exists():
+            logger.warning(f"[report] {what}文件不在磁盘上（{att_id}），本次不带")
+            return None
+        size = disk.stat().st_size
+        if size > MAX_ATTACH_BYTES:
+            logger.warning(f"[report] {what} {size} 字节超过上限，本次不带")
+            return None
+        name = str(row.get("filename") or "") or fallback_name
+        return name, disk.read_bytes()
+    except Exception as e:  # noqa: BLE001 —— 取不到附件不该让整封邮件发不出去
+        logger.warning(f"[report] 读取{what}失败（{att_id}）: {e}")
+        return None
+
+
 def load_attachment(tenant_id: str, owner: str, result: dict | None
                     ) -> tuple[str, bytes] | None:
     """从一次生成结果里把产物字节取出来；取不到返回 `None`（原因由正文交代）。
@@ -45,31 +71,29 @@ def load_attachment(tenant_id: str, owner: str, result: dict | None
     filename = str(result.get("filename") or "")
     if not (att_id and conv_id and filename and owner):
         return None
-    try:
-        from ..agent.attachments import AgentAttachmentStore
+    return _load_one(tenant_id, owner, conv_id, att_id, filename, "报告附件")
 
-        store = AgentAttachmentStore(tenant_id, owner, conv_id)
-        row = store.find(att_id)
-        if row is None:
-            logger.warning(f"[report] 报告附件 {att_id} 查不到，本次不带附件")
-            return None
-        disk = store.path_of(att_id, row.get("ext") or "")
-        if disk is None or not disk.exists():
-            logger.warning(f"[report] 报告附件文件不在磁盘上（{att_id}），本次不带附件")
-            return None
-        size = disk.stat().st_size
-        if size > MAX_ATTACH_BYTES:
-            logger.warning(f"[report] 报告附件 {size} 字节超过上限，本次不带附件")
-            return None
-        name = str(row.get("filename") or "") or filename
-        return name, disk.read_bytes()
-    except Exception as e:  # noqa: BLE001 —— 取不到附件不该让整封邮件发不出去
-        logger.warning(f"[report] 读取报告附件失败（{att_id}）: {e}")
+
+def load_pdf_copy(tenant_id: str, owner: str, result: dict | None
+                  ) -> tuple[str, bytes] | None:
+    """🆕 F-4③：定时报告另存的 PDF 版（`generate_report(pdf_copy=True)` 产出的）。
+
+    ⚠️ 键**恒存在**（空串 = 没做）：这里只看 `pdf_attachment_id` 有没有值，
+    ⛔ 不去猜"没有 pdf 键是不是旧数据"。
+    """
+    if not result or not result.get("ok"):
         return None
+    att_id = str(result.get("pdf_attachment_id") or "")
+    conv_id = str(result.get("conversation_id") or "")
+    filename = str(result.get("pdf_filename") or "")
+    if not (att_id and conv_id and filename and owner):
+        return None
+    return _load_one(tenant_id, owner, conv_id, att_id, filename, "PDF 版")
 
 
 def build_body(*, name: str, result: dict | None, error: str, owner: str,
-               has_attachment: bool) -> tuple[str, str]:
+               has_attachment: bool, has_pdf: bool = False,
+               pdf_error: str = "") -> tuple[str, str]:
     """`(标题, 正文)`。成功与失败两种形状，⛔ 失败也照样发（收件人要知道没生成）。"""
     if result is not None and result.get("ok"):
         filename = str(result.get("filename") or "")
@@ -80,6 +104,12 @@ def build_body(*, name: str, result: dict | None, error: str, owner: str,
         else:
             body += (f"\n报告文件归档在「{owner}」的『智能调度 → 文件』里"
                      f"（其他人的文件屏看不到这份文件）。")
+        # 🆕 F-4③：PDF 版有没有、没成是什么原因 —— 都要如实写进正文。
+        # ⛔ 不写"另附 PDF"当它其实没附上：收件人翻遍附件找不到只会以为漏发。
+        if has_pdf:
+            body += "\n另附 PDF 版（手机 / 微信里直接可看，不必装 Word）。"
+        elif pdf_error:
+            body += f"\nPDF 版没生成：{pdf_error}"
         gaps = list(result.get("gaps") or [])
         if gaps:
             body += (f"\n⚠️ 有 {len(gaps)} 个槽位缺数据："
@@ -110,8 +140,13 @@ def deliver(tenant_id: str, *, name: str, result: dict | None, error: str,
     from ..utils.email_scheduler import get_email_scheduler
 
     attachment = load_attachment(tenant_id, owner, result)
+    pdf_copy = load_pdf_copy(tenant_id, owner, result)
+    # 顺序 = 邮件里的顺序：原件在前、PDF 在后。空列表 ⇒ 不带附件（`send_single` 认）。
+    attachments = [a for a in (attachment, pdf_copy) if a]
     title, body = build_body(name=name, result=result, error=error, owner=owner,
-                             has_attachment=attachment is not None)
+                             has_attachment=attachment is not None,
+                             has_pdf=pdf_copy is not None,
+                             pdf_error=str((result or {}).get("pdf_error") or ""))
     scheduler = get_email_scheduler(tenant_id)
     out: list[dict] = []
 
@@ -121,7 +156,8 @@ def deliver(tenant_id: str, *, name: str, result: dict | None, error: str,
             continue
         try:
             if "@" in who:
-                status = scheduler.send_single(who, title, body, attachment)
+                status = scheduler.send_single(who, title, body,
+                                               attachments=attachments)
                 out.append({"who": who, "ok": status == "ok", "channel": "email",
                             "reason": "" if status == "ok" else str(status)})
                 continue
@@ -132,7 +168,8 @@ def deliver(tenant_id: str, *, name: str, result: dict | None, error: str,
                 out.append({"who": who, "ok": True, "channel": "inbox",
                             "reason": "站内通知（该用户没填邮箱）"})
                 continue
-            status = scheduler.send_single(email, title, body, attachment)
+            status = scheduler.send_single(email, title, body,
+                                           attachments=attachments)
             out.append({"who": who, "ok": status == "ok",
                         "channel": "inbox+email" if status == "ok" else "inbox",
                         "reason": "" if status == "ok" else f"{email}：{status}"})

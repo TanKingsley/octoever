@@ -61,7 +61,7 @@ MAX_NARRATIVE_HINT = 200
 
 #: 本包支持的导出格式。与 `utils/doc_export.py` 的可写格式取交集 ——
 #: 报告是"给人看的文档"，⛔ 不提供 `csv`（那是明细导出，不是报告）。
-REPORT_FORMATS: tuple[str, ...] = ("docx", "pdf", "pptx", "md")
+REPORT_FORMATS: tuple[str, ...] = ("docx", "pdf", "pptx", "md", "png")
 
 #: 版式档。**唯一真相源在文档层**（`utils/doc_export.LAYOUTS`）——
 #: 报告侧只是转发它，⛔ 别在这里另抄一份取值域（两边漂了就是"模板认、导出不认"）。
@@ -880,13 +880,13 @@ def validate_registry(registry: dict[str, ReportSpec] | None = None) -> None:
             # 存，界面写着"公文版式"，拿到的却是一份通用版式 —— 而报告上**看不出来**。
             raise ValueError(
                 f"报告模板 {spec.id} 的 layout={spec.layout} 只支持 format=docx；"
-                f"当前是 {spec.format!r}（pdf/pptx 只能走通用版式 layout=plain）")
+                f"当前是 {spec.format!r}（pdf/pptx/png 只能走通用版式 layout=plain）")
         if spec.cover and spec.format != "docx":
             # 🔴 装帧只在 docx 那套渲染里有。放行 ⇒ 用户按 pdf 存、界面写着"有封面"，
             # 拿到的是一份没有封面的 pdf —— 而这一点在文件上**看不出来**。
             raise ValueError(
                 f"报告模板 {spec.id} 开了 cover 却只支持 format=docx；"
-                f"当前是 {spec.format!r}（pdf/pptx 没有装帧层）")
+                f"当前是 {spec.format!r}（pdf/pptx/png 没有装帧层）")
         if not spec.sections:
             raise ValueError(f"报告模板 {spec.id} 一章都没有（整份只有标题 = 不是报告）")
 

@@ -85,7 +85,7 @@ class _FakeSmtp:
     def smtp_status(self) -> str:
         return self.reason
 
-    def send_single(self, to, subject, body, attachment=None):
+    def send_single(self, to, subject, body, attachment=None, *, attachments=None):
         return self.reason or "ok"
 
 
@@ -1067,9 +1067,7 @@ MUTATIONS = [
     (
         "B1f-3 发失败也算发成功",
         "src/octoever/report/delivery.py",
-        "                status = scheduler.send_single(who, title, body, attachment)\n"
         '                out.append({"who": who, "ok": status == "ok",',
-        "                status = scheduler.send_single(who, title, body, attachment)\n"
         '                out.append({"who": who, "ok": True,',
         "tests/test_reports_api.py::test_deliver_answers_each_recipient_verbatim",
     ),

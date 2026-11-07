@@ -270,6 +270,9 @@ class ReportScheduler:
             # 🆕 BR-5：把计划 id 钉到运行记录上 —— 下载端点据此认「计划收件人」。
             # ⚠️ 只在**这条**路径传：人点和对话里那两条没有计划，传空串即可。
             plan_id=plan.id,
+            # 🆕 F-4③：这条计划**有收件人**才多出一份 PDF —— 没有收件人就没有
+            # 邮件，多渲一次纯粹是白花时间（手工「立即跑一次」也不送信，故不传）。
+            pdf_copy=bool(plan.recipients),
         )
         status = result["status"] if result["ok"] else "failed"
         store.finish(plan.id, status=status, error=result["error"])

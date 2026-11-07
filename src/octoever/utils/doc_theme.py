@@ -34,6 +34,26 @@ from dataclasses import dataclass
 
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
+#: 无主题时的「卡片底」（浅灰）。⛔ 不是品牌色：`visual=""` 时连主题都没有，
+#: 凭空造一个蓝底会让"没选主题"这件事看起来像选了。
+NEUTRAL_CARD_FILL = "#F2F2F2"
+
+
+def tint(hex_color: str, ratio: float = 0.12) -> str:
+    """`#RRGGBB` 向白色混合 ⇒ 浅底（`ratio` = 原色占比，0~1）。
+
+    🔴 为 KPI 色块而设：卡片底不能是品牌色本体（深蓝上一排字会花），
+    要的是**同色系浅底**。⛔ 别在 writer 里现算 RGB —— 颜色出口只有这里与
+    `doc_export._rgb` 两处（`tests/test_report_theme.py` 的 AST 判据盯着）。
+    """
+    v = str(hex_color or "").lstrip("#")
+    if not _HEX_RE.match("#" + v):
+        return NEUTRAL_CARD_FILL
+    k = max(0.0, min(1.0, ratio))
+    r, g, b = (int(v[i:i + 2], 16) for i in (0, 2, 4))
+    blend = [round(c * k + 255 * (1 - k)) for c in (r, g, b)]
+    return "#%02X%02X%02X" % tuple(blend)
+
 
 @dataclass(frozen=True)
 class TableStyle:

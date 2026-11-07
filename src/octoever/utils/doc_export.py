@@ -62,7 +62,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .doc_theme import Theme, theme_css
+from .doc_theme import NEUTRAL_CARD_FILL, Theme, theme_css, tint
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ logger = logging.getLogger(__name__)
 #: 🔴 `pptx` 不在 `agent/attachments.ALLOWED_EXTS` 里（那是**上传**的白名单），
 #: 导出侧不受它管；但落库后 B/C 期会按 ext 决定要不要解析/检索 ⇒ 见 `doc_parser`
 #: 里补的那条 pptx 分支（2026-10-06：补上，否则导出的 pptx 会被当文本硬解成乱码）。
-EXPORT_FORMATS: tuple[str, ...] = ("docx", "xlsx", "pdf", "pptx", "md", "txt", "csv")
+EXPORT_FORMATS: tuple[str, ...] = ("docx", "xlsx", "pdf", "pptx", "md", "txt", "csv", "png")
 
 #: 纯文本三兄弟：直接落原文，不做版式转换。
 TEXT_FORMATS: frozenset[str] = frozenset({"md", "txt"})
@@ -82,7 +82,7 @@ CJK_FONT = "微软雅黑"
 #: 文档版式档（`export(..., layout=...)` / `_write_docx(..., layout=...)`）。
 #: - `plain`：**历史行为，逐字节不变**（⛔ 不传/传空 = 这一档）；
 #: - `brief`：只换字体/字号/首行缩进/行距（公文正文那套），页边距、层级序号、
-#:   表题图题、落款一律不动；
+#:   表题图题、落款一律不动；目录/章节分页/KPI 色块两档共有（见 `_write_docx_styled`）；
 #: - `official`：GB/T 9704 近似 —— 版式由**代码保证**，模型只写段落文字。
 #:
 #: 🔴 `official` **只在 docx 上成立**：pdf 走 `_html`、pptx 走 python-pptx，是另外两套
@@ -377,6 +377,20 @@ def _runs(text: str) -> list[tuple[str, bool]]:
 #  可用性（按**装了什么**决定，⛔ 不是按代码里写了什么）
 # ═══════════════════════════════════════════════════════════
 
+def _browser_ok() -> bool:
+    """这个部署里能不能起真浏览器（playwright + chromium）。
+
+    🔴 只判 `import`：chromium 真没装时是 `launch()` 才炸，那时已经在异步深处、
+    用户拿到的是 500。`export_async` 在**进来之前**用 `_missing` 先拦一道，
+    这里只是给 `_missing` 用的一小块可测试的判断。
+    """
+    try:
+        import playwright.async_api  # noqa: F401
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
 def _missing(fmt: str) -> str:
     """这一路要的那个库能不能导进来？不能 ⇒ 返回缺的包名（`""` = 能用）。
 
@@ -384,10 +398,18 @@ def _missing(fmt: str) -> str:
     本机/容器可能没装 `docs` extras，那时该说的话是"这个格式在当前部署不可用"，
     ⛔ 不是"内部错误"。工具的 description 里那份清单也由此函数现算。
     """
-    need = {"docx": "python-docx", "xlsx": "openpyxl", "pdf": "pymupdf", "pptx": "python-pptx"}
+    need = {"docx": "python-docx", "xlsx": "openpyxl", "pdf": "pymupdf",
+            "pptx": "python-pptx", "png": "playwright"}
     if fmt in TEXT_FORMATS:
         return ""
     if fmt == "csv":
+        return ""
+    if fmt == "png":
+        # 🔴 长图**只能**走真浏览器（整页截屏），没有第二条路。
+        return "" if _browser_ok() else "playwright"
+    if fmt == "pdf" and _browser_ok():
+        # 🆕 PDF 两条路：有浏览器用浏览器（排版与长图同一套 HTML/CSS，
+        # 字体、表格、图片位置都一致），没有就回落到下面的 PyMuPDF Story。
         return ""
     pkg = need.get(fmt)
     if not pkg:
@@ -673,6 +695,232 @@ def _add_header_footer(d, title: str, theme: Theme | None, body_font: str) -> No
     _cjk_run(fp.add_run(" 页"), body_font, 9, False, muted)
 
 
+def _outline_level(p, level: int) -> None:
+    """给段落挂 `w:outlineLvl`（0 起）—— 🔴 目录域靠它认出**哪些段是标题**。
+
+    我们的标题是**直排格式**（不套 Word 的 `Heading 1/2` 内置样式，那套会带
+    蓝色 Calibri 与自己的段距）。不挂大纲级别，`TOC \\u` 就一条都收不到 ⇒
+    更新域之后目录**空白**，而且 Word 不报错。
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    pPr = p._p.get_or_add_pPr()
+    old = pPr.find(qn("w:outlineLvl"))
+    if old is not None:
+        pPr.remove(old)
+    el = OxmlElement("w:outlineLvl")
+    el.set(qn("w:val"), str(max(0, min(9, level))))
+    # `w:pPr` 的子元素有次序：`outlineLvl` 紧跟在 `w:textboxTightWrap` 之后、
+    # `w:divId` 之前。乱插 WPS 会报"无法读取的内容"。
+    pPr.insert_element_before(el, "w:divId", "w:cnfStyle", "w:rPr",
+                              "w:sectPr", "w:pPrChange")
+
+
+#: 目录域。`\\o "1-3"` = 收 1~3 级；`\\h` = 条目可点；`\\z` = 网页视图隐藏页码；
+#: `\\u` = **按大纲级别**收（我们挂的 `w:outlineLvl`）。
+_TOC_INSTR = 'TOC \\o "1-3" \\h \\z \\u'
+
+
+def _enable_field_update(d) -> None:
+    """让 Word / WPS 打开文档时**自动更新域** —— 否则目录页只有一行占位文字。
+
+    🔴 不做这一步，"要不要手动右键更新域"这件事用户不会知道，他只会看到一份
+    没有目录的报告。位置按 schema 插在 `w:hdrShapeDefaults` 之前。
+    """
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    settings = d.settings.element
+    if settings.find(qn("w:updateFields")) is not None:
+        return
+    el = OxmlElement("w:updateFields")
+    el.set(qn("w:val"), "true")
+    settings.insert_element_before(
+        el, "w:hdrShapeDefaults", "w:footnotePr", "w:endnotePr", "w:compat",
+        "w:docVars", "w:rsids", "m:mathPr", "w:attachedSchema",
+        "w:themeFontLang", "w:clrSchemeMapping", "w:doNotIncludeSubdocsInStats",
+        "w:doNotAutoCompressPictures", "w:forceUpgrade", "w:captions",
+        "w:readModeInkLockDown", "w:smartTagType", "w:schemaLibrary",
+        "w:shapeDefaults", "w:doNotEmbedSmartTags", "w:decimalSymbol",
+        "w:listSeparator")
+
+
+class _HeadingNumber:
+    """层级序号（一、/（一）/ 1.）的**唯一**实现 —— 目录与正文各跑一遍，用同一个类。
+
+    🔴 两处各写一份的话，目录上的「二、」迟早和正文里的「三、」对不上，
+    而且对不上没人看得出来（目录只是几行字，读者会以为是自己记错）。
+    """
+
+    def __init__(self, official: bool) -> None:
+        self.official = official
+        self.counters = {1: 0, 2: 0, 3: 0}
+
+    def render(self, level: int, text: str) -> str:
+        if not self.official:
+            return text
+        if level == 1:
+            self.counters[1] += 1
+            self.counters[2] = self.counters[3] = 0
+            return f"{_cn_number(self.counters[1])}、{text}"
+        if level == 2:
+            self.counters[2] += 1
+            self.counters[3] = 0
+            return f"（{_cn_number(self.counters[2])}）{text}"
+        self.counters[3] += 1
+        return f"{self.counters[3]}.{text}"
+
+
+def _toc_entries(blocks: list[Block], title: str, top_level: int,
+                 official: bool) -> list[tuple[int, str]]:
+    """目录条目 `(层级 1..3, 带序号的标题文字)`。**只看标题块**。
+
+    ⚠️ 与正文循环同一条"吃掉正标题"的规则：`# 标题` 被渲染成文档正标题时不再进目录。
+    """
+    numbering = _HeadingNumber(official)
+    out: list[tuple[int, str]] = []
+    for idx, b in enumerate(blocks):
+        if b[0] != "h":
+            continue
+        level, text = b[1], _plain(b[2])
+        if idx == 0 and title and level == 1 and text == title:
+            continue
+        level = max(1, min(3, level - top_level + 1))
+        out.append((level, numbering.render(level, text)))
+    return out
+
+
+def _add_toc(d, entries: list[tuple[int, str]], typo: dict[str, TextStyle],
+             body_font: str, heading_color: str | None) -> None:
+    """目录页：一行标题 + 一个 `TOC` 域 + 分页。
+
+    🔴 域**不预生成条目**（Word 一打开就会按我们的 `w:outlineLvl` 重算）：
+    预生成一份假条目比空白更坏 —— 页码是编的，改一个字就对不上。
+    """
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Pt
+
+    st = typo["h1"]
+    head = d.add_paragraph()
+    head.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    head.paragraph_format.space_before = Pt(st.before)
+    head.paragraph_format.space_after = Pt(st.after)
+    head.paragraph_format.keep_with_next = True
+    # 全角空格分开两个字：目录标题不缩进、不编号，居中
+    _cjk_run(head.add_run("目　录"), st.font, st.size, True, heading_color)
+
+    body = d.add_paragraph()
+    _field_code(body, _TOC_INSTR, font=body_font, size=12,
+                placeholder="（目录尚未生成：在 Word 里右键此处，选择「更新域」）")
+    d.add_page_break()
+    logger.debug("📄 目录：%d 条", len(entries))
+
+
+#: 单值指标行：`- **案件总数**：128 起`（`report.builder._render_slot` 的原样输出）。
+_KPI_RE = re.compile(r"^\*\*\s*(.+?)\s*\*\*\s*[：:]\s*(.+)$")
+
+#: 一组 KPI 最多几张卡。超过就不是"指标条"，该按清单排（2 行 × 4 也放不下 12 个数）。
+KPI_MAX = 8
+
+
+def _kpi_pairs(items: list[str]) -> list[tuple[str, str]] | None:
+    """列表项全是 `**名**：值` ⇒ 返回 `(名, 值)`；沾一条不是就**整块放弃**。"""
+    pairs: list[tuple[str, str]] = []
+    for it in items or ():
+        m = _KPI_RE.match((it or "").strip())
+        if not m:
+            return None
+        label, value = m.group(1).strip(), m.group(2).strip()
+        # 长句不是指标（那是段落被写成了列表）⇒ 不卡片化
+        if not label or not value or len(label) > 16 or len(value) > 32:
+            return None
+        # 🔴 「（该口径下没有数据）」是 `_render_slot` 的空结果行 —— 卡片上印这句话
+        # 等于把"没有数"摆成一颗 KPI（缺口就该看起来像缺口）。
+        if value[0] in "（(":
+            return None
+        pairs.append((label, value))
+    return pairs
+
+
+def _kpi_group(blocks: list[Block]) -> list[Block]:
+    """把**连续**的「`- **名**：值`」列表块并成一张 `("kpi", pairs)`。
+
+    🔴 为什么要合并：`report.builder` 每个单值指标写一个列表块，中间还空一行
+    ⇒ 三个指标在文档里是**三个各自独立的一行列表**，不合并的话它们永远单独出现，
+    永远达不到"成排的卡片"。
+    ⚠️ 少于 2 张不合并（一张卡比一行缩进段落更怪）；多于 `KPI_MAX` 也不合并。
+    """
+    out: list[Block] = []
+    i = 0
+    while i < len(blocks):
+        b = blocks[i]
+        if b[0] != "list" or b[1]:
+            out.append(b)
+            i += 1
+            continue
+        pairs = _kpi_pairs(b[2])
+        j = i
+        while pairs is not None and j + 1 < len(blocks):
+            nxt = blocks[j + 1]
+            if nxt[0] != "list" or nxt[1]:
+                break
+            more = _kpi_pairs(nxt[2])
+            if more is None:
+                break
+            pairs = pairs + more
+            j += 1
+        if pairs is not None and 2 <= len(pairs) <= KPI_MAX:
+            out.append(("kpi", pairs))
+            i = j + 1
+            continue
+        out.append(b)
+        i += 1
+    return out
+
+
+def _kpi_cards(d, pairs: list[tuple[str, str]], theme: Theme | None,
+               body_font: str) -> None:
+    """一排指标卡：浅色底块 + 小字标签 + 大字值。
+
+    ⚠️ 用**一张表**装 N 张卡（每行最多 4 张），不是 N 个表：Word 里相邻表格会被
+    自己的段落间距撑开，看着像散落的方块而不是一条指标带。
+    最后一行不足 4 张时补空单元格（不填底纹 ⇒ 看不出来）。
+    """
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Pt
+
+    fill = tint(theme.accent, 0.12) if theme else NEUTRAL_CARD_FILL
+    label_color = theme.muted if theme else None
+    value_color = theme.heading if theme else None
+
+    per_row = min(4, len(pairs))
+    chunks = [pairs[i:i + per_row] for i in range(0, len(pairs), per_row)]
+    table = d.add_table(rows=len(chunks), cols=per_row)
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    for ri, chunk in enumerate(chunks):
+        for ci in range(per_row):
+            cell = table.cell(ri, ci)
+            if ci >= len(chunk):
+                # 补齐的空单元格：不填底纹、不写文字 ⇒ 看不出来（⚠️ ⛔ 别 `cell.text=""`，
+                # 那会建一个空 run，标签/值就会多出一个没有字号的 run）。
+                continue
+            label, value = chunk[ci]
+            _shade(cell, fill)
+            lp = cell.paragraphs[0]
+            lp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            lp.paragraph_format.space_before = Pt(6)
+            lp.paragraph_format.space_after = Pt(0)
+            _cjk_run(lp.add_run(label), body_font, 9, False, label_color)
+            vp = cell.add_paragraph()
+            vp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            vp.paragraph_format.space_before = Pt(2)
+            vp.paragraph_format.space_after = Pt(6)
+            _cjk_run(vp.add_run(value), body_font, 16, True, value_color)
+    d.add_paragraph()                      # 卡片与后文之间留一行
+
+
 def _write_docx(blocks: list[Block], title: str, *, layout: str | None = None,
                 sign_off: dict | None = None, theme: Theme | None = None,
                 cover: dict | None = None) -> bytes:
@@ -817,6 +1065,14 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
 
     `brief` 只上「字体 / 字号 / 首行缩进 / 行距」这一层；页边距、层级序号、表题图题、
     落款**都不动**。⇒ 它不会让人误以为拿到了公文，只是把默认版式的中文排版收紧。
+
+    ## 两档共有（2026-11-07 补）
+
+    * **目录页**：标题 ≥ 3 条时插一个 `TOC` 域（⛔ 不预生成假页码）+ `w:updateFields`，
+      Word/WPS 打开即重算；标题段挂 `w:outlineLvl` 供域识别。
+    * **章节分页**：一级标题 `page_break_before`（第一个除外，免得首章前空一页）。
+    * **KPI 色块**：连续的「`- **名**：值`」列表块并成一排浅色卡片（`_kpi_group`）。
+      ⚠️ 这三样都只在 `brief`/`official` 里发生，`plain` 一个字节不动。
     """
     import docx
     from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
@@ -826,7 +1082,22 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
     official = layout == "official"
     body_pt, line_pt = 16, 28          # 三号正文 / 固定行距 28pt
     typo = _TYPO["official" if official else "brief"]
+    # 视觉层的标题色（⛔ 正文仍是黑色：公文正文着色是错的，只有标题可以带主题色）
+    heading_color = theme.heading if theme else None
     d = docx.Document()
+
+    # 🔴 层级序号按**正文实际用到的最浅一级**当「一、」。报告正文的章节是 `##`
+    # （`#` 已被吃成文档标题）⇒ 不归一的话，每一章会从「（一）」开始，而公文的
+    # 最高一级永远是「一、」。⛔ 只影响渲染，`blocks` 里的原始层级一个字不动。
+    levels = [b[1] for b in blocks if b[0] == "h"]
+    if (title and blocks and blocks[0][0] == "h" and blocks[0][1] == 1
+            and _plain(blocks[0][2]) == title):
+        levels = levels[1:]
+    top_level = min(levels) if levels else 1
+    # 🆕 目录：标题少于 3 条**不做**（两行字的目录比没有更像排版错误）。
+    toc_entries = _toc_entries(blocks, title, top_level, official)
+    # 🆕 KPI 色块：把「`- **名**：值`」的连续列表块并成指标条（见 `_kpi_group`）。
+    blocks = _kpi_group(blocks)
 
     if official:
         sec = d.sections[0]
@@ -838,6 +1109,11 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
         _add_cover(d, cover, theme, OFFICIAL_BODY_FONT)
         _add_header_footer(d, title or str(cover.get("title") or ""),
                            theme, OFFICIAL_BODY_FONT)
+
+    # 🆕 目录页：封面之后、正文之前（封面自己以分页结尾 ⇒ 目录独占一页）。
+    if len(toc_entries) >= 3:
+        _add_toc(d, toc_entries, typo, OFFICIAL_BODY_FONT, heading_color)
+        _enable_field_update(d)
 
     def _cjk(run, name: str, size: float | None = None,
              bold: bool | None = None) -> None:
@@ -876,14 +1152,21 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
             if color:
                 run.font.color.rgb = _rgb(color)
 
-    def _heading(level: int, text: str, color: str | None) -> None:
+    def _heading(level: int, text: str, color: str | None,
+                 new_page: bool = False) -> None:
         """一级/二级/三级标题 —— 字号、字重、段前段后全部来自 `_TYPO`。
 
         ⚠️ 序号由**调用方**拼进 `text`（公文那套「一、/（一）/ 1.」），这里只管排版。
+        🔴 每个标题都挂 `w:outlineLvl`：目录域只认大纲级别（我们不套内置 Heading 样式）。
+        🔴 `new_page`：一级标题另起一页（章节分页）。**第一个**章节不传 ——
+        封面/目录已经分过页，再分一次就是一页空白。
         """
         st = typo[f"h{level}"]
-        _text(_para(st=st, keep=True), text,
-              font=st.font, size=st.size, bold=st.bold, color=color)
+        p = _para(st=st, keep=True)
+        if new_page:
+            p.paragraph_format.page_break_before = True
+        _outline_level(p, level - 1)
+        _text(p, text, font=st.font, size=st.size, bold=st.bold, color=color)
 
     def _caption(text: str, *, keep: bool) -> None:
         """表题（在表**上方** ⇒ `keep=True`，不许和表格分到两页）/ 图题（在图下方
@@ -892,28 +1175,17 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
         _text(_para(align=WD_ALIGN_PARAGRAPH.CENTER, st=st, keep=keep),
               text, font=st.font, size=st.size, bold=st.bold)
 
-    # 视觉层的标题色（⛔ 正文仍是黑色：公文正文着色是错的，只有标题可以带主题色）
-    heading_color = theme.heading if theme else None
-
     if title:
         _tst = typo["title"]
         _text(_para(align=WD_ALIGN_PARAGRAPH.CENTER, st=_tst, keep=True), title,
               font=_tst.font, size=_tst.size, bold=_tst.bold, color=heading_color)
         _para()                        # 标题段后空一行
 
-    counters = {1: 0, 2: 0, 3: 0}      # 一、 /（一）/ 1. 的当前值
+    numbering = _HeadingNumber(official)
     last_heading = ""
     table_no = image_no = 0
     first = True
-
-    # 🔴 层级序号按**正文实际用到的最浅一级**当「一、」。报告正文的章节是 `##`
-    # （`#` 已被吃成文档标题）⇒ 不归一的话，每一章会从「（一）」开始，而公文的
-    # 最高一级永远是「一、」。⛔ 只影响渲染，`blocks` 里的原始层级一个字不动。
-    levels = [b[1] for b in blocks if b[0] == "h"]
-    if (title and blocks and blocks[0][0] == "h" and blocks[0][1] == 1
-            and _plain(blocks[0][2]) == title):
-        levels = levels[1:]
-    top_level = min(levels) if levels else 1
+    chapter_seen = False               # 第一个一级标题不另起页（前面已分页）
 
     for b in blocks:
         if b[0] == "h":
@@ -925,20 +1197,12 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
             last_heading = text
             # 归一后的层级只用于**序号**（1..3），下面三个分支读的都是它。
             level = max(1, min(3, level - top_level + 1))
-            if official:
-                if level == 1:
-                    counters[1] += 1
-                    counters[2] = counters[3] = 0
-                    _heading(1, f"{_cn_number(counters[1])}、{text}", heading_color)
-                elif level == 2:
-                    counters[2] += 1
-                    counters[3] = 0
-                    _heading(2, f"（{_cn_number(counters[2])}）{text}", heading_color)
-                else:
-                    counters[3] += 1
-                    _heading(3, f"{counters[3]}.{text}", heading_color)
-            else:
-                _heading(level, text, heading_color)
+            new_page = False
+            if level == 1:
+                new_page = chapter_seen
+                chapter_seen = True
+            _heading(level, numbering.render(level, text), heading_color,
+                     new_page=new_page)
         elif b[0] == "p":
             # `> ` 是 Markdown 的引用标记：docx 没有引用块，原样留着会**印出一个 ">"**
             # （报告正文首行那条「报告模板：…」就是这么来的）。
@@ -949,6 +1213,9 @@ def _write_docx_styled(blocks: list[Block], title: str, layout: str,
             # 渲染层管，`1. ` 这种是模型写的，这里照样当普通段落）。
             for item in b[2]:
                 _text(_para(indent=True, st=typo["body"]), item)
+        elif b[0] == "kpi":
+            # 🆕 单值指标排成一排浅色卡片（`_kpi_group` 已经把连续的列表块并好）。
+            _kpi_cards(d, b[1], theme, OFFICIAL_BODY_FONT)
         elif b[0] == "table":
             rows = b[1]
             if not rows:
@@ -1106,7 +1373,9 @@ def _png_size(data: bytes) -> tuple[int, int] | None:
     return None
 
 
-def _html(blocks: list[Block], title: str) -> str:
+def _html(blocks: list[Block], title: str,
+          img_width: int | None = PDF_IMG_WIDTH) -> str:
+    """块 → HTML。`img_width=None` ⇒ 图片不写 width 属性（长图那条，交给 CSS 缩放）。"""
     import base64
     import html as _h
 
@@ -1140,7 +1409,8 @@ def _html(blocks: list[Block], title: str) -> str:
             src = f"data:{_img_mime(b[2])};base64,{base64.b64encode(b[2]).decode()}"
             # 只缩不放：小图强行拉宽会糊。`Story` 对 CSS `max-width` 不生效，只认 width 属性。
             size = _png_size(b[2])
-            width = f" width='{min(size[0], PDF_IMG_WIDTH)}'" if size else ""
+            width = (f" width='{min(size[0], img_width)}'"
+                     if size and img_width else "")
             parts.append(f"<img src='{src}'{width}/>")
         elif b[0] == "code":
             parts.append(f"<pre>{_h.escape(b[2])}</pre>")
@@ -1368,6 +1638,10 @@ def export(content: str, fmt: str, *, title: str = "",
         raise ExportError(f"当前部署不支持导出 {fmt}（缺 {miss}，请安装 docs extras）")
     if fmt in TEXT_FORMATS:
         return (content.rstrip("\n") + "\n").encode("utf-8")
+    if fmt == "png":
+        # 🔴 长图要浏览器排版再截屏 —— 只能走 `export_async()`。
+        # 这个同步入口在 async 调用方里跑，再 `asyncio.run()` 会直接抛。
+        raise ExportError("长图（png）要由浏览器排版后截屏，请走 export_async()")
 
     blocks = _blocks(content, images)
     try:
@@ -1390,6 +1664,180 @@ def export(content: str, fmt: str, *, title: str = "",
     if not data:
         raise ExportError(f"{fmt} 导出结果为空（内容可能不含任何可渲染的块）")
     return data
+
+
+#: 长图版式：视口宽（CSS px）/ 最大高度 / 缩放倍率。
+#:
+#: 🔴 高度上限是**真限制**：chromium 截图在超长页面上会吃爆内存（900×16000 CSS px
+#: × 1.5² ≈ 3600 万像素），且部分版本有 ~32000 设备像素的硬顶。超过就明确报错，
+#: ⛔ 不悄悄截半张（半张长图比没有更坏：群里发出去没人看得出下面少了）。
+LONG_IMAGE_WIDTH = 900
+LONG_IMAGE_MAX_HEIGHT = 16000
+LONG_IMAGE_SCALE = 1.5
+
+_LONG_CSS = (
+    "html,body{margin:0;padding:0}"
+    f"body{{width:{LONG_IMAGE_WIDTH}px;padding:36px 40px 44px;box-sizing:border-box;"
+    'font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;'
+    "font-size:15px;line-height:1.75;background:#ffffff}"
+    "h1{font-size:26px;line-height:1.35;margin:0 0 18px}"
+    "h2{font-size:20px;margin:28px 0 10px;padding-left:10px;border-left:4px solid #999999}"
+    "h3{font-size:17px;margin:18px 0 8px}"
+    "p{margin:8px 0}ul,ol{margin:8px 0;padding-left:22px}"
+    "table{border-collapse:collapse;margin:10px 0;width:100%}"
+    "th,td{border:1px solid #999999;padding:6px 9px;font-size:13px}"
+    "img{max-width:100%;height:auto;display:block;margin:10px auto}"
+    "pre{background:#f1f5f9;padding:10px;border-radius:6px;font-size:12px;overflow:hidden}"
+)
+
+
+async def _write_png(blocks: list[Block], title: str, *,
+                     theme: Theme | None = None) -> bytes:
+    """长图：整份内容按 900px 宽排成 HTML，再**整页截一张 PNG**。
+
+    🔴 为什么借浏览器而不是自己拼图：长图里同时有标题、正文、表格、彩色标题条和
+    图表图片 —— 用 PIL 拼等于重写一套排版，而 chromium 已经在（图表就是它画的）。
+    浏览器实例从 `mermaid_render.ensure_browser()` **借**：⛔ 不另起一个 chromium
+    （那是第二个进程，见那边的红线）。
+    """
+    from .mermaid_render import ensure_browser
+
+    # 有主题 ⇒ 二级标题左边那条竖线吃主题色（`theme_css` 只管字色，不碰装饰）
+    css_extra = f"h2{{border-left-color:{theme.accent}}}" if theme else ""
+    html = ("<!doctype html><html><head><meta charset='utf-8'><style>"
+            + _LONG_CSS + (theme_css(theme) if theme else "") + css_extra
+            + "</style></head><body>"
+            + _html(blocks, title, img_width=None)
+            + "</body></html>")
+    browser = await ensure_browser()
+    page = await browser.new_page(
+        viewport={"width": LONG_IMAGE_WIDTH, "height": 1200},
+        device_scale_factor=LONG_IMAGE_SCALE)
+    try:
+        await page.set_content(html, wait_until="load")
+        height = int(await page.evaluate(
+            "Math.ceil(document.body.getBoundingClientRect().height)"))
+        if height > LONG_IMAGE_MAX_HEIGHT:
+            raise ExportError(
+                f"内容太长（约 {height}px，一张图上限 {LONG_IMAGE_MAX_HEIGHT}px）—— "
+                "长图不适合整份长报告，请改用 PDF 或分开导出")
+        # 视口高度设成实际高度：`full_page` 截图时才不会因为视口太矮而重复渲染。
+        await page.set_viewport_size(
+            {"width": LONG_IMAGE_WIDTH, "height": max(600, min(height, LONG_IMAGE_MAX_HEIGHT))})
+        return await page.screenshot(full_page=True, type="png")
+    finally:
+        await page.close()
+
+
+#: PDF 的打印样式。🔴 与长图**不是同一份**：长图是一张滚动的宽条（900px、无分页），
+#: PDF 是 A4 分页纸。共用 `_html()` 产出的结构，样式各写一份 —— 合成一份会让长图
+#: 带上 `@page`、或让 PDF 按 900px 宽排版（结果是一份缩小的 A4）。
+_PDF_PRINT_CSS = (
+    "@page { size: A4; margin: 20mm 18mm 20mm; }"
+    "html, body { margin: 0; padding: 0; }"
+    "body { font-family: 'Noto Sans CJK SC', 'Noto Sans SC', 'PingFang SC',"
+    " 'Microsoft YaHei', sans-serif; font-size: 11pt; line-height: 1.75;"
+    " color: #1a1a1a; }"
+    "h1 { font-size: 20pt; line-height: 1.35; margin: 0 0 12pt; }"
+    "h2 { font-size: 14pt; line-height: 1.4; margin: 16pt 0 8pt; padding-left: 8pt;"
+    " border-left: 3pt solid #334155; }"
+    "h3 { font-size: 12pt; margin: 12pt 0 6pt; }"
+    "h1, h2, h3 { break-after: avoid; page-break-after: avoid; }"
+    "p { margin: 0 0 6pt; text-align: justify; }"
+    "ul, ol { margin: 0 0 6pt; padding-left: 20pt; }"
+    "li { margin: 2pt 0; }"
+    "table { width: 100%; border-collapse: collapse; margin: 8pt 0; font-size: 10pt; }"
+    "th, td { border: 0.5pt solid #94a3b8; padding: 4pt 6pt; vertical-align: top; }"
+    "th { background-color: #f1f5f9; font-weight: 600; text-align: left; }"
+    "tr { break-inside: avoid; page-break-inside: avoid; }"
+    "pre { font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 9pt;"
+    " line-height: 1.5; background-color: #f8fafc; border: 0.5pt solid #e2e8f0;"
+    " padding: 6pt 8pt; white-space: pre-wrap; word-break: break-all; }"
+    "img { max-width: 100%; height: auto; break-inside: avoid; page-break-inside: avoid; }"
+)
+
+#: 页脚：真页号。🔴 用 Chromium 自己的页号域（`pageNumber`/`totalPages`），
+#: ⛔ 不去数 `<div class="page">` —— 那不是分页，只是排版结果里的巧合。
+_PDF_FOOTER = (
+    '<div style="width:100%;font-size:8pt;color:#94a3b8;'
+    "font-family:'Noto Sans CJK SC','PingFang SC',sans-serif;"
+    'padding:0 18mm;text-align:center;">'
+    '第 <span class="pageNumber"></span> 页 / 共 <span class="totalPages"></span> 页'
+    "</div>"
+)
+
+
+async def _write_pdf_browser(blocks: list[Block], title: str, *,
+                             theme: Theme | None = None) -> bytes:
+    """PDF：把同一份 HTML 交给 chromium 按 A4 分页打印。
+
+    与 `_write_pdf`（PyMuPDF Story）**不是替代关系**：那条路在没有 chromium 的
+    部署里是唯一能出 PDF 的路。两条路的分工写在 `export_async` 里。
+    """
+    import html as _h
+
+    from .mermaid_render import ensure_browser
+
+    css_extra = f"h2{{border-left-color:{theme.accent}}}" if theme else ""
+    html = ("<!doctype html><html><head><meta charset='utf-8'><title>"
+            + _h.escape(title or "")
+            + "</title><style>" + _PDF_PRINT_CSS
+            + (theme_css(theme) if theme else "") + css_extra
+            + "</style></head><body>"
+            + _html(blocks, title)
+            + "</body></html>")
+    browser = await ensure_browser()
+    page = await browser.new_page()
+    try:
+        await page.set_content(html, wait_until="load")
+        return await page.pdf(
+            format="A4", print_background=True, prefer_css_page_size=True,
+            display_header_footer=True,
+            header_template="<span></span>",
+            footer_template=_PDF_FOOTER)
+    finally:
+        await page.close()
+
+
+async def export_async(content: str, fmt: str, *, title: str = "",
+                       images: dict[str, bytes] | None = None,
+                       layout: str | None = None, sign_off: dict | None = None,
+                       theme: Theme | None = None,
+                       cover: dict | None = None) -> bytes:
+    """`export()` 的异步入口 —— **需要浏览器的格式**走它（`png`；`pdf` 有浏览器时也走它）。
+
+    🔴 为什么不把 png 塞进 `export()`：chromium 走 `playwright.async_api`，在已经
+    运行的事件循环里再 `asyncio.run()` 会**直接抛**；而调用方（报告出件、
+    `file_export` 工具、看板导出）全都身处 async 函数内部。
+
+    🆕 PDF 两条路（**同一份调用方，不感知**）：
+      · 有 playwright+chromium ⇒ 浏览器排版打印（与长图同一套 HTML，页脚真页号）；
+      · 没有 ⇒ 回落 `export()` 的 PyMuPDF Story（历史行为，逐字节不变）。
+    回落是**按部署能力**判的，⛔ 不是"失败了再试一次"—— 那会把一次排版错误
+    变成两条路都跑一遍，还会把真正的错因埋掉。
+    """
+    fmt = (fmt or "").strip().lower().lstrip(".")
+    if fmt not in ("png", "pdf"):
+        return export(content, fmt, title=title, images=images, layout=layout,
+                      sign_off=sign_off, theme=theme, cover=cover)
+    if not (content or "").strip():
+        raise ExportError("内容为空，没有可导出的东西")
+    miss = _missing(fmt)
+    if miss:
+        if fmt == "png":
+            raise ExportError(
+                f"当前部署不支持导出 png（缺 {miss}：需要 playwright 与 chromium）")
+        raise ExportError(
+            f"当前部署不支持导出 pdf（缺 {miss}：需要 pymupdf，"
+            "或装 playwright 与 chromium 走浏览器打印）")
+    # PDF 且没有浏览器 ⇒ `_missing("pdf")` 已放行说明 pymupdf 在 ⇒ 回落同步那条
+    if fmt == "pdf" and not _browser_ok():
+        return export(content, fmt, title=title, images=images, layout=layout,
+                      sign_off=sign_off, theme=theme, cover=cover)
+    blocks = _blocks(content, images)
+    if fmt == "png":
+        return await _write_png(blocks, title, theme=theme)
+    return await _write_pdf_browser(blocks, title, theme=theme)
 
 
 def suggested_name(title: str, fmt: str) -> str:

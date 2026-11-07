@@ -233,10 +233,15 @@ class EmailScheduler:
         return ""
 
     def send_single(self, to: str, subject: str, body: str,
-                    attachment: tuple[str, bytes] | None = None) -> str:
+                    attachment: tuple[str, bytes] | None = None,
+                    *, attachments: list[tuple[str, bytes]] | None = None) -> str:
         """发送单封邮件（用于邀请/重置密码等场景）。
 
         `attachment=(文件名, 字节)` 时按 `multipart/mixed` 发，附件名原样保留。
+        🆕 `attachments=[...]` 可一次带多份（定时报告的「原件 + PDF 版」）；
+        两者给了 `attachments` 就不用 `attachment`（⛔ 别合并：调用方想表达的是替换）。
+        ⚠️ 这里**不判大小**：上限由调用方（`report/delivery.py`）在取附件时判，
+        因为"超限怎么办"是送达语义（不带了要在正文里说），不是 SMTP 语义。
         🔴 报告邮件**必须带附件**：正文那句"文件在文件屏里"对裸邮箱收件人是假的
         （附件按创建者列，他打开文件屏看不到那份 docx）。
         """
@@ -249,17 +254,19 @@ class EmailScheduler:
             return "SMTP 未配置（缺少服务器地址 SMTP_HOST，请到设置页 SMTP 或 .env 配置）"
         if not smtp_user:
             return "SMTP 未配置（缺少账号 SMTP_USERNAME，请到设置页 SMTP 或 .env 配置）"
-        if attachment:
-            name, data = attachment
+        files = [p for p in (attachments if attachments is not None
+                             else ([attachment] if attachment else [])) if p]
+        if files:
             msg = MIMEMultipart("mixed")
             msg.attach(MIMEText(html, "html", "utf-8"))
-            part = MIMEBase("application", "octet-stream")
-            part.set_payload(data)
-            encoders.encode_base64(part)
-            # 中文文件名必须按 RFC 2231 编码，否则部分客户端会显示成乱码/丢掉后缀
-            part.add_header("Content-Disposition", "attachment",
-                            filename=("utf-8", "", name))
-            msg.attach(part)
+            for name, data in files:
+                part = MIMEBase("application", "octet-stream")
+                part.set_payload(data)
+                encoders.encode_base64(part)
+                # 中文文件名必须按 RFC 2231 编码，否则部分客户端会显示成乱码/丢掉后缀
+                part.add_header("Content-Disposition", "attachment",
+                                filename=("utf-8", "", name))
+                msg.attach(part)
         else:
             msg = MIMEText(html, "html", "utf-8")
         msg["Subject"] = subject

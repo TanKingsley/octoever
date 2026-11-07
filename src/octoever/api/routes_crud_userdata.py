@@ -594,10 +594,10 @@ async def export_board_report(bid: str, req: dict, request: Request):
         # 独立成行：`doc_export._IMG_RE` 认的是"整行一个图片"。
         body = body.replace(f"[图表:{cid}]", f"\n\n![]({key})\n\n")
 
-    from ..utils.doc_export import ExportError, export, suggested_name
+    from ..utils.doc_export import ExportError, export_async, suggested_name
 
     try:
-        data = export(body, fmt, title=title, images=images)
+        data = await export_async(body, fmt, title=title, images=images)
     except ExportError as e:
         # `str(e)` 是给人看的中文（缺库 / 形状不合），⛔ 别裹成 500
         raise HTTPException(status_code=400, detail=str(e))

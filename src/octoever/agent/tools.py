@@ -2848,7 +2848,7 @@ async def _file_export(args: dict, ctx: ToolCtx, *,
     """
     from ..utils.chart_render import extract_specs as extract_chart_specs
     from ..utils.chart_render import render_all as render_charts
-    from ..utils.doc_export import ExportError, export, suggested_name
+    from ..utils.doc_export import ExportError, export_async, suggested_name
     from ..utils.mermaid_render import extract_sources, render_all
 
     content = str(args.get("content") or "")
@@ -2913,8 +2913,9 @@ async def _file_export(args: dict, ctx: ToolCtx, *,
     try:
         # `theme` / `cover`（🆕 视觉层与装帧）：只有报告那条路会传；
         # 通用导出默认 None = 历史行为（`export` 对非 docx 也忽略 cover）。
-        data = export(content, fmt, title=title, images=images, theme=theme,
-                      cover=cover)
+        # 🔴 `export_async`：png（长图）要浏览器排版，同步入口起不了事件循环。
+        data = await export_async(content, fmt, title=title, images=images,
+                                  theme=theme, cover=cover)
     except ExportError as e:
         # 🔴 **不抛**（工具契约"永不抛"）：文案本身就是给模型看的诊断
         # （格式不认识会列出可用的那几个、缺库会点名缺哪个包、csv 没表格会告诉它

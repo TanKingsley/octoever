@@ -124,6 +124,15 @@ RUN pip install --no-cache-dir --default-timeout=120 --retries 5 \
         --trusted-host pypi.tuna.tsinghua.edu.cn \
         -r requirements.txt
 
+# 🔴 中文字体：slim 基底里**一个中文字体都没有**（`fc-list :lang=zh` 为空）⇒ 浏览器排版出来的
+# 长图与 PDF 里中文全是豆腐块，而且**不报错**（浏览器只是找不到字形）。只随浏览器一起装：
+# 没有 chromium 时这两个格式本来就走不了浏览器。
+RUN if [ "$ENABLE_PLAYWRIGHT" = "1" ]; then \
+        apt-get update && \
+        apt-get install -y --no-install-recommends fonts-noto-cjk && \
+        rm -rf /var/lib/apt/lists/*; \
+    fi
+
 # 可选 JS 渲染后端：ENABLE_PLAYWRIGHT=1 才装 playwright + chromium（--with-deps 自动补系统库）。
 # 版本 pin 与代码用的 playwright.async_api 基础 API 兼容；升大版本后需重测 render 路径。
 RUN if [ "$ENABLE_PLAYWRIGHT" = "1" ]; then \

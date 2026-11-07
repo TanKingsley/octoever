@@ -437,4 +437,144 @@ MUTATIONS = [
      "        return _parse_pptx(raw)",
      '        return "[变异：pptx 不解析]"',
      "tests/test_doc_export.py::test_exported_bytes_parse_back_with_doc_parser[pptx-营收]"),
+
+    ('D3 PDF 永远走 Story（`not _browser_ok()` 的回落条件写成恒真）'
+     ' ⇒ 浏览器那条排版一次都不跑，页脚页号消失而导出**照样成功**',
+     "src/octoever/utils/doc_export.py",
+     '    if fmt == "pdf" and not _browser_ok():',
+     '    if fmt == "pdf":',
+     "tests/test_doc_export.py::test_pdf_gets_real_page_numbers_from_the_browser"),
+
+    ('D4 同步入口不再拒绝 png（掉进末尾的 csv 那支） ⇒ 用户拿到一个后缀 .png 的表格，'
+     '而在调用方看来"导出成功了"',
+     "src/octoever/utils/doc_export.py",
+     '    if fmt == "png":\n'
+     '        # 🔴 长图要浏览器排版再截屏 —— 只能走 `export_async()`。\n'
+     '        # 这个同步入口在 async 调用方里跑，再 `asyncio.run()` 会直接抛。\n'
+     '        raise ExportError("长图（png）要由浏览器排版后截屏，请走 export_async()")',
+     '    # 变异：png 掉进末尾的 else（csv）分支',
+     "tests/test_doc_export.py::test_png_is_a_declared_format_and_the_sync_entry_points_at_the_async_one"),
 ]
+
+
+# ═══════════════════════════════════════════════════════════
+#  🆕 长图（png）—— 2026-11-07
+# ═══════════════════════════════════════════════════════════
+
+
+def _chromium_ready() -> bool:
+    """装了 chromium 才算能渲长图：`import playwright` 成功 ≠ 有浏览器二进制。
+
+    ⚠️ CI 只装 `.[dev]` 且**不下载** chromium ⇒ 下面那条真渲染的用例会 skip，
+    这是既有取舍（同 docx/pdf 那几条）；"没浏览器时说什么话"由另一条用例覆盖。
+    """
+    import os
+    from pathlib import Path
+
+    try:
+        import playwright.async_api  # noqa: F401
+    except Exception:  # noqa: BLE001
+        return False
+    roots = [os.environ.get("PLAYWRIGHT_BROWSERS_PATH"),
+             str(Path.home() / ".cache" / "ms-playwright"),
+             str(Path.home() / "Library" / "Caches" / "ms-playwright")]
+    for root in roots:
+        if root and Path(root).is_dir() and any(
+                p.name.startswith("chromium-") for p in Path(root).iterdir()):
+            return True
+    return False
+
+
+def test_png_is_a_declared_format_and_the_sync_entry_points_at_the_async_one():
+    """🔴 长图只能走 `export_async()`：同步入口的调用方都在事件循环里，
+    它要是"默默做点什么"（比如掉进 csv 那支），用户会拿到一个后缀是 .png
+    的表格。⇒ 必须**明确拒绝**并说清去哪儿。"""
+    from octoever.utils.doc_export import EXPORT_FORMATS, ExportError, export
+
+    assert "png" in EXPORT_FORMATS
+    with pytest.raises(ExportError, match="export_async"):
+        export("# 标题\n\n正文。\n", "png")
+
+
+async def test_long_image_without_a_browser_names_the_missing_package(monkeypatch):
+    """没浏览器时要说"缺 playwright"，⛔ 不是 500（同 `_missing` 的理由）。"""
+    from octoever.utils import doc_export
+
+    monkeypatch.setattr(doc_export, "_missing", lambda fmt: "playwright")
+    with pytest.raises(doc_export.ExportError, match="playwright"):
+        await doc_export.export_async("# 标题\n\n正文。\n", "png")
+
+
+@pytest.mark.skipif(not _chromium_ready(), reason="本机没有 chromium（长图要真浏览器）")
+async def test_long_image_is_one_tall_png():
+    """一张图 = 一份完整内容（标题 + 标题层级 + 表格 + 图片全在里面）。
+
+    断言只看**形状**：PNG 魔数、宽度 = 视口 × 缩放、高度与字节数像"真有内容"。
+    ⛔ 不做逐像素比对（字体、抗锯齿每个平台都不一样）。
+    """
+    import struct
+
+    from octoever.utils.doc_export import (LONG_IMAGE_SCALE, LONG_IMAGE_WIDTH,
+                                           export_async)
+    from octoever.utils.mermaid_render import close as close_browser
+
+    md = ("# 长图样本\n\n## 第一章\n\n- **案件总数**：128 起\n- **受害人数**：96\n\n"
+          "正文一段。\n\n| 区县 | 案件数 |\n|---|---|\n| 西湖 | 12 |\n| 余杭 | 9 |\n")
+    try:
+        data = await export_async(md, "png", title="长图样本")
+    finally:
+        await close_browser()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", data[16:24])
+    assert width == int(LONG_IMAGE_WIDTH * LONG_IMAGE_SCALE)
+    assert height > 600                       # 纯白空页不会有这个高度
+    assert len(data) > 5000                   # 900×480 的纯白 PNG 约 3~4KB
+
+
+# ═══════════════════════════════════════════════════════════
+#  🆕 PDF 走浏览器（2026-11-07）—— 有 chromium 走浏览器，没有回落 Story
+# ═══════════════════════════════════════════════════════════
+
+async def test_pdf_without_a_browser_falls_back_to_story(monkeypatch):
+    """🔴 回落必须按**部署能力**判，⛔ 不是"浏览器那条失败了再试一次"。
+
+    这里把 `_browser_ok` 钉成假：PDF 仍然要出得来（Story 那条老路还在），
+    而浏览器那条**一次都不许被调用**（真调了就会抛 —— 没浏览器时它是 500）。
+    """
+    from octoever.utils import doc_export
+
+    def _boom(*_a, **_k):
+        raise AssertionError("没有浏览器时不许走 _write_pdf_browser")
+
+    monkeypatch.setattr(doc_export, "_browser_ok", lambda: False)
+    monkeypatch.setattr(doc_export, "_write_pdf_browser", _boom)
+    data = await doc_export.export_async("# 标题\n\n正文一段。\n", "pdf", title="回落样本")
+    assert data[:5] == b"%PDF-"
+    assert len(data) > 500
+
+
+@pytest.mark.skipif(not _chromium_ready(), reason="本机没有 chromium（浏览器打印要真浏览器）")
+async def test_pdf_gets_real_page_numbers_from_the_browser():
+    """浏览器那条路必须真的出页脚页号（Story 那条**没有**页号）。
+
+    断言只看"页号那句话在不在"+"有几页"，⛔ 不比字体/边距 —— 那每个平台都不同。
+    """
+    pymupdf = pytest.importorskip("pymupdf")
+
+    from octoever.utils.doc_export import export_async
+    from octoever.utils.mermaid_render import close as close_browser
+
+    md = "# 浏览器 PDF 样本\n\n## 第一章\n\n正文一段。\n\n" + ("段落。\n\n" * 60)
+    try:
+        data = await export_async(md, "pdf", title="浏览器 PDF 样本")
+    finally:
+        await close_browser()
+    assert data[:5] == b"%PDF-"
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    try:
+        assert doc.page_count >= 2          # 够长的正文 ⇒ 至少两页
+        text = "".join(p.get_text() for p in doc)
+        assert "第 1 页" in text and "共" in text
+    finally:
+        doc.close()
+

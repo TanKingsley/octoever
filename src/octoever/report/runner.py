@@ -235,7 +235,8 @@ async def generate_report(spec, *, tenant_id: str, username: str,
                           sign_off_unit: str = "",
                           include_data_range: bool = True,
                           warnings_in_doc: bool = True,
-                          range_window: tuple[str, str] | None = None) -> dict:
+                          range_window: tuple[str, str] | None = None,
+                          pdf_copy: bool = False) -> dict:
     """生成一份报告并归档到创建者的「定期报告」会话。
 
     返回结构（调用方据此做通知/邮件，⛔ 不要去解析模型-facing 的文本）::
@@ -275,6 +276,12 @@ async def generate_report(spec, *, tenant_id: str, username: str,
     ⇒ 在正文第一屏写「口径变更」（`report/bindings.py`）。🔴 这不是"哪个数错了"，
     而是"这一期和上一期不是同一把尺子"，所以必须让读者在**读到数之前**知道。
     空/`None` = 没有基线（本批之前保存的计划）⇒ 不报，⛔ 也不写"本期无变更"。
+
+    `pdf_copy`（🆕 F-4③）：**定时发送那条路**额外再存一份 PDF。收件人多数在手机 /
+    微信里读邮件，docx 在那边排版全乱 —— PDF 才是"看得见的样子"。
+    ⛔ 只在 `format=docx` 时做（本来就产出 PDF/xlsx 的计划不必再来一份）；
+    失败**不影响**报告成败（原件已经归档好了），原因进 `pdf_error`，
+    由邮件正文如实交代 —— ⛔ 不假装"PDF 也附上了"。
     """
     from ..agent.registry import ToolCtx
     from .builder import build_report
@@ -296,6 +303,10 @@ async def generate_report(spec, *, tenant_id: str, username: str,
         # 所以只能进日志与这里；定时计划的 `last_error` 不该被它污染
         # （报告本身是成功的，叙述是可选面）。
         "narrative_error": "",
+        # 🆕 F-4③：邮件另附的 PDF（只有 `pdf_copy=True` 且原件是 docx 才有）。
+        # ⚠️ 三个键**恒存在**（空串 = 没有/没做）：调用方按"键在不在"分支会
+        # 把"没做"与"做了但失败"混成一件事。
+        "pdf_filename": "", "pdf_attachment_id": "", "pdf_error": "",
     }
 
     conv_id = conversation_id or ensure_system_conversation(
@@ -351,7 +362,7 @@ async def generate_report(spec, *, tenant_id: str, username: str,
             palette=theme.chart.colors if theme else None,
             axis_color=theme.chart.axis_color if theme else "",
             labels=bool(theme and theme.chart.labels)))
-            if spec.format in ("docx", "pdf", "pptx") else None),
+            if spec.format in ("docx", "pdf", "pptx", "png") else None),
         # 🆕 B1c：写叙述。挂起/失败只记录，⛔ 不改变报告本身的成败。
         # ⚠️ 调用次数由模板决定（S3 ①）：单遍式**一次**；`enable_two_pass_narrative`
         # 的模板是「数据章 N 次 + 综合章 1 次」，每次各自受同一条 `timeout` 约束
@@ -413,7 +424,7 @@ async def generate_report(spec, *, tenant_id: str, username: str,
         body = insert_drift(body, drift)
     content = body + footnote
 
-    from ..utils.doc_export import ExportError, export, suggested_name
+    from ..utils.doc_export import ExportError, export_async, suggested_name
 
     # 🆕 2026-11-04：叙述里的示意图（Mermaid）→ PNG。
     # 🔴 与 `_report_generate` 的工具路径**必须同一份实现**（`utils/mermaid_render`），
@@ -446,9 +457,9 @@ async def generate_report(spec, *, tenant_id: str, username: str,
     sign_off = _sign if spec.layout == "official" else None
     cover = cover_payload(spec, built.title, _sign)
     try:
-        data = export(content, spec.format, title=built.title, images=images,
-                      layout=spec.layout, sign_off=sign_off, theme=theme,
-                      cover=cover)
+        data = await export_async(content, spec.format, title=built.title,
+                                  images=images, layout=spec.layout,
+                                  sign_off=sign_off, theme=theme, cover=cover)
     except ExportError as e:
         out["error"] = f"导出失败：{e}"
         return out
@@ -487,4 +498,29 @@ async def generate_report(spec, *, tenant_id: str, username: str,
                         attachment_id=att_id, conversation_id=conv_id)
 
     out.update(ok=True, attachment_id=att_id)
+
+    # 🆕 F-4③：定时邮件另附一份 PDF —— 收件人多在手机 / 微信里读，docx 在那边
+    # 排版会散。🔴 只在原件是 docx 时做：本来就产出 PDF/xlsx/md/png 的计划再来
+    # 一份是重复。🔴 失败**不改** `ok`：原件已经归档好了，收件人至少拿得到它；
+    # 原因进 `pdf_error`，由邮件正文如实交代（⛔ 不假装"PDF 也附上了"）。
+    if pdf_copy and spec.format == "docx":
+        try:
+            from ..agent.attachments import (KIND_CHUNKED, KIND_FULL,
+                                             SMALL_TEXT_CHARS, AgentAttachmentStore)
+            pdf_data = await export_async(content, "pdf", title=built.title,
+                                          images=images, theme=theme)
+            pdf_name = suggested_name(built.title, "pdf")
+            pdf_id = AgentAttachmentStore(tenant_id, username, conv_id).store(
+                data=pdf_data, filename=pdf_name, ext="pdf",
+                # 🔴 分档判据与原件**同一份**（解析后字符数），⛔ 别另立阈值。
+                kind=KIND_FULL if len(content) <= SMALL_TEXT_CHARS else KIND_CHUNKED,
+                text_chars=len(content), text=content)
+            if pdf_id:
+                out.update(pdf_filename=pdf_name, pdf_attachment_id=pdf_id)
+            else:
+                out["pdf_error"] = "PDF 版没能归档（附件存储不可用）"
+        except Exception as e:  # noqa: BLE001 —— 原件那份已经好了，PDF 只是加件
+            logger.warning("[report] %s：PDF 副本生成失败: %s", spec.id, e)
+            out["pdf_error"] = f"{type(e).__name__}: {e}"[:200]
+
     return out
