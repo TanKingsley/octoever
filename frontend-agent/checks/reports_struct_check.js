@@ -68,7 +68,7 @@ const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
   'src/components/ReportExportDialog.vue', 'src/components/ReportPlansTable.vue',
   'src/components/ReportActionsBar.vue', 'src/components/ReportMetricPicker.vue',
   'src/components/ReportPreviewDialog.vue', 'src/components/ReportTemplateRail.vue',
-  'src/components/ReportWizard.vue']
+  'src/components/ReportWizard.vue', 'src/components/ReportAside.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 /** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
 const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
@@ -1810,12 +1810,15 @@ assert(/function jumpTo\(key\)[\s\S]{0,400}openGroups\.value = \{ \.\.\.openGrou
 
 /* ── 10k. 🆕 2026-10-30（第六轮）：右栏「还差什么」→ 中栏定位 ────────────
    PRD §6.8A：未通过项整行可点击，点击滚动定位到中栏对应区块并高亮 1.5s。 */
-assert(/@click="onSumRow\('binds', allBound\)"/.test(tplSrc)
-  && /@keydown\.enter\.prevent="onSumRow\('binds', allBound\)"/.test(tplSrc)
+/* 🔴 拆壳后这一条跨两个文件：可点性写在右栏子件（`jumpIf`），闸门仍由父屏算
+   （`allBound` / `cronSet` 是 props）—— 判据必须同时钉住**子件里的判定**与
+   **父屏没有另抄一份**（`onSumRow` 只剩跳转，不再自带 `if (ok) return` 的第二份闸门）。 */
+assert(/@click="jumpIf\('binds', allBound\)"/.test(tplSrc)
+  && /@keydown\.enter\.prevent="jumpIf\('binds', allBound\)"/.test(tplSrc)
   && /:role="allBound \? null : 'button'"/.test(tplSrc)
   && /:tabindex="allBound \? null : 0"/.test(tplSrc)
-  && /@click="onSumRow\('sched', !canPlan \|\| cronSet\)"/.test(tplSrc)
-  && /function onSumRow\(key, ok\) \{\s*\n\s*if \(ok\) return/.test(script),
+  && /@click="jumpIf\('sched', !canPlan \|\| cronSet\)"/.test(tplSrc)
+  && /function jumpIf\(key, ok\) \{\s*\n\s*if \(ok\) return/.test(script),
   '🆕 第六轮：右栏未通过的行**整行可点**、通过的行**不可点** ——'
   + '一行可点、点了没反应，比不可点更像按钮坏了')
 
@@ -3890,7 +3893,7 @@ const MUTATIONS = [
    '统计卡上色只走 token'],
 
   ['RA6 🔴🔴 辅栏里塞一个输入框（同一个值两处能改，两处迟早漂）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportAside.vue',
    [['<dl class="rpt-sum">', '<input class="rpt-in" /><dl class="rpt-sum">']],
    '辅栏**只读**'],
 
@@ -4090,9 +4093,9 @@ const MUTATIONS = [
    '展开中的那行'],
 
   ['RU7 🔴 右栏退回"一块合并"（模板结构卡丢掉卡面 = 两张卡又粘成一段）',
-   'src/views/ReportsView.vue',
-   [['          <div class="rpt-aside-card">\n            <div class="rpt-aside-head">\n              <span class="rpt-aside-title">模板结构</span>',
-     '          <div>\n            <div class="rpt-aside-head">\n              <span class="rpt-aside-title">模板结构</span>']],
+   'src/components/ReportAside.vue',
+   [['    <div class="rpt-aside-card">\n      <div class="rpt-aside-head">\n        <span class="rpt-aside-title">模板结构</span>',
+     '    <div>\n      <div class="rpt-aside-head">\n        <span class="rpt-aside-title">模板结构</span>']],
    '右栏是**两张卡**'],
 
   ['SG3 🔴 右栏退回写死 336px（编辑卡占 3/4，芯片被折成两三行）',
@@ -4119,25 +4122,25 @@ const MUTATIONS = [
    '一句说明'],
 
   ['SR33 🔴 空章节不写「无需指标」（槽位行空着，像数据没加载出来）',
-   'src/views/ReportsView.vue',
-   [['\n                    <span v-if="!s.slots.length" class="rpt-oslot none">无需指标 · 文字章节</span>', '']],
+   'src/components/ReportAside.vue',
+   [['\n              <span v-if="!s.slots.length" class="rpt-oslot none">无需指标 · 文字章节</span>', '']],
    '空章节要写明'],
 
   ['SR30 🔴 槽位芯片全画成已绑定（没绑的也转绿，人以为数据都齐了）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportAside.vue',
    [["class=\"rpt-oslot\" :class=\"{ bound: isSlotBound(s.heading, label) }\"",
      "class=\"rpt-oslot\" :class=\"{ bound: true }\""]],
    '绑上指标的芯片'],
 
   ['SR31 🔴 模板结构卡不再逐章（只剩"N 章"一行，结构卡答不了"有哪些章"）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportAside.vue',
    [['<li v-for="(s, i) in activeSections" :key="\'ch\' + i" class="rpt-oitem">',
      '<li v-for="(s, i) in []" :key="\'ch\' + i" class="rpt-oitem">']],
    '模板结构卡要**逐章**列出'],
 
   ['SR32 🔴 配置摘要卡删掉「产物」行（生成什么、归档在哪，右栏不再说）',
-   'src/views/ReportsView.vue',
-   [['              <div class="rpt-sumrow"><dt>产物</dt>\n                <dd>{{ cur.format || \'docx\' }} · 归档至「文件」屏</dd></div>\n', '']],
+   'src/components/ReportAside.vue',
+   [['        <div class="rpt-sumrow"><dt>产物</dt>\n          <dd>{{ cur.format || \'docx\' }} · 归档至「文件」屏</dd></div>\n', '']],
    '要有**模板 / 指标 / 周期 / 产物 / 文风**五行'],
 
   ['RU8 🔴 左栏掉卡底（列表直接铺在屏面上）',
@@ -4284,10 +4287,10 @@ const MUTATIONS = [
    '「能不能保存」只由'],
 
   ['RG2 🆕🔴 卡片底部又把底栏那句抄一遍（同一句话一屏出现两次）',
-   'src/views/ReportsView.vue',
-   [['              <div class="rpt-railnext-val">{{ asideNext }}</div>',
-     '              <div class="rpt-railnext-val">{{ asideNext }}</div>\n'
-     + '              <div class="rpt-railwarn">{{ precheck.warn }}</div>']],
+   'src/components/ReportAside.vue',
+   [['        <div class="rpt-railnext-val">{{ asideNext }}</div>',
+     '        <div class="rpt-railnext-val">{{ asideNext }}</div>\n'
+     + '        <div class="rpt-railwarn">{{ precheck.warn }}</div>']],
    '卡片底部⛔ 再抄一遍底栏'],
 
   ['RI1 🔴 「可用 / 缺模块」两档又加回筛选行（用户已明确删掉）',
@@ -4344,12 +4347,12 @@ const MUTATIONS = [
 
   /* ── 🆕 第六轮：右栏定位 ── */
   ['RN1 🔴 未通过的行不可点（知道"还差周期"，却不知道去哪儿填）',
-   'src/views/ReportsView.vue',
-   [['@click="onSumRow(\'binds\', allBound)"', '@click="void 0"']],
+   'src/components/ReportAside.vue',
+   [['@click="jumpIf(\'binds\', allBound)"', '@click="void 0"']],
    '右栏未通过的行**整行可点**'],
 
   ['RN2 🔴 通过的行也可点（一行可点却没反应，比不可点更像坏了）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportAside.vue',
    [[':tabindex="allBound ? null : 0"', ':tabindex="0"']],
    '通过的行**不可点**'],
 

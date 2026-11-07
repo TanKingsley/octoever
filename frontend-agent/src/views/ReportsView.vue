@@ -1286,64 +1286,17 @@
              右栏两张只读卡 ——「模板结构」（逐章 × 槽位芯片）与「配置摘要」
              （五行摘要 + 下次运行 + 一句警示）。
              🔴 仍然**只读**：⛔ 这里不出现任何输入控件（结构与文风都去 ②/③ 改）。 -->
-        <aside class="rpt-aside" aria-label="模板结构与配置摘要">
-          <!-- ① 模板结构：逐章 · 每章消费的槽位做成芯片（绑上了变绿） -->
-          <div class="rpt-aside-card">
-            <div class="rpt-aside-head">
-              <span class="rpt-aside-title">模板结构</span>
-              <span class="rpt-aside-meta">{{ structMetaText }}</span>
-            </div>
-            <p class="rpt-aside-sub">每章消费的槽位，绑定后才会填数</p>
-            <ol class="rpt-outline">
-              <li v-for="(s, i) in activeSections" :key="'ch' + i" class="rpt-oitem">
-                <span class="rpt-ono">{{ String(i + 1).padStart(2, '0') }}</span>
-                <div class="rpt-obody">
-                  <div class="rpt-otitle">{{ s.heading }}</div>
-                  <div class="rpt-ochips">
-                    <span v-for="label in s.slots" :key="label"
-                          class="rpt-oslot" :class="{ bound: isSlotBound(s.heading, label) }"
-                          :title="label"><span class="d" aria-hidden="true"></span>{{ label }}</span>
-                    <span v-if="!s.slots.length" class="rpt-oslot none">无需指标 · 文字章节</span>
-                  </div>
-                </div>
-              </li>
-            </ol>
-            <p v-if="structErr" class="rpt-aside-bad">{{ structErr }}</p>
-          </div>
-
-          <!-- ② 配置摘要：五行 + 下次运行 + 警示条 -->
-          <div class="rpt-aside-card">
-            <div class="rpt-aside-head">
-              <span class="rpt-aside-title">配置摘要</span>
-            </div>
-            <dl class="rpt-sum">
-              <div class="rpt-sumrow"><dt>模板</dt>
-                <dd><b>{{ cur.name }}</b> · {{ cur.version }}</dd></div>
-              <!-- 🆕 第六轮（PRD §6.8A）：没配好的行**整行可点** → 中栏对应组展开、滚过去、亮 1.6s。
-                   🔴 配好的行不可点（`role`/`tabindex` 都不给）：可点的行里一半没反应更像坏了。 -->
-              <div class="rpt-sumrow" :class="{ jump: !allBound }"
-                   :role="allBound ? null : 'button'" :tabindex="allBound ? null : 0"
-                   @click="onSumRow('binds', allBound)"
-                   @keydown.enter.prevent="onSumRow('binds', allBound)">
-                <dt>指标</dt><dd>{{ boundNamesText }}</dd>
-              </div>
-              <div class="rpt-sumrow" :class="{ jump: canPlan && !cronSet }"
-                   :role="!canPlan || cronSet ? null : 'button'"
-                   :tabindex="!canPlan || cronSet ? null : 0"
-                   @click="onSumRow('sched', !canPlan || cronSet)"
-                   @keydown.enter.prevent="onSumRow('sched', !canPlan || cronSet)">
-                <dt>周期</dt><dd>{{ cronText }} · {{ recipientCount }} 位收件人</dd>
-              </div>
-              <div class="rpt-sumrow"><dt>产物</dt>
-                <dd>{{ cur.format || 'docx' }} · 归档至「文件」屏</dd></div>
-              <div class="rpt-sumrow"><dt>文风</dt><dd>{{ toneLabel }}</dd></div>
-            </dl>
-            <div class="rpt-railnext">
-              <div class="rpt-railnext-lab">下次运行</div>
-              <div class="rpt-railnext-val">{{ asideNext }}</div>
-            </div>
-          </div>
-        </aside>
+        <!-- 🔴 拆壳（2026-11-07）：整块搬进 `ReportAside.vue`（只读件，零输入控件）。
+             ⚠️ 所有取值仍在**这里**算好再传 —— 结构与中栏 ②③ 同源（`activeSections`），
+             绑定判定也仍走 `isSlotBound` 那一份。⛔ 别在子件里重新推导。 -->
+        <ReportAside :cur="cur" :active-sections="activeSections"
+                     :struct-meta-text="structMetaText" :struct-err="structErr"
+                     :bound-names-text="boundNamesText" :tone-label="toneLabel"
+                     :cron-text="cronText" :aside-next="asideNext"
+                     :recipient-count="recipientCount"
+                     :all-bound="allBound" :can-plan="canPlan" :cron-set="cronSet"
+                     :is-slot-bound="isSlotBound"
+                     @jump="onSumRow($event, false)" />
         </div><!-- /.rpt-editor-cols -->
         </div><!-- /.rpt-editor-scroll -->
 
@@ -1470,6 +1423,7 @@ import ReportMetricPicker from '../components/ReportMetricPicker.vue'
 import ReportPreviewDialog from '../components/ReportPreviewDialog.vue'
 import ReportTemplateRail from '../components/ReportTemplateRail.vue'
 import ReportWizard from '../components/ReportWizard.vue'
+import ReportAside from '../components/ReportAside.vue'
 import { relTime } from '../lib/reltime.js'
 /* 🆕 批 B：预览弹窗的「图表」Tab。🔴 只用 `mountOption` 把**服务端给的** option 画出来，
    ⛔ 这里（或任何前端）都不建 option —— 见 `lib/chart.js` 模块头那条红线。 */
