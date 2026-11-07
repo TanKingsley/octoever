@@ -1,15 +1,20 @@
 <template>
   <div class="tasks-view">
-    <h2>任务</h2>
-    <p>
+    <h2 class="page-title">任务</h2>
+    <p class="page-intro">
       你和模型之间<strong>还没走完</strong>的那几次提问 —— 暂停的、等着你确认的。
       一条任务在你自己点了「终止」（或跑完）之前一直在这里，所以<strong>刷新页面也找得回来</strong>。
       <span class="tk-dim">已经结束的任务不在这里：复盘要去门户的驾驶舱看逐轮轨迹。</span>
     </p>
 
     <div class="tk-bar">
-      <button class="tk-btn" :disabled="state === 'loading'" @click="load(true)">
-        <span v-html="Icons.refresh"></span> 刷新
+      <!-- 🆕 2026-11-07（全局 UI 批 3）：**手动**刷新要有在途反馈。
+           旧写法 `@click="load(true)"` 走的是"静默"那条 —— 它不置 `state`、按钮也不置灰，
+           于是在请求回来之前界面**一个字都不变**（慢网下人会以为没点上、再点一次）。
+           轮询仍走 `load(true)` 静默（后台重读不该闪屏），手动这一颗走 `refreshNow()`。 -->
+      <button class="tk-btn" :disabled="state === 'loading' || refreshing" @click="refreshNow">
+        <span v-if="refreshing" class="tk-spin" style="width:11px;height:11px"></span>
+        <span v-else v-html="Icons.refresh"></span> {{ refreshing ? '刷新中…' : '刷新' }}
       </button>
       <span class="tk-dim">每 {{ Math.round(POLL_MS / 1000) }} 秒自动刷新一次</span>
       <span v-if="msg" class="tk-note err" style="margin:0 0 0 auto">{{ msg }}</span>
@@ -53,7 +58,17 @@ const POLL_MS = 2500
 const rows = ref([])
 const state = ref('loading')
 const msg = ref('')
+/* 🆕 2026-11-07（全局 UI 批 3）：手动刷新的在途标记。⛔ 别拿 `state === 'loading'` 代它 ——
+   `load(true)` 刻意**不动** `state`（后台重读不清屏），两者不是一件事。 */
+const refreshing = ref(false)
 let timer = null
+
+/* 手动刷新：在途期间按钮转圈 + 换字 + 置灰；底层仍走静默那条（不闪屏、失败只落一句提示）。 */
+async function refreshNow() {
+  if (refreshing.value) return
+  refreshing.value = true
+  try { await load(true) } finally { refreshing.value = false }
+}
 
 /* `silent` = 轮询触发的刷新：失败时**不动** `state`（界面不该因为一次网络抖动
    从"有内容"跳回"读取中"），只在角落里放一句提示。 */

@@ -1,7 +1,7 @@
 <template>
   <div class="stats-view">
-    <h2>统计</h2>
-    <p>
+    <h2 class="page-title">统计</h2>
+    <p class="page-intro">
       窗口内<strong>全平台</strong>的执行情况 —— 做不完的比例、分桶原因、工具失败率。
       <span class="stv-dim">用来回答「要不要给智能调度做任务地基」这类问题：先有数字，再谈架构。</span>
     </p>

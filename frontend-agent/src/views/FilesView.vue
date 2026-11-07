@@ -1,7 +1,7 @@
 <template>
   <div class="files-view">
-    <h2>文件</h2>
-    <p>
+    <h2 class="page-title">文件</h2>
+    <p class="page-intro">
       你在这个空间里<strong>传过和导出过的</strong>文件 —— 对话里上传的附件，
       以及模型用「导出文件」生成的文档。每一条都能<strong>下载回原样</strong>。
       <span class="tk-dim">这里看不到别的空间、也看不到别人传的文件。</span>
@@ -73,7 +73,13 @@
                把这一份选中。⚠️ 挂在 `.fl-row` 上则必须给按钮加 `@click.stop` ——
                而那一行的 `<a …download>下载</a>` 是冒烟检查变异 R11 的**逐字节锚点**，
                碰它 = 那条变异失效。挂这里两个问题一起没有。 -->
-          <div class="fl-main" :class="{ sel: sel && sel.id === r.id }" @click="pick(r)">
+          <!-- 🆕 2026-11-07（全局 UI 批 4）：主从两栏的行**键盘可达** —— 键盘用户此前在这一屏
+               只能 Tab 到下载/删除两颗按钮，选不中「右边预览哪一份」。
+               形状照报告屏 `.rpt-tr`（`role="button"` + `tabindex="0"` + `@keydown.enter`），
+               ⛔ 不新发明交互约定；焦点环见 `.fl-main:focus-visible`（`agent.css`）。 -->
+          <div class="fl-main" :class="{ sel: sel && sel.id === r.id }"
+               role="button" tabindex="0" @click="pick(r)"
+               @keydown.enter.prevent="pick(r)">
             <!-- 🆕 2026-10-07：**哪几份是新的**。
                  侧栏角标只回答了"有没有"，回答不了"是哪一份" —— 而后者才是用户
                  点进来要的东西（一列文件名里认不出哪份是刚导出的）。

@@ -105,7 +105,7 @@ const MUTATIONS = [
      已经齐了，漏的正是可用能力屏的**说明段**（选择器叫 `.tools-main>p`）。 */
   ['S14 七屏里某一屏的标题退回 20px（"全 7 屏一档"当初就是为了消掉这个）',
    '../src/octoever/static/css/agent.css',
-    [['.tasks-view h2{font-size:22px', '.tasks-view h2{font-size:20px']],
+    [['.page-title{font-size:22px', '.page-title{font-size:20px']],
    '七屏的标题只有一档'],
   ['S15 可用能力屏的说明段退回 12px（第一遍按 `h2` 扫时它整个漏在名单外）',
    '../src/octoever/static/css/agent.css',
@@ -357,6 +357,10 @@ const SKIN = [
   ['.stats-view', ['.stats-view', '.skv-view', '.ev-view'], '屏幕骨架'],
   ['.stv-scope', ['.stv-scope', '.skv-scope', '.ev-scope'], '口径横幅'],
   ['.stv-scope-ico', ['.stv-scope-ico', '.skv-scope-ico', '.ev-scope-ico'], '横幅图标'],
+  // 🔄 2026-11-07（全局 UI 批 1）：三屏那条**末尾追加了** `.ext-dim`（四类并一行，
+  //   整句解释统一 12px；`.tk-dim` / `.tk-meta` 是 11px 的元数据档，刻意没并）。
+  //   锚点仍是行首 `.stv-dim`。⛔ 别把某一屏拆出去单写：拆走 = 那一屏的灰字掉回继承档
+  //   （13px），而构建与短内容下的观感全看不出来。
   ['.stv-dim', ['.stv-dim', '.skv-dim', '.ev-dim'], '次要文字'],
   ['.skv-h-act', ['.skv-h-act', '.ev-h-act'], '卡头靠右那颗'],
 ]
@@ -399,20 +403,29 @@ const cssNoCmt = css.replace(/\/\*[\s\S]*?\*\//g, '')
 const h2Rules = [...cssNoCmt.matchAll(/([^{}]+)\{([^}]*)\}/g)]
   .map(m => [m[1].trim().replace(/\s+/g, ' '), m[2].replace(/\s+/g, ' ').trim()])
   .filter(([s]) => /h2/.test(s) && !/\.answer \.md h2/.test(s))
+/* 🔄 2026-11-07（全局 UI 批 1）：五屏的标题规则收成**共用壳** `.page-title`，
+   文件里带 `h2` 的规则只剩三屏带布局的那三条（外部工具 / 可用能力 / 报告）。
+   ⇒ 判据改成**两半一起判**：共用壳 22px（这一半才是现在的大头），
+   剩下三条 h2 规则也条条 22px（它们没被壳接管，谁都可能下次被改成 20）。 */
+const pageTitle = /^\.page-title\{([^}]*)\}/m.exec(cssNoCmt)
 const h2Off = h2Rules.filter(([, b]) => !/font-size:22px/.test(b))
   .map(([s, b]) => s + ' ⇒ ' + ((/font-size:[^;]*/.exec(b) || ['（没写 font-size）'])[0]))
-assert(h2Rules.length >= 5 && h2Off.length === 0,
-  '🔴 七屏的标题只有一档（h2 **22px**：扫全文件所有带 `h2` 的规则，除 `.answer .md h2` '
-  + '那条回答正文的 markdown 标题（15px，刻意排除）外**条条都是 22px**）—— '
-  + '新加一屏写成别的字号会当场红，⛔ 别只改其中一屏（实得 ' + h2Rules.length + ' 条：'
+assert(h2Rules.length >= 3 && h2Off.length === 0
+  && !!pageTitle && /font-size:22px/.test(pageTitle[1]),
+  '🔴 七屏的标题只有一档（h2 **22px**：共用壳 `.page-title` + 扫全文件所有带 `h2` 的规则，'
+  + '除 `.answer .md h2` 那条回答正文的 markdown 标题（15px，刻意排除）外**条条都是 22px**）—— '
+  + '新加一屏写成别的字号会当场红，⛔ 别只改其中一屏（实得 h2 ' + h2Rules.length + ' 条、'
+  + '共用壳 ' + (pageTitle ? '在' : '**没了**') + '：'
   + (h2Off.length ? h2Off.join('；') : '全对') + '）')
 
 const INTRO_P = [
   // ⚠️ 「对话」那一项（`.chat-head p`）**2026-10-05 已撤** —— 见上面那段说明。
+  // 🔄 2026-11-07（全局 UI 批 1）：任务 / 文件 / 统计 / 技能管理 / 效果评估 五屏的说明段
+  //   收成**共用壳** `.page-intro`（原先三条按屏写的规则已删）。可用能力与外部工具两条
+  //   保留：前者还带 `flex:none`（它是 `.tools-main` 里"不跟着清单伸缩"的一节）。
   ['.tools-main>p', ['.tools-main>p'], '可用能力'],
   ['.ext-body>p', ['.ext-body>p'], '外部工具'],
-  ['.tasks-view>p', ['.tasks-view>p'], '任务'],
-  ['.stats-view>p', ['.stats-view>p', '.skv-view>p', '.ev-view>p'], '统计 / 技能管理 / 效果评估'],
+  ['.page-intro', ['.page-intro'], '任务 / 文件 / 统计 / 技能管理 / 效果评估'],
 ]
 const introBad = []
 for (const [anchor, want, what] of INTRO_P) {

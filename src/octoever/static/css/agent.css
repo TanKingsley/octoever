@@ -1211,7 +1211,11 @@ input,select,textarea,button{font-family:inherit}
 .ext-sum-todo{font-weight:600;color:var(--c-warning-text)}
 .ext-sum-ok{color:var(--c-success-text)}
 .ext-body>p{font-size:13px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
-.ext-dim{font-size:12px;color:var(--c-text-muted);line-height:1.75}
+/* 🔄 2026-11-07（全局 UI 批 1 · 次要文字归一）：`.ext-dim` 已并入文件下方那条
+   `.stv-dim,.skv-dim,.ev-dim,.ext-dim`（**说明白一档 = 12px**）。
+   ⚠️ 与 `.tk-dim` / `.tk-meta`（11px）**刻意不是一档**：那两个是行内元数据
+   （时刻 / 轮次 / 计数），而 `.ext-dim` 是整句解释 —— 报告屏的大量 `.rpt-*>.tk-dim`
+   覆盖也停在 11px，拿 `tk-dim` 抬档会把原型那屏一起改动。 */
 
 /* 🆕 第四十一批：那段安全提示从"标题下面一整块黄底横幅"搬进**卡头那一行的右端**
    （用户：「这句提示能放在对应标题右侧吗？」）。
@@ -1296,8 +1300,16 @@ input,select,textarea,button{font-family:inherit}
    ⚠️ 它作用在**所有** `.ext-card` 上（顶上「平台开关与现状」那张、能力包导入回执）
    —— 这是**有意**的：只给服务卡加深就得走后代选择器，那是第二份能漂的事实源
    （与本文件反复记的那条纪律相反）。 */
-.ext-card{background:var(--c-surface);border:1px solid color-mix(in srgb,var(--c-border) 70%,var(--c-text-muted));border-radius:var(--radius);padding:14px 18px;margin-bottom:10px;
-  transition:border-color .15s}
+/* 🆕 2026-11-07（全局 UI 批 2 · 卡面归一）：四屏的卡**共用一张脸** —— 圆角 / 内边距 / 描边
+   只剩这一条。此前 ext/stv 是 `--radius` + 18px，skv/ev 是 `--radius-sm` + 16px，描边也
+   只有外部工具用加深色（另三张是 `--c-border`）⇒ 同一个模块里"卡"长四样。
+   ⛔ 各屏**只留自己独有的东西**（底色 / 外边距 / 阴影 / 过渡）：`.stv-card` 的半透明玻璃底
+   是**承重**的（背后是 `.main` 的氛围光晕，不透明底会切一条硬缝 —— 见本文件上方
+   `.stv-card` 那段说明），⛔ 别为了"一致"改掉它。
+   ⚠️ 选择器是**四类并列**，⛔ 别拆成四条按屏写 —— 拆了就从"一张脸"退回"四份真值"。 */
+.ext-card,.stv-card,.skv-card,.ev-card{border-radius:var(--radius);padding:14px 18px;
+  border:1px solid color-mix(in srgb,var(--c-border) 70%,var(--c-text-muted))}
+.ext-card{background:var(--c-surface);margin-bottom:10px;transition:border-color .15s}
 /* 🆕 2026-10-01（第四十四批的紧跟项）：**卡片的 hover 反馈**。
    起因是用户问「服务卡片要不要换个不同颜色的边线，方便辨识」—— 我的答复是**不加彩色边线**
    （本屏颜色只讲状态：卡头那颗四态胶囊 + 那行黄字=配置缺失；再开一个颜色通道，会让
@@ -2477,6 +2489,8 @@ body.col-resizing iframe{pointer-events:none}
    悬停给 `title`（组件里已给），这里只截断。 */
 .tk-q{font-size:12px;color:var(--c-text-secondary);overflow:hidden;text-overflow:ellipsis;
   white-space:nowrap;max-width:min(420px,60%)}
+/* ⚠️ 11px 这一档**不动**：行内元数据（时刻 / 轮次 / 计数）。报告屏的 `.rpt-*>.tk-dim`
+   覆盖也停在 11px；批 1 只把**整句解释**那四个类归到 12px（见 `.stv-dim,…` 那条）。 */
 .tk-meta,.tk-dim{font-size:11px;color:var(--c-text-muted);line-height:1.75}
 .tk-meta{margin-left:auto}
 
@@ -2635,8 +2649,22 @@ body.col-resizing iframe{pointer-events:none}
 
 /* 「任务」屏：复用 `.ext-view` 的排版节奏（同样的标题层级与留白）。 */
 .tasks-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
-.tasks-view h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
-.tasks-view>p{font-size:13px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
+/* 🆕 2026-11-07（全局 UI 批 1 · 页面壳归一）：七屏的**标题 / 一句话说明**从此只有一份。
+   此前是逐屏抄的（任务 / 统计·技能·评估 / 文件各一份），下边距已经漂成两档
+   （说明段 16 与 14）—— 抄两份的代价是"改一处要记得改三处"，漏的那一屏**没有红灯**。
+   ⛔ 别按屏再写 `.*-view h2` / `.*-view>p`：新加一屏直接挂 class。
+   ⚠️ 「外部工具」「可用能力」「报告」三屏的 h2 规则**保留**：它们各自还带布局
+   （`display:flex` 的标题行右槽 / 衬线体），不是纯字号规则；字号值仍与这里一致（22px）。
+   ⚠️ `.page-intro` 的下边距按**多数派**取 16px（原先统计三屏是 14px）。 */
+.page-title{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
+.page-intro{font-size:13px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
+/* 🆕 2026-11-07（全局 UI 批 4 · 键盘可达）：主从两栏里**可点但不是 `<button>`** 的行
+   补焦点环 —— 「文件」屏 `.fl-main`、「可用能力」屏 `.tv-row`（两处已挂
+   `role="button"` + `tabindex="0"`）。
+   形状照报告屏既有那条 `.rpt-tr:focus-visible`：同一个 `--c-accent`、同样 `-2px` 内缩。
+   ⚠️ 不给默认态写 `outline:none`（那会把浏览器自带的焦点提示一起关掉）；
+   ⛔ 别只给一处：主从两栏的可点行是同一个交互，漏一处键盘用户在那里就"看不见自己停在哪"。 */
+.fl-main:focus-visible,.tv-row:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 .tk-bar{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-bottom:12px}
 
 /* 🆕 2026-11-04：报告屏的**失败**浮卡（用户：「这个提示怎么在左下角啊，一点都不醒目。
@@ -2692,10 +2720,19 @@ body.col-resizing iframe{pointer-events:none}
    而 build / 语法 / 短内容下的观感**全不报错**。
    ⚠️ 七屏共一档的**权威判据**是 `checks/agentstats_struct_check.js` 的那条跨屏断言
    （h2 **22** / 说明 **13**）：它扫**全文件**所有 `h2` 规则（`.answer .md h2` 那条是
-   回答正文里的 markdown 标题、15px，**刻意排除**）⇒ 以后**新加一屏写成 20px 会当场红**。 */
-.stats-view h2,.skv-view h2,.ev-view h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
-.stats-view>p,.skv-view>p,.ev-view>p{font-size:13px;color:var(--c-text-muted);line-height:1.75;margin-bottom:14px}
-.stv-dim,.skv-dim,.ev-dim{color:var(--c-text-muted)}
+   回答正文里的 markdown 标题、15px，**刻意排除**）⇒ 以后**新加一屏写成 20px 会当场红**。
+   🔄 2026-11-07（全局 UI 批 1）：本屏的标题 / 说明**不再各写一份** ——
+   两条已收进文件上方的共用壳（`.page-title` / `.page-intro`），模板挂的就是那两个
+   class。⛔ 别在这里再抄回来：抄回来 = 两处真值，漂了不会有红灯（上面那条跨屏断言
+   已改判共用壳）。 */
+/* 🔄 2026-11-07（全局 UI 批 1 · 次要文字归一）：三屏原先**不写字号**、继承 13px，
+   与「外部工具」的 12px 不是一档 ⇒ 四个类并到这一条、统一 12px（整句解释那一档）。
+   ⚠️ 与 `.tk-dim` / `.tk-meta`（11px，行内元数据）**刻意两档**：拿 tk-dim 抬档会连带
+   改动报告屏（那里有大量 `.rpt-*>.tk-dim{font-size:11px}` 覆盖，原型已目验）。
+   ⛔ 别按屏再拆回去 —— `checks/agentstats_struct_check.js` 的 SKIN 表按**这一行**
+   钉着三个前缀（漏一个 = 那一屏的灰字掉回继承档，而构建与短内容下全看不出来）。 */
+.stv-dim,.skv-dim,.ev-dim,.ext-dim{font-size:12px;color:var(--c-text-muted);line-height:1.75}
+
 /* 🔴 「口径横幅」那一条（三屏各一句）：**醒目**是功能，不是装饰 —— 它防的是把这个
    数字/动作读成别的口径（统计屏的端点刻意不取调用者自己的租户；上传技能那一屏
    对**全部**空间可见；效果评估**恰恰相反**，跑在你自己的空间里）。
@@ -2751,8 +2788,8 @@ body.col-resizing iframe{pointer-events:none}
      （它只看得见九对固定 token）⇒ 那一屏的 AA 从此只能靠眼睛，⛔ 不是"闸门还绿着"。 */
 
 .stv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:var(--space-4);margin-bottom:20px}
-.stv-card{padding:14px 16px;border-radius:var(--radius);border:1px solid var(--c-border);
-  background:color-mix(in srgb,var(--c-surface) 74%,transparent);box-shadow:var(--shadow-sm);
+/* 🔄 2026-11-07（批 2）：圆角 / 内边距 / 描边已并入四类并列的共用卡面（见 `.ext-card` 上方）。 */
+.stv-card{background:color-mix(in srgb,var(--c-surface) 74%,transparent);box-shadow:var(--shadow-sm);
   -webkit-backdrop-filter:blur(14px) saturate(150%);backdrop-filter:blur(14px) saturate(150%)}
 /* 🆕 2026-10-05（用户：「加一些图标之类的」）：KPI 卡的标签行前面挂一枚图标。
    🔴 图标**不是装饰**：四张卡原先是一模一样的三个文字块，扫的时候只能靠读字；
@@ -2976,8 +3013,8 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ 唯一还留在本屏的那句是：装上的技能对**全部**空间可见 —— 那条提示的**文案**
    在 `.vue` 里（判据在 `checks/skillsupload_struct_check.js`），样式已合并。 */
 
-.skv-card{padding:14px 16px;border-radius:var(--radius-sm);border:1px solid var(--c-border);
-  background:var(--c-surface);margin-bottom:14px}
+/* 🔄 2026-11-07（批 2）：圆角 / 内边距 / 描边已并入四类并列的共用卡面。 */
+.skv-card{background:var(--c-surface);margin-bottom:14px}
 /* 🆕 2026-10-05：拖拽悬停时那张上传卡的高亮（`@dragover` 置真、`drop`/`dragleave` 置假）。
    ⚠️ 只换边框色**不动尺寸**：加 padding / 边框宽度会让卡在悬停时**跳一下** ——
    而那正是拖拽落点最难瞄的时刻。⛔ 也**不画虚线**：本仓虚线是"未配置"的意思
@@ -3131,8 +3168,8 @@ body.col-resizing iframe{pointer-events:none}
    形态不一致会让读者以为那条不重要。先逐字对齐，再合并成共用规则。 */
 
 
-.ev-card{padding:14px 16px;border-radius:var(--radius-sm);border:1px solid var(--c-border);
-  background:var(--c-surface);margin-bottom:14px}
+/* 🔄 2026-11-07（批 2）：圆角 / 内边距 / 描边已并入四类并列的共用卡面。 */
+.ev-card{background:var(--c-surface);margin-bottom:14px}
 .ev-card-h{display:flex;align-items:center;gap:var(--space-2);font-size:13px;font-weight:600;
   margin-bottom:12px}
 .ev-h-ico{width:15px;height:15px;flex-shrink:0;color:var(--c-accent)}
@@ -3162,8 +3199,11 @@ body.col-resizing iframe{pointer-events:none}
 
 /* 「从历史挑」的勾选列表 —— 🔴 `max-height` + 内部滚动是**承重**的：
    50 条问题全铺开会把下面「发起回放」那张卡推到几屏之外，而两者是一件事的两步。 */
+/* 🔄 2026-11-07（批 2 · 列表容器圆角归一）：评估屏这两个带描边的列表原本用 `--radius-xs`，
+   而统计屏的同形列表（`.stv-rows`）用 `--radius-sm` ⇒ 同模块两种"框"。统一到 `sm`。
+   ⚠️ 药丸 / 角标那类小件仍用 `xs`，⛔ 别一把梭。 */
 .ev-pick{max-height:260px;overflow-y:auto;border:1px solid var(--c-border);
-  border-radius:var(--radius-xs);padding:6px 8px;margin-bottom:10px;background:var(--c-surface-alt)}
+  border-radius:var(--radius-sm);padding:6px 8px;margin-bottom:10px;background:var(--c-surface-alt)}
 .ev-pick-h{display:flex;align-items:center;gap:var(--space-2);font-size:12px;
   color:var(--c-text-muted);padding:4px 2px 8px;position:sticky;top:0;
   background:var(--c-surface-alt);z-index:1}
@@ -3346,7 +3386,7 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ 勾选 != 选中报告：勾选只服务于「对比这两次」，看报告是另一颗按钮。 */
 .ev-runs{display:flex;flex-direction:column;gap:var(--space-2)}
 .ev-run{display:flex;gap:var(--space-2);align-items:flex-start;padding:8px 11px;
-  border:1px solid var(--c-border);border-radius:var(--radius-xs);
+  border:1px solid var(--c-border);border-radius:var(--radius-sm);
   background:var(--c-surface-alt);min-width:0}
 .ev-run.on{border-color:var(--c-accent)}
 .ev-run-pick{flex-shrink:0;cursor:pointer}
@@ -3400,8 +3440,9 @@ body.col-resizing iframe{pointer-events:none}
    ⛔ 不是"漏了 token"—— 间距 token 里没有 14px 这一档。 */
 .files-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 14px;
   display:flex;flex-direction:column}
-.files-view h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
-.files-view>p{font-size:13px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px}
+/* 🔄 2026-11-07（批 1）：标题 / 说明已收进共用壳（`.page-title` / `.page-intro`）。
+   ⚠️ 本屏是竖排 flex（`display:flex;flex-direction:column`）⇒ `<h2>` / `<p>` 仍按
+   自然高度排，`flex:none` 不需要；共用壳的 `margin-bottom` 照常生效。 */
 .fl-rows{display:flex;flex-direction:column;gap:var(--space-2)}
 .fl-row{display:flex;align-items:center;gap:var(--space-3);padding:9px 12px;
   border:1px solid var(--c-border);border-radius:var(--radius-sm);background:var(--c-surface)}

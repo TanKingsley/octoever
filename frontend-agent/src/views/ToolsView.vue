@@ -214,7 +214,8 @@
                  `:title` 是它的补偿；`.tv-row.w` 那条红边＝"这一行会改数据"。 -->
             <div class="tv-row"
                  :class="{ on: cur && cur.name === t.name, w: writes(t) }"
-                 @click="selName = t.name">
+                 role="button" tabindex="0"
+                 @click="selName = t.name" @keydown.enter.prevent="selName = t.name">
               <!-- 🔴 名字格是**两截**：外部行把平台前缀（`mcp__`）单独染灰、去掉粗体，
                    余下仍是原来的粗体等宽 —— 一列名字里"哪一段是平台拼的"一眼可见。
                    ⚠️ 两截都来自 `t.nm`（`rows` 里算一次），⛔ 别再写一份 `t.name`：
@@ -292,8 +293,10 @@
          `v-if` 只看**有没有行**，⛔ 不看有没有选中 —— 选中态由 `cur` 的回落兜底
          （默认第一行；选中的工具从清单里消失时自愈回家）。三态下整块不渲染：
          那时"没有可显示的工具"是事实，摆一个空右栏只会让人以为坏了。
-         🔴 键盘用户拿不到这一栏 —— 本仓 `frontend-agent/src` 里 `tabindex`/`role`/`aria-`
-         是 0 处，本批不发明这个约定。这是**明确接受**的缺口，不是遗漏。 -->
+         🆕 2026-11-07（全局 UI 批 4）：**行已经键盘可达** —— `.tv-row` 挂
+         `role="button"` + `tabindex="0"` + `@keydown.enter`，形状照报告屏
+         `.rpt-tr` / `.rpt-sumrow` 的既有约定（那批起本仓已有 `tabindex`/`role`，
+         旧注释写的"0 处"早已过期）。焦点环见 `.tv-row:focus-visible`。 -->
     <aside v-if="app.tools.length" class="tools-detail">
       <!-- 🔴 0 命中时**不许**把 `cur` 的回落（`app.tools[0]`）露出来 —— 那是**清单里
            根本没有的一行**，而列表上"没有符合条件的能力"这句话正好与它矛盾。

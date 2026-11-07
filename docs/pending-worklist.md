@@ -2821,8 +2821,45 @@ BR-7 报告屏重构 ── ✅ 主从两栏 + 四 tab + 向导并右栏
 
 ---
 
+### [x] F-10 全局 UI 批 1 · 七屏页面壳归一 —— **已落（2026-11-07，未提交；⚠️ 未目验 ⇒ #435）**
+
+- **标题 / 说明收成共用壳**：`agent.css` 新增 `.page-title` / `.page-intro`；任务 / 文件 / 统计 / 技能管理 / 效果评估 五屏挂 class，删掉 5 条按屏复制的 `h2` / `>p` 规则（下边距原已漂成 14 / 16 两档）。
+  ⚠️ 外部工具 / 可用能力 / 报告**保留各自 h2 规则**：它们带 `display:flex`（标题行右槽）或衬线体，不是纯字号规则。
+- **整句解释灰字归一 12px**：`.stv-dim,.skv-dim,.ev-dim,.ext-dim` 并成一条（三屏原继承 13px）；`.tk-dim` / `.tk-meta` **仍 11px**（行内元数据档 —— 报告屏大量 `11px` 覆盖，抬档会连带动原型那屏）。
+- **技能管理**去掉「或把 zip 直接拖到这张卡上」的行内 `font-size:11px`。
+- 装置：`agentstats_struct_check` 的 SKIN 锚点保持 `.stv-dim`；h2 跨屏判据改判 `.page-title` + 剩余三条 h2 规则（`>= 5` → `>= 3`）；说明段判据改判 `.page-intro`；`skillsupload_struct_check` 的 h2 正则放宽到带属性、N22 锚点跟随。
+- 验证：`run_all` **27 份 / 1937 条**全绿（build 前后各一次）；`agentstats` 42 条 / `skillsupload` 43 条 preflight 全唯一；S14 / N22 如期红；`test_agent_css_scale.py` **22 passed**。
+- ⚠️ **批 2~4 未做**：卡片与表格归一 / 主动作位置与"进行中"反馈 / 新页面壳检查 + 深色逐屏。
+
+### [x] F-11 全局 UI 批 2 · 卡面与列表容器归一 —— **已落（2026-11-07，未提交；⚠️ 未目验 ⇒ #436）**
+
+- 新增**四类并列**的共用卡面：`.ext-card,.stv-card,.skv-card,.ev-card{border-radius:var(--radius);padding:14px 18px;border:…color-mix…}`；各屏只留底色 / 外边距 / 阴影 / 过渡。
+  🔴 `.stv-card` 的半透明玻璃底**保留** —— 它背后是 `.main` 的氛围光晕，不透明底会切一条硬缝（原注释已写死这条理由）。
+- `.ev-pick` / `.ev-run` 圆角 `--radius-xs` → `--radius-sm`（与 `.stv-rows` 同档）；药丸/角标那类小件仍 `xs`。
+- 验证：`run_all` 27 份 / 1937 条全绿；`test_agent_css_scale.py` 22 passed。
+- ⚠️ **批 3~4 未做**：主动作位置与"进行中"反馈 / 新页面壳检查 + 深色逐屏。
+
+### [x] F-12 全局 UI 批 3 · 异步动作的在途反馈 —— **已落（2026-11-07，未提交；⚠️ 未目验 ⇒ #437）**
+
+- **任务屏「刷新」**：旧写法 `@click="load(true)"` 走静默那条（不置 `state`、按钮不置灰）⇒ 请求回来之前**界面一字不变**。新增 `refreshing` + `refreshNow()`：转圈 + 「刷新中…」+ 置灰；轮询仍静默。
+- **效果评估「停止」**：新增 `stopping`（存 id 串），在途显示「停止中…」+ 置灰；`finally` 复位。
+- **主动作位置**：清点七屏后**没有需要搬的** —— 外部工具/报告本来就在标题行右槽；上传在卡内、发起回放在块内是好位置。⛔ 别为了"统一"把它们从上下文里拔出来。
+- 明确没加：文件屏删除 / 技能卸载（两击武装的首次点击已经有文案变化）。
+- ⚠️ **装置债**：这两处**没有结构判据**，删了不会红 ⇒ 批 4 补。✅ 已补：`page_shell_check.js` Ⓟ14~Ⓟ21（变异 P9~P13）。
+
+### [x] F-13 全局 UI 批 4 · 装置与深色 + 键盘可达 —— **已落（2026-11-07，未提交；⚠️ 未目验 ⇒ #438）**
+
+- **新检查 `checks/page_shell_check.js`**（27 条断言 / 17 条变异）：页面壳（五屏 h2 + `.page-intro`、两条共用规则各只一条、无按屏 `.*-view h2` / `>p`）、两档灰字（12px 整句 / 11px 元数据，含报告屏 `.rpt-row .tk-dim` 覆盖仍在）、共用卡面（四类并列、各屏不再声明圆角/内边距/描边、`.stv-card` 玻璃底保留）、批 3 的两处在途反馈、键盘可达、产物闸（`page-title` / 刷新中… / 停止中… 真进了 dist）、深色纪律（九条共用规则 0 个写死 hex）。
+  🔴 模板判据走 `@vue/compiler-sfc` AST（`<h2>` 也出现在注释里，正则会把注释当结构）。
+- **键盘可达**：文件屏 `.fl-main`、可用能力屏 `.tv-row` 补 `role="button"` + `tabindex="0"` + `@keydown.enter`；焦点环 `.fl-main:focus-visible,.tv-row:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}`（形状照报告屏 `.rpt-tr`）。⛔ 不新发明交互约定；`.tv-row` 上"本仓 `tabindex` 是 0 处"的旧注释已过期，同批订正。
+- **深色**：只做机器可判的那半（0 写死 hex）；逐屏目视比对仍欠 ⇒ #438。
+- 计数四处同步：`run_all.js:8` / `EXPECTED` / `checks/README.md:8` / `ci.yml:97` ⇒ **28 份 / 1964 条**。
+- 验证：`run_all` **28 份 / 1964 条**全绿（build 前后各一次）；`page_shell_check` 17 条 preflight 全唯一、P1~P17 逐条如期红；`test_agent_css_scale.py` 22 passed；`npm run build` 已跑、产物另批提交。
+
+---
+
 ## 6. 不在这份清单里的东西
 
-- **观感 / 端到端验证债**：memory `pending-browser-verification`，**编号已到 #387**（⛔ 别在这里写死总数——此前的「297 条」是过期快照，真值以该文件为准），按屏分批做，不按条清。
+- **观感 / 端到端验证债**：memory `pending-browser-verification`，**编号已到 #438**（⛔ 别在这里写死总数——此前的「297 条」是过期快照，真值以该文件为准），按屏分批做，不按条清。
 - **真实语音 ASR 零验证**：需要麦克风环境，登记在该 topic。
 - **已作废 / 已验条目**：同样在上面的验证债文件里，⛔ 别重新捡起来。

@@ -1,7 +1,7 @@
 <template>
   <div class="ev-view">
-    <h2>效果评估</h2>
-    <p>
+    <h2 class="page-title">效果评估</h2>
+    <p class="page-intro">
       拿<strong>同一批问题</strong>跑两次，把结果<strong>逐条并排</strong>放出来 ——
       回答「这次改的指令 / 换的技能，有没有把它弄坏」。
       <span class="ev-dim">评估集 → 发起回放 → 看对比。</span>
@@ -121,7 +121,12 @@
                 </div>
                 <div class="ev-run-act">
                   <button class="tk-btn sm" @click="loadReport(r.id)">看报告</button>
-                  <button v-if="r.status === 'running'" class="tk-btn danger sm" @click="stopRun(r.id)">停止</button>
+                  <!-- 🆕 2026-11-07（全局 UI 批 3）：停止是**异步写**，在途期间必须看得出来。
+                       旧写法点了之后按钮还是「停止」、还能再点 —— 请求回来之前界面一字不变。 -->
+                  <button v-if="r.status === 'running'" class="tk-btn danger sm"
+                          :disabled="stopping === String(r.id)" @click="stopRun(r.id)">
+                    {{ stopping === String(r.id) ? '停止中…' : '停止' }}
+                  </button>
                   <!-- 🔴 两击删除（`arm.js`）：首击红实底 +「确认删除」，二击才真删。
                        ⚠️ `running` 时 disabled 且 title 说明原因 —— 判据与后端 409 是同一条
                        （`isRunning` / `canDelete`），⛔ 别在模板里再写一遍 `status === 'running'`。 -->
@@ -639,6 +644,9 @@ const runs = ref([])
 const { armed, press } = useArmConfirm()
 /*: 正在删的那一条（请求在途时禁掉按钮，⛔ 不给连点留第二次机会）。 */
 const deleting = ref('')
+/* 🆕 2026-11-07（全局 UI 批 3）：正在请求停止的那一条（存 id 串，`''` = 没有）。
+   与 `deleting` 同形但**不共用**：删与停可以指向两条不同的回放。 */
+const stopping = ref('')
 /*: 🆕 同一评估集的历次回放，**升序**（老的在前）+ 每一段当时的事实（批 14 §4.2）。
    🔴 它与上面那个 `runs` **同源但方向相反**，⛔ 不是重复：`runs` 是"挑两次来对比"
    （最近的在最前），这一条是给人**从左往右读**的。顺序由服务端给（`runs_timeline`），
@@ -1339,6 +1347,9 @@ async function deleteRun(r) {
 }
 
 async function stopRun(id) {
+  const key = String(id)
+  if (stopping.value === key) return
+  stopping.value = key
   try {
     const d = await app.evalStopRun(id)
     /* 🔴 `stopped: false` **不等于"没在跑"**（多副本时请求写进了库、由另一个实例消费）
@@ -1347,6 +1358,8 @@ async function stopRun(id) {
     await refreshRuns(true)
   } catch (e) {
     app.t(((e && e.message) || '请求停止失败'), 'error')
+  } finally {
+    stopping.value = ''
   }
 }
 
