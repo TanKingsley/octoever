@@ -2250,7 +2250,7 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   TaskCard/ConversationList 的 empty）来自关键词粗扫，**逐屏读代码后全数撤回** ——
   五屏的三态都在。真缺口只有一处：定时计划删除在两击武装后到行消失之间界面一字不变
   （网络慢 ⇒ 再点 ⇒ 第二发 DELETE 404 ⇒ 提示"删除失败"，而它其实已删）。已补「删除中」档。
-- 🟡 **第 4 刀（拆壳）· 十一块已落**（`ReportsView.vue` 6517 → **5098 行**）：
+- 🟡 **第 4 刀（拆壳）· 十二块已落**（`ReportsView.vue` 6517 → **4948 行**）：
   1. 运行记录 → `components/ReportRunsTable.vue`
   2. 导出配置弹窗 → `components/ReportExportDialog.vue`（六个 `defineModel`，模板逐字未改）
   3. 定期计划（三态 + 四张统计卡 + 表格 + 展开行）→ `components/ReportPlansTable.vue`
@@ -2318,6 +2318,21 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
       父屏的 `const SLOT_KIND_OPTIONS = [` 一字未动（检查按它抠清单比对图型集合）。
       变异 **8 条**目标文件重定向（DGF5 / OUT15 / RY2 / RY3 / RV14 / RC2 / RC3 / CK13；
       OUT15 的锚点原文随正文缩进 10 → 4 空格同步改），`--only` 8 条逐条如期红。
+  12. **④ 运行设置**（计划名称 / 周期芯片 + 时刻 + 下次运行 / 统计区间 / 收件人 chips /
+      呈现与提醒 / 说明）→ `components/ReportScheduleGroup.vue`（2026-11-07）。
+      🔴 切法与前十块不同：**`form` 整个对象传进去**，子件直接写 `v-model="form.xxx"`
+      （名称 / cron / 统计区间 / 视觉 / 封面 / 格式 / 失败通知）—— 这组控件全是 `form` 的字段，
+      拆成十来个 props 只会多出第二份"④ 有哪些键"的清单；`form` 三处重建仍在父屏。
+      ⚠️ 例外：`rcptDraft` **不是真值**（真值永远是 `form.recipients`）⇒ `v-model:rcpt-draft`。
+      派生全在父屏（`schedState` / `schedFreqText` / `schedNextText` / `schedCronHint` /
+      `schedPeriod` / `schedTime` / `schedTimeOptions` / `schedLook` / `planRangeText` /
+      `planRangeErr` / `recipientCount`），`schedPeriod` 从 `form.cron` 反解的唯一口径不分叉。
+      🔴 **`cronEl` 跟着模板搬走**：`pickPeriod('custom')` 的两半被拆开 —— "把光标放进 cron 框"
+      在子件（框在那边），"`custom` 一个字都不写"仍在父屏（`schedCron` 也在那边）。
+      子件里 `SCHED_PERIODS` / `EXP_FORMATS` 改名 prop `schedPeriods` / `expFormats`，
+      父屏那两个 `const` 名字不变（检查按它们抠清单）。
+      变异 **4 条**目标文件重定向（OUT14 / RK2 / RL2 / RL3；OUT14 锚点缩进 20 → 12、
+      14 → 6 空格同步改），`--only` 4 条逐条如期红。
   ⛔ **别把四组整块搬进一个 `ReportEditor.vue`**：那是把同一团东西换个文件，接缝一个没少；
   拆的价值在"一组能独立改"，不在行数。
 
@@ -2331,7 +2346,7 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   先看屏（登记在 `tests/test_agent_css_scale.py` 的注释里，⛔ 别为了闸门好看去改）。
   同批修了两条既有假绿（B20 / B23 的锚点已对不上源码）、补一条 B29 —— 此前报告屏那半边
   **没有间距变异**。pytest 侧变异 28 → 29（`scripts/mutate.py` 另一套账，⛔ 不进前端 1218）。
-- ⚠️ **仍欠**：拆壳剩 ④ 运行设置 + ② 结构 + ① 绑定（回执 / 预览已落，见第 10、11 块）。
+- ⚠️ **仍欠**：拆壳剩 ② 结构 + ① 绑定（回执 / 预览 / ④ 运行设置已落，见第 10~12 块）。
 - 📄 全局方向（四条，含拆壳/五态/性能键盘）与实测数据：**`docs/agent-ui-global-optimization.md`**。
 
 _以下为立项时的原始判断（2026-11-06，保留作对照）_

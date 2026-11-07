@@ -835,178 +835,29 @@
               </details>
             </div>
           </section>
-          <!-- ④ 周期与收件人（2026-10-31 用户：「运行设置放在这四块的最下方比较好」）——
-               只有管理员填：计划会在后台以**创建者身份**长期反复取数。 -->
-          <section v-if="canPlan" data-g="sched" class="rpt-group" :class="{ flash: flashKey === 'sched' }">
-            <button type="button" class="rpt-ghead" :aria-expanded="openGroups.sched"
-                    @click="toggleGroup('sched')">
-              <span class="rpt-gicon gi-sched" :class="schedState" aria-hidden="true" v-html="Icons.history"></span>
-              <span class="rpt-gtitle">运行设置</span>
-              <span class="rpt-gsum" :class="schedState">{{ schedFreqText }} · {{ recipientCount }} 位收件人</span>
-              <span class="rpt-gchev" aria-hidden="true">▾</span>
-            </button>
-            <div v-show="openGroups.sched" class="rpt-gbody">
-              <p class="rpt-gdesc">周期决定它什么时候自动出；收件人收到一张会话卡片，产物同时归档到「文件」屏。</p>
-              <!-- 🆕 第十轮（2026-10-31，用户按原型 `docs/报告模块配置页优化原型/config.jsx` 点单）：
-                   从「四行汇总卡」改成**一张名称行 + 三张平铺小卡**（周期 / 收件人 / 呈现与提醒）。
-                   原型里「周期与收件人」本来就是一段连续的内容；四行折叠在这块是反的 ——
-                   整组只有 6 个字段、每项一眼能看完，折起来等于"点两下才看到同一个数"。
-                   🔴 真值仍然只有一份：周期与时刻都写 `form.cron` 那个 5 段串，芯片与下拉
-                   只是它的两种**视图**（点芯片 = 改写 cron，⛔ 别另存一份 period/time 当真值，
-                   那会让"保存时到底发了什么"多出一个来源）。
-                   ⚠️ 控件 id（`rpt-name/cron/rcpt/visual/cover/notify`）原样保留：
-                   校验、右栏定位、结构断言认的都是它们，换 id = 静默断线。 -->
-              <div class="rpt-form rpt-sname">
-                <label for="rpt-name">计划名称</label>
-                <input id="rpt-name" v-model="form.name" class="rpt-in"
-                       placeholder="这份计划在列表里叫什么；留空 = 用模板名" />
-              </div>
-
-              <!-- ① 周期：芯片 + 时刻 + 下次运行（原型 `.period-row` / `.nextrun`） -->
-              <div class="rpt-scard" :class="{ flash: jumpRow === 'cron' }">
-                <div class="rpt-sechead">
-                  <span class="rpt-secicon" aria-hidden="true" v-html="Icons.history"></span>
-                  <span class="rpt-sectitle">周期</span>
-                  <span class="rpt-secmeta">{{ schedFreqText }}</span>
-                </div>
-                <div class="rpt-period-row">
-                  <button v-for="p in SCHED_PERIODS" :key="p.key" type="button"
-                          class="rpt-pchip" :class="{ on: schedPeriod === p.key }"
-                          :aria-pressed="schedPeriod === p.key" @click="pickPeriod(p.key)">{{ p.label }}</button>
-                  <!-- 🔴 自定义周期时时刻不由这个下拉决定（cron 是手写的）⇒ 必须禁用，
-                       ⛔ 留着可点会让人以为改它能生效。 -->
-                  <select class="rpt-timepick" :value="schedTime" :disabled="schedPeriod === 'custom'"
-                          aria-label="运行时刻" @change="pickTime($event.target.value)">
-                    <option v-if="!schedTime" value="">时刻写在 cron 里</option>
-                    <option v-for="t in schedTimeOptions" :key="t" :value="t">{{ t }}</option>
-                  </select>
-                </div>
-                <div class="rpt-nextrun">
-                  <span class="rpt-nextrun-lbl">下次运行</span>
-                  <b>{{ schedNextText }}</b>
-                  <span class="rpt-nextrun-note">产物落入「文件」屏</span>
-                </div>
-                <div class="rpt-form">
-                  <label for="rpt-cron">执行周期</label>
-                  <input id="rpt-cron" ref="cronEl" v-model="form.cron" class="rpt-in"
-                         placeholder="5 段 cron，例如 0 8 * * 1（每周一 08:00）" />
-                  <span></span>
-                  <span class="rpt-hint">{{ schedCronHint }}</span>
-                </div>
-              </div>
-
-              <!-- 🆕 批 3d（用户 2026-11-04）：「一个是运行的时间周期，一个是统计数据的周期，
-                   还是需要区分开吧」⇒ 统计区间**单独一张卡**。
-                   周期回答「什么时候跑」，这张回答「取哪一段数」；塞在同一张卡里最容易被
-                   读成一个设置的两个字段 —— 配成"每周跑、却取上月数据"而屏上完全正常。 -->
-              <div class="rpt-scard">
-                <div class="rpt-sechead">
-                  <span class="rpt-secicon" aria-hidden="true" v-html="Icons.calendar"></span>
-                  <span class="rpt-sectitle">统计区间</span>
-                  <span class="rpt-secmeta">{{ planRangeText }}</span>
-                </div>
-                <div class="rpt-form">
-                  <label for="rpt-rstart">起止日期</label>
-                  <div class="rpt-wiz-row">
-                    <input id="rpt-rstart" v-model="form.range_start" type="date" class="rpt-in"
-                           aria-label="统计起点" />
-                    <span class="tk-dim">~</span>
-                    <input id="rpt-rend" v-model="form.range_end" type="date" class="rpt-in"
-                           aria-label="统计终点" />
-                    <button type="button" class="tk-btn"
-                            :disabled="!form.range_start && !form.range_end"
-                            @click="clearPlanRange">清空</button>
-                  </div>
-                  <span></span>
-                  <span class="rpt-hint">留空 = 每次按上面的运行周期自动推（如每周取上一整周）；
-                    填了就每期都取这一段，文档里的期次也写这一段。只有声明了时间列的指标会按它取数。</span>
-                  <span v-if="planRangeErr" class="rpt-gaps">{{ planRangeErr }}</span>
-                </div>
-              </div>
-
-              <!-- ② 收件人（原型 `.recips` + `.channel-note`） -->
-              <div class="rpt-scard" :class="{ flash: jumpRow === 'rcpt' }">
-                <div class="rpt-sechead">
-                  <span class="rpt-secicon" aria-hidden="true" v-html="Icons.user"></span>
-                  <span class="rpt-sectitle">收件人</span>
-                  <span class="rpt-secmeta">{{ recipientCount ? recipientCount + ' 位' : '只发给自己' }}</span>
-                </div>
-                <!-- 🆕 7c「多选 chip」：填过的每个人一颗，点 × 摘掉。
-                     🔴 真值仍然只有一份 —— `form.recipients` 那个逗号串（保存路径不变）；
-                     `rcptDraft` 只是"正在打的这一段"。⛔ 别新开一个数组当真值，
-                     那会让"保存时到底发了什么"多出一个来源。 -->
-                <div class="rpt-chips" id="rpt-rcpt">
-                  <span v-for="who in recipientsParsed()" :key="who" class="rpt-chip">
-                    {{ who }}<button type="button" class="rpt-chip-x"
-                                    :title="'移除 ' + who" :aria-label="'移除 ' + who"
-                                    @click="removeRecipient(who)">×</button>
-                  </span>
-                  <input v-model="rcptDraft" class="rpt-chip-in"
-                         placeholder="用户名或邮箱，回车添加；留空 = 只发给自己"
-                         aria-label="添加收件人"
-                         @keydown="onRecipientKey" @blur="addRecipients()" />
-                </div>
-                <div class="rpt-channel-note">
-                  <span class="rpt-channel-lbl">渠道</span>
-                  <span class="rpt-ch">会话卡片</span>
-                  <span class="rpt-ch">文件屏</span>
-                  <span class="rpt-hint">本空间用户名或邮箱</span>
-                </div>
-              </div>
-
-              <!-- ③ 呈现与提醒 -->
-              <div class="rpt-scard">
-                <div class="rpt-sechead">
-                  <span class="rpt-secicon" aria-hidden="true" v-html="Icons.report"></span>
-                  <span class="rpt-sectitle">呈现与提醒</span>
-                  <span class="rpt-secmeta">{{ schedLook }}</span>
-                </div>
-                <div class="rpt-form">
-                  <label for="rpt-visual">视觉风格</label>
-                  <select id="rpt-visual" v-model="form.visual" class="rpt-in">
-                    <option value="">跟随模板（默认）</option>
-                    <option v-for="t in themes" :key="t.name" :value="t.name">{{ t.label }}</option>
-                  </select>
-                  <span></span>
-                  <span class="rpt-hint">留空 = 跟随模板（只改颜色，不改版式）</span>
-
-                  <label for="rpt-cover">封面与页码</label>
-                  <select id="rpt-cover" v-model="form.cover" class="rpt-in">
-                    <option value="">跟随模板（默认）</option>
-                    <option value="1">加封面页 + 页眉页脚页码</option>
-                    <option value="0">不加封面</option>
-                  </select>
-                  <span></span>
-                  <span class="rpt-hint">只对 <b>docx</b> 生效</span>
-
-                  <label for="rpt-format">导出格式</label>
-                  <select id="rpt-format" v-model="form.format" class="rpt-in">
-                    <option value="">跟随模板（默认）</option>
-                    <option v-for="f in EXP_FORMATS" :key="f.key" :value="f.key">
-                      {{ f.label }}
-                    </option>
-                  </select>
-                  <span></span>
-                  <span class="rpt-hint">每期送达的文件格式 · 非 Word 只走通用版式、没有封面</span>
-
-                  <label for="rpt-notify">失败时通知</label>
-                  <!-- 🆕 批 C②：收件人常常不是创建者 ⇒ 计划悄悄失败时只有创建者该知道
-                       却永远收不到。这条只写**站内铃铛**（不发信、不花钱）。 -->
-                  <label class="rpt-check">
-                    <input id="rpt-notify" type="checkbox" v-model="form.notify_on_failure" />
-                    <span>取数失败或有槽位缺数据时，给<b>创建者</b>发一条站内提醒</span>
-                  </label>
-                  <span></span>
-                  <span class="rpt-hint">默认开 · 只发站内、不额外发信 · 创建者已在收件人里时不重复发</span>
-                </div>
-              </div>
-              <details class="rpt-note">
-                <summary>说明</summary>
-                <p>保存时会校验「接下来 7 天里至少触发一次」—— 写得出语法但永不触发的组合会被拦下。
-                   填错了不会立刻发信，保存计划后才会。邮箱收件人只发邮件，没有站内通知。</p>
-              </details>
-            </div>
-          </section>
+        <!-- 🔴 拆壳（2026-11-07）第十二块：④ 运行设置整组搬进 `ReportScheduleGroup.vue`。
+             ⚠️ 挂载开关仍在这里（`v-if="canPlan"`），子件只管画。
+             🔴 `form` **整个对象**传进去：这组控件全是 `v-model="form.xxx"`，而 `form` 是
+             整屏唯一真值（三处重建都在本屏）—— 拆成十来个 props 只会多出第二份"④ 有哪些键"。
+             ⚠️ `rcptDraft` 不是真值（真值永远是 `form.recipients`）⇒ 走 v-model 传回。
+             🔴 `pickPeriod('custom')` 的"把光标放进 cron 框"那一半在子件（框在那边）；
+             写 `form.cron` 那一半仍在本屏（`pick-period` 事件 + `schedCron`）。 -->
+        <ReportScheduleGroup v-if="canPlan" :form="form" :sched-open="openGroups.sched"
+                             :jump-row="jumpRow" :flash-key="flashKey"
+                             :sched-state="schedState" :sched-freq-text="schedFreqText"
+                             :sched-next-text="schedNextText" :sched-cron-hint="schedCronHint"
+                             :sched-period="schedPeriod" :sched-time="schedTime"
+                             :sched-time-options="schedTimeOptions" :sched-look="schedLook"
+                             :plan-range-text="planRangeText" :plan-range-err="planRangeErr"
+                             :recipient-count="recipientCount" :sched-periods="SCHED_PERIODS"
+                             :exp-formats="EXP_FORMATS" :themes="themes"
+                             :recipients-parsed="recipientsParsed"
+                             v-model:rcpt-draft="rcptDraft"
+                             @toggle-group="toggleGroup" @pick-period="pickPeriod"
+                             @pick-time="pickTime" @clear-range="clearPlanRange"
+                             @remove-recipient="removeRecipient"
+                             @add-recipients="addRecipients"
+                             @recipient-key="onRecipientKey" />
 
         </div>
 
@@ -1188,6 +1039,7 @@ import ReportWizard from '../components/ReportWizard.vue'
 import ReportAside from '../components/ReportAside.vue'
 import ReportGenerateReceipt from '../components/ReportGenerateReceipt.vue'
 import ReportPreviewPanel from '../components/ReportPreviewPanel.vue'
+import ReportScheduleGroup from '../components/ReportScheduleGroup.vue'
 import { relTime } from '../lib/reltime.js'
 /* 🆕 批 B：预览弹窗的「图表」Tab。🔴 只用 `mountOption` 把**服务端给的** option 画出来，
    ⛔ 这里（或任何前端）都不建 option —— 见 `lib/chart.js` 模块头那条红线。 */
@@ -1426,8 +1278,9 @@ const SCHED_PERIODS = [
 /* 原型给的是这三档；已有计划里别的时刻**必须原样留在选项里**（见 `schedTimeOptions`）。 */
 const SCHED_TIMES = ['08:00', '09:00', '18:00']
 /* 🆕 自定义 = "你在下面自己写" ⇒ 点它只把光标放进 cron 输入框，⛔ 不改写 cron：
-   改写会把用户手上的自定义表达式直接抹掉。 */
-const cronEl = ref(null)
+   改写会把用户手上的自定义表达式直接抹掉。
+   ⚠️ 拆壳第十二块（2026-11-07）：cron 输入框随模板进了 `ReportScheduleGroup.vue`，
+   `cronEl` 跟着搬过去（父屏拿不到子件的 ref）；这里只剩"`custom` 不改写"那条。 */
 
 /** 5 段 cron → `{ period, time }`。**认不出来就是 `custom`**（⛔ 猜一个近似的周期：猜错=静默改期）。 */
 function parseSchedCron(text) {
@@ -1465,13 +1318,10 @@ function schedCron(period, hhmm) {
   return ''
 }
 function pickPeriod(key) {
-  if (key === 'custom') {
-    nextTick(() => {
-      const el = cronEl.value
-      if (el && typeof el.focus === 'function') el.focus()
-    })
-    return
-  }
+  /* 🔴 `custom` **一个字都不写**：cron 是用户手写的，改写会把它抹掉。
+     ⚠️ "把光标放进 cron 输入框"那一半在 `ReportScheduleGroup.vue`（那个框随模板搬走了，
+     本屏的 `cronEl` 拿不到子件的 ref）—— 这里只留"不改写"这条真的规则。 */
+  if (key === 'custom') return
   form.value.cron = schedCron(key, schedTime.value || '08:00')
 }
 function pickTime(v) {

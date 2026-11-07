@@ -76,7 +76,11 @@ const SOURCES = [VIEW, 'src/components/ReportAuditDialog.vue',
   /* 🧩 2026-11-07 拆壳第十一块：预览面板（含列映射编辑器 / 上期对比 / 示意图）搬出去了。
      列映射的**状态机与写路径**仍在 `ReportsView.vue`（`applyColEdit` 里那条
      「改完立刻 `await previewNow(false)` 重查」是本表的判据），子件只画 + 回调。 */
-  'src/components/ReportPreviewPanel.vue']
+  'src/components/ReportPreviewPanel.vue',
+  /* 🧩 2026-11-07 拆壳第十二块：④ 运行设置整组搬出去了（计划名称 / 周期 / 统计区间 /
+     收件人 / 呈现与提醒）。`form` 整个对象进子件，父屏仍是唯一真值；`schedPeriod` /
+     `schedTime` 从 `form.cron` 反解的**唯一**口径留在父屏，子件只画。 */
+  'src/components/ReportScheduleGroup.vue']
 const sources = SOURCES.map((rel) => ({ rel, src: read(path.join(ROOT, rel)) }))
 /** 按路径点名要那一份 SFC 的原文（"这一句必须在**这个**文件里"的断言用）。 */
 const srcOf = (rel) => (sources.find((s) => s.rel === rel) || {}).src || ''
@@ -3194,11 +3198,11 @@ const MUTATIONS = [
    '生成与预览也要带统计区间'],
 
   ['OUT14 🆕🔴🔴 统计区间又并回运行周期那张卡（一个"什么时候跑"、一个"取哪一段数"被读成一个设置的两段）',
-   'src/views/ReportsView.vue',
-   [['                   读成一个设置的两个字段 —— 配成"每周跑、却取上月数据"而屏上完全正常。 -->\n'
-     + '              <div class="rpt-scard">',
-     '                   读成一个设置的两个字段 —— 配成"每周跑、却取上月数据"而屏上完全正常。 -->\n'
-     + '              <div class="rpt-srow">']],
+   'src/components/ReportScheduleGroup.vue',
+   [['           读成一个设置的两个字段 —— 配成"每周跑、却取上月数据"而屏上完全正常。 -->\n'
+     + '      <div class="rpt-scard">',
+     '           读成一个设置的两个字段 —— 配成"每周跑、却取上月数据"而屏上完全正常。 -->\n'
+     + '      <div class="rpt-srow">']],
    '统计区间要另起一张卡'],
 
   ['OUT15 🆕🔴 屏上预览不再点名"区间对这些指标不生效"（用户以为数落在那一段里）',
@@ -4181,7 +4185,7 @@ const MUTATIONS = [
    '载荷与回填都用 `!== false`'],
 
   ['RK2 🔴 勾选框绑错了字段（界面上有这颗勾，拨它什么都不会发生）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportScheduleGroup.vue',
    [['<input id="rpt-notify" type="checkbox" v-model="form.notify_on_failure" />',
      '<input id="rpt-notify" type="checkbox" v-model="form.tone" />']],
    '② 组里必须有「失败时通知」勾选'],
@@ -4444,12 +4448,12 @@ const MUTATIONS = [
    '点亮那一张卡'],
 
   ['RL2 🔴 周期芯片自己存状态（不平铺 = 不反解 cron：屏上选的与发出去的不是同一件事）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportScheduleGroup.vue',
    [['@click="pickPeriod(p.key)"', '@click="schedPeriod = p.key"']],
    '选中态由 `schedPeriod` 从 `form.cron` **反解**驱动'],
 
   ['RL3 🔴 自定义周期时时刻下拉仍可点（改了它不生效，人以为改成功了）',
-   'src/views/ReportsView.vue',
+   'src/components/ReportScheduleGroup.vue',
    [[' :disabled="schedPeriod === \'custom\'"', '']],
    '自定义周期时必须禁用'],
 
