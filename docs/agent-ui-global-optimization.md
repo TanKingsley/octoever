@@ -156,7 +156,7 @@
 
 **代价**：3~5 人日，**收益主要给后续改动**，不给当前用户。⇒ 排在方向 2 之后。
 
-**进度（2026-11-07）· 五块已落**（`ReportsView.vue` 6517 → **6172 行**）：
+**进度（2026-11-07）· 六块已落**（`ReportsView.vue` 6517 → **6016 行**）：
 
 | 块 | 去向 | props / emit |
 |---|---|---|
@@ -165,6 +165,7 @@
 | 3 定期计划 | `components/ReportPlansTable.vue` | 11 / 8 |
 | 4 右栏操作条 | `components/ReportActionsBar.vue` | 7 / 4 |
 | 5 指标候选浮层 | `components/ReportMetricPicker.vue` | 7 + `defineModel` / 1 |
+| 6 指标预览弹窗 | `components/ReportPreviewDialog.vue` | 17 / 6（+ `defineExpose` 两个方法） |
 
 三条**必须记住**的接缝：
 
@@ -183,9 +184,12 @@
 `npm run test` **438 条全绿**。⚠️ 本次 `--preflight` 还顺带查出 5 条**早已空转**的旧锚点
 （不是本批引入）：`--only` 只验指定的那几条，**不 preflight 就不知道有锚点已经空转**。
 
-**还剩**：模板库（1790 行，最大也最纠缠）· 指标预览弹窗（与 `pvChartEl` / `mountOption`
-的图表实例生命周期强耦合，且 `PV_TABS` / `pvKindOpt` / 推荐图型等 7 条变异锚在它上面 ——
-搬之前先想清楚"状态留在父屏、图表实例搬进子件"这一刀切在哪）。
+**还剩**：模板库（1790 行，最大也最纠缠）—— 单独一批。
+
+第 6 块印证了一刀切法：**状态留在父屏、图表实例搬进子件**。ECharts 的 `ref` 必须跟着模板走，
+所以子件持有 `pvChartEl` + dispose，父屏只经 `defineExpose` 的 `mount(opt)` / `unmount()` 遥控；
+其余派生值（`pvGrain` / `pvWindow` / `pvKindOpt` / `pvRec*`）**一律留在父屏算一份**再传下去 ——
+在子件里再推一遍，就等于把"弹窗里的图和报告里的图不是同一张"这个坑重新挖开。
 
 ### 方向 4 · 性能与键盘：只做**有判据**的那几件
 

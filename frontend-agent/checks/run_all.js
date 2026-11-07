@@ -583,6 +583,16 @@
  *    变异 RB6 / BC3 改指子件。**又一次撞上注释**：`@mousedown.prevent="choosePick(m)"` 在
  *    子件注释里也写了一遍 ⇒ 锚点带上 `@mouseenter="pickIndex = i">` 才唯一。
  *    （与上一块 RY1 同一个坑：**注释里复述被钉的表达式，等于给锚点埋了个替身**。）
+ *
+ *    🆕 2026-11-07（F-1：报告屏**拆壳**第六块）：指标预览弹窗 → `components/ReportPreviewDialog.vue`
+ *    （`ReportsView.vue` 6517 → **6016 行**）。断言仍 **438**。切法：**状态留父屏、ECharts 实例搬子件**
+ *    —— ref 必须跟着模板走 ⇒ 子件持 `pvChartEl` + dispose，父屏经 `defineExpose` 的
+ *    `mount(opt)` / `unmount()` 遥控；`pvGrain` / `pvWindow` / `pvKindOpt` / `pvRec*` 一律
+ *    留在父屏算一份再传下去（子件重推一遍 ⇒ 弹窗的图与报告的图会漂）。
+ *    变异 9 条改指子件（RB2/RB3/RB5/RV1/RV2/RV4/RV6/CK9/CK10）；`mountOption` 的导入随组件搬走
+ *    （断言 924/925 读的是**合并后**的 `script`，所以仍然有效）。
+ *    ⚠️ **图表的运行时行为没有自动判据**（结构检查只管"用的是服务端那份 option"）：
+ *    "换类型不残留旧实例 / 关掉再开不叠加 / 宽高不是 0"三条全靠目验 ⇒ 已进未验清单。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')

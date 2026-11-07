@@ -2250,19 +2250,25 @@ label「O-16 修复后 · 探针」；探针在**同一批、同一批 SQL** 上
   TaskCard/ConversationList 的 empty）来自关键词粗扫，**逐屏读代码后全数撤回** ——
   五屏的三态都在。真缺口只有一处：定时计划删除在两击武装后到行消失之间界面一字不变
   （网络慢 ⇒ 再点 ⇒ 第二发 DELETE 404 ⇒ 提示"删除失败"，而它其实已删）。已补「删除中」档。
-- 🟡 **第 4 刀（拆壳）· 五块已落**（`ReportsView.vue` 6517 → **6172 行**）：
+- 🟡 **第 4 刀（拆壳）· 六块已落**（`ReportsView.vue` 6517 → **6016 行**）：
   1. 运行记录 → `components/ReportRunsTable.vue`
   2. 导出配置弹窗 → `components/ReportExportDialog.vue`（六个 `defineModel`，模板逐字未改）
   3. 定期计划（三态 + 四张统计卡 + 表格 + 展开行）→ `components/ReportPlansTable.vue`
   4. 右栏操作条 → `components/ReportActionsBar.vue`
   5. 指标候选浮层（`Teleport` + 视口定位）→ `components/ReportMetricPicker.vue`
+  6. 指标预览弹窗（四 Tab + ECharts 实例）→ `components/ReportPreviewDialog.vue`
   `reports_struct_check.js` 的 `SOURCES` 每块同批加进新组件（合并读多个 SFC），
   变异锚点跟着搬。**⚠️ 拆壳的通用陷阱（两次踩到）**：把"某个元素不在某容器里"这类判据
   留在 AST 里 —— 拆完两者已不在同一棵树，`!parentsOf(a).includes(b)` **恒真**；
   必须改成判**父屏的写法**（组件标签在某个注释/容器之后），且先用 `indexOf` 判标记**存在**
   （返回 `-1` 时"在它之后"恒真 ⇒ 删掉标记就能骗过）。第 4 块由 SR27 统一判"分属两个区域"。
   `--preflight` 383/383 恰好命中 1 次；`npm run test` **438 条全绿**。
-  **⛔ 剩下的块（模板库 1790 行 / 指标预览弹窗）逐块另起。**
+  **⛔ 剩下的只有模板库（1790 行）** —— 单独一批。
+
+  ⚠️ 第 6 块是**纯展示件**：`pvGrain` / `pvWindow` / `pvKindOpt` / `pvRec*` / `pvFootHint`
+  仍只在父屏算一份，子件不重新推导；唯一有状态的是 **ECharts 实例**（ref + dispose 在子件，
+  父屏经 `defineExpose` 的 `mount(opt)` / `unmount()` 驱动）。⚠️ **这条没有任何自动判据**
+  （结构检查只管"`mountOption` 还是服务端那份 option"），已进未验清单。
 - ⚠️ **仍欠**：17 个手调间距（那一批只动了字号）；拆壳剩余三块。
 - 📄 全局方向（四条，含拆壳/五态/性能键盘）与实测数据：**`docs/agent-ui-global-optimization.md`**。
 
