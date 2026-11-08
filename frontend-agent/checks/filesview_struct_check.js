@@ -621,7 +621,7 @@ const CHAT_FNS = CH.fns
    🔴 2026-10-07 晚：映射与 `attIcon` **搬去了 `src/lib/filetype.js`** ——
    「文件」屏左边那一列现在也按后缀挑字形，两处各写一份迟早只改一处。
    ⇒ 下面三条的**取值对象**从 `chatScript` 换成 `libSrc`（判据一条没松：
-   映射仍在、四族仍有着落、兜底仍在），另加一条判"两个屏取自**同一份**"。 */
+   映射仍在、七族仍有着落、兜底仍在），另加一条判"两个屏取自**同一份**"。 */
 {
   assert(LIB_FNS.attIcon,
     'Ⓥ13a 取到 `attIcon` —— 阳性对照：取不到时下面两条会**静默跳过**')
@@ -633,16 +633,16 @@ const CHAT_FNS = CH.fns
     + '（此前挂的是 `Icons.doc`）时，PDF / 表格 / 图片在这一条上长得完全一样；'
     + '⚠️ 顺带修掉一个串义：`doc` 在本模块已经是「知识库 / 导出 / 配置屏标题」')
 
-  /* Ⓥ14 —— 🔴 四族各有着落 + **认不出的回落到 `file`**（⛔ 不是空白）。
+  /* Ⓥ14 —— 🔴 七族各有着落 + **认不出的回落到 `file`**（⛔ 不是空白）。
      白名单是封闭集合、上传端点先拒，所以"认不出"这一支今天不可达 ——
      但兜底那句正是"⛔ 不许空白"的兑现点，删掉它没有任何红灯。 */
   const attBox = flat(LIB_FNS.attIcon)
-  const families = ['pdf', 'docx', 'xlsx', 'png']
+  const families = ['pdf', 'docx', 'xlsx', 'png', 'pptx', 'html', 'md']
   const missFam = families.filter(k => !new RegExp(`${k}:\\s*Icons\\.`).test(libSrc))
   assert(missFam.length === 0 && /\|\|\s*Icons\.file/.test(attBox),
-    'Ⓥ14 🔴 pdf / docx / xlsx / 图**四族各有着落**，且认不出的后缀**回落到 `file`**'
-    + ' —— 白名单只有那十几项（`md` / `txt` 就落在兜底里），'
-    + '没有兜底那一句，任何一个没列进去的后缀都会让图标**整块消失**'
+    'Ⓥ14 🔴 pdf / docx / xlsx / 图 / pptx / html / md **七族各有着落**，'
+    + '且认不出的后缀**回落到 `file`**'
+    + ' —— 白名单只有那十几项，没有兜底那一句，任何一个没列进去的后缀都会让图标**整块消失**'
     + (missFam.length ? ` —— 缺 ${missFam.join('、')}` : ''))
 
   /* Ⓥ17 🆕 —— 🔴🔴 **一份映射，两个屏**。「文件」屏那一列（与本条同批加的）也要按
@@ -665,11 +665,13 @@ const CHAT_FNS = CH.fns
   /* Ⓥ18 🆕 —— 🔴🔴 `attKind`（药丸的颜色档）**从 `attIcon` 现推**，⛔ 不是第二张表。
      两张表迟早只改一张（新加一个后缀、只加进其中一张），而症状是**那一份文件的药丸
      颜色不对** —— 屏上看着一切正常，谁也不会去比对两张表。
-     ⚠️ 判据抠的是**函数体**：四族各一条 `if (ic === Icons.X) return 'Y'` 的**孪生**
-     （左半边是字形、右半边是色族名字）＋ 认不出的回落**空串**。 */
+     ⚠️ 判据抠的是**函数体**：七族各一条 `if (ic === Icons.X) return 'Y'` 的**孪生**
+     （左半边是字形、右半边是色族名字）＋ 认不出的回落**空串**。
+     🆕 2026-11-07 补 `pptx` / `html` / `md` 三族（用户报这三个格式的药丸没颜色）。 */
   {
     const kb = flat(LIB_FNS.attKind || (() => ''))
     const PAIRS = [['Icons.pdf', 'pdf'], ['Icons.word', 'doc'], ['Icons.excel', 'sheet'],
+                   ['Icons.ppt', 'ppt'], ['Icons.html', 'web'], ['Icons.text', 'text'],
                    ['Icons.image', 'image']]
     const missPair = PAIRS.filter(([ic, fam]) =>
       kb.indexOf(`if (ic === ${ic}) return '${fam}'`) < 0).map(([, f]) => f)
@@ -677,10 +679,11 @@ const CHAT_FNS = CH.fns
       && /return ''/.test(kb) && /attIcon\(/.test(kb)
       && !/const ATT_KINDS = \{/.test(libSrc),
       'Ⓥ18 🔴🔴 药丸的颜色档 `attKind` **从 `attIcon` 现推**（`attIcon(` 必须在它的函数体里）、'
-      + '四族一一对上（实得 缺=' + JSON.stringify(missPair) + '）、认不出的回落**空串**'
-      + '（`return \'\'` —— 它落到 CSS 里那条中性底；画成某一族的颜色就是在一份 `md` 上'
-      + '说"这是个 PDF"）—— ⛔ 别改成"再抄一张后缀→色族"的表：两张表迟早只改一张，'
-      + '而症状只是那一份文件的药丸颜色不对，屏上看着一切正常。变异见 F27。')
+      + '七族一一对上（实得 缺=' + JSON.stringify(missPair) + '）、认不出的回落**空串**'
+      + '（`return \'\'` —— 它落到 CSS 里那条中性底；画成某一族的颜色就是在一份'
+      + '认不出的文件上说"这是个 PDF"）—— ⛔ 别改成"再抄一张后缀→色族"的表：'
+      + '两张表迟早只改一张，而症状只是那一份文件的药丸颜色不对，屏上看着一切正常。'
+      + '变异见 F27。')
   }
 
   /* Ⓥ15 —— 🔴🔴 大小那一格必须带 `v-if`。
@@ -1469,8 +1472,9 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
     + '一条规则都没有的话那颗按钮是**裸文字**，与横幅里其余文字读不出区别。变异见 F25。')
 
   /* Ⓕ24 🆕 —— 🔴 药丸按类型上色（用户：「文件类型标识符号，加点颜色样式啥的」）。
-     四族各一对**主题 token**，⛔ 不写死 hex（`test_agent_css_scale.py::test_文字色只准走_token_或白`
-     会直接红；写死的色深色下也不跟着变）。 */
+     七族各一对**主题 token**，⛔ 不写死 hex（`test_agent_css_scale.py::test_文字色只准走_token_或白`
+     会直接红；写死的色深色下也不跟着变）。🆕 2026-11-07 补 ppt / web / text 三族
+     （用户：「文件里面，几个格式的标签没有颜色 —— 比如 html、pptx、md」）。 */
   {
     const bindOf = (n, name) => {
       const p = (n.props || []).find(x => x.type === 7 && x.name === 'bind'
@@ -1482,6 +1486,9 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
       doc: ['--c-accent-light', '--c-accent'],
       sheet: ['--c-success-light', '--c-success-text'],
       image: ['--c-info-light', '--c-text-secondary'],
+      ppt: ['--c-warning-light', '--c-warning-text'],
+      web: ['--c-info-light', '--c-accent'],
+      text: ['--c-accent-light', '--c-accent'],
     }
     /* 🔴 `--c-info`(#6366f1) 压在 `--c-info-light` 上只有 **3.99:1**（深色 **3.15:1**），
        11px 小字要 4.5 ⇒ 图片那一族的字色只能用 `--c-text-secondary`（浅 5.48 / 深 4.94，
@@ -1494,10 +1501,10 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
     assert(pill !== null && bindOf(pill, 'class') === 'attKind(r.ext)'
       && LIB_FNS.attKind && wrong.length === 0,
       'Ⓕ24 🔴🔴 药丸的颜色档绑 `attKind(r.ext)`（实得 ' + JSON.stringify(pill ? bindOf(pill, 'class') : '')
-      + '）且四族各一对主题 token（实得 不对的族=' + JSON.stringify(wrong) + '）—— '
+      + '）且七族各一对主题 token（实得 不对的族=' + JSON.stringify(wrong) + '）—— '
       + '颜色与左边那枚字形**同源**（`attKind` 从 `attIcon` 现推，见 `lib/filetype.js`）'
       + '⇒ 结构上不可能说两件事；⛔ 别在这一屏另写一张颜色表。'
-      + '⚠️ 认不出的后缀（`md` / `txt`）回落**空串** ⇒ 走 `.fl-ext` 那条中性底，'
+      + '⚠️ 认不出的后缀回落**空串** ⇒ 走 `.fl-ext` 那条中性底，'
       + '画成某一族的颜色就是在说"这是个 PDF"（这一半的判据在 Ⓥ18）。变异见 F26 / F28。')
   }
 
@@ -2639,14 +2646,14 @@ const MUTATIONS = [
    'Ⓕ23 🔴🔴'],
 
   ['F26 🔴🔴 药丸的颜色档不再绑 `attKind(r.ext)`（改绑后缀本身 ⇒ 类名成了 `PDF`，'
-   + '四族那四条 CSS 一条都匹配不上 ⇒ 全屏药丸退回中性灰，"按类型分色"静默消失）',
+   + '七族那七条 CSS 一条都匹配不上 ⇒ 全屏药丸退回中性灰，"按类型分色"静默消失）',
    'src/views/FilesView.vue',
    [['<span v-if="extLabel(r)" class="fl-ext" :class="attKind(r.ext)">{{ extLabel(r) }}</span>',
      '<span v-if="extLabel(r)" class="fl-ext" :class="r.ext">{{ extLabel(r) }}</span>']],
    'Ⓕ24 🔴🔴'],
 
-  ['F27 🔴🔴 `attKind` 的兜底不再是**空串**（认不出的后缀也挑一族颜色 ⇒ 一份 `md` 上'
-   + '写着"这是个表格"；而屏上看着只是"多了个颜色"）',
+  ['F27 🔴🔴 `attKind` 的兜底不再是**空串**（认不出的后缀也挑一族颜色 ⇒ 一份'
+   + '认不出的文件上写着"这是个表格"；而屏上看着只是"多了个颜色"）',
    'src/lib/filetype.js',
    [["  if (ic === Icons.image) return 'image'\n  return ''",
      "  if (ic === Icons.image) return 'image'\n  return 'sheet'"]],

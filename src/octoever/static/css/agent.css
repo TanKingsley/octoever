@@ -3514,20 +3514,31 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ **必须排在 `.fl-ext{}`（上面那条）之后**：那四条 Ⓕ21 判据用 `ruleOf('.fl-ext')` 取
    **全文第一处**匹配（同本文件里 `.fl-name` 那条的老坑）—— 排前面它就读到 `.fl-ext.pdf{}`，
    而那条里没有中性底色 ⇒ **当场变红**。
-   🔴 四族各一对 token、**全是主题变量**（⛔ 不写死 hex：写死的话深色下不跟着变，
+   🆕 2026-11-07 用户报「html / pptx / md 这几个格式的标签没有颜色」—— 那三族此前落
+   中性兜底（`file` 字形 ⇒ `attKind` 回落空串）。补上字形后各给一对：
+   `ppt`=警告（琥珀）· `web`=信息底+主色字 · `text`=主色浅底+主色字。
+   ⚠️ 七族各一对 token、**全是主题变量**（⛔ 不写死 hex：写死的话深色下不跟着变，
    `tests/test_agent_css_scale.py::test_文字色只准走_token_或白` 会直接红）。
-   ⚠️ 四对的对比度都是**本仓实测过的那几对**：`--c-danger-light`+`--c-danger-text`（7.05:1）·
+   ⚠️ 七对的对比度都是**本仓实测过的那几对**：`--c-danger-light`+`--c-danger-text`（7.05:1）·
    `--c-accent-light`+`--c-accent`（4.70:1，`.tv-p-tag.req` / `.nav-item.active` 用的就是它）·
    `--c-success-light`+`--c-success-text`（5.07:1）· `--c-info-light`+`--c-text-secondary`
-   （浅 5.48:1 / 深 4.94:1 —— 与 `.ext-badge.stdio` 同一对）。11px 加粗按小字算，四对都过 AA。
+   （浅 5.48:1 / 深 4.94:1 —— 与 `.ext-badge.stdio` 同一对）· `--c-warning-light`+
+   `--c-warning-text`（浅 5.14:1 / 深 7.58:1，与 `.cfg-tag.hi` 同一对）·
+   `--c-info-light`+`--c-accent`（浅 4.73:1 / 深 5.74:1）· `--c-accent-light`+`--c-accent`
+   （浅 4.70:1 / 深 6.53:1，与 `doc` 同一对 —— 纯文本与 Word 共用色族是有意的，
+   标签字面（MD/TXT vs DOCX）与左侧字形仍能分辨）。11px 加粗按小字算，七对都过 AA。
    🔴 **字色⛔ 不许用 `--c-info` 本身**（压在 `--c-info-light` 上只有 3.99:1 / 深色 3.15:1，
    不达标）—— 那是 `.ext-badge.stdio` 那条注释里已经量过的数，这里照它办。
-   🔴 底色四种都 ≠ 行底 `--c-surface`（本仓在 TracePanel 那四枚砖上栽过：同底 ⇒ 静默消失）；
-   认不出的后缀回落**中性**那一条（`md` / `txt`），⛔ 不是随手挑一族的颜色。 */
+   🔴 底色都 ≠ 行底 `--c-surface`（本仓在 TracePanel 那四枚砖上栽过：同底 ⇒ 静默消失）；
+   认不出的后缀回落**中性**那一条，⛔ 不是随手挑一族的颜色。 */
 .fl-ext.pdf{background:var(--c-danger-light);color:var(--c-danger-text)}
 .fl-ext.doc{background:var(--c-accent-light);color:var(--c-accent)}
 .fl-ext.sheet{background:var(--c-success-light);color:var(--c-success-text)}
 .fl-ext.image{background:var(--c-info-light);color:var(--c-text-secondary)}
+/* 🆕 2026-11-07 补的三族（用户：「html、pptx、md 的标签没有颜色」）。 */
+.fl-ext.ppt{background:var(--c-warning-light);color:var(--c-warning-text)}
+.fl-ext.web{background:var(--c-info-light);color:var(--c-accent)}
+.fl-ext.text{background:var(--c-accent-light);color:var(--c-accent)}
 /* 🆕 2026-11-07 文件分享浮层（「文件」屏 · 匿名只读链接）。
    ⚠️ 它 `Teleport` 到 body：本屏是滚动容器，浮层留在里面会被裁（同审计弹窗那条）。
    ⚠️ 字号 / 圆角 / 间距**全部走允许档位**（11px / 12px / 13px · `--radius` · `--space-*`）

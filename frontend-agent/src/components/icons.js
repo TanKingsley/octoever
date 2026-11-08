@@ -244,6 +244,15 @@ export const Icons = {
   pdf:      I('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h8M7 16h6"/><rect x="14" y="7" width="5" height="10" rx=".5" fill="#ef4444" stroke="none" opacity=".85"/>'),
   word:     I('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h8M7 16h6"/><rect x="14" y="7" width="5" height="10" rx=".5" fill="#3b82f6" stroke="none" opacity=".85"/>'),
   excel:    I('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h8M7 16h6"/><rect x="14" y="7" width="5" height="10" rx=".5" fill="#22c55e" stroke="none" opacity=".85"/>'),
+  /* 🆕 2026-11-07 语法补三族：演示稿 / 网页 / 纯文本。
+     用户：「文件里面，几个格式的标签没有颜色 —— 比如 html、pptx、md」。
+     🔴 为什么加字形而不是"按后缀另给一张色表"：`lib/filetype.js::attKind` 从
+     `attIcon` **现推**颜色档（一张表），两处各攥一张表迟早只改一张、症状只是
+     "那一份文件药丸颜色不对"（`filesview_struct_check.js` Ⓥ18 / F27 钉着）。
+     形状沿用 `pdf/word/excel` 那一族（框 + 三条线 + 右侧色块），⛔ 别自创一套画法。 */
+  ppt:      I('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h8M7 16h6"/><rect x="14" y="7" width="5" height="10" rx=".5" fill="#f59e0b" stroke="none" opacity=".85"/>'),
+  html:     I('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h8M7 16h6"/><rect x="14" y="7" width="5" height="10" rx=".5" fill="#6366f1" stroke="none" opacity=".85"/>'),
+  text:     I('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h8M7 16h6"/>'),
   image:    I('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M3 16l5-5 3 3 4-4 6 6"/>'),
 }
 

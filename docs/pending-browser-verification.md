@@ -1,3 +1,19 @@
+446. 🆕 **文件后缀药丸补三族颜色：pptx / html / md（txt）**（2026-11-07；前端
+     `lib/filetype.js` + `components/icons.js` + `css/agent.css`，检查
+     `filesview_struct_check.js`）。起因：用户「文件里面，几个格式的标签没有颜色 —— 比如
+     html、pptx、md」。此前 `attIcon` 只认 pdf / word / excel / 图四族，其余落 `Icons.file`
+     ⇒ `attKind` 回空串 ⇒ 药丸走中性灰（**有意为之，不是 bug**：认不出 ≠ 挑一族的颜色）。
+     本批给三族各补字形与色族（`ppt` 琥珀 / `web` 信息底+主色字 / `text` 主色浅底+主色字），
+     仍**从字形现推色族**（一张表，⛔ 没另抄后缀→色表）。
+     · 验：文件屏里 `.pptx` 药丸为琥珀底深琥珀字、`.html` 为浅靛底主色字、`.md`/`.txt`
+       为浅蓝底主色字；左侧字形分别是"演示稿 / 网页 / 纯文本"，不再是一页空白纸。
+       深色主题下三对仍可读（实测对比度 7.58 / 5.74 / 6.53）。
+     · 机器已验：`filesview_struct_check.js` 142 条全绿（Ⓥ14 / Ⓥ18 / Ⓕ24 已扩到七族）；
+       `run_all` 28 份 / 2005 条全绿；`test_agent_css_scale.py` 的颜色 token 与对比度两条
+       passed。
+     · ⚠️ **App 内一次都没看过**（所以在本清单里）——尤其要确认七种药丸在浅/深两套主题下
+       彼此可辨、且 `ppt` 的琥珀与行底不撞色。
+
 445. 🆕 **文件分享（匿名只读链接 · 可设时长）**（2026-11-07；后端 `utils/file_share_store.py`
      + `models/utilities.py` + `alembic/versions/b8f2d4e6c1a3_add_file_shares.py`
      + `api/routes_agent.py` + `api/routes_crud_userdata.py` + `middleware/tenant.py` +

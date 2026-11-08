@@ -19,9 +19,14 @@ export const ATT_ICONS = {
   pdf: Icons.pdf,
   docx: Icons.word, doc: Icons.word,
   xlsx: Icons.excel, xls: Icons.excel, csv: Icons.excel,
+  pptx: Icons.ppt,
+  html: Icons.html,
+  md: Icons.text, txt: Icons.text,
   png: Icons.image, jpg: Icons.image, jpeg: Icons.image,
   webp: Icons.image, gif: Icons.image,
-  // ⚠️ `md` / `txt` **故意不列** —— 它们落在下面那句默认里，就是 `file` 的意思。
+  // ⚠️ 真正认不出的后缀落在下面那句默认里，就是 `file` 的意思。
+  // 🆕 2026-11-07：`pptx` / `html` / `md` / `txt` 不再落兜底 —— 用户问「为什么这几个
+  // 格式的标签没有颜色」：兜底 = `file` = 中性灰。各自有字形 ⇒ `attKind` 现推出色族。
 }
 
 export function attIcon(ext) {
@@ -34,15 +39,20 @@ export function attIcon(ext) {
    （新加一个后缀、只加进其中一张），而症状是**那一份文件的药丸颜色不对** ——
    屏上看着一切正常，谁也不会去比对两张表。按"它用的是哪一枚字形"归类则
    **结构上不可能**与图标分叉（同 `lib/format.js::sizeText` 那条「只留一份」的理由）。
-   ⚠️ 认不出的后缀（含 `md` / `txt`）回落到**空串** ⇒ 药丸走 `.fl-ext` 那条**中性**底色，
+   ⚠️ 认不出的后缀回落到**空串** ⇒ 药丸走 `.fl-ext` 那条**中性**底色，
    ⛔ 不是随手挑一族的颜色给它 —— 「不知道是什么」不该长成「这是个 PDF」。
-   ⚠️ 比的是 `Icons.*` 的**字符串本身**（`attIcon` 返回的就是那几串常量）⇒ 四族必须两两不同；
-   真撞了也不会崩，只是那一族的颜色画错（下面 Ⓕ22 / Ⓥ18 把四族钉住）。 */
+   🆕 2026-11-07：`md` / `txt` / `pptx` / `html` 已有自己的字形与色族，不再落这条兜底
+   （用户报「这几个格式的标签没有颜色」）。
+   ⚠️ 比的是 `Icons.*` 的**字符串本身**（`attIcon` 返回的就是那几串常量）⇒ 七族必须两两不同；
+   真撞了也不会崩，只是那一族的颜色画错（下面 Ⓕ24 / Ⓥ18 把七族钉住）。 */
 export function attKind(ext) {
   const ic = attIcon(ext)
   if (ic === Icons.pdf) return 'pdf'
   if (ic === Icons.word) return 'doc'
   if (ic === Icons.excel) return 'sheet'
+  if (ic === Icons.ppt) return 'ppt'
+  if (ic === Icons.html) return 'web'
+  if (ic === Icons.text) return 'text'
   if (ic === Icons.image) return 'image'
   return ''
 }
