@@ -329,19 +329,28 @@ def test_catalog_brief_keeps_every_name():
     specs = list(TOOL_REGISTRY.values()) + [_ext()]
     full, brief = L._tool_catalog(specs, False), L._tool_catalog(specs, True)
 
+    known = {s.name for s in specs}
+
     def _names(blob):
         # 取每行 `- ` 后面的**工具名**：去掉 `[平台外部] ` 这个分类标记，再切掉 `：描述`。
+        # ⚠️ 只认**登记在案的**名字（`known`）：描述本身允许多行，其中的 markdown 列表
+        # （如 `report_generate` 描述里的「可用模板」那一段）同样以 `- ` 开头，
+        # ⛔ 它们不是工具条目 —— 不加这道筛，全量档多出来的模板行会被当成"多了一个工具"。
         out = set()
         for ln in blob.splitlines():
             if not ln.startswith("- "):
                 continue
             head = ln[2:].replace("[平台外部] ", "").split("：")[0].strip()
-            out.add(head)
+            if head in known:
+                out.add(head)
         return out
 
-    assert _names(brief) == _names(full), (
+    # 期望集合直接由入参推导：进目录的内置（`_CATALOG_BUILTINS`）+ 那个外部工具。
+    expected = {s.name for s in specs if s.name in L._CATALOG_BUILTINS} | {_ext().name}
+    assert _names(brief) == expected, (
         "瘦身档的工具名集合与全量档不相等 —— 砍掉的必须是**描述**，"
         "⛔ 不是名字：名字没了 = 工具在模型眼里不存在，而界面上没有任何红灯")
+    assert _names(full) == expected, "全量档的工具名集合也不对（多挂/漏挂）"
     # 条数由 `_CATALOG_BUILTINS` 推导（⛔ 别写死 19：那三个硬编码在种子提示词里的
     # `sql_query`/`kb_search`/`kb_list` **本来就不进目录**），外加那个外部工具。
     assert len(_names(full)) == len(L._CATALOG_BUILTINS) + 1, "名字集合本身取空了/取少了"

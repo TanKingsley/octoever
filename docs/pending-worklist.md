@@ -3048,6 +3048,134 @@ _以下为立项时的原始判断（2026-11-06，保留作对照）_
 `filesview` S8 / `toolsview` T37 / `step5` M213 逐条如期红，逐字节还原后复跑全绿；
 27 份 `--preflight` 全部"恰好命中 1 次"。
 
+### [~] F-14 智能调度：确定性计算 / 代码沙箱 / 子智能体 —— 🚧 **批 1~6b 已落地（2026-11-08，`v0.206.0`）**
+
+- 设计稿：[`docs/agent-compute-sandbox-design.md`](agent-compute-sandbox-design.md)。
+- 三阶段：① `dataset_join/filter/aggregate`（零沙箱）② `run_python` + sandbox sidecar ③ 子智能体（先顺序后并行）。
+- ✅ **批 1 已落地**：三个只读工具 + 登记簿复用 + `tests/test_agent_datasets.py`
+  （20 条断言 / 变异 3 条全红）· 连带 timeout 表 / 工具标签 / 四份名单已同步。
+- ✅ **批 2 已落地（R1 方案 A）**：`query_results` 进快照（`_snapshot_payload` 存整份
+  `asdict(ctx)`）· 三条判据（含 JSON 往返 + 老快照缺键仍可恢复）· 变异 `B1b-4/5` 2/2 红。
+  🔴 恢复后的数据 = **暂停那一刻**的数据，⛔ 不是"重新查了一遍"。
+- ✅ **批 3 已落地（sandbox sidecar，unix socket）**：`agent/sandbox_server.py`（标准库 only）
+  + `agent/sandbox.py`（flock 跨进程排队 / 有界等待 / 永不抛异常）+ `sandbox/Dockerfile`
+  + compose `sandbox` 服务（`network_mode:none`、`read_only`、512M、`pids:64`）+ 4 个
+  `agent_sandbox_*` 设置。判据 `tests/test_agent_sandbox.py` **17 passed / 1 skipped**，
+  变异 `SB-1~SB-5` 5/5 红。细节与偏离见设计稿 §4.9。
+- ✅ **批 4 已落地（`run_python` + opt-in，默认关）**：工具 `RUN_PYTHON`
+  （`needs_approval=True` / `write_op="create"` / `replayable=False`）+ handler 二次复验
+  opt-in（fail-closed）+ 日配额（默认 50，锁内判上限与自增、跨日重置）+ 结果落会话附件
+  + 审计只记 `code_sha1`；`build_tools` **仅开通时装配**。超管页「代码执行」列
+  （`spaces.html`）、`TenantUpdateRequest/Out.run_python_on`（`None` = 不动）。
+  判据 `tests/test_agent_run_python.py` **13 passed**，变异 `RP-1~RP-6` 6/6 红；
+  受影响 12 份文件 **414 passed**；前端结构检查全绿 + `agent-dist` 已重建。
+  细节与偏离见设计稿 §4.10。
+- ✅ **批 5 已落地（`run_subagent` 顺序版）**：复用 `run_agent`（不是新引擎），
+  子运行 `store=None` + `task_id=父任务`（成本归属父任务）· 只读白名单
+  （`sql_query` / `kb_search` / `dataset_*`，`run_subagent` 不在里面）· 两道递归防线
+  （白名单 + `subagent_depth`）· 预算只收紧（≤6 轮 / ≤60 秒 / 子运行登记簿是全新对象）·
+  日配额 `subagent_day`（默认 20，与 `run_python_day` 分开记账）· `deny_approval=True` 纵深闸门 ·
+  取消靠父层 cancel 传播（`CancelledError` 原样抛）· 摘要 ≤2000 字、`unfinished` 如实回传。
+  判据 `tests/test_agent_subagent.py` **18 passed**，变异 `SUB-1~SUB-10` 10/10 红；
+  受影响 44 份文件 **1326 passed**；前端结构检查全绿 + `agent-dist` 已重建。
+  细节与**两处有意偏离**（不做 `parent_step`/不转发子 SSE）见设计稿 §5.4。
+- ✅🆕 **批 5 修正（2026-11-08 第一次真跑撞出来的三条，全落）**：
+  ① 子运行**不再发** `external_tools_note`（它的判据是"specs 里有没有 `mcp__`"，而子运行
+  白名单里永远没有外部工具 ⇒ 每次必中一句**假**告警「没有挂上任何能力包」，父层据此
+  以为"子智能体没有工具可用"）；② 触顶且正文为空时补一次**收口轮**
+  （`loop._closing_turn`，不带工具、不占 `max_iters`）—— 原来触顶直接零交付；
+  ③ 预算定小了（"串行查三件事"的任务注定吃光 4 轮）—— 见下一条「预算升为设置项」。
+  判据 **21 passed** / 变异 `SUB-1~SUB-13` **13/13 红** / 细节见设计稿 §5.5。
+- ✅🆕 **配置面（同日）**：`agent_subagent_daily_limit` / `agent_tool_run_subagent_timeout` /
+  `agent_subagent_max_iters` / `agent_subagent_max_seconds` **四项**进 `_WRITABLE`
+  ⇒ 「用户中心 › 平台配置 › 智能调度」里**可以改了**（hot，无需重启）。
+  顺带给「hot 但只读」那一档补了原因（沙箱 socket / 排队档原来是无输入框也不解释）。
+- ✅🆕 **预算升为设置项（同日）**：轮次 / 秒数从 `tools.py` 平台常量升为
+  `agent_subagent_max_iters`（默认 **8**）/ `agent_subagent_max_seconds`（默认 **90**），
+  `_subagent_budget()` **每次派发现读**；外层 `agent_tool_run_subagent_timeout` 75→**110**
+  （必须 > 自身秒数，否则外层先掐断、收口轮跑不完，用例
+  `test_外层超时盖得住子智能体自身预算` 钉着）。
+  🔴 轮次与秒数**必须成对调**：每轮 ~8~12s，只加轮次是空旋钮。
+  判据 21 passed / 变异 `SUB-1~SUB-13` 13/13 + `SR1~SR4` 4/4 红。
+- ✅🆕 **子运行进度可见（同日，契约 5 → 6）**：新增 stage `subagent_progress`
+  （载荷 `{idx, phase, iter, tool, ok}`）+ loop.py 的 contextvar 通道
+  （`_SUBAGENT_EVENT_SINK`，set 在 `asyncio.wait_for` **之前**）+ 前端把它挂在
+  父层那一行的 `idx` 上（「第 N 轮 · 正在调 X」）。子运行的三档之外**不转发**
+  （正文/思考一律不转，否则混进父层回答）。细节与五条纪律见设计稿 §5.6。
+  判据 30 passed / 变异 `SUB-5/13/14/15/16` 5/5 红；前端 28 份 / **2016 条**全绿。
+  🔴 它**不解决**"父层在 `await`"这个形态问题（那是并行/异步派发的事，设计稿 §5.2）。
+- ✅🆕 **超时也必须收口（同日第二次真跑，三条缺陷）**：① 收口轮原来只接「轮次用尽」，
+  真跑里 **90 秒先到**（5 轮 ≈ 90s）⇒ 补 `_timed_out` 这条失败路径；② 收口闸门原来是
+  「正文为空」，而超时/触顶交出的 `answer` 是**调了工具那一轮的开场白**
+  （「最后核实各表记录数」）⇒ 判据改成「有没有走到最终答案轮」；③ 超时发生在工具执行
+  中途 ⇒ 末尾 `AIMessage` 有 `tool_calls` 没回应，收口轮会被网关 400 ⇒ 新增
+  `_fill_missing_tool_results()`。预算随之 90 → **120 秒** / 外层 110 → **160 秒**
+  （"外层 − 自身"那一段现在**是收口轮的预算**，不再是余量）。
+  判据 27 passed / 变异 `SUB-1~SUB-19` **19/19** + `SR1~SR4` 4/4 红；受影响 7 份 220 passed。
+  细节见设计稿 §5.7。
+- ✅🆕 **收口轮跑了、但它还是"查不明白"（同日第三次真跑）**：这次先核清了事实 ——
+  审计行 `轮次=3 耗时=62919ms 摘要=1171字` + 日志 `整体超时（>60s）` ⇒ **收口轮确实跑了、
+  也写了 1171 字**，上一批修的三条是真生效的。真正的两条病因：① 白名单**缺了**
+  `schema_describe` / `schema_preview` / `metrics_dictionary` / `metric_query`
+  （用户派的子任务**就是**「查清口径、涉及哪几张表」⇒ 它只能拿 `sql_query` 猜表名）；
+  ② 子运行**不知道自己有几轮几秒**，把每轮都当"还能继续查"，最后一轮还在写开场白。
+  修法：四个只读工具进白名单（`metric_query` 走指标端点，权限/RLS/脱敏在服务端）+
+  `loop._subagent_budget_note()` 在子运行**首跑**的 `messages[0]` 里写清预算与
+  「最后一轮不要再调工具」+ `max_seconds` 说明改成「⛔ 别为了『避免超时』调小」
+  （真跑里父模型正是这么想，把 120 收成 60，提前被掐断）。
+  判据 29 passed / 变异 `SUB-20/21/22` 3/3 红（还原后 29 passed）。细节见设计稿 §5.8。
+  ✅ **2026-11-08 18:26 真跑通过**（重启后第一次派发）：审计行
+  `工具=schema_describe,schema_preview,metrics_dictionary,metric_query,sql_query
+  轮次=5 耗时=45829ms 摘要=3257字` ⇒ 白名单确实换成了新的；日志 `完成 iters=5
+  elapsed=45828ms unfinished=False`、**没有**「子运行收口轮」也没有「整体超时」
+  ⇒ 它是自己收的尾。⇒ 此前几轮的病根确认是"**查不明白**"，不是"收口不动"。
+- ✅🆕 **批 6a 已落地（并行 `run_subagents`，2026-11-08，`v0.206.0`）**：三个岔路口按用户拍板
+  （每空间 opt-in **缺键=关** / 并发数 `agent_subagent_max_parallel` 默认 **2**、可调 1~8 /
+  同批做 6b 后台派发 ⇒ 先做 6a）。单发与并行共用 `_spawn_subagent`（五条口径只有一份），
+  并行只是 `asyncio.gather`；**逐个扣配额**（用完的那几个不派、如实回传）；
+  `tasks` 份数 > 并发上限 ⇒ **直接拒绝**（⛔ 不排多波：波数 × 单子预算会冲破外层超时）；
+  每份摘要按 4000 字总预算均分。事件契约 **6 → 7**（`subagent_progress` 加**可选** `sub`，
+  单发帧逐字节不变）；超管页多一列「并行子智能体」。
+  判据 37 passed / 变异 `SUB-23~26` + 改锚的 `SUB-3/5/14` **7/7 红**；受影响 8 份 **235 passed**；
+  前端 28 份 / 2016 条全绿 + `agent-dist` 已重建。四处**刻意偏离**草稿见设计稿 §5.2 落地表。
+  ⚠️ 界面未目验 ⇒ `docs/pending-browser-verification.md` ⑩。
+- ✅🆕 **批 6b 已落地（后台派发，2026-11-08，`v0.206.0`）**：`run_subagents(..., background:true)`
+  ⇒ **立刻返回**（"已派出 N 个，稍后投递"），父层不再 `await`。投递箱 `_SubagentOutbox`
+  挂在本次 run 的 contextvar 上（⛔ 全局）；**每轮模型调用前 drain**，回执以 `#1/#2` 编号 +
+  `_wrap_untrusted` 包裹、6000 字总帽。🔴 **一处必要偏离**：装机的
+  `langchain_anthropic` 对非连续多条 system 直接 `ValueError` ⇒ 回执**追加到 `messages[0]`
+  正文尾部**（与 `_note_disabled_tools` 同形），⛔ 不插第二条 `SystemMessage`、⛔ 不伪装
+  `ToolMessage`；代价是每次投递失效一次前缀缓存。收尾/暂停/异常三条路径都 `cancel_all`
+  并等收干净；说明**幂等**只写一次（`settled` / `pending_note`）。用量**每轮**记进父投递箱
+  （`usage_sink`）+ 父层一次性合并 ⇒ **被取消的子运行那部分 token 也计入**。
+  无投递箱 ⇒ 拒绝且**不扣配额**（choke 在扣配额之前）。
+  判据 `test_agent_subagent.py` **41 passed** / 变异 `SUB-27~31` **5/5 红**；
+  受影响 6 份 **233 passed**；前端 28 份 / 2016 条全绿 + `agent-dist` 已重建。
+  三处**刻意偏离**草稿见设计稿 §5.2 的 6b 落地表。
+  ⚠️ 界面未目验 ⇒ `docs/pending-browser-verification.md` ⑪；⚠️ `.py` 改动 ⇒ 需重启 :8000。
+- ✅🆕 **调参（2026-11-08 用户拍板）：秒数 120 → 300 · 递归 1 → 2 层**：
+  `agent_subagent_max_seconds` 300（一个口径 = 查指标字典 + 看表结构 + 试查，120 秒只够
+  两三轮）；外层单发 160 → **340**、并行 170 → **350**（自身预算 + 收口 25 + 余量，用例
+  `test_外层超时盖得住子智能体自身预算` 钉着）。递归 `_SUBAGENT_MAX_DEPTH = 2`
+  （父 → 子 → 孙）：`_SUBAGENT_SPAWN_TOOL` 只在 `child_depth < 2` 时进子运行默认白名单；
+  `_spawn_subagent` 到上限时滤掉并回落取数白名单；handler 用 `>=` 拒绝。
+  `_run_subagents`（并行）仍只在主智能体这一层。工具描述新增「典型触发」一行（口径类
+  问题 / 多口径对比 / 找制度依据 / 理表关系）⇒ 前缀缓存一次性失效。
+  判据 `test_agent_subagent.py` **45 passed**（+4）/ `test_settings_registry.py` **20 passed**；
+  变异 `SUB-3 / SUB-32 / SUB-33 / SUB-34 / SR3 / SR4` **6/6 红**；受影响 6 份用例全绿
+  （tools+loop+flow 116 passed / mcp_catalog 全绿）。
+  细节见设计稿 §5.2 的「🔧 2026-11-08 调参」表。
+- ⏭ **下一批候选**：阶段 3 三块已收官。后台派发的**真跑**观感验证（配额不足/取消/成本）
+  只能等真模型跑；容器边界仍待在能跑 compose 的机器上补测（见下）。
+- ⚠️ 跑的是目标文件，不是全量 pytest；⚠️ `.py` 改动 ⇒ 需重启 :8000 才生效。
+- ⚠️ **容器边界未在本机验证**：断网 / 只读根 / 512M 下 pandas 余量 / 并发 1 的真实排队，
+  需在能跑 compose 的机器上 `docker compose build sandbox && docker compose up -d sandbox` 后补测
+  （`SANDBOX_INTEGRATION=1`）。
+- ⚠️ **批 4 的界面未目验**：超管页「代码执行」勾选/徽章、批准卡里的代码可读性、执行后
+  文件出现在「文件」板块 ⇒ 见 `docs/pending-browser-verification.md`。
+- ⏭ 下一批 = `run_subagent`（顺序版，批 5）。
+- 🔴 阶段 3 开工前必须先读设计稿 §2（现状五条）与 §6（`space_toggleable` 陷阱 / 停用表缺键=全开 / 提示词缓存）。
+- ⚠️ 设计稿不含代码改动，本文也⛔ 不把设计稿内容抄一遍。
 
 ## 4. 明确不做（防止被误领）
 

@@ -160,9 +160,15 @@ def test_tools_endpoint_lists_available(_user, monkeypatch):
         # 因为它是**逐字名单**而不是"引用某个符号"—— 机械扫符号引用扫不到它。
         # 🆕 导出批：`file_export` 也在这一桶（它写的是会话附件目录）。
         # 🆕 B1a：`report_generate` 同桶、同性质（产出用户自己的文件）。
-        "notifications_list", "load_skill", "read_skill_file", "file_export",
-        "report_generate"]
-    assert body["count"] == 22
+        # 🆕 结果集运算（`dataset_*`）：同桶、同性质（纯只读加工登记簿），
+        # 排在两件产文件工具之前 —— `test_agent_file_export.py` 钉死了尾部顺序。
+        "notifications_list", "load_skill", "read_skill_file",
+        "dataset_join", "dataset_filter", "dataset_aggregate",
+        # 🆕 阶段 3：子智能体**默认装**（只读白名单 + 日配额 + 4 轮/60 秒硬上限）。
+        # ⚠️ 它与 `run_python` 相邻却不同档：那个要超管在空间里 opt-in 才出现。
+        "run_subagent",
+        "file_export", "report_generate"]
+    assert body["count"] == 26
     # 写工具**如实**标出来（**五个**），其余全部只读
     assert [t["name"] for t in body["tools"] if not t["readonly"]] == [
         "schema_reindex", "crawl_run", "extraction_run", "file_export",

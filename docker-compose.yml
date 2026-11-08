@@ -59,6 +59,9 @@ services:
       - ./backup:/app/backup
       # 源码挂载：改代码只需 git pull + docker compose restart，无需重建镜像
       - ./src:/app/src:ro
+      # 代码沙箱的 unix socket（与 `sandbox` 服务共享同一个命名卷；⚠️ 路径必须与
+      #   `agent_sandbox_socket` 一致，默认 /run/sandbox/sandbox.sock）
+      - sandbox_run:/run/sandbox
       - /etc/localtime:/etc/localtime:ro
     restart: unless-stopped
     logging: *default-logging
@@ -286,6 +289,59 @@ services:
           memory: 128M
           cpus: "0.25"
 
+  # ── 代码沙箱 sidecar（设计稿 `docs/agent-compute-sandbox-design.md` §4.3）──
+  # `run_python` 的代码**只在这里****执行**；默认关（超管按空间开），不跑代码时它只是
+  # 一个空闲的 ~35MB 容器。
+  #
+  # 四条边界，每一条都别顺手放开：
+  #  ① `network_mode: none` —— 没有网卡，代码连不出去；
+  #  ② `read_only: true` + 两个 tmpfs —— 根不可写，能写的只有 /work 与 /tmp；
+  #  ③ 单并发 —— 512M 是按「跑一次 pandas 150–250MB」定的，并发 >1 会和其余 6 个
+  #     容器抢内存，最坏把主服务一起 OOM（排队在客户端用 flock 做，见沙箱 client）；
+  #  ④ server 以 root 起、**每个执行体**用 preexec 降到 uid 10001 —— 命名卷里的
+  #     socket 目录归 root，非 root 进程建不出 socket 文件。⛔ 不要因此把它改成 privileged。
+  #
+  # 🔴 首次部署要 `docker compose build sandbox && docker compose up -d sandbox`；
+  #    之后改 `sandbox_server.py` 只需 `docker compose restart sandbox`（源码只读挂载）。
+  sandbox:
+    build:
+      # context 用仓库根：镜像里要 COPY `src/octoever/agent/sandbox_server.py`
+      # （副本只是兜底；运行时那一条只读挂载才是真源）。
+      context: .
+      dockerfile: sandbox/Dockerfile
+    image: octoever-sandbox:py311
+    container_name: octoever-sandbox
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=48m,mode=1777
+      - /work:size=128m,mode=0755
+    volumes:
+      - sandbox_run:/run/sandbox
+      # 只读挂源码：与主服务的 ./src 同一套纪律（改完 restart 即可，不用重建镜像）
+      - ./src/octoever/agent/sandbox_server.py:/opt/sandbox/sandbox_server.py:ro
+    cap_drop:
+      - ALL
+    # 只留「降权」需要的四项：setgroups/setgid/setuid + 写 root 属主的命名卷
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          # 空闲 ~35MB；一次 pandas 150–250MB。512M 是底线，⛔ 别为了"跑快点"加并发。
+          memory: 512M
+          cpus: "1"
+          # 本次执行的进程数上限（防 fork 炸弹）。放在这里而不是 service 级
+          # `pids_limit`：docker compose 会对同一个键的两处写法报 "distinct values"。
+          pids: 64
+
   # ---- Optional: PostgreSQL for demo (uncomment if needed) ----
   # postgres:
   #   image: postgres:16-alpine
@@ -299,3 +355,9 @@ services:
   #   volumes:
   #     - ./data/pgdata:/var/lib/postgresql/data
   #   restart: unless-stopped
+
+# 代码沙箱 socket 所在的命名卷（两个容器共享）。🔴 不要改成宿主目录：
+# 沙箱是 `read_only` 的，只有这个卷里的路径可写；换宿主目录等于把宿主文件系统
+# 暴露给沙箱容器。
+volumes:
+  sandbox_run:

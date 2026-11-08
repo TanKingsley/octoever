@@ -1139,13 +1139,15 @@ def test_metric_query_registers_and_hands_the_model_a_qid(monkeypatch):
     assert "结果编号" in out and "q1" in out
 
 
-def test_snapshot_carries_last_query_but_never_the_result_registry():
-    """登记簿不进恢复快照（10 条 × 200 行会把快照撑大）；恢复后结果槽位如实标缺。
+def test_snapshot_carries_last_query_and_the_result_registry():
+    """快照必须带**最近查询**与**结果登记簿** —— 两者都是审批恢复后立刻要用的数据。
 
-    🔴 `last_query` **必须进**：`file_export` 要审批 ⇒ 每次导出都先暂停再恢复，
-    ctx 由快照重建。剔掉它 ⇒ 导出侧永远拿到空 dict ⇒ 图表一张也画不出来
-    （2026-11-05 用户实测：连查后立即导出仍然失败）。这条曾经写成"两个都剔"，
-    那句断言本身就是那个 bug 的护栏 —— 现在反过来钉住。
+    🔴 `last_query`：`file_export` 要审批 ⇒ 每次导出都先暂停再恢复，ctx 由快照重建。
+    剔掉它 ⇒ 导出侧永远拿到空 dict ⇒ 图表一张也画不出来（2026-11-05 用户实测）。
+    🆕 `query_results`（设计稿 R1 方案 A，2026-11-08）：`report_generate` 的 `sources`
+    与 `run_python` 的 `/work/data/<qid>.csv` 都靠它；剔掉它 ⇒ 报告槽位全部"缺数据"、
+    沙箱读到 0 行还**正常退出**（最贵的一种静默）。两条失效都**没有任何红灯**，
+    所以这里逐字钉住：⛔ 别再以"体积翻倍"为由把登记簿剔出去。
     """
     from octoever.agent.loop import _snapshot_payload
 
@@ -1153,9 +1155,41 @@ def test_snapshot_carries_last_query_but_never_the_result_registry():
     ctx.query_results.append(_entry("q1"))
     ctx.last_query.update({"rows": [["y"]]})
     snap = _snapshot_payload([], [], [], 1, "q", ctx)
-    assert "query_results" not in snap["ctx"], "登记簿不该进快照（体积翻倍）"
     assert snap["ctx"]["last_query"]["rows"] == [["y"]], (
         "恢复出来的 ctx 必须带着最近一次查询的结果 —— 否则审批过的导出永远画不出图")
+    assert [e["qid"] for e in snap["ctx"]["query_results"]] == ["q1"], (
+        "恢复出来的 ctx 必须带着结果登记簿 —— 否则报告槽位与沙箱数据全空")
+
+
+def test_resume_ctx_restores_the_registry_and_still_takes_auth_from_the_request():
+    """JSON 往返之后登记簿仍在；**认证事实**仍取本次请求（⛔ 不从快照读）。"""
+    import json
+
+    from octoever.agent.loop import _snapshot_payload, ctx_from_snapshot
+
+    ctx = ToolCtx(tenant_id="t", username="alice")
+    ctx.query_results.append(_entry("q1"))
+    payload = json.loads(json.dumps(_snapshot_payload([], [], [], 1, "q", ctx)))
+    back = ctx_from_snapshot(payload, ToolCtx(tenant_id="t2", username="bob", role="admin"))
+
+    assert [e["qid"] for e in back.query_results] == ["q1"]
+    assert back.query_results[0]["rows"] == ctx.query_results[0]["rows"]
+    assert (back.tenant_id, back.username, back.role) == ("t2", "bob", "admin")
+
+
+def test_old_snapshot_without_the_registry_still_resumes():
+    """老快照（没有 `query_results` 键）⇒ 空登记簿，⛔ 不是 `SnapshotCorrupt`。
+
+    恢复的可用性优先：那种任务的结果槽位会按缺数据标缺（如实未知），
+    但任务本身必须能继续跑完。
+    """
+    from octoever.agent.loop import _snapshot_payload, ctx_from_snapshot
+
+    ctx = ToolCtx(tenant_id="t")
+    payload = _snapshot_payload([], [], [], 1, "q", ctx)
+    payload["ctx"].pop("query_results")
+    back = ctx_from_snapshot(payload, ToolCtx(tenant_id="t"))
+    assert back.query_results == []
 
 
 @pytest.mark.parametrize("registry, needle", [
@@ -1756,11 +1790,15 @@ MUTATIONS = [
      '    qid = ""\n',
      "tests/test_report_spec.py::test_metric_query_registers_and_hands_the_model_a_qid"),
 
-    ("B1b-4 登记簿不进快照、但导出要用的结果必须进", "src/octoever/agent/loop.py",
+    ("B1b-4 恢复后导出拿不到最近查询（图表永远画不出）", "src/octoever/agent/loop.py",
+     '        "ctx": asdict(ctx),\n',
+     '        "ctx": {k: v for k, v in asdict(ctx).items() if k != "last_query"},\n',
+     "tests/test_report_spec.py::test_snapshot_carries_last_query_and_the_result_registry"),
+
+    ("B1b-5 恢复后登记簿为空（报告槽位全缺、沙箱读 0 行）", "src/octoever/agent/loop.py",
+     '        "ctx": asdict(ctx),\n',
      '        "ctx": {k: v for k, v in asdict(ctx).items() if k != "query_results"},\n',
-     '        "ctx": {k: v for k, v in asdict(ctx).items()\n'
-     '                if k not in ("last_query", "query_results")},\n',
-     "tests/test_report_spec.py::test_snapshot_carries_last_query_but_never_the_result_registry"),
+     "tests/test_report_spec.py::test_snapshot_carries_last_query_and_the_result_registry"),
 
     # ── B1c ──
     ("B1c-1 图表拿第一个槽位的数据顶", "src/octoever/report/builder.py",

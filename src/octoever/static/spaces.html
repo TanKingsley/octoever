@@ -48,6 +48,10 @@ html,body { height:100vh;overflow:visible; } body { font-family: -apple-system, 
 /* Badge */
 .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 600; }
 .badge-count { background: var(--primary-light); color: var(--primary); }
+/* 代码执行两态：**已开通 ≠ 未开通**，底色必须不同（只靠文字区分在扫视时读不出）。
+   ⚠️ 成功色仍走 `--primary`（与 `.msg-ok` 同一条 2026-10-25 拍板），⛔ 别改回绿。 */
+.badge-ok { background: var(--primary-light); color: var(--primary); }
+.badge-muted { background: var(--bg); color: var(--text-dim); border: 1px solid var(--border); }
 /* Toast —— 外观已收进 /css/toast.css 的 `.toast-item` + `.corner-br`，本页不再自定义配色。
    ⚠️ 这四行原来是**本地复制的第一份**，后面 user.html / board.html 都抄了它（board.html 的注释
    里写着「抄自 spaces.html:51-53」）。新增页面请直接引 toast.css，别再抄一份。 */
@@ -134,6 +138,8 @@ html,body { height:100vh;overflow:visible; } body { font-family: -apple-system, 
               <th>ID</th>
               <th>描述</th>
               <th style="width:60px">用户数</th>
+              <th style="width:96px">代码执行</th>
+              <th style="width:110px">并行子智能体</th>
               <th style="width:130px">创建时间</th>
               <th style="width:140px">操作</th>
             </tr></thead>
@@ -162,6 +168,32 @@ html,body { height:100vh;overflow:visible; } body { font-family: -apple-system, 
                 </td>
                 <td style="text-align:center">
                   <span class="badge badge-count">{{ t.user_count ?? 0 }}</span>
+                </td>
+                <td style="text-align:center">
+                  <template v-if="editingId === t.id">
+                    <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer">
+                      <input type="checkbox" v-model="editForm.run_python_on">
+                      开通
+                    </label>
+                  </template>
+                  <template v-else>
+                    <span class="badge" :class="t.run_python_on ? 'badge-ok' : 'badge-muted'">{{ t.run_python_on ? '已开通' : '未开通' }}</span>
+                  </template>
+                </td>
+                <!-- 🆕 批 6a：并行派发（`run_subagents`）。⚠️ 与上一列**方向相反**：
+                     代码执行是"能跑任意代码"，这一列是"一次能同时起几个子运行" ——
+                     两者都是显式 opt-in（缺键 = 关），但一个开的是执行面、
+                     一个开的是资源面。标签仍写「开通」，让两列读法一致。 -->
+                <td style="text-align:center">
+                  <template v-if="editingId === t.id">
+                    <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer">
+                      <input type="checkbox" v-model="editForm.subagents_parallel_on">
+                      开通
+                    </label>
+                  </template>
+                  <template v-else>
+                    <span class="badge" :class="t.subagents_parallel_on ? 'badge-ok' : 'badge-muted'">{{ t.subagents_parallel_on ? '已开通' : '未开通' }}</span>
+                  </template>
                 </td>
                 <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(t.created_at) || '—' }}</td>
                 <td style="white-space:nowrap">
@@ -206,7 +238,8 @@ const app = Vue.createApp({
       createForm: { id: '', name: '', description: '' },
       createMsg: '',
       editingId: null,
-      editForm: { name: '', description: '' },
+      editForm: { name: '', description: '', run_python_on: false,
+                  subagents_parallel_on: false },
       deletingId: null,
     }
   },
@@ -278,11 +311,14 @@ const app = Vue.createApp({
 
     startEdit(t) {
       this.editingId = t.id
-      this.editForm = { name: t.name, description: t.description || '' }
+      this.editForm = { name: t.name, description: t.description || '',
+                        run_python_on: !!t.run_python_on,
+                        subagents_parallel_on: !!t.subagents_parallel_on }
     },
     cancelEdit() {
       this.editingId = null
-      this.editForm = { name: '', description: '' }
+      this.editForm = { name: '', description: '', run_python_on: false,
+                        subagents_parallel_on: false }
     },
     async doUpdate(tid) {
       try {

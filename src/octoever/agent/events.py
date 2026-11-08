@@ -45,7 +45,14 @@ from __future__ import annotations
 #: ✅ **5 = S10b-B2**（`done` 加 `charts`）—— 同样按约定抬到 5。
 #: 前端按版本走兼容分支：`<5` 的服务端不发 `charts`，对话屏里 ```chart 围栏
 #: 就按源码显示（不是错误，是旧服务端）。
-CONTRACT_VERSION = 5
+#: 🆕 **7 = 并行派发**（`subagent_progress` 多了可选键 `sub` = 第几个子运行）。
+#: 🔴 加**可选**键也算改形状：前端要能按版本决定"多路进度怎么摆"，⛔ 不是靠
+#: "读不读得到 `sub`"去猜。`<7` 的服务端不发这个键 ⇒ 前端按单路处理（行为同 6）。
+#: 🆕 **6 = 子智能体进度**（新增 stage `subagent_progress` —— 子运行期间父流不再沉默）。
+#: 子循环的帧**不直接透传**（那会与父层的 `llm_delta` / `tool_call` 混流，父屏把它
+#: 当成自己的轮次）⇒ 只翻成三档"第几轮 / 正在调什么 / 调完没有"，挂在**父层那一行
+#: 工具调用**的 `idx` 上。`<6` 的服务端不发这一帧 ⇒ 前端只是没有进度行，不是错误。
+CONTRACT_VERSION = 7
 
 # ── stage 常量表 ────────────────────────────────────────────────────────────
 #: 流的第一帧：把 `task_id` 交给前端 —— 没有它，模型跑着的时候**没有暂停按钮可点**
@@ -60,6 +67,12 @@ STAGE_ROUND_START = "round_start"
 STAGE_ROUND_END = "round_end"
 STAGE_TOOL_CALL = "tool_call"
 STAGE_TOOL_RESULT = "tool_result"
+#: 🆕 6：子智能体的**进度**（子运行期间最长 ~90s，父流原本一片沉默，
+#: 观感上就是"主 agent 卡住了"）。🔴 只有三档、只挂 `idx`：
+#: `phase=round`（第几轮开始了）/ `tool`（正在调哪个工具）/ `tool_done`（调完没成）。
+#: ⛔ 子循环的正文 / 思考 / 参数**一律不转发** —— 那是另一个上下文的内容，
+#: 透传会让父屏把它当成本轮自己的输出。
+STAGE_SUBAGENT_PROGRESS = "subagent_progress"
 #: ⚠️ 下面三个**同时是终止帧**（见 `runner.TERMINAL_STAGES`，那里才是判据）。
 STAGE_DONE = "done"
 STAGE_PAUSED = "paused"
@@ -75,6 +88,7 @@ STAGES: tuple[str, ...] = (
     STAGE_ROUND_END,
     STAGE_TOOL_CALL,
     STAGE_TOOL_RESULT,
+    STAGE_SUBAGENT_PROGRESS,
     STAGE_DONE,
     STAGE_PAUSED,
     STAGE_ERROR,
@@ -107,6 +121,14 @@ PAYLOAD_KEYS: dict[str, frozenset[str]] = {
     #    两件事（前者确定只试了 1 次，后者未知）⇒ ⛔ 别只在重试时发。
     STAGE_TOOL_RESULT: frozenset({"tool", "ok", "summary", "elapsed_ms", "idx",
                                   "attempts"}),
+    # 🆕 6：子智能体进度。`idx` = **父层那一行**工具调用的行号（`round.slot`）——
+    # 前端靠它把进度挂到正确的行上（⛔ 别另起一套"子任务 id"：那一行的 `idx` 已经
+    # 是父屏唯一的身份）。三档 `phase` 各自只带自己的键：
+    # `round` → `iter`；`tool` → `tool`；`tool_done` → `tool` + `ok`。
+    # 🆕 7：并行派发时多一个**可选** `sub`（第几个子运行，1 起）。⚠️ 单发那条
+    # 路径**不发**这个键（帧与 6 逐字节相同）；`sub is None` ⇒ 一个键都不写。
+    STAGE_SUBAGENT_PROGRESS: frozenset({"idx", "phase", "iter", "tool", "ok",
+                                        "sub"}),
     STAGE_PAUSED: frozenset({"task_id", "task_status", "conversation_id", "text"}),
     STAGE_DONE: frozenset({
         "task_id", "conversation_id", "answer", "agent_trace", "tools_available",

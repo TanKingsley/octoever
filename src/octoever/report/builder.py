@@ -513,12 +513,14 @@ def _resolve_result(heading: str, slot, src_map: dict, by_qid: dict) -> SlotResu
                           reason="未指定来源（sources 里没有这个槽位）")
     entry = by_qid.get(qid)
     if entry is None:
-        # 🔴 恢复过的任务就是这条路：登记簿不进快照 ⇒ 这里为空。
+        # 🔴 走到这里的真实情况：模型编了一个不存在的 qid，或引用了登记簿已经让位
+        # 的最旧一条（10 条上限）。**恢复过的任务不再走这条路** —— 2026-11-08 起
+        # `query_results` 跟着快照走（设计稿 R1 方案 A）；只有**老快照**恢复后仍是空簿。
         # 如实说「不在记录里」，⛔ 不许说成"没有数据"、⛔ 更不许拿别的结果顶。
         return SlotResult(
             label=slot.label, ok=False, kind="result", qid=qid,
             reason=f"结果 {qid} 不在本次会话的查询记录里"
-                   "（若任务中途恢复过，之前的查询结果不再保留）")
+                   "（可能是编号不存在，或该结果已被更新的查询挤出最旧的 10 条）")
     return SlotResult(
         label=slot.label, ok=True, kind="result", qid=qid,
         metric=str(entry.get("metric") or ""),

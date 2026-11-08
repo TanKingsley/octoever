@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from ..api.schemas import TenantCreateRequest, TenantUpdateRequest, TenantOut
 from ..cost.store import MODULE_TYPES
+from ..utils.agent_config_store import get_agent_config_store
 from ..utils.tenant_features import features_of, invalidate_features
 from ..utils.tenant_mcp_ext import (invalidate_mcp_ext, mcp_ext_on, skills_off,
                                     tools_off)
@@ -151,6 +152,8 @@ async def list_tenants(request: Request):
             user_count=t.user_count,
             features=features_of(t.features),
             mcp_ext=_mcp_ext_out(t.mcp_ext),
+            run_python_on=get_agent_config_store().run_python_on(t.id),
+            subagents_parallel_on=get_agent_config_store().subagents_parallel_on(t.id),
         )
         for t in tenants
     ]
@@ -175,6 +178,10 @@ async def create_tenant(req: TenantCreateRequest, request: Request):
         features=features_of(t.features),
         # ⚠️ 方向相反：外部工具**新建空间一律未开通**（缺键=关），要超管显式勾。
         mcp_ext=_mcp_ext_out(t.mcp_ext),
+        # 新空间没有 config ⇒ 代码执行同样默认关。
+        run_python_on=False,
+        # 🆕 批 6a：并行派发同样默认关（缺键 = 关）。
+        subagents_parallel_on=False,
     )
 
 
@@ -262,6 +269,41 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
     if t is None:
         raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
 
+    # 🆕 代码执行 opt-in（`Tenant.config["agent_config"]["run_python_on"]`）。
+    # 🔴 `None` = **这一次不动它**（本端点全体字段的既有语义），⛔ 别写成
+    # `bool(req.run_python_on)` —— 那会把"没表态"变成"关掉"，而编辑名称的脚本
+    # 会顺手把用户开着的执行面关掉。
+    run_python_on = get_agent_config_store().run_python_on(tenant_id)
+    if req.run_python_on is not None:
+        stored = get_agent_config_store().set_run_python_on(tenant_id, req.run_python_on)
+        if stored is not None:
+            run_python_on = stored
+        from ..utils.audit_log import audit
+
+        # 🔴 审计写"开/关"而不是只记一个 bool：回看时一眼能读懂，且这是
+        # "谁把一个能跑任意代码的开关拨开了"的唯一记录。
+        audit(username, "修改租户代码执行",
+              f"空间={tenant_id} {'已开通' if req.run_python_on else '已关闭'}"
+              f"代码执行（run_python，每次调用仍需用户审批）",
+              request.client.host if request.client else "")
+
+    # 🆕 批 6a：并行派发 opt-in（`Tenant.config["agent_config"]["subagents_parallel_on"]`）。
+    # 与上面 `run_python_on` 逐字同一套语义：`None` = **这一次不动它**。
+    subagents_parallel_on = get_agent_config_store().subagents_parallel_on(tenant_id)
+    if req.subagents_parallel_on is not None:
+        stored = get_agent_config_store().set_subagents_parallel_on(
+            tenant_id, req.subagents_parallel_on)
+        if stored is not None:
+            subagents_parallel_on = stored
+        from ..utils.audit_log import audit
+
+        # 审计写"开/关"：回看时要能回答"谁把这个空间改成一次能起 N 路子运行"。
+        audit(username, "修改租户并行子智能体",
+              f"空间={tenant_id} "
+              f"{'已开通' if req.subagents_parallel_on else '已关闭'}"
+              f"并行派发（run_subagents，仍受并发上限与日配额约束）",
+              request.client.host if request.client else "")
+
     if features is not None:
         # 主动失效：本进程立即生效。
         # 🔴 只在单进程下成立 —— 扩副本时其他副本要等 TTL（utils/tenant_features._TTL）自然过期，
@@ -305,6 +347,8 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
         user_count=t.user_count,
         features=features_of(t.features),
         mcp_ext=_mcp_ext_out(t.mcp_ext),
+        run_python_on=run_python_on,
+        subagents_parallel_on=subagents_parallel_on,
     )
 
 

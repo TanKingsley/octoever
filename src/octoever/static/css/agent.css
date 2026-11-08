@@ -564,6 +564,12 @@ input,select,textarea,button{font-family:inherit}
    被读成两件事）。⚠️ 同 `.tp-rt`：中性色，⛔ 不用警告色 —— 重试成功是好结果。 */
 .proc-head .rt{border:1px solid var(--c-border);border-radius:var(--radius-code);padding:0 4px;
   font-size:11px;color:var(--c-text-muted);font-family:var(--font-mono);flex-shrink:0}
+/* 🆕 子智能体进度：子运行期间那一行最长会停 ~90s，不加这句就像卡死。
+   ⚠️ 与 `.rt` 同字号同色系（都是"这一行的补充信息"），⛔ 不加边框 —— 它不是状态徽章；
+   省略号三件套要齐（`min-width:0` 缺一不可：flex 子项默认 `min-width:auto`，
+   文案一长就把右侧耗时挤出去）。 */
+.proc-head .sub{font-size:11px;color:var(--c-text-muted);flex-shrink:1;
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .proc-args{padding:0 13px 10px 35px;font-family:var(--font-mono);font-size:11px;color:var(--c-text-muted);word-break:break-all;line-height:1.6}
 .proc-sum{padding:0 13px 10px 35px;font-size:12px;color:var(--c-text-secondary);line-height:1.75;word-break:break-word}
 .proc-sum.fail{color:var(--c-danger)}

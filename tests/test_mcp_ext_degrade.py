@@ -100,6 +100,13 @@ _BUILTIN = ["sql_query", "kb_search", "kb_list",
             # 本清单没跟着补 ⇒ 本文件那三条 `== _BUILTIN` 的断言**一直是红的**，
             # 而它与外部工具装配无关。留着会让"15a 的影响面全绿"这句话说不出口。
             "load_skill", "read_skill_file",
+            # 🆕 结果集运算（`dataset_*`）：同上 —— 它们加工的是本次 run 的
+            # 登记簿，与外部 MCP 的生死无关。位置照 `build_tools` 的装配序
+            # （⛔ 字典序）：本桶尾部仍是 `file_export` / `report_generate`。
+            "dataset_join", "dataset_filter", "dataset_aggregate",
+            # 🆕 子智能体（阶段 3）：默认装配、与外部 MCP 的生死无关 ——
+            # 它派出去的那一层只读白名单同样只走平台自己的工具。
+            "run_subagent",
             # 🆕 导出批（`file_export`）：同上 —— 「外部 MCP 挂了 ⇒ 连文件都导不出来」
             # 同样是一条会被当成平台整体故障报上来的症状。
             # 🆕 B1a（`report_generate`）：同族 —— 它取数走的是平台自己的指标执行器，

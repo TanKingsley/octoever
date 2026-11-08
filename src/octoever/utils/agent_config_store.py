@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from datetime import datetime
 
 from ..models.base import get_meta_session
 from ..models.core import Tenant as TenantModel
@@ -186,6 +187,28 @@ MAX_CONTEXT_INPUT_MAX = 1000000
 
 #: 输入 token 上限的内层键名。
 _CONTEXT_INPUT_MAX_SUBKEY = "context_input_max"
+
+#: 🆕 代码沙箱（`docs/agent-compute-sandbox-design.md` §4.6 / §6.2）的两个内层键。
+#:
+#: 🔴 `run_python_on` **缺键 = 关**，与模块开关（缺键 = 开）与停用表（缺键 = 全开）
+#: **方向都相反**，这是刻意的：它开的是一个**执行面**，不是既有模块的开关。
+#: 按常规加进 `build_tools` 会让**所有存量空间**在升级后静默多出一个能跑任意 Python
+#: 的工具，只靠审批拦 —— 而审批在"任务行建不出来"的降级路径上**整个不生效**
+#: （见 `registry.py::ToolSpec.needs_approval` 那段）。⇒ 必须显式 opt-in。
+_RUN_PYTHON_SUBKEY = "run_python_on"
+_RUN_PYTHON_DAY_SUBKEY = "run_python_day"
+#: 🆕 批 6a：**并行派发**（`run_subagents`）的空间 opt-in。**缺键 = 关**。
+#:
+#: 🔴 为什么与 `run_subagent`（默认装）方向相反：单发一次是"多看几眼资料"，
+#: 而并行 N 个是**同时**起 N 条模型调用 + N 条工具链。本仓的资源预算
+#: （2 核 4G，见 `docs/agent-compute-sandbox-design.md` §5.2）撑得住偶发一次单发，
+#: 撑不住"每个空间默认就能一次开 8 路"。⇒ 与 `run_python` 同档：**显式开通**。
+#: ⚠️ 它只是个**成本/资源**开闸，不是安全边界 —— 子运行仍然只读、仍然有日配额。
+_SUBAGENTS_PARALLEL_SUBKEY = "subagents_parallel_on"
+#: 🆕 子智能体（阶段 3）的日配额，与 `run_python` **分开记账**：
+#: 两者是两种成本（一个是沙箱 CPU，一个是模型调用），合用一个计数器会让
+#: "今天跑过 3 次代码"变成"不能再派子智能体"——对用户完全不可解释。
+_SUBAGENT_DAY_SUBKEY = "subagent_day"
 
 #: **输出预留系数**（批 9）：闸门判的是「输入估算 + 预留 ≤ 上限」，⛔ 不是"输入 ≤ 上限"。
 #: 发模型的是输入，而回复要占输出额度（`llm_max_tokens` = 8192，且**工具调用的参数
@@ -716,6 +739,186 @@ class AgentConfigStore(TenantConfigStoreMixin):
             raise
         finally:
             session.close()
+
+    # ── 🆕 代码沙箱 opt-in 与日配额（`run_python`） ─────────────
+    def run_python_on(self, tenant_id: str) -> bool:
+        """本空间是否**显式开通**了 `run_python`。**缺键 / 畸形 / 读失败 ⇒ `False`**。
+
+        🔴 这是全文件**唯一的 fail-closed 读面**，与 `context_turns` / `budgets`
+        的 fail-open 刻意相反：那两个是保护性上限，读不到就回落平台默认；
+        这个开的是**执行面**，读不到就必须当作没开。
+        ⚠️ 消费点在 `agent/tools.py::build_tools`（同步、绝不抛）—— 任何异常都必须
+        在这里吞掉并返回 `False`，⛔ 不能让一次库抖动把整轮问答打死。
+        """
+        try:
+            session = get_meta_session()
+            try:
+                cfg = self._get_config(session, tenant_id) or {}
+            finally:
+                session.close()
+            return run_python_on_of(cfg.get(_CONFIG_KEY))
+        except Exception as e:  # noqa: BLE001 —— 见 docstring：fail-closed
+            logger.warning(f"[agent] 读取 run_python 开关失败（按关闭处理）: {e}")
+            return False
+
+    @_config_locked
+    def set_run_python_on(self, tenant_id: str, on: bool) -> bool | None:
+        """写 `run_python` 开关（**子键级合并**，见 `_merge_block`）；租户不存在 ⇒ `None`。
+
+        ⚠️ 只接受真正的 `bool`：`1` / `"true"` 落进 JSON 后读侧（`run_python_on_of`
+        只认 `is True`）读不出来 ⇒ 表现为"设了但没生效"，而写侧已经返回成功。
+        """
+        if not isinstance(on, bool):
+            raise TypeError("run_python_on 只接受 bool")
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            _merge_block(cfg, {_RUN_PYTHON_SUBKEY: on})
+            self._save_config(session, row, cfg)
+            return on
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    # ── 🆕 批 6a：并行派发的空间 opt-in（`run_subagents`）────────────
+    def subagents_parallel_on(self, tenant_id: str) -> bool:
+        """本空间是否**显式开通**了并行派发（`run_subagents`）。
+
+        **缺键 / 畸形 / 读失败 ⇒ `False`**（与 `run_python_on` 同一条 fail-closed）。
+        ⚠️ 消费点同样是 `agent/tools.py::build_tools`（同步、绝不抛）⇒ 这里吞异常。
+        """
+        try:
+            session = get_meta_session()
+            try:
+                cfg = self._get_config(session, tenant_id) or {}
+            finally:
+                session.close()
+            return subagents_parallel_on_of(cfg.get(_CONFIG_KEY))
+        except Exception as e:  # noqa: BLE001 —— 见 docstring：fail-closed
+            logger.warning(f"[agent] 读取 run_subagents 开关失败（按关闭处理）: {e}")
+            return False
+
+    @_config_locked
+    def set_subagents_parallel_on(self, tenant_id: str, on: bool) -> bool | None:
+        """写并行派发开关（子键级合并）；租户不存在 ⇒ `None`。同 `set_run_python_on`。"""
+        if not isinstance(on, bool):
+            raise TypeError("subagents_parallel_on 只接受 bool")
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            _merge_block(cfg, {_SUBAGENTS_PARALLEL_SUBKEY: on})
+            self._save_config(session, row, cfg)
+            return on
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    @_config_locked
+    def take_run_python_quota(self, tenant_id: str, limit: int, *,
+                              day: str = "") -> tuple[bool, int, int]:
+        """尝试占用一次**当日** `run_python` 配额，返回 `(是否放行, 次数, 上限)`。
+
+        🔴 判上限与自增在同一把锁里（见 `_take_daily_quota`，那是唯一实现）：
+        分开写会让并发静默超发。
+
+        ⚠️ `day` 参数只为**测试**留缝（不传 = 本地今天）。生产调用方⛔ 不要传。
+
+        ⚠️ 库异常**不吞**（与读面相反）：调用方 `_run_python` 会把它翻成
+        「配额读不到，本次不执行」—— 配额是**准入闸**，读不到时放行等于没有配额。
+        """
+        return self._take_daily_quota(tenant_id, _RUN_PYTHON_DAY_SUBKEY, limit, day)
+
+    @_config_locked
+    def take_subagent_quota(self, tenant_id: str, limit: int, *,
+                            day: str = "") -> tuple[bool, int, int]:
+        """尝试占用一次**当日**子智能体配额，返回 `(是否放行, 次数, 上限)`。
+
+        口径与 `take_run_python_quota` **逐字相同**（同一份 `_take_daily_quota`），
+        差别只有**记账用的子键**与**默认上限**：两种成本分开计数，⛔ 不共用计数器。
+        """
+        return self._take_daily_quota(tenant_id, _SUBAGENT_DAY_SUBKEY, limit, day)
+
+    def _take_daily_quota(self, tenant_id: str, subkey: str, limit: int,
+                          day: str) -> tuple[bool, int, int]:
+        """**日配额的唯一实现**：读-判-自增-写，全在调用方的租户锁里。
+
+        🔴 判上限与自增**必须在同一把锁里完成**（`_config_locked` + `FOR UPDATE`）：
+        分成"先读 used、再写 used+1"两次调用，两个并发 run 会读到同一个 `used`
+        ⇒ 上限被**静默突破**（每个并发都以为自己还有名额）。
+        🔴 读-改-写走 `_merge_block`：本子键与开关、预算等住在同一个块里，
+        整块重建会把别的键抹掉（见那边的坑）。
+
+        ⚠️ **跨日重置**：库里记的日期 ≠ 今天 ⇒ 从 1 重新计。⛔ 别只比 `used`
+        —— 那会变成"用到上限就永久拒绝"，而下一天的拒绝文案还会说"今天已用完"。
+
+        ⚠️ 本方法**不加锁**（私有）：调用方必须已经站在 `@_config_locked` 里。
+        """
+        # ⚠️ 本地日期（⛔ 不是 UTC）：配额按"用户今天用了几次"算，与既有那两个
+        # 按本地日历切日的统计口径一致（`noqa: DTZ005` 是刻意的）。
+        today = day or datetime.now().strftime("%Y-%m-%d")  # noqa: DTZ005
+        cap = max(1, int(limit))
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return False, 0, cap
+            cfg = self._get_config(session, tenant_id)
+            block = cfg.get(_CONFIG_KEY)
+            rec = block.get(subkey) if isinstance(block, dict) else None
+            used = 0
+            if isinstance(rec, dict) and rec.get("date") == today:
+                raw = rec.get("used")
+                if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+                    used = raw
+            if used >= cap:
+                return False, used, cap
+            used += 1
+            _merge_block(cfg, {subkey: {"date": today, "used": used}})
+            self._save_config(session, row, cfg)
+            return True, used, cap
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+
+def run_python_on_of(raw) -> bool:
+    """把库里读到的原始值归一成开关。**只有字面 `True` 算开**。
+
+    ⚠️ 与 `context_turns_of` 同一条纪律（畸形不对着猜），但方向是 fail-closed：
+    `1` / `"true"` / `{"on": true}` 一律当**关**。放宽成"真值即开"的后果是
+    一个手改过的库把执行面打开，而唯一能发现它的地方只有"工具突然出现了"。
+    """
+    if not isinstance(raw, dict):
+        return False
+    return raw.get(_RUN_PYTHON_SUBKEY) is True
+
+
+def subagents_parallel_on_of(raw) -> bool:
+    """把库里读到的原始值归一成「并行派发开不开」。**只有字面 `True` 算开**。
+
+    与 `run_python_on_of` 同一条 fail-closed 口径（`1` / `"true"` 一律当关）。
+    """
+    if not isinstance(raw, dict):
+        return False
+    return raw.get(_SUBAGENTS_PARALLEL_SUBKEY) is True
 
 
 def context_turns_of(raw) -> int | None:

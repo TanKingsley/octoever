@@ -427,6 +427,7 @@ class AgentTaskCheckpoint(Base):
      "iters":     N,       # 断点发生在第几轮
      "question":  "...",   # 让 payload 自解释，排障时不依赖任务行还在不在
      "ctx":       {...},   # 当初那次提问的**服务端口径**（数据源/脱敏/行数上限/as_of）
+                           # + `last_query` 与 `query_results`（审批恢复后要用的数据）
      "rounds":    [...]}   # 🆕 每轮模型正文 `[{iter, text}]`，见下
      # 🆕 还有 "scenario_ids": [...]|null —— 暂停那一刻**模型看见的方案**
      #（`null` = 未知）。恢复时**不重读**空间配置，靠它接回原值，

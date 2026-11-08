@@ -179,6 +179,9 @@
                 <span v-else class="cross" v-html="Icons.closeCircle"></span>
                 <span class="nm">{{ labelOf(p.tool) }}</span>
                 <span>{{ p.status === 'running' ? '调用中…' : p.status === 'ok' ? '已完成' : '失败' }}</span>
+                <!-- 🆕 子智能体进度：子运行期间那一行最长会停 ~90s，没有这句就像卡死。
+                     文案由 `subagent_progress` 处理体维护，`tool_result` 到达时清空。 -->
+                <span v-if="p.subagent" class="sub">{{ p.subagent }}</span>
                 <!-- 🆕 批 10：平台**自动重试过**才显示，且要说清"最后一次成没成"。
                      🔴 判据是 `p.attempts > 1`，⛔ **不是** `p.attempts` 有值就显示
                      （attempts=1 是常态，每次都显示等于把噪声当信息）。
@@ -1724,6 +1727,45 @@ const HANDLERS = {
     m.procs.push({ idx: String(evt.idx ?? m.procs.length), tool: evt.tool, args: evt.args || '', status: 'running', summary: '', ms: 0 })
   },
 
+  /* 🆕 子智能体进度：子运行期间（最长 ~90s）父流原本只有一行 `run_subagent` 卡着，
+     观感上就是「主 agent 停了」。后端把子循环的三档进度（第几轮 / 正在调什么 /
+     调完没成）挂到**父层那一行**的 `idx` 上（`round.slot`，与 `tool_call` 同一个值）。
+     🔴 只写 `p.subagent` 这一句文案：⛔ 不 `push` 新行（那不是父层的工具调用）、
+     ⛔ 不碰 `m.answer`（那是子智能体说的话，不是父层这一轮说的话）。
+     ⚠️ `p` 取不到（进度帧先于 `tool_call` 到、或 idx 对不上）⇒ **什么都不做**：
+     宁可少一行进度，也不在过程卡里凭空插一条没有对应调用的行。 */
+  subagent_progress(evt, m) {
+    const idx = String(evt.idx ?? '')
+    const p = m.procs.find(x => x.idx === idx)
+    if (!p) return
+    /* 🆕 批 6a：并行派发时帧里多一个 `sub`（第几个子运行，1 起）。
+       ⚠️ `undefined` = 单发（或契约 <7 的服务端）⇒ **文案与批 6 逐字相同**，
+       ⛔ 别 `|| 1` 兜底成「子1」：那是把"只有一路"说成"这是第 1 路"
+       （与 `attempts` 那条"缺键 = 未知"同一条纪律）。 */
+    const sub = typeof evt.sub === 'number' ? evt.sub : null
+    const tag = sub === null ? '' : `子${sub} · `
+    // 轮号只在这一档里发 ⇒ 按**每一路**分开记，否则 8 路会互相覆盖成一句。
+    if (sub !== null && !p.subIters) p.subIters = {}
+    if (evt.phase === 'round') {
+      if (sub === null) p.subIter = evt.iter
+      else p.subIters[sub] = evt.iter
+      p.subagent = tag + (typeof evt.iter === 'number' ? `第 ${evt.iter} 轮` : '运行中')
+    } else if (evt.phase === 'tool') {
+      const it = sub === null ? p.subIter : p.subIters[sub]
+      const head = it ? `第 ${it} 轮 · ` : ''
+      p.subagent = tag + head + `正在调 ${evt.tool || '工具'}`
+    } else if (evt.phase === 'tool_done') {
+      p.subagent = tag + (evt.ok ? '完成 ' : '失败 ') + (evt.tool || '工具')
+    } else if (evt.phase === 'done') {
+      /* 🆕 批 6b：**后台**子运行的结果已经在下一轮之前投递给父模型 ⇒ 收掉进度文案。
+         🔴 后台那条路上这一行的 `tool_result` 早就到了（handler 立刻返回“已派出”），
+         不补这一帧的话「正在调 X」会在一个**已经成功**的行上永远挂着。 */
+      if (sub === null) p.subIter = null
+      else if (p.subIters) delete p.subIters[sub]
+      p.subagent = ''
+    }
+  },
+
   tool_result(evt, m) {
     const idx = String(evt.idx ?? '')
     const p = m.procs.find(x => x.idx === idx) || m.procs[m.procs.length - 1]
@@ -1731,6 +1773,10 @@ const HANDLERS = {
       p.status = evt.ok ? 'ok' : 'fail'
       p.summary = evt.summary || ''
       p.ms = evt.elapsed_ms || 0
+      // 子运行结束了 ⇒ 进度那句话退场（收尾行有结论与耗时，再挂一句"第 3 轮"是噪声）。
+      p.subagent = ''
+      // 🆕 批 6a：并行版的逐路轮号也一起清掉（下一次调用从干净状态开始）。
+      p.subIters = null
       // 🆕 批 10：实际尝试次数。⚠️ 原样接过来（可能是 `undefined` = 未知），
       // ⛔ **不要 `|| 1`** —— 模板按 `> 1` 判，`undefined > 1` 是 false，正好是"不显示"，
       // 而 `|| 1` 会把未知说成"确实只试了一次"（两者在排障时意思相反）。

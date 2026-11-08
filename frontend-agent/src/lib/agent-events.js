@@ -34,8 +34,16 @@
    ⚠️ 本屏同样**还没消费** `omitted`（= 到这一轮为止本 run 累计省略了几条工具结果）
    —— 与 `attempts` 同一个处境：值在帧里，屏幕先用不上（那是上下文预算那一批的事）。
    ✅ **`step` / `steps`（批 ⑦）已经消费了** —— 它们是 `round_start` / `round_end`
-   唯一被读的键，处置见下面 `HANDLED` 那两条与 `ChatView` 的 `round_start`。 */
-export const CONTRACT_VERSION = 5
+   唯一被读的键，处置见下面 `HANDLED` 那两条与 `ChatView` 的 `round_start`。
+   🆕 **6 = 子智能体进度**（新增 stage `subagent_progress`）。子运行期间父流原本一片
+   沉默（最长 ~90s），界面上就是一行工具调用卡着，看起来像死掉 ⇒ 现在服务端只转发
+   三档（第几轮 / 正在调什么 / 调完没成），前端把它挂在**父层那一行**的 `idx` 上。
+   `<6` 的服务端不发这一帧 ⇒ 只是没有进度行，不是错误。
+   🆕 **7 = 并行派发**（`subagent_progress` 多了**可选**键 `sub` = 第几个子运行，1 起）。
+   ⚠️ 单发那条路径**不发** `sub`（帧与 6 逐字节相同）⇒ 拿到 `undefined` 就按单路处理，
+   ⛔ 别 `|| 1` 兜底成「第一个」：那会把「这个服务端/这个工具只有一路」说成「这是第 1 路」
+   （与 `attempts` 那条"缺键 = 未知"同一条纪律）。 */
+export const CONTRACT_VERSION = 7
 
 /* ⚠️ 顺序与后端 `events.py::STAGES` 保持一致（内容相等才是判据，顺序只是让人眼好对）。 */
 export const STAGES = [
@@ -46,6 +54,7 @@ export const STAGES = [
   'round_end',
   'tool_call',
   'tool_result',
+  'subagent_progress',
   'done',
   'paused',
   'error',
@@ -79,6 +88,10 @@ export const HANDLED = [
      把它挪回 `round_end` 后面 —— 那会当场弄坏两条变异。 */
   'round_start',
   'round_end',
+  /* 🆕 6：子智能体进度 —— 与 `round_start` / `round_end` 同理**必须处理**，
+     不能登记成"有意不消费"：不接它的话，子运行那 90 秒里界面又是一行卡着，
+     而这正是本批要修的那件事（`ChatView` 把它挂到父层那一行的 `subagent` 文案上）。 */
+  'subagent_progress',
 ]
 
 /* **有意不消费**的 stage，值写明理由 —— 这张小表是本模块存在的意义：

@@ -103,9 +103,38 @@ class ToolCtx:
     # 由 `qid` 回指到 `sql`。
     #
     # ⚠️ `ToolCtx` 是 `frozen=True` ⇒ 只 `append()`，⛔ 别重绑定（同 `last_query`）。
-    # 🔴 **不进恢复快照**（`loop.py` 落 `ctx` 时显式剔掉）：恢复后登记簿是空的，
-    # 结果槽位按「缺数据」如实标缺，⛔ 不许拿别的结果顶（设计稿 J7 / R8）。
+    # 🔴 **进恢复快照**（设计稿 R1 方案 A，2026-11-08 落地）：`loop.py` 存的是整份
+    # `asdict(ctx)` ⇒ 「暂停那一刻的数据」能在恢复后继续被 `run_python` / 报告槽位用。
+    # ⛔ 别照着旧注释以为它被剔掉：剔掉的表现是沙箱收到空数据也"成功"，
+    # 而那**没有任何红灯**。
     query_results: list = field(default_factory=list)
+
+    # 🆕 子智能体（阶段 3）：**本次 run 允许装配的工具白名单**（`None` = 主智能体，不限制）。
+    #
+    # 🔴 它存在的唯一理由：`run_agent` 内部只会调 `build_tools(tenant_id, ctx)`，
+    # 没有第二个注入点 ⇒ 子智能体要收紧工具集，只能把白名单**跟着 ctx 走**。
+    # 判据在 `tools.py::build_tools` 的最后一步（⛔ 别在 handler 里"事后过滤"：
+    # 那时模型已经看到过 schema，工具在它眼里存在过）。
+    #
+    # ⚠️ 只收**内置工具裸名**；外部工具（`mcp__*`）不在 v1 白名单里，自然被滤掉。
+    # ⚠️ 用 `tuple` 而**不是** `frozenset`：`ctx` 会被 `asdict()` 进断点快照，
+    # `json.dumps(frozenset)` 直接抛 ⇒ 一条只在"子智能体恰好也被快照"时才炸的雷。
+    # 白名单 ≤ 十几个元素，`in tuple` 的 O(n) 无所谓。
+    subagent_tools: tuple[str, ...] | None = None
+
+    # 🆕 子智能体嵌套深度（主智能体 = 0）。**硬护栏**：≥1 时 `run_subagent` 直接拒绝。
+    # 🔴 白名单里本来就不含 `run_subagent`（递归的第一道防线）；这一层是**第二道**，
+    # 防的是将来有人出于好意把 `run_subagent` 加进白名单 —— 那时这里会拦住，
+    # 而不是让一次提问无限自我复制。
+    subagent_depth: int = 0
+
+    # 🆕 当前任务行 id。由 `loop.run_agent` 在**入口处**用 `replace()` 填好
+    # （路由层建 ctx 时任务行还不存在）⇒ 工具 handler 能读到它，子智能体的
+    # 成本归属才能落在**父任务**的 label 上（设计稿 §5.1「计入父任务」）。
+    #
+    # ⚠️ 空串是合法值（降级路径没有任务行）⇒ 成本标签回落 `"agent"`（既有兜底）。
+    # ⛔ 它**不是授权字段**：模型碰不到 ctx，也不进任何工具 schema。
+    task_id: str = ""
 
 
 @dataclass(frozen=True)

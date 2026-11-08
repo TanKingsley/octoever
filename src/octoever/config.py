@@ -500,6 +500,71 @@ class Settings(BaseSettings):
     #    别为了"少签几次"调大它；`create_task_token` 里另有 300s 的硬上限再夹一次。
     agent_loopback_token_ttl: int = 60
 
+    # ── 🆕 代码沙箱（`docs/agent-compute-sandbox-design.md` §4.3–§4.5）──
+    # 主服务 → sidecar 的 unix socket 路径。🔴 **必须与 compose 里 `sandbox_run`
+    # 命名卷的挂载点一致**（两个容器各挂 `/run/sandbox`）；本地非 Docker 跑时
+    # 这个路径不存在 ⇒ `run_python` 如实回「沙箱未就绪」，⛔ 不是抛异常。
+    agent_sandbox_socket: str = "/run/sandbox/sandbox.sock"
+    # 拿不到执行锁时最多等多久（秒）。⚠️ 这是**有界排队**，不是排队长度上限：
+    # 等满就回「沙箱忙，稍后再试」，⛔ 不让一次工具调用把整轮预算耗在排队上。
+    agent_sandbox_queue_wait: float = 20.0
+    # 同时排队的人数上限（锁被占、正在等的人数）。设计稿 §4.5 的口径是「队列 > 3 拒绝」，
+    # 这里取 3；`0` = 不按人数拒绝（只靠 `agent_sandbox_queue_wait` 兜底）。
+    agent_sandbox_max_waiters: int = 3
+    # 单次执行超时（秒）的默认值。**硬上限 10 写在两端**（client/server 都夹紧）：
+    # 这是给「模型没写 timeout_s」用的默认档，不是上限旋钮。
+    agent_sandbox_default_timeout: int = 10
+    # 每个空间**每天**最多执行几次 `run_python`（按本地日期切日）。
+    # 🔴 这是**成本/滥用闸**，不是安全边界（安全边界是沙箱本身 + 每次审批）：
+    # 超了直接拒绝并说明，⛔ 不要静默降级成"换个工具接着跑"。
+    # 读点在 `agent/tools.py::_run_python` 每次调用现读（`_HOT`）。
+    agent_run_python_daily_limit: int = 50
+    # `run_python` 的外层超时（秒）。必须盖住**三段时间之和**：
+    # 排队（`agent_sandbox_queue_wait` 20s）+ 执行（硬上限 10s）+ 客户端读余量（15s）
+    # ⇒ 45s 是贴边，60s 留一档。⛔ 别拿 `agent_sandbox_default_timeout` 当外层档：
+    # 那是**内层执行**的旋钮，外层取它会让"排队等满了"的那次调用被外层先杀掉，
+    # 而模型只看到笼统的"工具超时"（沙箱本来能回一句「沙箱忙」）。
+    agent_tool_run_python_timeout: float = 60.0
+    # 每个空间**每天**最多派几次子智能体（按本地日期切日）。
+    # 🔴 它是**成本闸**，不是安全边界：子智能体只允许只读工具，但每一次都真的
+    # 花模型调用与工具调用 ⇒ 无限派 = 一次提问把账单翻几倍。
+    agent_subagent_daily_limit: int = 20
+    # 🆕 2026-11-08：子运行的**轮次上限**（同时是"模型没填 max_iters 时的默认值"）。
+    # 它**不再是平台常量**：递归已被两道防线堵死（白名单里没有 `run_subagent`
+    # + `subagent_depth`），所以这里只是**成本旋钮**，与父智能体的 `agent_max_iters`
+    # 同档（hot + 可写）。每个模型轮次 = 一次带完整系统提示词 + 工具目录的调用。
+    agent_subagent_max_iters: int = 8
+    # 子运行自己的**探索预算**（秒）。⚠️ 必须与轮次匹配：一轮模型调用连工具约 8~12s，
+    # 8 轮 ≈ 70~90s。🔄 **2026-11-08 第二次真跑 90 → 120**：那次 5 轮就吃掉 90 秒
+    # （查表 + 查口径 + 查知识库是串行的），到点交出的只是一句开场白
+    # 「最后核实各表记录数」。🔄 **同日用户再抬 120 → 300**：真实子任务常要串行查
+    # 多张表 + 多套口径（一个口径 = 查指标字典 + 看表结构 + 试查），120 秒只够两三轮。
+    # ⚠️ 收口轮**不吃这一段**（见 `_subagent_closing_budget`）。
+    # ⚠️ 这只是**单次派发**的预算：父任务整体仍受 `agent_total_timeout`(750s) 兜底。
+    agent_subagent_max_seconds: int = 300
+    # `run_subagent` 的外层超时（秒）。必须**大于** 自身预算 + **收口轮** + 余量
+    # ⇒ 340（300 + 25 + 15）。⚠️ 内层 `run_agent` 会自己到点返回降级结果，外层只是兜
+    # "它没按时回来"；反过来写（外层 < 内层 + 收口轮）= 收口轮被外层掐断，
+    # 已经查到的证据一起丢（那是"超时零交付"的第二形态，比不做还糟）。
+    # 🔴 三者的关系由用例钉着
+    # （`test_settings_registry.py::test_外层超时盖得住子智能体自身预算`）。
+    agent_tool_run_subagent_timeout: float = 340.0
+    # 🆕 批 6a：**一次最多并发派几个**子智能体（`run_subagents`）。
+    # 🔴 它同时是两个数：① 并发度（`asyncio.gather` 同时跑几个）；
+    # ② **单次调用最多几个任务** —— 超过就直接拒绝、让模型拆成多次调用。
+    # 后者不是偷懒：一批 N 个若分几"波"跑，最坏耗时 = 波数 × 单子预算（325s = 300 + 收口），
+    # 而外层超时（下面那条）只有一个数，改两遍就等于没改。
+    # 上限 8 = 用户明确给的范围（2026-11-08：「可调 1～8」）；默认 **2** 是保守值：
+    # 本机 2 核 4G，每条子运行都在跑模型调用 + SQL。⚠️ 读点每次现读（hot）。
+    agent_subagent_max_parallel: int = 2
+    # `run_subagents` 的外层超时（秒）。🔴 **与单发同一条算式**：
+    # 子运行是**并发**的 ⇒ 整批的最坏耗时 = 最慢那一个 = 自身预算 + 收口轮 + 余量
+    # ⇒ 350（300 + 25 + 25）。⛔ 别乘并发数：那是"把并行写成串行"的算术，
+    # 乘出来会让模型在真实的并发场景里永远等不到结果就先被外层杀掉。
+    # 🔴 与 `agent_subagent_max_seconds` 的关系由用例钉着（见
+    # `test_settings_registry.py::test_外层超时盖得住子智能体自身预算`）。
+    agent_tool_run_subagents_timeout: float = 350.0
+
     # ---- 外部工具（`mcp_ext/`，第三方的 MCP server）----
     # 单工具上限。🔴 **必须独立于 `agent_tool_kb_timeout`** —— 让第三方继承 KB 的旋钮，
     # 等于「将来调 KB 超时会连带改变第三方调用的行为」。默认与 KB 同阶。

@@ -787,6 +787,19 @@ class TenantUpdateRequest(BaseModel):
     # 那会让所有现存脚本 422）。只有 `mcp_ext` 也在同一次请求里时才判定。
     # ⚠️ 只比**出现过的子键**：`{"disabled_skills": [...]}` 这种部分基线是合法的。
     mcp_ext_baseline: dict | None = None
+    # 🆕 代码执行（`run_python`）的空间 opt-in。**缺键 = 这一次不动它**（同本端点
+    # `None` 的既有语义），⛔ 不是"关掉"。语义与 `features` **相反**：
+    # 这里缺键 = 不表态（默认关闭），而不是"缺键 = 开"。
+    # 🔴 它落在 `Tenant.config["agent_config"]["run_python_on"]`，**不是** `features`：
+    # features 是商业分层（买了哪个模块），这个是"开不开一个执行面"，两者的默认方向
+    # 与失效后果都不同，混在一起迟早写反。
+    run_python_on: bool | None = None
+    # 🆕 批 6a：**并行派发**（`run_subagents`）的空间 opt-in。语义与 `run_python_on`
+    # 逐字相同：**缺键 = 这一次不动它**，⛔ 不是"关掉"。
+    # 🔴 落在 `Tenant.config["agent_config"]["subagents_parallel_on"]`（**缺键 = 关**）。
+    # ⚠️ 它与单发 `run_subagent`（默认装）**方向相反**：并行 = 同时起 N 条子运行，
+    # 是资源/成本闸门 ⇒ 必须显式开通。
+    subagents_parallel_on: bool | None = None
 
 class TenantOut(BaseModel):
     id: str
@@ -809,6 +822,13 @@ class TenantOut(BaseModel):
     mcp_ext: dict = Field(default_factory=lambda: {"enabled": False,
                                                    "disabled_skills": [],
                                                    "disabled_tools": []})
+    # 🆕 代码执行是否开通（`Tenant.config["agent_config"]["run_python_on"]`）。
+    # 🔴 **恒下发显式 bool**（同 `mcp_ext` 的理由）：缺键的语义是"关"，让前端靠
+    # "键不存在"去猜，猜错的方向就是给客户静默开一个执行面。
+    run_python_on: bool = False
+    # 🆕 批 6a：并行派发是否开通。**恒下发显式 bool**（同 `run_python_on` 的理由：
+    # 缺键的语义是"关"，让前端靠"键不存在"去猜，猜错就是静默开了一个 N 倍资源的口子）。
+    subagents_parallel_on: bool = False
 
 class TenantSwitchRequest(BaseModel):
     tenant_id: str = Field(..., min_length=1, max_length=64)

@@ -31,8 +31,8 @@ function assert(cond, msg) {
    ⚠️ `mutate.js` 是**改真文件再立刻还原文**（无 `/tmp` 副本）；跑之前先 `--preflight`。 */
 const MUTATIONS = [
   ['T1 前端词表少一个 stage（服务端发了、这边不认识 ⇒ 静默丢掉）', 'src/lib/agent-events.js',
-    [["  'round_end',\n  'tool_call',\n  'tool_result',\n  'done',\n  'paused',\n  'error',\n]",
-      "  'round_end',\n  'tool_call',\n  'tool_result',\n  'done',\n  'paused',\n]"]],
+    [["  'tool_result',\n  'subagent_progress',\n  'done',\n  'paused',\n  'error',\n]",
+      "  'tool_result',\n  'subagent_progress',\n  'done',\n]"]],
     '与后端'],
   /* ⚠️ 这一条的**左边**必须是 `agent-events.js` 里**当前**那个值，右边必须是**另一个**值
      （这里刻意往回走一格：守的是"两边必须相等"，改新改旧只要不等就该红）。
@@ -42,8 +42,8 @@ const MUTATIONS = [
      ⛔ 别只在"改前端版本号"时想起它 —— 它跟着的是**两边任一侧**的版本（后端 `events.py`
      抬版本而前端不动，这条同样会失效，只是那时失的是"变不出不一致"）。 */
   ['T2 契约版本两边不一致（前端按旧口径解新帧）', 'src/lib/agent-events.js',
-    /* ⚠️ 锚串随版本抬升同步：左边必须是**文件里当前那个值**（S10b-B2 起是 5）。 */
-    [['export const CONTRACT_VERSION = 5', 'export const CONTRACT_VERSION = 3']],
+    /* ⚠️ 锚串随版本抬升同步：左边必须是**文件里当前那个值**（并行派发起是 7）。 */
+    [['export const CONTRACT_VERSION = 7', 'export const CONTRACT_VERSION = 4']],
     'CONTRACT_VERSION'],
   ['T3 某个 stage 既没处理体也没登记不消费（真正的"忘了写"）', 'src/lib/agent-events.js',
     [["  'think',\n  'tool_call',", "  'tool_call',"]],
@@ -117,6 +117,14 @@ const MUTATIONS = [
     [["  if (typeof evt.step !== 'number' || typeof evt.steps !== 'number') return",
       "  if (typeof evt.iter !== 'number') return"]],
     '不许把"没挂流程"兜成 0'],
+  /* 🆕 6：子智能体进度。守的是"这帧被**登记成不消费**"这条退路 —— 后端发了、
+     前端却"想过了，决定不管"，于是那 90 秒里界面又是一行卡着（本批要修的那件事）。 */
+  ['T17 子智能体进度被退回「有意不消费」（子运行那 90 秒里界面又变成一行卡着）',
+    'src/lib/agent-events.js',
+    [["  'subagent_progress',\n]", "]"],
+      ['export const IGNORED = {}',
+        "export const IGNORED = { subagent_progress: '本屏不显示子运行进度（变异）' }"]],
+    '子智能体进度'],
 ]
 
 // ── 求值 `lib/agent-events.js` ───────────────────────────────────────────────
@@ -187,6 +195,11 @@ assert(handled.has('round_start') && handled.has('round_end'),
   '轮级两帧（`round_start` / `round_end`）**有人处理** —— 它们的 `step`/`steps` 是本屏'
   + '实时步号的**唯一**来源（`done.rounds` 要等流结束才到）；把它们退回 `IGNORED`'
   + '会让"跑着的时候看第几步"静默消失：`frameIssue` 一声不响，界面上只是那一小段不出现')
+/* 🆕 6 */
+assert(handled.has('subagent_progress'),
+  '子智能体进度（`subagent_progress`）**有人处理** —— 不接它，子运行那 ~90 秒里'
+  + '界面就又是一行工具调用卡着（这正是本批要修的那件事）；把它退回 `IGNORED`'
+  + '等于"想过了，决定不管"，而用户看到的仍然是"主 agent 死掉了"')
 
 // ── ③ 表与 `ChatView` 的实现接线 ────────────────────────────────────────────
 const vue = fs.readFileSync(path.join(ROOT, 'src/views/ChatView.vue'), 'utf8')

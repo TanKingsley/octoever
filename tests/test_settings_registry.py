@@ -227,14 +227,86 @@ def test_报告链预算都可写且热生效():
         assert spec.writable, f"{name} 是 hot 却没进 `_WRITABLE`（界面改不动）"
 
 
-def test_闸门4_非hot档位必须给出原因():
-    """`hot` 就是"界面上不用解释"；其余四档都会改变用户下一步动作（去重启 / 去改 .env），
-    所以必须有一句人话解释，⛔ 不能只露一个机器值。"""
+def test_子智能体配额与超时可写且热生效():
+    """🆕 2026-11-08：子智能体这四档的读点都在**每次派发时** ——
+    配额 / 轮次 / 时长在 `agent/tools.py::_subagent_budget()` 现读；外层超时走
+    `TOOL_TIMEOUT_SETTING` → `loop._tool_timeout` 的 `getattr(settings, key)`。
+    ⇒ 与报告链那七档同档：hot + 可写。
+
+    漏 `_HOT` ⇒ 界面说「重启后生效」，多一步无效操作；
+    漏 `_WRITABLE` ⇒ 界面给了值、徽章写着「热生效」，**却没有输入框** ——
+    用户以为要去改 `.env` 重启，而其实本该当场能改。两条都不报错。
+
+    轮次与时长特别容易只放一个进来 —— 单放轮次是**空旋钮**（秒数先耗尽），
+    单放时长会连带外层超时，所以四个一起判。
+    """
+    for name in ("agent_subagent_daily_limit", "agent_tool_run_subagent_timeout",
+                 "agent_subagent_max_iters", "agent_subagent_max_seconds",
+                 # 🆕 批 6a：并行派的并发上限与整批外层超时 —— 读点同样在
+                 # `_run_subagents` / `_tool_timeout` 的每次调用处。
+                 "agent_subagent_max_parallel", "agent_tool_run_subagents_timeout"):
+        spec = SPECS[name]
+        assert spec.apply == "hot", f"{name} 的读点在调用时，不该标 {spec.apply}"
+        assert spec.writable, f"{name} 是 hot 却没进 `_WRITABLE`（界面改不动）"
+
+
+def test_外层超时盖得住子智能体自身预算():
+    """预算三件套必须满足 `外层 > 自身秒数 + 收口轮`，否则最贵的那一步被掐在门外：
+    外层先超时 ⇒ `_run_subagent` 连收口轮都来不及跑，用户看到的还是空手。
+
+    🔴 2026-11-08 第二次真跑起，`外层 − 自身` 那一段**不是余量**，而是
+    **收口轮的预算**（`_subagent_closing_budget` 就住在这一段里）。所以判据从
+    「多 10 秒」抬到「够一次只有结论的模型调用 + 清理余量」。
+
+    同时判 `自身秒数` 配上 `轮次` 是否**够用**：8 轮里至少要有 60 秒
+    （每轮一次模型调用 + 一次工具），少于这个数就是"轮次写着 8、实际两轮被秒杀"。
+    """
+    from octoever.config import settings
+
+    iters = int(settings.agent_subagent_max_iters)
+    secs = int(settings.agent_subagent_max_seconds)
+    outer = float(settings.agent_tool_run_subagent_timeout)
+    closing = 25.0  # `tools._SUBAGENT_CLOSING_SECONDS`
+
+    assert iters >= 4, f"子智能体轮次 {iters} 太少，一次多表查询就会触顶"
+    assert secs >= 60, f"子智能体 {iters} 轮只给 {secs} 秒，秒数会先耗尽"
+    assert outer > secs, (
+        f"外层超时 {outer}s ≤ 子智能体自身预算 {secs}s ⇒ 外层先掐断，收口轮跑不完")
+    assert outer - secs >= closing + 5, (
+        f"外层只比自身预算多 {outer - secs}s，不够收口轮（{closing}s + 5s 余量）"
+        "⇒ 超时那一档的收口轮会被外层掐断，已经查到的证据一起丢")
+
+    # 🆕 批 6a：并行版的整批外层走**另一个**设置项，同一套算式要成立。
+    # 🔴 判据与单发**分开**：子运行是并发的 ⇒ 整批最坏耗时 = 最慢那一个
+    # （⛔ 不是 N 个相加）。这条同时钉住"别把并发数乘进外层超时"。
+    outer_par = float(settings.agent_tool_run_subagents_timeout)
+    assert outer_par > secs, (
+        f"run_subagents 外层 {outer_par}s ≤ 子运行自身预算 {secs}s ⇒ 收口轮跑不完")
+    assert outer_par - secs >= closing + 5, (
+        f"run_subagents 外层只比自身预算多 {outer_par - secs}s，"
+        f"不够收口轮（{closing}s + 5s 余量）")
+    # 并发**不**加长单次耗时（同一批并行跑）⇒ 整批外层不该比单发更紧。
+    assert outer_par >= outer, (
+        f"run_subagents 外层 {outer_par}s 比单发 {outer}s 还紧 —— "
+        "它是并发跑的，最坏耗时与单发相同，没有理由更小")
+
+
+def test_闸门4_hot可写不用解释_其余都要一句人话():
+    """`hot` + **可写** = "界面上不用解释"；其余一律要有一句原因。
+
+    🆕 2026-11-08：`hot` 但**只读**的那一档也要解释。它不是"什么时候生效"的问题
+    （改完立刻生效），而是"**为什么这一页不给改**"（平台常量 / 改错会静默不可用）。
+    没有这一句，界面就是「一个值 + 热生效徽章 + 没有输入框 + 为什么不给改一个字都没有」
+    —— 与本仓「为空必须给原因」的纪律冲突。用例里那两个一起判，防止有人把它们
+    又改成 `hot ⇒ reason 必空`。
+    """
     for spec in SPECS.values():
-        if spec.apply == "hot":
-            assert spec.reason == "", f"{spec.name} 标了 hot 却带原因"
+        if spec.apply == "hot" and spec.writable:
+            assert spec.reason == "", f"{spec.name} 标了 hot 且可写，却带原因"
         else:
-            assert spec.reason, f"{spec.name} 标了 {spec.apply} 却没说为什么"
+            assert spec.reason, (
+                f"{spec.name}（apply={spec.apply}, writable={spec.writable}）没有原因"
+            )
 
 
 # ═══════════════════════════════════════════════════════════
@@ -378,4 +450,19 @@ MUTATIONS = [
      "            writable=name in _WRITABLE,",
      "            writable=False,",
      ["tests/test_settings_registry.py::test_报告链预算都可写且热生效"]),
+
+    ("SR3 子智能体配额/轮次/时长/外层超时退成只读（有值、写着热生效、却没有输入框）",
+     "src/octoever/settings_registry.py",
+     ("""    # 递归封在 2 层（父→子→孙；孙不能再派，见 `tools._SUBAGENT_MAX_DEPTH`），\n"""
+      """    # 所以这几个是**成本旋钮**，不是安全墙。\n"""
+      """    "agent_subagent_daily_limit", "agent_tool_run_subagent_timeout",\n"""
+      """    "agent_subagent_max_iters", "agent_subagent_max_seconds",\n"""),
+     "",
+     ["tests/test_settings_registry.py::test_子智能体配额与超时可写且热生效"]),
+
+    ("SR4 外层超时缩到「自身预算 + 收口轮」之下（收口轮被外层掐断）",
+     "src/octoever/config.py",
+     "agent_tool_run_subagent_timeout: float = 340.0",
+     "agent_tool_run_subagent_timeout: float = 320.0",
+     ["tests/test_settings_registry.py::test_外层超时盖得住子智能体自身预算"]),
 ]

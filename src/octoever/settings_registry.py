@@ -169,6 +169,21 @@ _HOT = {
     "agent_report_narrative_timeout", "agent_report_narrative_enrich_seconds",
     "agent_report_narrative_enrich_rounds", "agent_report_planner_timeout",
     "agent_tool_report_timeout",
+    # 🆕 代码沙箱：socket 连接/排队/超时都在 `agent/sandbox.py` 的**每次调用**现读
+    # （socket 路径与排队档属部署拓扑，⛔ 不进 `_WRITABLE`：界面上改成别的路径
+    #   只会静默变成「沙箱未就绪」）
+    "agent_sandbox_socket", "agent_sandbox_queue_wait",
+    "agent_sandbox_max_waiters", "agent_sandbox_default_timeout",
+    # 🆕 代码沙箱配额：`agent/tools.py::_run_python` 每次调用现读
+    "agent_run_python_daily_limit",
+    "agent_tool_run_python_timeout",
+    # 🆕 子智能体：配额 / 轮次 / 时长 / 外层超时都在 `agent/tools.py::_run_subagent`
+    # 每次调用现读（`_subagent_budget()`）
+    "agent_subagent_daily_limit", "agent_tool_run_subagent_timeout",
+    "agent_subagent_max_iters", "agent_subagent_max_seconds",
+    # 🆕 批 6a：并行派发 —— 并发上限在 `_run_subagents` 每次现读；
+    # 整批外层超时走 `TOOL_TIMEOUT_SETTING` → `_tool_timeout`（每次调用现取）
+    "agent_subagent_max_parallel", "agent_tool_run_subagents_timeout",
     # 外部 MCP
     "mcp_ext_read_timeout", "mcp_ext_connect_timeout", "mcp_ext_discovery_ttl",
     "mcp_ext_bulkhead_global", "mcp_ext_bulkhead_per_tenant",
@@ -250,6 +265,20 @@ _WRITABLE = {
     "agent_tool_output_max", "agent_tool_retry_max", "agent_tool_trip_after",
     "agent_tool_mcp_timeout", "agent_tool_sql_timeout", "agent_tool_kb_timeout",
     "agent_tool_schema_timeout", "agent_paused_max_days",
+    # 🆕 2026-11-08 子智能体：四个读点都在**每次派发时** —— 配额 / 轮次 / 时长在
+    # `_run_subagent` 的 `_subagent_budget()` 现读；外层超时走 `TOOL_TIMEOUT_SETTING`
+    # → `getattr(settings, ...)`（`loop.py::_tool_timeout`，每次调用现取）
+    # ⇒ 与报告链那七档同档：hot + 可写。
+    # ⚠️ 轮次与时长必须**成对调**（轮次加了秒数没加 ⇒ 秒数先耗尽，改轮次等于没改）；
+    # 外层超时必须**大于**子智能体自身秒数，否则外层先掐断、收口轮来不及跑。
+    # 递归封在 2 层（父→子→孙；孙不能再派，见 `tools._SUBAGENT_MAX_DEPTH`），
+    # 所以这几个是**成本旋钮**，不是安全墙。
+    "agent_subagent_daily_limit", "agent_tool_run_subagent_timeout",
+    "agent_subagent_max_iters", "agent_subagent_max_seconds",
+    # 🆕 批 6a：并行派发。⚠️ **单独一行** —— 上面三行是 SR3 变异的唯一锚点
+    # （`tests/test_settings_registry.py`），插进去会让那条变异找不到原文
+    # （"原文校验不过" = 变异变成空操作，判据静默失效）。
+    "agent_subagent_max_parallel", "agent_tool_run_subagents_timeout",
     # 🆕 叙述阶段动态检索（读点在 `report/enrich.py::tools_enabled`，改完即生效）
     "agent_report_narrative_tools",
     # 🆕 2026-11-06 报告链预算 —— 同 `_HOT`，改完即生效
@@ -505,6 +534,23 @@ _DESC: dict[str, str] = {
     "agent_tool_schema_index_timeout": "schema_reindex 内层读超时（秒，大库首次可能很慢）",
     "agent_tool_schema_index_outer_timeout": "schema_reindex 外层超时（秒，必须大于内层）",
     "agent_tool_report_timeout": "report_generate 外层超时（秒，一次要取多个槽位）",
+    "agent_sandbox_socket": "代码沙箱的 unix socket 路径（须与 compose 命名卷一致）",
+    "agent_sandbox_queue_wait": "沙箱排队最多等几秒，等满即回「沙箱忙」",
+    "agent_sandbox_max_waiters": "沙箱同时排队人数上限；0=只按等待时长兜底",
+    "agent_sandbox_default_timeout": "run_python 的默认超时（秒，硬上限 10）",
+    "agent_run_python_daily_limit": "每个空间每天最多执行几次 run_python（按本地日期切日）",
+    "agent_tool_run_python_timeout": "run_python 外层超时（秒，须盖住排队+执行+读余量）",
+    "agent_subagent_daily_limit": "每个空间每天最多派几次子智能体（按本地日期切日）",
+    "agent_subagent_max_iters": (
+        "子智能体最多跑几轮（工具调用轮次；轮次用尽会再要一轮「只写结论」的收口）"),
+    "agent_subagent_max_seconds": (
+        "子智能体的探索预算（秒）—— 须与轮次成对调；到点会再补一轮「只写结论」的收口"),
+    "agent_tool_run_subagent_timeout": (
+        "run_subagent 外层超时（秒，须大于自身预算 + 收口轮约 25 秒）"),
+    "agent_subagent_max_parallel": (
+        "一次最多并发派几个子智能体（同时是单次调用的任务数上限；1~8）"),
+    "agent_tool_run_subagents_timeout": (
+        "run_subagents 整批外层超时（秒，等于单个子运行的最坏耗时，⛔ 不乘并发数）"),
     "agent_report_narrative_tools": (
         "报告叙述阶段是否允许模型按需检索知识库（只查制度/流程/背景，"
         "⛔ 不取数；本空间可用 tenants.config 的同名键覆盖）"),
@@ -825,7 +871,7 @@ def _apply_of(name: str) -> Apply:
     return "unverified"
 
 
-def _reason_of(name: str, apply: Apply) -> str:
+def _reason_of(name: str, apply: Apply, *, writable: bool) -> str:
     if apply == "bootstrap":
         return "启动期依赖它（端口 / 元库 / 根密钥），只能改 .env 并重启"
     if apply == "restart":
@@ -834,6 +880,14 @@ def _reason_of(name: str, apply: Apply) -> str:
         return "保存后会自动重建对应客户端 / 连接；已登记写后钩子的字段可直接保存"
     if apply == "unverified":
         return "尚未逐项确认读取时机，暂不开放修改（避免「界面说已生效、实际没有」）"
+    if not writable:
+        # 🔴 `hot` 只说明"改了立刻生效"，**不说明"这一页能改"**。两者不是一回事：
+        # 剩下的这几位要么是平台常量（沙箱拓扑、进程数），要么改错会让功能
+        # **静默不可用**（socket 路径改成别的 ⇒ 沙箱永远"未就绪"）。
+        # 不写这一句的话，界面上是「一个值 + 热生效徽章 + 没有输入框 + 为什么不给改
+        # 一个字都没有」—— 与本仓「为空必须给原因」的纪律冲突。
+        return ("读点在调用时（改完确实立刻生效），但**本页未开放修改** —— "
+                "这类字段是平台常量，或改错会让功能静默不可用；请按部署说明在 `.env` 里改")
     return ""
 
 
@@ -853,7 +907,8 @@ def build_registry(field_names) -> dict[str, SettingSpec]:
         out[name] = SettingSpec(
             name=name, group=group, subgroup=_subgroup_of(group, name),
             apply=apply, secret=name in _SECRET,
-            desc=_DESC.get(name, ""), reason=_reason_of(name, apply),
+            desc=_DESC.get(name, ""),
+            reason=_reason_of(name, apply, writable=name in _WRITABLE),
             writable=name in _WRITABLE,
             edit_at=_EDIT_AT.get(name, ""),
         )

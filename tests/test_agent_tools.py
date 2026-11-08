@@ -45,8 +45,17 @@ def _ctx(**kw) -> ToolCtx:
 # ═══════════════════════════════════════════════════════════
 
 def _stub_features(monkeypatch, feats: dict):
+    import octoever.agent.tools as _T
     import octoever.utils.tenant_features as tf
     monkeypatch.setattr(tf, "get_features", lambda _tid: dict(feats))
+    # 🆕 批 4：`run_python` 多一道**空间 opt-in** 闸（缺键 = 关），它不属于"模块闸门"。
+    # 本文件这一族的断言几乎全部是「全模块开 + 无停用 ⇒ 注册表全集」——
+    # 那道闸另有 `tests/test_agent_run_python.py` 专测，这里一律拨到开，
+    # ⛔ 否则每加一个 opt-in 工具就要改十几条与它无关的断言。
+    monkeypatch.setattr(_T, "_run_python_on", lambda _tid: True)
+    # 🆕 批 6a：`run_subagents` 同一条 opt-in 闸（`subagents_parallel_on`，缺键 = 关）。
+    # 理由同上：本族断言是"注册表全集"，那道闸另有 `tests/test_agent_subagent.py` 专测。
+    monkeypatch.setattr(_T, "_subagents_parallel_on", lambda _tid: True)
 
 
 def _stub_tools_off(monkeypatch, off=()):
@@ -123,6 +132,22 @@ MODULE_BUILTINS = {
               # `space_toggleable` 天然放行。它与 `load_skill` **同门**：
               # 准入用的是同一个 `card.mounted_ids`，两处不会错位。
               "read_skill_file",
+              # 🆕 结果集运算（`docs/agent-compute-sandbox-design.md` §3）：
+              # 三个**纯只读**的确定性加工，操作对象是本次 run 的登记簿
+              # （`ctx.query_results`）。归 agent 桶但必须排在本桶尾部两件
+              # 产文件工具之前 —— `test_agent_file_export.py` 钉死了 `[-2:]`。
+              "dataset_join", "dataset_filter", "dataset_aggregate",
+              # 🆕 批 4：**空间 opt-in 才装**（`agent_config["run_python_on"]`，缺键 = 关）。
+              # 它列在这里是因为本表描述的是"全模块开 + 全部 opt-in 都开"的全集；
+              # ⛔ 别把它读成"默认就装" —— 判据在 `tests/test_agent_run_python.py`。
+              "run_python",
+              # 🆕 阶段 3：子智能体。与 `run_python` **相反**，它**默认装**（只读 +
+              # 日配额 + 4 轮/60 秒硬上限）；判据在 `tests/test_agent_subagent.py`。
+              "run_subagent",
+              # 🆕 批 6a：并行派发。**空间 opt-in 才装**（`subagents_parallel_on`，
+              # 缺键 = 关）。与 `run_python` 一样列在这里是因为本表描述的是
+              # "全模块开 + 全部 opt-in 都开"的全集；判据在 `test_agent_subagent.py`。
+              "run_subagents",
               # 🆕 导出批：**第四个非只读**的内置工具（`needs_approval=True` +
               # `write_op="create"` 两把钥匙齐才装配得上）。归 `agent` 是**结构性**
               # 的：它写的是会话附件目录（`agent_attach/{conversation_id}/`），

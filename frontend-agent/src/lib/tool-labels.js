@@ -64,6 +64,27 @@ export const TOOL_LABELS = {
   load_skill:              '展开技能正文',
   read_skill_file:         '读技能附件',
   report_generate:         '生成报告',
+  // 🆕 2026-11-08 结果集运算（`docs/agent-compute-sandbox-design.md` §3）：
+  // 三个都作用于**本次运行已有结果的编号**，标签要说清"在已有结果上再加工"，
+  // ⛔ 别写成「查询」「统计」那种会读成"又去查了一次库"的词。
+  dataset_join:            '关联两份结果',
+  dataset_filter:          '筛选结果',
+  dataset_aggregate:       '汇总结果',
+  // 🆕 2026-11-08 代码执行（`docs/agent-compute-sandbox-design.md` §4）：它跑一段真代码，
+  // 产物作为文件留在对话里。标签用动词短语，⛔ 别写成「代码沙箱」——那是**功能名**，
+  // 步骤条上用户要看的是"这一步在干什么"。
+  // 🔴 真正的警告不靠这个标签：它是 `write_op="create"` + `replayable=False`
+  // ⇒ 批准条走「不可撤销」那一档；而且**装配还多一道空间 opt-in**（超管开、缺键=关）。
+  run_python:              '执行代码',
+  // 🆕 2026-11-08 子智能体（`docs/agent-compute-sandbox-design.md` §5.1）：派一个
+  // 独立上下文的小助手去做一件聚焦的子任务，只把摘要带回来。
+  // ⚠️ 标签要说清"**派**出去"（这是一个动作，不是"子智能体"这个名词）：步骤条上
+  // 用户看到的是"这一步在干什么"。⛔ 别写成「委派任务」——那会读成"把当前任务交给它"。
+  run_subagent:            '派个子智能体',
+  // 🆕 批 6a：并行派发。标签必须与单发**一眼可分**（用户要知道"这一步同时开了几路"），
+  // 但不要写成「批量委派」——那读起来像"把当前任务整体交出去"。
+  // ⚠️ 真实并发数由平台设置决定，标签里 ⛔ 不写死数字。
+  run_subagents:           '同时派多个子智能体',
 }
 
 export function labelOf(name) { return TOOL_LABELS[name] || name }
@@ -93,12 +114,24 @@ export const TOOL_GROUPS = {
   extraction_run:          '采集',
   report_generate:         '报告',
   file_export:             '报告',
+  // 🆕 结果集运算：用户找它们时想的是"把这个数再算一下" ⇒ 归「数据查询」。
+  dataset_join:            '数据查询',
+  dataset_filter:          '数据查询',
+  dataset_aggregate:       '数据查询',
+  // 🆕 代码执行与 `dataset_*` 是同一件事的两档（「在已有结果上再加工」）⇒ 归同一组。
+  run_python:              '数据查询',
   kb_search:               '系统',
   kb_list:                 '系统',
   schema_reindex:          '系统',
   notifications_list:      '系统',
   load_skill:              '系统',
   read_skill_file:         '系统',
+  // 🆕 子智能体归「系统」：它不取数、不出文件，用户找它时想的是"调度这件事本身"
+  // （与 `notifications_list` / `load_skill` 同一类元能力）。⛔ 别归「数据查询」——
+  // 那里全是"直接拿到数"的工具，而这个拿到的是**另一个智能体的话**。
+  run_subagent:            '系统',
+  // 🆕 批 6a：与单发同组（用户找它时想的都是"调度这件事本身"）。
+  run_subagents:           '系统',
 }
 
 /** 展示顺序。⚠️ 不在表里的组名由调用方追加到末尾（⛔ 不能让那几条整组消失）。 */
