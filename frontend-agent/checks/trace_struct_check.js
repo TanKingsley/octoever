@@ -106,6 +106,18 @@ const MUTATIONS = [
     [['.trace-panel .tp-stat.hot b{color:var(--c-danger-text)}',
       '.trace-panel .tp-stat.hot b{color:var(--c-danger)}']],
     '危险态的数字'],
+  // 🆕 2026-11-08：执行时序堆叠条的连续性（用户报"看上去断断续续"）。
+  ['U16 🔴 段又加回各自的圆角 —— 接缝处上下各留一个底色缺口，整条读成虚线'
+    + '（不报错、不缺元素、build 全绿）',
+    '../src/octoever/static/css/agent.css',
+    [['min-width:1px;border-radius:0;', 'min-width:1px;border-radius:var(--radius-code);']],
+    '无圆角'],
+  ['U17 🔴 段宽改回各自除法（起点/终点不再共用同一个边界值）'
+    + '—— 亚像素取整不一致时接缝漏 1px 底色，表现为"断断续续"',
+    'src/components/TracePanel.vue',
+    [['width: Math.max(0.35, (rt - l) / scale * 100) + 0.05,',
+      'width: Math.max(0.35, s.ms / scale * 100),']],
+    '同一对边界值'],
 ]
 
 // 可选 argv[2] / argv[3]：指向**副本**做变异验证用（默认读仓库里的那两个文件）
@@ -425,6 +437,28 @@ console.log('── TracePanel.vue ──')
   assert(/color:var\(--c-danger-text\)/.test(hotBRule),
     '③ 🔴 危险态的数字是 `var(--c-danger-text)`（实际规则：' + JSON.stringify(hotBRule)
     + '）—— ⛔ 不是 `var(--c-danger)`：后者压 `--c-danger-light` 浅 3.44:1 / 深 1.86:1')
+
+  /* 🆕 2026-11-08 · 执行时序的堆叠条必须**看上去是连续的**（用户原话：
+     「看上去断断续续的，我需要的是看上去虽然拼接在一起，但是是连续的，只是颜色有分层」）。
+     病根是**每段各给一个圆角**：相邻两段的圆角在接缝处上下各留一个底色缺口，
+     整条就读成虚线。⇒ 段必须是无圆角矩形，圆角只由轨道自己给
+     （`border-radius` + `overflow:hidden` 裁出两端的圆头）。
+     另一条：段起点/宽度必须由**同一对边界值**算出（上段右端 === 下段左端），
+     各自独立除法在亚像素上取整不一致时会漏 1px 底色 —— 同样只表现为"断断续续"，
+     不报错、build 全绿、没有任何别的检查看得见。 */
+  const segRule = ruleOf('.trace-panel .tp-tl-seg')
+  assert(/border-radius:0/.test(segRule),
+    '④ 执行时序的段是**无圆角**矩形（实际规则：' + JSON.stringify(segRule) + '）—— '
+    + '每段一个圆角会在接缝处漏出底色，整条读成"断断续续"')
+  const trackRule = ruleOf('.trace-panel .tp-tl-track')
+  assert(/overflow:hidden/.test(trackRule) && /border-radius:/.test(trackRule),
+    '⑤ 轨道自己带圆角 + `overflow:hidden` ⇒ 两端的圆头由轨道裁出来（实际：'
+    + JSON.stringify(trackRule) + '）')
+  const tpSrc = fs.readFileSync(path.join(ROOT, 'src/components/TracePanel.vue'), 'utf8')
+  assert(/left:\s*l\s*\/\s*scale\s*\*\s*100/.test(tpSrc)
+    && /\(rt\s*-\s*l\)\s*\/\s*scale\s*\*\s*100/.test(tpSrc),
+    '⑥ makeTl 的段起点/宽度由**同一对边界值**（`l` / `rt - l`）算出'
+    + '—— 各自独立除法会在亚像素上取整不一致，接缝漏底色')
 }
 
 console.log('── AgentConfigPanel.vue（步 3c 的两个行上标记）──')

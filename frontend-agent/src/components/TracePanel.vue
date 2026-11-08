@@ -539,18 +539,24 @@ function makeTl(groups) {
   const scale = Math.max(...rounds.map(r => r.ms)) || 1
   const ordered = isDur ? rounds.slice().sort((a, b) => b.ms - a.ms) : rounds
   const rows = ordered.map((r, i) => {
-    let segAt = 0
-    const segs = r.segs.map(s => {
-      const o = {
-        ...s,
-        left: segAt / scale * 100,
-        width: Math.max(0.35, s.ms / scale * 100),
-        // 🔴 悬浮提示**只报段是什么**，不报时间（时间只上标题那一处，见函数头）。
-        tip: s.model ? '模型' : s.tool,
-      }
-      segAt += s.ms
-      return o
+    /* 🔴 相邻段**共用同一个边界值**（上段的右端 === 下段的左端）：左端一次累加、
+       宽度由两个边界相减得到。⛔ 不要各自算 `segAt/scale` 与 `ms/scale` ——
+       两次独立除法在亚像素上取整不一致时，接缝会漏出 1px 底色，整条就读成断开的。
+       末尾再叠 0.05%（约半个像素）把浮点缝盖住；超出的部分由轨道的
+       `overflow:hidden` 裁掉。 */
+    let acc = 0
+    const bounds = r.segs.map(s => {
+      const l = acc
+      acc += s.ms
+      return { s, l, rt: acc }
     })
+    const segs = bounds.map(({ s, l, rt }) => ({
+      ...s,
+      left: l / scale * 100,
+      width: Math.max(0.35, (rt - l) / scale * 100) + 0.05,
+      // 🔴 悬浮提示**只报段是什么**，不报时间（时间只上标题那一处，见函数头）。
+      tip: s.model ? '模型' : s.tool,
+    }))
     return {
       key: r.key, i, segs,
       label: r.iter === null ? '轮次未知' : ('第 ' + (r.iter + 1) + ' 轮'),

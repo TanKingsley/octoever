@@ -250,6 +250,20 @@ def test_子智能体配额与超时可写且热生效():
         assert spec.writable, f"{name} 是 hot 却没进 `_WRITABLE`（界面改不动）"
 
 
+def test_对话推送配额可写且外层超时只读():
+    """🆕 2026-11-08：配额在 `_send_notification` 每次调用现读 ⇒ hot + 可写（成本旋钮）。
+
+    ⚠️ 外层超时**刻意不可写**：它必须盖住最多 10 人逐个发送（每人单封最长 10s）；
+    在界面上改小 ⇒ 工具被外层掐断、用户只看到半截结果，而这**不报错**。
+    """
+    quota = SPECS["agent_notify_daily_limit"]
+    assert quota.apply == "hot", "配额读点在调用时，不该标 " + quota.apply
+    assert quota.writable, "配额是 hot 却没进 `_WRITABLE`（界面改不动）"
+    outer = SPECS["agent_tool_notify_timeout"]
+    assert outer.apply == "hot", "外层超时的读点也在调用时"
+    assert not outer.writable, "外层超时是部署常量，不该开放修改（改小会静默掐断）"
+
+
 def test_外层超时盖得住子智能体自身预算():
     """预算三件套必须满足 `外层 > 自身秒数 + 收口轮`，否则最贵的那一步被掐在门外：
     外层先超时 ⇒ `_run_subagent` 连收口轮都来不及跑，用户看到的还是空手。

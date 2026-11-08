@@ -152,6 +152,12 @@ MODULE_BUILTINS = {
               # `write_op="create"` 两把钥匙齐才装配得上）。归 `agent` 是**结构性**
               # 的：它写的是会话附件目录（`agent_attach/{conversation_id}/`），
               # 那个桶属于本模块。
+              # 🆕 对话推送批：**默认装的写工具**（`needs_approval=True` +
+              # `write_op="notify"` 两把钥匙齐）。它多一道**按入参**的闸：
+              # `approval_if` 在 `to` 里有别人时才落待决行 —— ⚠️ 装配闸门**不看**
+              # 那个谓词（看它会让"发给自己"在界面上都没有 chip）。
+              # 位置在 `file_export` **之前**：`test_agent_file_export.py` 钉死尾部。
+              "send_notification",
               "file_export",
               # 🆕 B1a：报告生成。**第五个 `readonly=False`**（两把钥匙齐才装配），
               # 且它多一道闸：模板表为空时**不装**（`tools.py::_report_templates_available`）。

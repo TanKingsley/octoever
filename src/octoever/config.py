@@ -529,6 +529,17 @@ class Settings(BaseSettings):
     # 🔴 它是**成本闸**，不是安全边界：子智能体只允许只读工具，但每一次都真的
     # 花模型调用与工具调用 ⇒ 无限派 = 一次提问把账单翻几倍。
     agent_subagent_daily_limit: int = 20
+    # 🆕 对话推送批（`send_notification`）：每个空间**每天**最多成功送达几人。
+    # 🔴 它是**滥用闸**，不是安全边界（安全边界是「发给别人必审批」+ 收件人限本空间）：
+    # 超了整次调用直接拒绝并说明，⛔ 不做"发一半"。
+    # 计数口径 = **成功送达的收件人数**（站内 + 站外只算一个人一次，⛔ 不按渠道乘）。
+    # 读点在 `agent/tools.py::_send_notification` 每次调用现读。
+    agent_notify_daily_limit: int = 50
+    # `send_notification` 的外层超时（秒）。⛔ 别沿用 `agent_tool_kb_timeout`：
+    # 邮件腿是 smtplib 同步发送，`send_single` 内部单封最多 10s；一次最多
+    # `tools.py::MAX_NOTIFY_RECIPIENTS`(10) 人 ⇒ 最坏 100s。
+    # ⚠️ 与收件人上限是**同一个预算的两半**，改一边要重算另一边。
+    agent_tool_notify_timeout: float = 120.0
     # 🆕 2026-11-08：子运行的**轮次上限**（同时是"模型没填 max_iters 时的默认值"）。
     # 它**不再是平台常量**：递归已被两道防线堵死（白名单里没有 `run_subagent`
     # + `subagent_depth`），所以这里只是**成本旋钮**，与父智能体的 `agent_max_iters`

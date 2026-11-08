@@ -177,6 +177,9 @@ _HOT = {
     # 🆕 代码沙箱配额：`agent/tools.py::_run_python` 每次调用现读
     "agent_run_python_daily_limit",
     "agent_tool_run_python_timeout",
+    # 🆕 对话推送：配额在 `agent/tools.py::_send_notification` 每次调用现读；
+    # 外层超时走 `TOOL_TIMEOUT_SETTING` → `loop.py::_tool_timeout`（每次调用现取）
+    "agent_notify_daily_limit", "agent_tool_notify_timeout",
     # 🆕 子智能体：配额 / 轮次 / 时长 / 外层超时都在 `agent/tools.py::_run_subagent`
     # 每次调用现读（`_subagent_budget()`）
     "agent_subagent_daily_limit", "agent_tool_run_subagent_timeout",
@@ -279,6 +282,11 @@ _WRITABLE = {
     # （`tests/test_settings_registry.py`），插进去会让那条变异找不到原文
     # （"原文校验不过" = 变异变成空操作，判据静默失效）。
     "agent_subagent_max_parallel", "agent_tool_run_subagents_timeout",
+    # 🆕 对话推送：配额在 `agent/tools.py::_send_notification` 每次调用现读 ⇒ 可写
+    # （成本旋钮，与子智能体配额同档）。
+    # ⚠️ 外层超时 `agent_tool_notify_timeout` **刻意不可写**：它必须盖住最多 10 人
+    # 逐个发送（每人单封最长 10s），改小 ⇒ 工具被外层掐断、用户只看到半截结果。
+    "agent_notify_daily_limit",
     # 🆕 叙述阶段动态检索（读点在 `report/enrich.py::tools_enabled`，改完即生效）
     "agent_report_narrative_tools",
     # 🆕 2026-11-06 报告链预算 —— 同 `_HOT`，改完即生效
@@ -540,6 +548,10 @@ _DESC: dict[str, str] = {
     "agent_sandbox_default_timeout": "run_python 的默认超时（秒，硬上限 10）",
     "agent_run_python_daily_limit": "每个空间每天最多执行几次 run_python（按本地日期切日）",
     "agent_tool_run_python_timeout": "run_python 外层超时（秒，须盖住排队+执行+读余量）",
+    "agent_notify_daily_limit": (
+        "每个空间每天最多成功推送到几人（按本地日期切日；一次多收件人按人数计）"),
+    "agent_tool_notify_timeout": (
+        "send_notification 外层超时（秒，须盖住最多 10 人的逐个发送）"),
     "agent_subagent_daily_limit": "每个空间每天最多派几次子智能体（按本地日期切日）",
     "agent_subagent_max_iters": (
         "子智能体最多跑几轮（工具调用轮次；轮次用尽会再要一轮「只写结论」的收口）"),

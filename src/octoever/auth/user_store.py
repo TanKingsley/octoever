@@ -340,14 +340,19 @@ class UserStore:
             session.close()
 
     def get_by_email(self, email: str) -> User | None:
+        """按邮箱找账号。🔴 **大小写不敏感** —— 邮箱不是标识符，用户会随手改大小写；
+        精确比较会让「Bob@X.com」查不到「bob@x.com」，症状是"这个邮箱没注册过"。"""
         from ..models.base import get_meta_session
         from ..models.core import User as UserModel
+        from sqlalchemy import func
 
-        if not email:
+        want = str(email or "").strip().lower()
+        if not want:
             return None
         session = get_meta_session()
         try:
-            row = session.query(UserModel).filter(UserModel.email == email).first()
+            row = session.query(UserModel).filter(
+                func.lower(UserModel.email) == want).first()
             return self._orm_to_user(row) if row else None
         finally:
             session.close()

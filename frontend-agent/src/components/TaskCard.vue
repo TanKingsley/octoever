@@ -61,6 +61,11 @@
         <span v-if="priorFiles(d)">；本轮已生成 {{ priorFiles(d) }} 份，这将是第 {{ priorFiles(d) + 1 }} 份，之前的不覆盖。</span>
         <span v-else>；这是本轮第 1 份，批准后会在「文件」里新增，不覆盖已有的。</span>
       </div>
+      <!-- 🆕 对话推送：说清**这一条会发给谁**（发错人比导错文件更难挽回，且撤销不了）。
+           认不出的工具回空串 ⇒ 整行不渲染（与「将生成」同一条口径：缺事实不编）。 -->
+      <div v-if="notifyTarget(d)" class="tk-meta">
+        <span>将发给：<strong>{{ notifyTarget(d) }}</strong></span>
+      </div>
       <!-- 🔴 入参是**模型的提议**，按不可信文本渲染（与工具结果同一个口径）：
            用插值而不是 `v-html`，绝不把模型给的内容当标记解析。 -->
       <pre class="tk-args">{{ argsText(d) }}</pre>
@@ -497,6 +502,27 @@ function exportTarget(d) {
     return period ? '报告 ' + id + ' · ' + period : '报告 ' + id
   }
   return ''
+}
+
+/** 这一步**会发给谁**（对话推送的后果）。答的是"这一次"，⛔ 不是"能发给谁"。
+ *
+ *  `to` 缺省 / 只有 `@self` ⇒ 「你自己」（服务端同一条默认）；
+ *  写成用户名或注册邮箱都原样显示（邮箱反查是**服务端**的事，卡片不猜它属于谁）。
+ *
+ *  ⚠️ 认不出的工具返回空串 ⇒ 那一行**整段不渲染**：缺事实时不编一句后果。
+ *  ⚠️ 收件人写法不是字符串 ⇒ 如实说「写法有误」，⛔ 不退回「你自己」（那等于
+ *    替模型的错误背书，用户会以为只发给自己、其实是整次失败）。 */
+function notifyTarget(d) {
+  const a = (d && d.args) || {}
+  const tool = String((d && d.tool) || '')
+  if (tool !== 'send_notification') return ''
+  const raw = a.to
+  const items = Array.isArray(raw) ? raw : (raw == null ? [] : [raw])
+  const names = items.filter(x => typeof x === 'string' && x.trim())
+                     .map(x => x.trim()).filter(x => x !== '@self')
+  const bad = items.some(x => typeof x !== 'string' || !x.trim())
+  const who = names.length ? names.join('、') : (bad ? '（收件人写法有误）' : '你自己')
+  return a.attachment_id ? who + '（含附件）' : who
 }
 
 /** 本轮**已经生成过几份**（服务端按任务现算的 `prior_approved`）。

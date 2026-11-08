@@ -209,6 +209,12 @@ _SUBAGENTS_PARALLEL_SUBKEY = "subagents_parallel_on"
 #: 两者是两种成本（一个是沙箱 CPU，一个是模型调用），合用一个计数器会让
 #: "今天跑过 3 次代码"变成"不能再派子智能体"——对用户完全不可解释。
 _SUBAGENT_DAY_SUBKEY = "subagent_day"
+#: 🆕 对话推送批（`send_notification`）：**当日成功送达人数**，与前两个计数器
+#: **分开记账** —— 推送是"对外发消息"，它的滥用形态（刷屏）与沙箱 CPU / 模型调用
+#: 都不是一回事，合成一个计数器会让用户看到"今天已经跑过 3 次代码，不能再发消息"。
+#: ⚠️ 与另外两个不同，本子键**每次调用可能一次 +N**（N = 收件人数）；
+#: 判上限与自增仍在同一把锁里（`_take_daily_quota(..., n=N)`）。
+_NOTIFY_DAY_SUBKEY = "notify_day"
 
 #: **输出预留系数**（批 9）：闸门判的是「输入估算 + 预留 ≤ 上限」，⛔ 不是"输入 ≤ 上限"。
 #: 发模型的是输入，而回复要占输出额度（`llm_max_tokens` = 8192，且**工具调用的参数
@@ -852,8 +858,23 @@ class AgentConfigStore(TenantConfigStoreMixin):
         """
         return self._take_daily_quota(tenant_id, _SUBAGENT_DAY_SUBKEY, limit, day)
 
+    @_config_locked
+    def take_notify_quota(self, tenant_id: str, limit: int, n: int = 1, *,
+                          day: str = "") -> tuple[bool, int, int]:
+        """尝试占用**当日 N 个**推送名额，返回 `(是否放行, 已用, 上限)`。
+
+        🔴 **全有或全无**：`n` 个名额要么一起占上，要么一个都不占（`used` 原样返回）。
+        这正是推送要的语义 —— 一次调用打给 3 个人，第 3 个才发现超额时
+        前两个人已经收到信了，那种"发一半"比整次拒绝更糟（用户无法解释给收件人）。
+
+        ⚠️ `n <= 0` 当作 1（调用方已归一化，这里只是防呆）。
+        口径与 `take_run_python_quota` 逐字相同，差别只有记账子键与"一次可占多个"。
+        """
+        return self._take_daily_quota(tenant_id, _NOTIFY_DAY_SUBKEY, limit, day,
+                                      n=max(1, int(n)))
+
     def _take_daily_quota(self, tenant_id: str, subkey: str, limit: int,
-                          day: str) -> tuple[bool, int, int]:
+                          day: str, n: int = 1) -> tuple[bool, int, int]:
         """**日配额的唯一实现**：读-判-自增-写，全在调用方的租户锁里。
 
         🔴 判上限与自增**必须在同一把锁里完成**（`_config_locked` + `FOR UPDATE`）：
@@ -886,9 +907,12 @@ class AgentConfigStore(TenantConfigStoreMixin):
                 raw = rec.get("used")
                 if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
                     used = raw
-            if used >= cap:
+            # ⚠️ `n` 在**判上限之前**就并进比较：`used + n > cap` 即整次拒绝，
+            # 且**一个都不占**（调用方拿到的是真实的 `used`，可以如实告诉用户还剩几个）。
+            want = max(1, int(n))
+            if used + want > cap:
                 return False, used, cap
-            used += 1
+            used += want
             _merge_block(cfg, {subkey: {"date": today, "used": used}})
             self._save_config(session, row, cfg)
             return True, used, cap

@@ -3296,16 +3296,39 @@ def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
                 pass
 
 
-def _needs_approval(specs: list[ToolSpec], tc: ToolCall) -> bool:
-    """这个调用要不要**先问人**（`ToolSpec.needs_approval`）。
+def _needs_approval(specs: list[ToolSpec], tc: ToolCall,
+                    ctx: ToolCtx | None = None) -> bool:
+    """这个调用要不要**先问人**（`ToolSpec.needs_approval` ∧ `approval_if`）。
 
     🔴 工具名在注册表里找不到 ⇒ **`False`**：那是模型编出来的名字（它自己的错），
     `_run_one_tool` 会回喂一句「没有名为 X 的工具」。给它生成待决行 = 让用户去批准
     一个**根本不存在的工具**，而他批完什么也不会发生。
+
+    🆕 对话推送批：`needs_approval` 之后还有一道**按入参**的谓词
+    （`ToolSpec.approval_if`）—— 「发给自己不等，发给别人必停」正是靠它。
+    🔴 两条纪律：
+    · `approval_if is None` ⇒ **直接返回 `needs_approval`**，与加这个字段之前逐字节相同；
+    · 谓词**抛异常 ⇒ 当作要审批**（fail-closed）。"猜不到"的代价是多点一次头，
+      猜错成"不用问"的代价是一次没人点头的外发。
+
+    ⚠️ 回放那条路（`_run_one_tool` 里的 `deny_approval`）**不经过本函数**，
+    仍然只看 `needs_approval` —— 无人值守的回放没有"批准"这个动作，谓词帮不上忙。
     """
     name = str(tc.get("name") or "")
     spec = next((s for s in specs if s.name == name), None)
-    return bool(spec is not None and spec.needs_approval)
+    if spec is None or not spec.needs_approval:
+        return False
+    pred = spec.approval_if
+    if pred is None:
+        return True
+    raw = tc.get("args") or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    try:
+        return bool(pred(raw, ctx))  # type: ignore[arg-type]  # ctx=None 只可能来自测试
+    except Exception as e:  # noqa: BLE001 —— 见 docstring：fail-closed
+        logger.warning(f"[agent] approval_if 判定失败（按需要审批处理）: {e}")
+        return True
 
 
 async def _apply_policy_deny(deny, *, store, row, task_id: str, tc: ToolCall) -> None:
@@ -3645,7 +3668,7 @@ async def _run_round_calls(*, acc, i: int, specs, ctx, emit, store, task_id,
         # 因此漏网：`_run_one_tool` 里有对应的一支把它判成拒绝
         # （判据同一个 `needs_approval` 字段），且那一步**先于** handler。
         # ⛔ 别把这里改成"跳过就等于不管" —— 那会让回放真去跑 `crawl_run`。
-        if controllable and not deny_approval and _needs_approval(specs, tc):
+        if controllable and not deny_approval and _needs_approval(specs, tc, ctx):
             await _stop_for_approval(store, task_id, tc, row)
         if controllable:
             out, ok, elapsed_ms, attempts = await _race_tool_call(

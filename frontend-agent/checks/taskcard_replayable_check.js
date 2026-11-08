@@ -237,6 +237,30 @@ if (exportLines.length === 1) {
     '④ 已有 N 份时说「这将是第 N+1 份」（⛔ 不是重复说 N）')
 }
 
+// ══ ⑤ 🆕 2026-11-08：对话推送的卡片要**说清发给谁** ════════════════════════
+// 发错人撤销不了（站内已写、邮件已出），而待决行上只有一个英文标识符 + 原始 JSON
+// ⇒ 批准那一刻看不到"这条会到谁手里"。判据与「将生成」同构：脚本算、模板挂闸门。
+assert(!!fns.notifyTarget, '⑤ 脚本里有 notifyTarget 函数（答"这一条会发给谁"）')
+if (fns.notifyTarget) {
+  assert(/d\.args/.test(fns.notifyTarget) && /d\.tool/.test(fns.notifyTarget),
+    '⑤ notifyTarget 读的是 `d.args` / `d.tool`（服务端送来的待决行本身）')
+  // 🔴 只认这一条工具：别的写工具（导出 / 采集 / 建提取任务）没有"收件人"这回事。
+  assert(/send_notification/.test(fns.notifyTarget),
+    '⑤ notifyTarget 只认 send_notification（⛔ 不能对所有写工具都挂一句"将发给"）')
+  assert(/return\s*''/.test(fns.notifyTarget),
+    '⑤ notifyTarget 对认不出的工具回空串（缺事实时不编后果）')
+  assert(/@self/.test(fns.notifyTarget),
+    '⑤ notifyTarget 把 `@self` 当成「你自己」（与服务端同一默认）')
+}
+const notifyLines = metaLine.filter(n => /notifyTarget\s*\(/.test(propSource(n, 'if') || ''))
+assert(notifyLines.length === 1,
+  `⑤ 唯一一行「将发给」文案，且闸门是 notifyTarget(...)（找到 ${notifyLines.length}）`)
+if (notifyLines.length === 1) {
+  let text = ''
+  walk(notifyLines[0], n => { if (n.type === TEXT) text += n.content })
+  assert(/将发给/.test(text), '⑤ 那一行写着「将发给：<收件人>」')
+}
+
 // ── 收尾 ────────────────────────────────────────────────────────────────────
 console.log(ok.map(m => '  ✓ ' + m).join('\n'))
 if (fail.length) {
@@ -317,4 +341,11 @@ const MUTATIONS = [
    [["return typeof n === 'number' && n > 0 ? n : 0",
      "return typeof n === 'number' && n > 0 ? n : 1"]],
    '读不到的回落值是 0'],
+
+  // 🆕 2026-11-08 · 对话推送。打的是"认不认工具"：去掉工具判断后，每张审批卡
+  //    都会多一句编出来的收件人（导出卡上写"将发给：你自己"）。
+  ['M12 「将发给」对所有工具都渲染（缺事实时谎报收件人）',
+   'src/components/TaskCard.vue',
+   [["  if (tool !== 'send_notification') return ''", '']],
+   'notifyTarget 只认 send_notification'],
 ]

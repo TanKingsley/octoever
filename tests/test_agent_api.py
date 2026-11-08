@@ -167,12 +167,15 @@ def test_tools_endpoint_lists_available(_user, monkeypatch):
         # 🆕 阶段 3：子智能体**默认装**（只读白名单 + 日配额 + 4 轮/60 秒硬上限）。
         # ⚠️ 它与 `run_python` 相邻却不同档：那个要超管在空间里 opt-in 才出现。
         "run_subagent",
+        # 🆕 对话推送：与 `file_export` 同桶，但必须排在它**之前** ——
+        # `test_agent_file_export.py` 钉死了尾部顺序 `[file_export, report_generate]`。
+        "send_notification",
         "file_export", "report_generate"]
-    assert body["count"] == 26
-    # 写工具**如实**标出来（**五个**），其余全部只读
+    assert body["count"] == 27
+    # 写工具**如实**标出来（**六个**），其余全部只读
     assert [t["name"] for t in body["tools"] if not t["readonly"]] == [
-        "schema_reindex", "crawl_run", "extraction_run", "file_export",
-        "report_generate"], (
+        "schema_reindex", "crawl_run", "extraction_run", "send_notification",
+        "file_export", "report_generate"], (
         "写工具的 readonly 标志没有如实回传（前端据此标「写操作」）")
     assert body["note"] == ""
 

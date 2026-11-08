@@ -85,6 +85,11 @@ export const TOOL_LABELS = {
   // 但不要写成「批量委派」——那读起来像"把当前任务整体交出去"。
   // ⚠️ 真实并发数由平台设置决定，标签里 ⛔ 不写死数字。
   run_subagents:           '同时派多个子智能体',
+  // 🆕 对话推送（`docs/agent-notify-tool-design.md`）：把一条消息真的发到人手里
+  // （站内铃铛 / 邮件 / 该用户启用的企微等）。
+  // ⚠️ 标签只说**动作**（「发消息给同事」），⛔ 别写成「推送」——那是个技术名词，
+  // 用户看不出"会发到谁的手机/邮箱上"。发给别人时批准条会先停一下。
+  send_notification:       '发消息给同事',
 }
 
 export function labelOf(name) { return TOOL_LABELS[name] || name }
@@ -132,6 +137,9 @@ export const TOOL_GROUPS = {
   run_subagent:            '系统',
   // 🆕 批 6a：与单发同组（用户找它时想的都是"调度这件事本身"）。
   run_subagents:           '系统',
+  // 🆕 对话推送：与 `notifications_list` 一样是**把人/消息接通**的元能力，
+  // 不取数、不出文件 ⇒ 归「系统」。⛔ 别归「数据查询」（那组全是直接拿到数的）。
+  send_notification:       '系统',
 }
 
 /** 展示顺序。⚠️ 不在表里的组名由调用方追加到末尾（⛔ 不能让那几条整组消失）。 */

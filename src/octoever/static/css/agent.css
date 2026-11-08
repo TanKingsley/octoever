@@ -2148,7 +2148,13 @@ input,select,textarea,button{font-family:inherit}
   white-space:nowrap;color:var(--c-text-secondary)}
 .trace-panel .tp-tl-track{position:relative;flex:1;min-width:0;height:8px;overflow:hidden;
   border-radius:var(--radius-pill);background:var(--c-border-light)}
-.trace-panel .tp-tl-seg{position:absolute;top:0;bottom:0;min-width:1px;border-radius:var(--radius-code);
+/* 🔴 2026-11-08 用户订正：段与段之间**必须是连续的**——看上去像一条整条，
+   ⛔ 不要一段一个圆角（相邻两段的圆角会在接缝处留下上下两个底色缺口，
+   整条就读成"断断续续"）。圆角只由轨道自己给（`.tp-tl-track` 的
+   `border-radius` + `overflow:hidden` 会裁出两端的圆头）。
+   段内仍可能因亚像素取整出现 1px 发丝缝 ⇒ 下一段起点恒等于上一段终点
+   （`makeTl` 里用**共享边界值**算 left/width），外加 0.05% 的重叠把它盖住。 */
+.trace-panel .tp-tl-seg{position:absolute;top:0;bottom:0;min-width:1px;border-radius:0;
   background:var(--c-accent);transition:left .15s,width .15s}
 .trace-panel .tp-tl-seg.model{background:color-mix(in srgb,var(--c-accent) 38%,var(--c-surface))}
 .trace-panel .tp-tl-seg.fail{background:var(--c-danger)}

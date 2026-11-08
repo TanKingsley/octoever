@@ -4563,6 +4563,394 @@ FILE_EXPORT = ToolSpec(
 )
 
 
+# ── 🆕 对话推送批：`send_notification`（把一条消息真的发出去）──────────
+#
+# 设计稿 `docs/agent-notify-tool-design.md`。
+#
+# 🔴 它存在的理由：在此之前**没有一个内置工具能把消息发到人手里** ——
+# `notifications_list` 只读，`file_export` / `report_generate` 只把文件放进会话。
+# 用户在对话里说「发我邮箱」，模型只能如实回「这项能力本空间没有」。
+#
+# ## 三条腿，各有各的判据
+#
+# | 腿 | 实现 | 判据 |
+# |---|---|---|
+# | 站内铃铛 | `alerts/inbox.py::NotificationInbox` | 恒发（除写入失败） |
+# | 邮件 | `EmailScheduler.send_single`（与报告送达**同一个**） | 收件人**填了 `users.email`** 才发 |
+# | 企微/飞书/Webhook/短信 | `AlertStore.resolve_instances(owner_user_id=收件人)` + `send_alert_to_channels` | 该用户**自己启用**了那一类个人渠道才发 |
+#
+# 🔴 **邮件腿不走 `alerts/senders.py::_send_email`**，理由不是偏好：
+# 那个发送器只读 `channel.config`（渠道实例里的 SMTP 字段），**没有 `.env` 回落**；
+# 实测本机 `default` 空间的 email 渠道 `config={}`、个人实例全是 `enabled=0`
+# ⇒ 走那条路会稳定回「SMTP 未配置」，而报告邮件今天**是通的**（同一个租户的
+# `EmailScheduler` 从 `.env` 取到了 smtp.yeah.net:465）。也就是说：
+# 用户看到的「报告发得出去、对话发不出去」正是这两条腿的分叉造成的。
+# ⚠️ 代价如实登记：告警渠道里那套「租户级 SMTP 借给个人实例」的合并逻辑
+# （`_personal_email_config`）我们**不用** —— 它解决的是"每个人各收一份告警"，
+# 而这里收件人是按 `users.email` 直接定的，不需要个人实例。
+#
+# ## 🔴 审批：发给**别人**才停（`ToolSpec.approval_if`）
+#
+# 装配仍是两把钥匙（`needs_approval=True` **且** `write_op ∈ WRITE_OPS`），
+# 而"这一次要不要停"由谓词按 `to` 判。⛔ 别把 `needs_approval` 降成 False：
+# 那会让工具**整个装不上**（`space_toggleable`），而不是"自发时不问"。
+
+#: 正文上限（字符）。一封 IM / 一封邮件的合理长度；更长的东西应该走 `file_export`
+#: 做成附件，⛔ 不要靠调大这个值来"发长文"（它会挤掉收件人自己的上下文）。
+MAX_NOTIFY_TEXT = 2000
+
+#: 一次最多发给几个人。🔴 与 `agent_tool_notify_timeout`(120s) 是**同一个预算的两半**：
+#: 邮件腿每人最坏 10s（`send_single` 内部 timeout）⇒ 10 人 = 100s，留 20s 余量。
+#: 改这里要重算外层超时（`config.py` 该字段的注释）。
+MAX_NOTIFY_RECIPIENTS = 10
+
+#: 不填 / 写这个 ⇒ 发给当前用户。⛔ 别把「我」「自己」也收进来：用户名可能就叫那个。
+NOTIFY_SELF = "@self"
+
+
+def _notify_recipients(raw) -> list[str]:
+    """把 `to` 归一成去重后的收件人标识列表（用户名或注册邮箱；**纯函数，零 I/O**）。
+
+    ⚠️ 它同时被 handler 与 `approval_if` 用 —— 两边**必须**对「有哪些收件人」
+    得出同一个答案，否则会出现「审批时以为发给自己、执行时发给了别人」。
+    这正是把归一化抽出来的唯一理由。
+    """
+    if raw is None:
+        return []
+    items = raw if isinstance(raw, list) else [raw]
+    out: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        name = item.strip()
+        if not name or name == NOTIFY_SELF:
+            continue
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _notify_needs_approval(args: dict, ctx) -> bool:
+    """`send_notification` 的审批谓词：**发给别人 ⇒ 停；发给自己 ⇒ 不问**。
+
+    🔴 **纯函数、零 I/O**：它在调用发出去**之前**被判（`loop.py::_needs_approval`）。
+    查库 / 发请求会把"要不要审批"变成一个可能失败的状态，而失败方向不可控。
+
+    ⚠️ 认不出当前用户（`ctx.username` 为空）⇒ 只要点了名就审批（fail-closed）。
+    ⚠️ 收件人写成**邮箱**时恒判「别人」⇒ 一定审批：谓词是纯函数，认不出邮箱属于谁。
+    宁可多点一次确认，也不在"是不是自己"上猜（猜错 = 无审批外发）。
+    """
+    names = _notify_recipients((args or {}).get("to"))
+    if not names:
+        return False
+    me = str(getattr(ctx, "username", "") or "").strip()
+    return any(n != me for n in names)
+
+
+async def _send_notification(args: dict, ctx: ToolCtx) -> str:
+    """把一条消息推给**本空间的人**：站内铃铛 +（填了邮箱就）邮件 +（启用了个渠就）企微等。
+
+    返回值是**给模型看的逐人结果**，`channel` 三档绝不压成一个"成功"：
+    2026-10-28 用户看着「已发送 1 位」却一封邮件没收到，就是因为它被压平了。
+    """
+    import asyncio
+    import html as _html
+    import uuid
+
+    from ..alerts.inbox import InboxItem, NotificationInbox
+
+    text = str(args.get("text") or "").strip()
+    if not text:
+        return "⛔ 没有可推送的内容：`text` 是空的。把要推送的正文写进 `text` 再调一次。"
+    if len(text) > MAX_NOTIFY_TEXT:
+        return (f"⛔ 正文有 {len(text)} 字，超过单次上限 {MAX_NOTIFY_TEXT} 字。"
+                f"请精简；长内容先用 `file_export` 做成文件，再用 `attachment_id` 作为附件推送。")
+
+    title = str(args.get("title") or "").strip()
+    if not title:
+        title = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")[:60]
+    title = (title or "对话推送")[:120]
+
+    me = (ctx.username or "").strip()
+    if not me:
+        return ("⛔ 本次没有识别出当前用户，无法确定收件人，也**没有发出任何消息**。"
+                "请如实告诉用户这次推送没有成功。")
+
+    to = _notify_recipients(args.get("to")) or [me]
+    if len(to) > MAX_NOTIFY_RECIPIENTS:
+        return (f"⛔ 一次最多推给 {MAX_NOTIFY_RECIPIENTS} 个人（收到 {len(to)} 个）。"
+                f"请拆成几次，或只发给其中几个人。")
+
+    # ── 收件人校验：查不到 / 不在本空间 ⇒ 记一条问题，**不拖累其他人** ──
+    from ..auth.user_store import UserStore
+
+    try:
+        users = UserStore()
+    except Exception as e:  # noqa: BLE001 —— 读不到用户表 = 判不了 ⇒ 整次不发
+        logger.warning(f"[agent] 推送读取用户表失败（本次不发）: {e}")
+        return "⛔ 用户信息暂时读不到，本次**没有发出任何消息**。请稍后再试。"
+
+    resolved: list[tuple[str, str]] = []
+    problems: list[str] = []
+    seen: set[str] = set()
+    for raw in to:
+        # 🔴 收件人可以是**本空间用户名**，也可以是**本平台注册过的邮箱**
+        # （用户原话：「发给内部任何一个注册邮箱」）。邮箱只做**反查**：
+        # ⛔ 不把任意地址直接当外发目标 —— 它必须对应一个真实 User，才谈得上
+        # 归属、空间校验与审计；外部地址仍是另一期的事（设计稿 §九 R2）。
+        is_email = "@" in raw
+        try:
+            user = users.get_by_email(raw) if is_email else users.get(raw)
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[agent] 推送读取用户失败（{raw}）: {e}")
+            user = None
+        if user is None:
+            problems.append(
+                f"⛔ `{raw}`：{'查无此邮箱（不是本平台注册邮箱）' if is_email else '查无此人'}，"
+                f"本次没有发给他。")
+            continue
+        name = (getattr(user, "username", "") or "").strip() or raw
+        tids = list(getattr(user, "tenant_ids", None) or [])
+        if tids and ctx.tenant_id not in tids:
+            # 与 `report/scheduler.py::_creator_available` 同一条判据：空名单 = 不限空间，
+            # 非空就必须含本空间。⛔ 别改成"查得到就发" —— 那是跨空间外发。
+            problems.append(f"⛔ `{raw}`：不属于本空间，本次没有发给他。")
+            continue
+        if name in seen:      # 用户名 + 邮箱指向同一个人 ⇒ 只发一次
+            continue
+        seen.add(name)
+        resolved.append((name, (getattr(user, "email", "") or "").strip()))
+
+    if not resolved:
+        return "\n".join(problems + ["⛔ 本次**没有发出任何消息**。"])
+
+    # ── 附件（只走邮件腿）──
+    attachment: tuple[str, bytes] | None = None
+    attach_note = ""
+    att_id = str(args.get("attachment_id") or "").strip()
+    if att_id:
+        if not ctx.conversation_id:
+            return ("⛔ 本次没有会话上下文，没法把文件作为附件外发。"
+                    "文件仍在会话「文件」里，可以让用户自己下载。")
+        from ..report.delivery import MAX_ATTACH_BYTES
+        from .attachments import AgentAttachmentStore
+
+        astore = AgentAttachmentStore(ctx.tenant_id, me, ctx.conversation_id)
+        row = astore.find(att_id)
+        if row is None:
+            return ("⛔ 这份文件不在本次会话里，不能作为附件外发。"
+                    "只用本次对话「文件」里已有的 `attachment_id`（平台会给你）；"
+                    "⛔ 不要编一个 id。")
+        disk = astore.path_of(att_id, str(row.get("ext") or ""))
+        if disk is None or not disk.exists():
+            attach_note = "\n⚠️ 附件读不到（磁盘上已不在了），本次**没有带附件**。"
+        else:
+            size = disk.stat().st_size
+            if size > MAX_ATTACH_BYTES:
+                attach_note = (f"\n⚠️ 附件 {size} 字节超过上限 {MAX_ATTACH_BYTES} 字节，"
+                               f"本次**没有带附件**（文件仍在会话「文件」里可下载）。")
+            else:
+                try:
+                    attachment = (str(row.get("filename") or att_id), disk.read_bytes())
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"[agent] 推送读附件失败（{att_id}）: {e}")
+                    attach_note = "\n⚠️ 附件读取失败，本次**没有带附件**。"
+
+    # ── 日配额：判上限与自增在 store 里同一把锁下完成，**全有或全无** ──
+    # 🔴 读失败 ⇒ 不放行（与 `_run_python` 同一条 fail-closed：配额是准入闸，
+    # "读不到就放行"等于没有配额）。
+    try:
+        from ..config import settings
+        from ..utils.agent_config_store import get_agent_config_store
+
+        allowed, used, cap = get_agent_config_store().take_notify_quota(
+            ctx.tenant_id, settings.agent_notify_daily_limit, len(resolved))
+    except Exception as e:  # noqa: BLE001 —— 见上：fail-closed
+        logger.warning(f"[agent] 推送配额读取失败（本次不发）: {e}")
+        return "⛔ 推送配额的读取失败，本次**没有发出任何消息**。请稍后再试。"
+    if not allowed:
+        return (f"⛔ 今天的对话推送名额不够了（已用 {used}/{cap}，本次要发给 {len(resolved)} 人）。"
+                f"本次**一条都没有发**。⛔ 不要反复重试：可以只发给其中一两个人，"
+                f"或者如实告诉用户今天的推送额度已满。")
+
+    call_id = uuid.uuid4().hex[:8]
+    results: list[dict] = []
+    # ⚠️ 渠道实例**只加载一次**给所有收件人用（`AlertStore` 是进程内缓存 +
+    # 首次访问时整表加载）。每人新建一个 = 每人再扫一遍 `alert_channels`。
+    try:
+        from ..alerts.store import AlertStore
+
+        alert_store = AlertStore(ctx.tenant_id)
+    except Exception as e:  # noqa: BLE001 —— 拿不到就只走站内 + 邮件
+        logger.warning(f"[agent] 推送读取渠道配置失败（只发站内/邮件）: {e}")
+        alert_store = None
+    for name, email in resolved:
+        inbox_ok = False
+        try:
+            inbox_ok = NotificationInbox(ctx.tenant_id, name).add(InboxItem(
+                tenant_id=ctx.tenant_id, owner=name, kind="message",
+                task_id="",
+                title=f"{me} 发来的消息：{title}"[:256],
+                body=text,
+                ref_id=att_id,
+                # 一次调用的每个收件人一行；重放不会走到这里（`replayable=False`）
+                dedupe_key=f"push:{call_id}:{name}",
+            ))
+        except Exception as e:  # noqa: BLE001 —— 站内腿失败不拖累邮件腿
+            logger.warning(f"[agent] 推送写站内失败（{name}）: {e}")
+
+        email_status = ""
+        if email:
+            try:
+                from ..utils.email_scheduler import get_email_scheduler
+
+                sched = get_email_scheduler(ctx.tenant_id)
+                # 🔴 离开事件循环：`send_single` 是 smtplib 同步阻塞（单封最长 10s）。
+                # ⚠️ 正文是**纯文本**，`send_single` 会把它当 HTML 塞进去 ⇒ 先转义，
+                # 否则模型写的 `<` 或标签会变成邮件里的标记。
+                email_status = await asyncio.to_thread(
+                    sched.send_single, email, title,
+                    f"{_html.escape(text)}\n\n—— 由 {me} 在 OctoEver 智能调度里发送",
+                    attachments=[attachment] if attachment else None,
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[agent] 推送发邮件失败（{name}）: {e}")
+                email_status = f"发送异常：{str(e)[:120]}"
+
+        # ── 其他渠道（企微 / 飞书 / Webhook / 短信）：只认**该用户自己的个人实例** ──
+        # 🔴 与告警的个人规则**同一段解析**（`owner_user_id` 非空 ⇒ 收件人恒为本人，
+        # 租户级基线与订阅者两段同时跳过）。⛔ 别传 `audience` / `initiator`。
+        extra: list[tuple[str, str]] = []      # (渠道类型, 失败原因 / "")
+        if alert_store is not None:
+            try:
+                from ..alerts.senders import send_alert_to_channels
+
+                for ch_type in ("wecom", "feishu", "webhook", "sms"):
+                    insts, _notices = alert_store.resolve_instances(
+                        [ch_type], owner_user_id=name)
+                    if not insts:
+                        continue
+                    # ⚠️ `retries=1`：推送要**快速失败**，3 次指数退避（最长 7s/渠道）
+                    # 会把一次工具调用耗在重试上，而铃铛与邮件已经送到了。
+                    entries = await send_alert_to_channels(
+                        insts, f"{me} 在 OctoEver 发来一条消息：\n{text}",
+                        timeout=10.0, retries=1)
+                    err = next((str(e.error or "") for e in entries
+                                if e.status != "success"), "")
+                    extra.append((ch_type, err))
+            except Exception as e:  # noqa: BLE001 —— 渠道腿是旁路，炸了不影响已送达的那两条
+                logger.warning(f"[agent] 推送外部渠道异常（{name}）: {e}")
+
+        legs = []
+        if inbox_ok:
+            legs.append("站内通知")
+        if email_status == "ok":
+            legs.append("邮件")
+        extra_ok = [t for t, err in extra if not err]
+        if extra_ok:
+            legs.append("、".join({"wecom": "企业微信", "feishu": "飞书",
+                                   "webhook": "Webhook", "sms": "短信"}[t]
+                                  for t in extra_ok))
+        channel = ("inbox" if inbox_ok else "") + ("+email" if email_status == "ok" else "")
+        if not channel:
+            channel = "none"
+
+        reason_parts: list[str] = []
+        if not email:
+            reason_parts.append("该用户没填邮箱，邮件没发")
+        elif email_status != "ok":
+            reason_parts.append(f"邮件没发出去（{email_status}）")
+        for t, err in extra:
+            if err:
+                reason_parts.append(f"{t} 没发出去（{err}）")
+        if attachment is not None and not email:
+            reason_parts.append("附件只能走邮件，他没填邮箱 ⇒ 没收到附件")
+        reason = "；".join(reason_parts)
+
+        results.append({"who": name, "channel": channel, "legs": legs,
+                        "ok": bool(legs), "reason": reason})
+
+        # 🔴 留痕：没有审计，「这次到底发给了谁」在库和日志里都查不到
+        # （照 `routes_reports.py::deliver_report_now` 的判例）。
+        # 审计失败不能把已经送到的消息判成失败 ⇒ `audit()` 自己吞异常。
+        try:
+            from ..utils.audit_log import audit
+
+            audit(me, "对话推送" if legs else "对话推送失败",
+                  f"空间={ctx.tenant_id} 收件人={name} 渠道={channel or 'none'} "
+                  f"附件={'有' if attachment else '无'} {reason}"[:2000])
+        except Exception as e:  # noqa: BLE001
+            logger.warning(f"[agent] 推送审计写入失败: {e}")
+
+    # ── 逐人回结果（⛔ 不压成一个"已发送"）──
+    lines: list[str] = []
+    for r in results:
+        head = "✅" if r["ok"] and not r["reason"] else ("⚠️" if r["ok"] else "⛔")
+        got = "、".join(r["legs"]) if r["legs"] else "一条都没发出去"
+        lines.append(f"{head} `{r['who']}`：{got}"
+                     + (f"（{r['reason']}）" if r["reason"] else ""))
+    head_line = (f"📨 本次推送结果（今日名额已用 {used}/{cap}）：")
+    tail = ("\n⚠️ 如实转述上面每一条：⛔ 不要把「只发了站内通知」说成「已经发邮件」，"
+            "⛔ 也不要替没收到的人说「已送达」。")
+    return "\n".join([head_line] + problems + lines + ([attach_note] if attach_note else []) + [tail])
+
+
+SEND_NOTIFICATION = ToolSpec(
+    name="send_notification",
+    description=(
+        "把一条消息**真的推送出去**：站内通知（铃铛）+ 邮件 +（该用户启用了个渠时的）"
+        "企业微信 / 飞书等。用户说「发给我」「发我邮箱」「发给他」「通知一下某某」"
+        "「把结果发到我的企业微信」时用它。\n"
+        "🔴 收件人填**本空间内的用户名**，或**本平台注册过的邮箱地址**（不填 = 发给你自己）。"
+        "写成邮箱时平台会先反查对应的账号：查得到才发，⛔ 不是本平台注册邮箱的地址会被拒。"
+        "没填邮箱的人只会收到站内通知，这时必须如实说明。\n"
+        "🔴 发给**别人**时平台会先请用户确认（发给不填 / `@self` 不需要确认）。"
+        "一次最多 10 人，正文最多 2000 字。\n"
+        "📎 附件只能走邮件：先用 `file_export` 生成文件，把工具结果里的"
+        " `attachment_id` 填进来；对方没填邮箱就收不到附件。\n"
+        "⚠️ 返回值是**逐人结果**（站内 / 邮件 / 企微各有没有成功）。"
+        "照它如实回复，⛔ 不要自己说「已经发好了」。"
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "text": {
+                "type": "string",
+                "description": "推送正文（纯文本，≤2000 字）。完整内容写在这里",
+            },
+            "title": {
+                "type": "string",
+                "description": "标题 / 邮件主题；留空则取正文第一行",
+            },
+            "to": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "收件人**用户名**（不是邮箱）。不填 = 发给自己；"
+                               "最多 10 个。写法：[\"alice\", \"bob\"]",
+            },
+            "attachment_id": {
+                "type": "string",
+                "description": "本次会话里已有文件的 id（`file_export` 的结果里有）。"
+                               "只走邮件腿；不填 = 不带附件",
+            },
+        },
+        "required": ["text"],
+    },
+    readonly=False,
+    handler=_send_notification,
+    # 🔴 重发一条 = 收件人收到两遍（不可撤销）。与 `file_export` 同理，
+    # `replayable=False` 是**性质**，不是选择。
+    replayable=False,
+    # 两把钥匙之一；另一把是下面的 `write_op`（见 `space_toggleable`）。
+    needs_approval=True,
+    # 🆕 按入参的第二道闸：发给别人 ⇒ 停；发给自己 ⇒ 不问。
+    approval_if=_notify_needs_approval,
+    write_op="notify",
+    # ⚠️ 正文是**模型自己写的**，不是第三方数据 ⇒ 不包不可信块（与 `file_export` 同口径）。
+    untrusted_output=False,
+)
+
+
 # ── 🆕 B1a：`report_generate`（按平台模板出报告）────────────────────
 #
 # 设计稿 `docs/report-definition-design.md` §4.1 / §6.1。
@@ -4976,21 +5364,32 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         # 🔴 装配还有**第四道**闸：模板表为空时不装（`build_tools` 里那行）
         # —— 装一个"任何 report_id 都报不存在"的工具等于给模型一个调不动的名字。
         REPORT_GENERATE,
+        # 🆕 对话推送批：第六个写工具。两把钥匙齐全（`needs_approval=True` +
+        # `write_op="notify"`），而"这一次要不要停"由 `approval_if` 按入参再判
+        # —— 这是本表**第一个**用上那个字段的成员。
+        SEND_NOTIFICATION,
     )
 }
 
 
 #: 🆕 写工具批：**允许装配的写操作类别**（`ToolSpec.write_op` 的取值域）。
 #:
-#: 🔴 用户口径（2026-09-25）：「**增改查都可以，删就不行**」。所以这里只有两个取值，
-#: 而 `"delete"` / `"ddl"`（建表改表）**刻意不在**里面 —— 它们不是"还没加"，
-#: 是**不加**（`docs/archive/agent-write-tools-design.md` §8 / §12）。
+#: 🔴 用户口径（2026-09-25）：「**增改查都可以，删就不行**」。`"delete"` / `"ddl"`
+#: （建表改表）**刻意不在**里面 —— 它们不是"还没加"，是**不加**
+#: （`docs/archive/agent-write-tools-design.md` §8 / §12）。
+#:
+#: 🆕 对话推送批新增 `"notify"`（2026-11-08，用户拍板「发给别人要审批」）：
+#: 它**不碰任何业务数据**，但会产生**平台之外**的副作用（一封信发出去就收不回）。
+#: ⛔ 别把它并进 `"create"`：那个取值的含义是"在平台里造一条数据"，
+#: 而这里的后果是"第三方系统里多了一条消息"，混在一起的代价是
+#: 将来有人按 `write_op=="create"` 统计"哪些工具会写库"时**悄悄算多了**。
+#: ⇒ 取值域从两个变成三个，**评审口径不变**：往这里加取值 = 改安全边界。
 #:
 #: ⚠️ **这个集合不是「删」的防线**，甚至不是主要那道：`sql_query` 是一条
 #: **任意 SQL 通道**，模型能用它写一条 `DELETE` 绕开**全部**工具层闸门。
 #: 真正挡得住的地方是执行层（`db/executor.py::validate` 的白名单 + 黑名单）。
 #: 这里只负责一件事：**让「写工具装不装」有据可依**。
-WRITE_OPS: frozenset[str] = frozenset({"create", "update"})
+WRITE_OPS: frozenset[str] = frozenset({"create", "update", "notify"})
 
 
 def space_toggleable(spec: ToolSpec) -> bool:
@@ -5287,6 +5686,12 @@ TOOL_TIMEOUT_SETTING: dict[str, str] = {
     # 整批最坏耗时 = 最慢那一个，算式与单发相同但旋钮是独立的
     # （`config.py::agent_tool_run_subagents_timeout` 的注释）。
     "run_subagents": "agent_tool_run_subagents_timeout",
+    # 🆕 对话推送批：**单配一档**。邮件腿是 smtplib 同步发送，单封最长 10s
+    # （`send_single` 内部 timeout），一次最多 `MAX_NOTIFY_RECIPIENTS`(10) 人
+    # ⇒ 最坏 100s。⛔ 别沿用 `agent_tool_kb_timeout`（30s）：那会让"发给 4 个人
+    # 就必然超时"，而模型拿到的只是一句笼统的工具超时（信其实已经发出去了）。
+    # ⚠️ 与收件人上限是同一个预算的两半，改一边要重算另一边（`config.py` 该字段）。
+    "send_notification": "agent_tool_notify_timeout",
 }
 
 
@@ -5300,7 +5705,7 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
     | `nl2sql` | `sql_query` / `kb_search` / `kb_list` / `schema_describe` / `schema_preview` / `describe_capabilities` / `metrics_dictionary` / `metric_query` / `questions_library` / `corpus_examples_list` / `schema_reindex` |
     | `crawl` | `sources_list` / `crawl_quota` / `crawl_run` / `crawl_run_snapshot` |
     | `extraction` | `extraction_configs_list` / `extraction_run` |
-    | `agent` | `notifications_list` / `load_skill` / `read_skill_file` / `dataset_join` / `dataset_filter` / `dataset_aggregate` / `file_export` / `report_generate`（⚠️ 后者的装配**还有一道**：模板表为空时不装）/ `run_python`（⚠️ **空间 opt-in 才装**，缺键 = 关）/ `run_subagent`（🆕 阶段 3，默认装；它自己再按 `ctx.subagent_tools` 收窄）/ `run_subagents`（🆕 批 6a，⚠️ **空间 opt-in 才装**，缺键 = 关） |
+    | `agent` | `notifications_list` / `load_skill` / `read_skill_file` / `dataset_join` / `dataset_filter` / `dataset_aggregate` / `file_export` / `report_generate`（⚠️ 后者的装配**还有一道**：模板表为空时不装）/ `run_python`（⚠️ **空间 opt-in 才装**，缺键 = 关）/ `run_subagent`（🆕 阶段 3，默认装；它自己再按 `ctx.subagent_tools` 收窄）/ `run_subagents`（🆕 批 6a，⚠️ **空间 opt-in 才装**，缺键 = 关）/ `send_notification`（🆕 对话推送批，默认装；跨人调用**再**过 `approval_if` 那道闸） |
 
     🔴 **上面这张表是"镜像"，权威是下面那个函数体**（`specs += [...]` 的**四条并排分支**）
     再加 `tests/test_agent_tools.py::MODULE_BUILTINS` —— **三处必须同时改**。
@@ -5403,6 +5808,14 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
         # ⚠️ 位置同样在 `file_export` **之前**（本桶尾部被逐字钉住）。
         if _subagents_parallel_on(tenant_id):
             specs += [RUN_SUBAGENTS]
+        # 🆕 对话推送批：`send_notification` 归 agent（"把调度跑出来的结果发出去"
+        # 是这个能力的一部分，⛔ 不归 nl2sql —— 那里是问数）。
+        # ⚠️ 位置在 `file_export` **之前**：`tests/test_agent_file_export.py`
+        # 逐字钉住本桶尾部是 `["file_export", "report_generate"]`。
+        # 🔴 它是**默认装配**的写工具（不像 `run_python` 要 opt-in）：
+        # 两把钥匙齐全 + 跨人必审批 + 收件人限本空间 + 日配额，四道闸都在，
+        # 而 opt-in 会让"用户说发我邮箱、模型说没有这个能力"原样复现。
+        specs += [SEND_NOTIFICATION]
         specs += [FILE_EXPORT]
         # 🔴 **模板表为空 ⇒ 不装配**（判据 J5）。装一个"任何 report_id 都不存在"的工具
         # 只会让模型撞一轮再回来，而它并不知道自己少的是一个模板还是一整条能力。

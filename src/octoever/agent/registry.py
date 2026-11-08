@@ -303,6 +303,28 @@ class ToolSpec:
     # 一声不响。这条纪律对新字段永远适用，不是本次的偶然。
     awaits_event: str = ""
     await_ref_of: Callable[[str], str] | None = None
+    # 🆕 对话推送批 —— **按入参**决定这次要不要停下来问人。
+    #
+    # `None`（默认）= 沿用 `needs_approval`，行为与加这个字段之前**逐字节相同**。
+    # 非 `None` = `(args, ctx) -> bool`：`needs_approval` 为真时**再**过这一道，
+    # 返回 `True` 才落待决行。
+    #
+    # 🔴 **为什么需要它，而不是"自发时把 `needs_approval` 设成 False"**：
+    # 装配是两把钥匙（`needs_approval` **且** `write_op ∈ WRITE_OPS`），
+    # 把 `needs_approval` 降成 False 会让工具**整个装不上**（`space_toggleable`），
+    # 而不是"自发时不问"。
+    #
+    # 🔴 **谓词必须纯函数、零 I/O**：它在**调用发出去之前**被判（`loop._needs_approval`），
+    # 里面查库/发请求会把"要不要审批"变成一个可以失败的状态，而失败的方向不可控。
+    # 猜不出来就返回 `True`（fail-closed）；`_needs_approval` 也会把谓词抛异常
+    # 当作 `True` 处理。
+    #
+    # ⚠️ **签名带 `ctx`**（不是设计稿初稿的单参闭包）：`ToolSpec` 是模块级单例，
+    # 没法把"当前是谁"闭包进去；`ctx` 是内存对象，读它不算 I/O。
+    #
+    # ⚠️ **回放拒绝对它免疫**：`loop._run_one_tool` 里 `deny_approval` 那一支
+    # 仍然只看 `needs_approval`（一律拒绝）—— 无人值守的回放没有"批准"这条路。
+    approval_if: Callable[[dict, ToolCtx], bool] | None = None
 
     def to_llm_tool(self) -> dict:
         """转成 LangChain `bind_tools(...)` 认的 OpenAI function 形态。
