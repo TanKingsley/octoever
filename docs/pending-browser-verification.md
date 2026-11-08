@@ -1,3 +1,35 @@
+460. 🔴 **`run_python` 在服务器上每次都 500：「沙箱内部错误: [Errno 1] Operation not
+     permitted: '/work/out'」**（2026-11-08 用户报障；`agent/sandbox_server.py`）。
+     根因：容器 `cap_drop: ALL`，只留 SETUID/SETGID/CHOWN/DAC_OVERRIDE（**没有 CAP_FOWNER**）；
+     `_execute` 先把 `/work/out` `_chown` 给 10001、**再** `chmod(0o777)` —— root 此时已非属主，
+     没有 CAP_FOWNER 就是 EPERM。这一步在**执行体启动之前**，所以 `print("123")` 一行都跑不到，
+     而且每次一模一样（⛔ 不是偶发、不是配额）。
+     修法：**chmod 一律排在 chown 之前**（`data` / `out` 合成一个循环）。
+     · 机器已验：`test_work_subdirs_chmod_before_chown` 通过；变异 `SB-6`（换回 chown→chmod）
+       **如期红**；`test_agent_sandbox.py` 全量 18 passed / 1 skipped。
+     🔴 **改了 `.py` ⇒ 服务器上要 `docker compose restart sandbox`**（⛔ 不是重启 :8000：
+       这个文件是只读挂进沙箱容器的）。
+     ⇒ 要看：
+       ① 跑 `print("123")` ⇒ 输出 `123`，⛔ 不再出现「沙箱内部错误」；
+       ② **连跑两次**都成功（旧代码在**同一次**里就炸：chown 之后紧接着 chmod；
+          两轮是用来确认 `/work` 里没留下会再次触发的状态）；
+       ③ `docker compose logs --tail=100 sandbox` 里不再有 `[sandbox] 执行失败` 的 traceback；
+       ④ 写 `/work/out/x.csv` 再读回 ⇒ 文件能在回执的 `files` 里带回（属主/权限没被改坏）。
+
+459. 🆕 **「产品文档」抽屉新增第四个 tab「技术架构」**（2026-11-08，纯静态；用户点名）：
+     新增 `static/help/architecture.md`，`static/js/app.js` 的 `TABS` 与 `docs` **各加一条**
+     （只加 `TABS` 不补 `docs` ⇒ 标签在、点开永远空白且零报错）。
+     🔴 **零 .py 改动 ⇒ 不需要重启 :8000**；`app.js` 的 `?v=` 按 mtime 变，⌘⇧R 即可。
+     · 样式一行没加：卡片/目录/暗色全复用既有 `.help-*` 与 `.md-body`。
+     · 代码块按抽屉正文宽（12.5px Menlo，≈72 显示列）手工折过 —— 见 ⑤。
+     ⇒ 要看：
+       ① 右下角「产品文档」FAB → 抽屉顶部**四个** tab（产品逻辑 / 使用手册 / 接口文档 / 技术架构），
+          四等分、当前项下划线不越界；窄屏（≤720px）四个标签都完整、不折行；
+       ② 点「技术架构」⇒ 从「一、总体形态」起头，左栏目录**整份换掉**（⛔ 不残留上一份的条目）；
+       ③ 切走再切回 ⇒ 不重新闪 loading（已 loaded）；改坏文件名再进来 ⇒ 只坏这一栏，有「重试」；
+       ④ 暗色主题下表格边框、代码块底色正常（应全部来自 `.md-body` 既有暗色覆盖）；
+       ⑤ 代码块里的树（`├ └ ─►`）在 840px 抽屉内**不出横向滚动条**；窄屏允许出。
+
 458. 🆕 **空间级两个开通开关搬进 `/user?tab=spaces` + 删除孤儿页 `spaces.html`**（2026-11-08）：
      `user.html` 空间列表新增「代码执行」「并行子智能体」两列（编辑态勾选框、只读态
      「已开通/未开通」徽章）；`spaces.html` **已删除**，`/spaces` 改成 **307** 跳

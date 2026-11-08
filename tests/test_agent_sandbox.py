@@ -311,6 +311,43 @@ def test_container_has_no_network_and_read_only_root(server, locks):
     assert root["ok"] is True and root["exit_code"] != 0, "沙箱根目录居然可写"
 
 
+def test_work_subdirs_chmod_before_chown(tmp_path, monkeypatch):
+    """🔴 顺序是契约：**先 chmod 再 chown**。
+
+    容器里 `cap_drop: ALL`、只留 SETUID/SETGID/CHOWN/DAC_OVERRIDE（**没有 CAP_FOWNER**），
+    而 server 是 root —— `/work/out` 一旦 chown 给 10001，root 再 chmod 就是
+    `[Errno 1] Operation not permitted: '/work/out'`。这一步在**执行体启动之前**，
+    所以症状是每次 run_python 都报「沙箱内部错误」，`print("123")` 都跑不到。
+
+    本机不是 root，真实 chmod/chown 都不会 EPERM（`_chown` 甚至直接 return），
+    所以这里判的是**调用顺序**，不是权限结果。
+    """
+    from octoever.agent import sandbox_server as srv
+
+    work = str(tmp_path / "w")
+    work_abs = os.path.abspath(work)
+    events = []
+    real_chmod = os.chmod
+
+    def chmod(path, mode, *a, **kw):
+        if os.path.abspath(path).startswith(work_abs):
+            events.append(("chmod", os.path.abspath(path)))
+        return real_chmod(path, mode, *a, **kw)
+
+    monkeypatch.setattr(srv.os, "chmod", chmod)
+    monkeypatch.setattr(srv, "_chown",
+                        lambda path, uid: events.append(("chown", os.path.abspath(path))))
+
+    r = srv._execute({"code": "print(1)", "run_id": "r1"}, work, 10001, 0, False)
+    assert r["ok"] is True and r["exit_code"] == 0
+
+    out_abs = os.path.abspath(os.path.join(work, "out"))
+    seq = [kind for kind, path in events if path == out_abs]
+    assert seq[:2] == ["chmod", "chown"], (
+        "chown 不能排在 chmod 前面：先改属主再 chmod，root 在没有 CAP_FOWNER 时就是 EPERM"
+    )
+
+
 # ── 变异清单（跑法：python scripts/mutate.py tests/test_agent_sandbox.py） ──
 
 MUTATIONS = [
@@ -338,4 +375,14 @@ MUTATIONS = [
      "    timeout_s = max(1, min(timeout_s, _MAX_TIMEOUT_S))\n",
      "    timeout_s = max(1, timeout_s)\n",
      "tests/test_agent_sandbox.py::test_server_clamps_timeout_to_hard_cap"),
+
+    # 🔴 这条是 2026-11-08 服务器上真实炸过的形状：容器 cap_drop=ALL 没有 CAP_FOWNER，
+    #    `/work/out` chown 给 10001 之后 root 再 chmod ⇒ EPERM，每次 run_python 都失败。
+    ("SB-6 先 chown 再 chmod（cap_drop 容器里 root 已非属主 ⇒ EPERM）",
+     "src/octoever/agent/sandbox_server.py",
+     "        os.chmod(path, mode)          # 降权后的执行体要能往 out 里写\n"
+     "        _chown(path, uid)\n",
+     "        _chown(path, uid)\n"
+     "        os.chmod(path, mode)\n",
+     "tests/test_agent_sandbox.py::test_work_subdirs_chmod_before_chown"),
 ]

@@ -204,6 +204,15 @@ sandbox:
   # ⛔ 不挂 docker socket、不挂宿主目录
 ```
 
+> 🔴 **落地形态与上面这段 yaml 有两处偏离**（以 `docker-compose.yml` 为准，别照抄这段）：
+> ① 容器**不以 10001 起**：server 以 root 起（要在命名卷里建 socket 并 chmod），
+> 每个执行体再经 `preexec_fn` 降到 10001；② `tmpfs` 是 `/tmp` 48m + **`/work` 128m**，
+> 且 `cap_drop: ALL` 只加回 `SETUID / SETGID / CHOWN / DAC_OVERRIDE`。
+> 🔴 由此得出一条顺序契约：**`/work` 下的目录必须先 `chmod` 再 `chown`**。
+> 没有 CAP_FOWNER 时，目录一旦 chown 给 10001，root 再 chmod 就是
+> `[Errno 1] Operation not permitted`，而这一步在脚本启动之前 ⇒ 每次 `run_python`
+> 都报「沙箱内部错误」。判据 `test_work_subdirs_chmod_before_chown` + 变异 `SB-6`。
+
 体积账：空闲 sidecar ≈ 30–40MB；跑一次 pandas ≈ 150–250MB ⇒ `mem_limit 512m` 是底线，
 **并发必须为 1**，否则会和现有 6 个容器（octoever / reranker / asr / chromadb / mysql / redis）
 抢内存，最坏把主服务一起 OOM。

@@ -319,14 +319,18 @@ def _execute(req: dict, work: str, uid: int, max_addr: int, clear_tmp: bool) -> 
     _reset_children(work)
     if uid > 0 and os.geteuid() == 0:
         os.chmod(work, 0o777)  # HOME=work：降权后的执行体要在自己家目录里能写临时文件
-    for sub in ("data", "out"):
+    # 🔴 顺序是契约：**先 chmod 再 chown**，⛔ 别把权限位补在后面。
+    #    compose 把能力裁到只剩 SETUID/SETGID/CHOWN/DAC_OVERRIDE（**没有 CAP_FOWNER**），
+    #    server 是 root，可目录一旦 chown 给 10001 就不再归它所有 —— 此时再 chmod 会
+    #    直接 EPERM：`[Errno 1] Operation not permitted: '/work/out'`。
+    #    而且这一步在**执行体启动之前**，所以症状是每一次 run_python 都报
+    #    「沙箱内部错误」，连 `print("123")` 都跑不到第一行。
+    for sub, mode in (("data", 0o755), ("out", 0o777)):
         path = os.path.join(work, sub)
         os.makedirs(path, exist_ok=True)
-        os.chmod(path, 0o755)
+        os.chmod(path, mode)          # 降权后的执行体要能往 out 里写
         _chown(path, uid)
     out_dir = os.path.join(work, "out")
-    if uid > 0 and os.geteuid() == 0:
-        os.chmod(out_dir, 0o777)  # 降权后的执行体要能往这里写
 
     try:
         _write_datasets(work, datasets, uid)
