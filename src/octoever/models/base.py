@@ -99,6 +99,18 @@ def init_meta_db() -> None:
         ensure_share_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ shares 表补列失败（不影响启动，后续操作可能缺列）: {e}")
+    # 🆕 文件分享 `file_shares`（匿名只读链接，sid 即凭证）。
+    # 🔴 缺表的失败形态是**点「分享」当场 500**：写路径没有 fail-soft，
+    #    报错是 `(1146) Table ... doesn't exist`，文案里不指向「库没升级」。
+    #    用户服务器有 `alembic_version`（停在三个月前）⇒ `create_all` 永远跳过 ⇒
+    #    **只有这条腿能建出来**（2026-11-08 实测就撞在这里）。
+    try:
+        from .utilities import ensure_file_shares_table
+        ensure_file_shares_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ file_shares 建表失败（不影响启动；但**点「分享」直接 500**，"
+            f"报错里只有表名、不指向升级未跑）: {e}")
     # conversation_turns / query_history 补 rag_meta（RAG 召回证据 + 片段持久化）
     try:
         from .utilities import ensure_rag_meta_columns

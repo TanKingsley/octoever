@@ -1,3 +1,19 @@
+461. 🔴 **点「分享」500：`(1146) Table 'octoever_meta.file_shares' doesn't exist`**
+     （2026-11-08 用户报障；`models/utilities.py` + `models/base.py`）。
+     根因：服务器元库有 `alembic_version` ⇒ `init_meta_db()` 跳过 `create_all`；
+     `file_shares` 是 2026-11-07 的新表，**迁移有、运行期兜底腿没有** ⇒ 表永远建不出来。
+     修法：新增 `ensure_file_shares_table()` 并在 `init_meta_db()` 里**接线**（与 `api_keys` 同模式）。
+     · 机器已验：`test_file_shares_table_created_and_idempotent` +
+       `test_init_meta_db_calls_the_file_shares_leg`；变异 `FS-1`（摘掉接线）/`FS-2`
+       （建表腿直接 `return False`）**2/2 如期红**。
+     🔴 **改了 `.py` ⇒ 重启 :8000**（这次是主服务；⛔ 不是沙箱）。
+     ⇒ 要看（`git pull` + 重启之后）：
+       ① 首次部署那一次，启动日志里出现「🔗 file_shares 表已创建」；
+          第二次重启**没有**这句（no-op 正确）；
+       ② 「文件」屏分享 → 1 天 / 7 天 / 30 天 / 永久 ⇒ 拿到链接，⛔ 不再是 500；
+       ③ 未登录打开链接 ⇒ 能下载/预览；撤销后 404；
+       ④ 再分享一次仍正常（幂等腿不该有副作用）。
+
 460. 🔴 **`run_python` 在服务器上每次都 500：「沙箱内部错误: [Errno 1] Operation not
      permitted: '/work/out'」**（2026-11-08 用户报障；`agent/sandbox_server.py`）。
      根因：容器 `cap_drop: ALL`，只留 SETUID/SETGID/CHOWN/DAC_OVERRIDE（**没有 CAP_FOWNER**）；

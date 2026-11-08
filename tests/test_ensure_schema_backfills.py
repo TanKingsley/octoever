@@ -35,7 +35,7 @@ def _engine(tmp_path):
     return create_engine(f"sqlite:///{tmp_path / 'meta.db'}")
 
 
-# ── 建表四条 ──────────────────────────────────────────────────────────
+# ── 建表五条 ──────────────────────────────────────────────────────────
 
 
 def test_api_key_usage_table_created_and_idempotent(tmp_path):
@@ -50,6 +50,56 @@ def test_api_key_usage_table_created_and_idempotent(tmp_path):
         # 复合主键 (key_id, day)：同一个 key 每天一行，⛔ 不能只有 key_id
         assert set(insp.get_pk_constraint("api_key_usage")["constrained_columns"]) == {
             "key_id", "day"}
+    finally:
+        eng.dispose()
+
+
+def test_file_shares_table_created_and_idempotent(tmp_path):
+    """🔴 2026-11-08 服务器实测：点「分享」⇒ 500，
+    `(1146, "Table 'octoever_meta.file_shares' doesn't exist")`。
+
+    形状与文件头那段完全一样：元库有 `alembic_version`（停在三个月前）⇒
+    `create_all` 跳过、迁移没人跑 ⇒ 2026-11-07 加的新表一张都没建出来。
+    """
+    eng = _engine(tmp_path)
+    try:
+        assert U.ensure_file_shares_table(eng) is True
+        assert U.ensure_file_shares_table(eng) is False
+
+        insp = inspect(eng)
+        assert "file_shares" in insp.get_table_names()
+        # 列集合与模型逐列一致（ORM 映射列**必定**进 SELECT ⇒ 分叉就是 1054）
+        assert {c["name"] for c in insp.get_columns("file_shares")} == {
+            c.name for c in U.FileShare.__table__.columns}
+        assert insp.get_pk_constraint("file_shares")["constrained_columns"] == ["id"]
+        assert {"ix_file_shares_tenant_id", "ix_file_shares_conversation_id",
+                "ix_file_shares_attachment_id"} <= {
+            ix["name"] for ix in insp.get_indexes("file_shares")}
+    finally:
+        eng.dispose()
+
+
+def test_init_meta_db_calls_the_file_shares_leg(tmp_path, monkeypatch):
+    """「写了 ensure 却没接线」是这类事故的第二种死法，而且**零报错**。
+
+    只有真走一遍 `init_meta_db()` 才能把接线钉住：函数本身绿、服务器照样 1146。
+    """
+    from octoever.models import base as B
+
+    eng = _engine(tmp_path)
+    try:
+        with eng.begin() as conn:
+            conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32))"))
+        called = []
+        monkeypatch.setattr(B, "get_meta_engine", lambda: eng)
+        real = U.ensure_file_shares_table
+        monkeypatch.setattr(U, "ensure_file_shares_table",
+                            lambda e: called.append(e) or real(e))
+
+        B.init_meta_db()
+
+        assert called, "init_meta_db 没调 ensure_file_shares_table ⇒ 服务器上永远建不出来"
+        assert "file_shares" in inspect(eng).get_table_names()
     finally:
         eng.dispose()
 
@@ -202,3 +252,25 @@ def test_init_meta_db_creates_them_even_when_alembic_managed(tmp_path, monkeypat
         assert {"definition", "published"} <= metric_cols
     finally:
         eng.dispose()
+
+
+# ── 变异清单（跑法：python scripts/mutate.py tests/test_ensure_schema_backfills.py） ──
+
+MUTATIONS = [
+    ("FS-1 `file_shares` 建表腿从 `init_meta_db` 里摘掉（函数写了、没人调 —— 零报错）",
+     "src/octoever/models/base.py",
+     "    try:\n"
+     "        from .utilities import ensure_file_shares_table\n"
+     "        ensure_file_shares_table(engine)\n",
+     "    try:\n"
+     "        pass\n",
+     "tests/test_ensure_schema_backfills.py::test_init_meta_db_calls_the_file_shares_leg"),
+
+    ("FS-2 建表腿直接 `return False`（幂等契约还绿，表永远建不出来）",
+     "src/octoever/models/utilities.py",
+     '    inspector = sa_inspect(engine)\n'
+     '    if "file_shares" in inspector.get_table_names():\n'
+     '        return False\n',
+     "    return False\n",
+     "tests/test_ensure_schema_backfills.py::test_file_shares_table_created_and_idempotent"),
+]

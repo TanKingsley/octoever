@@ -350,6 +350,30 @@ def ensure_share_columns(engine) -> list[str]:
     return added
 
 
+# ── 幂等建表：文件分享（匿名只读链接） ──
+
+def ensure_file_shares_table(engine) -> bool:
+    """缺 `file_shares` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    🔴 防的是**用户服务器的真实形状**：元库里有 `alembic_version` ⇒
+    `init_meta_db()` 跳过 `create_all`，而迁移没人跑 ⇒ 新表一张都不会建。
+    2026-11-08 实测：点「分享」当场
+    `(1146, "Table 'octoever_meta.file_shares' doesn't exist")` ⇒ 界面 500，
+    而文案里只有表名，没有任何线索指向「库没升级」，看着像分享功能坏了。
+
+    与迁移 `b8f2d4e6c1a3` 同一形状（那边也有 `_has_table` 守卫）⇒ 两条腿谁先跑都幂等。
+    live DB 已 `alembic upgrade` 时是 no-op。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "file_shares" in inspector.get_table_names():
+        return False
+    FileShare.__table__.create(engine)
+    logger.info("🔗 file_shares 表已创建（幂等兜底：匿名文件分享链接）")
+    return True
+
+
 # ── 幂等补列：crawl_runs 加失败自动重试列（P0 生产加固） ──
 
 _CRAWL_RUN_RETRY_COLS = [
