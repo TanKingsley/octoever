@@ -26,7 +26,7 @@
 | pdf | ✅ 标题/表头/边框颜色（CSS 由本模块生成）；⛔ 斑马纹不做（Story 的 CSS 子集不保证） |
 | pptx | ✅ 标题色条/指标条/表格（表头底白字、斑马纹、细边框）/正文配色 |
 | html | ✅ 网页演示稿：封面主色条、指标条、标题/表头/斑马纹（整份 CSS 由主题生成） |
-| xlsx | ⛔ 不动（表格软件有自己的观感，且加色会盖掉用户的条件格式） |
+| xlsx | ✅ 表头底/字、斑马纹、细边框、正文字体与字色（🆕 2026-11-08 补；⛔ 不改用户条件格式——导出的是一份新工作簿，本来就没有用户格式） |
 """
 
 from __future__ import annotations
@@ -44,13 +44,27 @@ NEUTRAL_CARD_FILL = "#F2F2F2"
 #: 这个 hex 放这里而不是 writer 里，是因为 writer 里写死颜色被 AST 判据挡着。
 PAPER = "#FFFFFF"
 
+#: xlsx **无主题**时的表头配色（= 加视觉层之前的**历史行为**，逐字节不变）。
+#: 🔴 不是主题色：`visual=""` 的纪律是「与加视觉层之前逐字节一致」。
+#: 来源是 NL2SQL 导出先例（`api/routes_query.py` 那套品牌色）；有主题时一律改读
+#: `Theme.table`，否则政务（深红）报告会导出一个靛蓝表头。
+LEGACY_XLSX_HEAD_BG = "#4F46E5"
+LEGACY_XLSX_HEAD_FG = "#FFFFFF"
+
+#: PDF 装帧的**无主题**兜底色（封面/页眉/页脚）。没选主题就只是"黑白封面 + 一条灰线"，
+#: ⛔ 别在这里另造一套蓝。
+NEUTRAL_INK = "#1A1A1A"
+NEUTRAL_MUTED = "#666666"
+NEUTRAL_RULE = "#999999"
+
 
 def tint(hex_color: str, ratio: float = 0.12) -> str:
     """`#RRGGBB` 向白色混合 ⇒ 浅底（`ratio` = 原色占比，0~1）。
 
     🔴 为 KPI 色块而设：卡片底不能是品牌色本体（深蓝上一排字会花），
     要的是**同色系浅底**。⛔ 别在 writer 里现算 RGB —— 颜色出口只有这里与
-    `doc_export._rgb` 两处（`tests/test_report_theme.py` 的 AST 判据盯着）。
+    `doc_export._rgb` / `_pdf_rgb`（hex → 三元组的两条转换腿）
+    （`tests/test_report_theme.py` 的 AST 判据盯着）。
     """
     v = str(hex_color or "").lstrip("#")
     if not _HEX_RE.match("#" + v):

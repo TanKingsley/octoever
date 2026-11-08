@@ -125,11 +125,71 @@ def test_cover_works_in_official_layout_too():
 #  ③ 声明期自检
 # ═══════════════════════════════════════════════════════════
 
-def test_cover_is_rejected_for_non_docx_formats():
+@pytest.mark.parametrize("fmt", ["pptx", "html", "png"])
+def test_cover_is_rejected_for_formats_without_a_decor_layer(fmt):
     key = next(iter(REPORTS))
-    bad = dataclasses.replace(REPORTS[key], cover=True, format="pdf")
+    bad = dataclasses.replace(REPORTS[key], cover=True, format=fmt)
     with pytest.raises(ValueError, match="cover"):
         validate_registry({bad.id: bad})
+
+
+def test_cover_is_allowed_for_pdf():
+    """🆕 2026-11-08：pdf 也有装帧层（出完之后由 `_stamp_pdf` 盖）。"""
+    key = next(iter(REPORTS))
+    ok = dataclasses.replace(REPORTS[key], cover=True, format="pdf")
+    validate_registry({ok.id: ok})            # 不抛 = 通过
+
+
+# ═══════════════════════════════════════════════════════════
+#  ②b PDF 装帧（出完之后盖一层，两条渲染路径共用）
+# ═══════════════════════════════════════════════════════════
+
+def _pdf_texts(data: bytes) -> list[str]:
+    import pymupdf
+
+    with pymupdf.open("pdf", data) as doc:
+        return [p.get_text() for p in doc]
+
+
+def test_pdf_without_cover_stays_one_page_and_unstamped():
+    texts = _pdf_texts(export(_MD, "pdf"))
+    assert len(texts) == 1
+    assert "第 " not in texts[0], "没要装帧 ⇒ ⛔ 不许自己加页脚"
+
+
+def test_pdf_cover_adds_a_cover_page_and_page_numbers():
+    import pymupdf
+
+    theme = doc_theme.THEMES["business"]
+    data = export(_MD, "pdf", title="案件趋势报告", cover=_COVER, theme=theme)
+    with pymupdf.open("pdf", data) as doc:
+        texts = [p.get_text() for p in doc]
+        assert len(texts) >= 2, "给了 cover ⇒ 正文前必须多一张封面"
+        cover = texts[0]
+        assert "案件趋势报告" in cover
+        assert "2026年10月29日" in cover and "某某市公安局" in cover
+        assert "第 1 页" not in cover, "封面自己不盖页脚（同 docx 的 TitlePg）"
+        body = texts[1]
+        assert "第 2 页" in body and f"共 {len(texts)} 页" in body, \
+            "页码要把封面算第 1 页（与 Word 的 NUMPAGES 同口径）"
+        # 🔴 页眉要真的画在页面上方，⛔ 不能靠正文里那句同名标题冒充
+        spans = [s for b in doc[1].get_text("dict")["blocks"]
+                 for ln in b.get("lines", []) for s in ln["spans"]]
+        assert any(s["text"].strip() == "案件趋势报告" and s["bbox"][1] < 50
+                   for s in spans), "正文页要盖页眉（标题）"
+
+
+def test_pdf_cover_does_not_invent_missing_fields():
+    texts = _pdf_texts(export(_MD, "pdf", cover={"title": "只有标题"}))
+    assert "只有标题" in texts[0]
+    assert not re.search(r"\d{4}年\d{1,2}月\d{1,2}日", texts[0]), "⛔ 不编日期"
+
+
+def test_export_rejects_a_cover_for_formats_without_one():
+    from octoever.utils.doc_export import ExportError
+
+    with pytest.raises(ExportError, match="装帧层"):
+        export(_MD, "pptx", cover=_COVER)
 
 
 def test_factory_official_templates_opt_into_a_cover():

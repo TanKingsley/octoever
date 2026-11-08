@@ -158,7 +158,7 @@ class ReportGenerateRequest(BaseModel):
     #: 🆕 视觉档（`utils/doc_theme.THEMES`）。空 = **跟随模板**。
     visual: str = ""
     #: 🆕 装帧（封面 + 页眉页脚页码）。`None` = **跟随模板**；`True`/`False` = 显式。
-    #: 🔴 只有 docx 认；模板自检已挡住非 docx 的模板开封面。
+    #: 🔴 只有 docx / pdf 认；模板自检已挡住其余格式的模板开封面。
     cover: bool | None = None
     #: 🆕 批 5：这次的出具单位（导出配置里可改）。空 = 取空间名（历史逐字节一致）。
     sign_off_unit: str = ""
@@ -553,14 +553,16 @@ def _format_conflict(spec, fmt: str, cover: bool) -> str:
     🔴 与 `report/scheduler.py::resolve_plan_spec` 同一条规则、同一套话术：
     保存时先拦，是为了不让人存一条"每期都失败"的计划。
     """
-    if not fmt or fmt == "docx":
+    if not fmt:
         return ""
-    if spec.layout != "plain":
+    # 🔴 版式只认 docx（pdf 也不行）；装帧认 docx / pdf —— 两条**分开**判，
+    # ⛔ 别用一个 `fmt in ("docx","pdf")` 早退把 pdf 的版式冲突一起放过。
+    if spec.layout != "plain" and fmt != "docx":
         return (f"模板版式是 {spec.layout}，而 {fmt} 只支持通用版式（plain）"
                 f"⇒ 请把格式改回 docx，或把模板版式改回 plain。")
-    if cover:
+    if cover and fmt not in ("docx", "pdf"):
         return (f"模板开了封面（装帧），而 {fmt} 没有装帧层 ⇒ "
-                f"请把格式改回 docx，或在计划里显式关掉封面。")
+                f"请把格式改成 docx / pdf，或在计划里显式关掉封面。")
     return ""
 
 
@@ -1389,9 +1391,10 @@ async def generate_report_now(req: ReportGenerateRequest, request: Request):
         raise HTTPException(
             status_code=400,
             detail=f"版式 {_lay} 只支持 docx；当前格式是 {_fmt}（PDF 只能走通用版式）")
-    if _cover and _fmt != "docx":
+    if _cover and _fmt not in ("docx", "pdf"):
         raise HTTPException(
-            status_code=400, detail=f"格式 {_fmt} 没有装帧层；先关掉封面再导出")
+            status_code=400,
+            detail=f"格式 {_fmt} 没有装帧层；先关掉封面或改用 docx / pdf 再导出")
 
     spec = _dc.replace(spec, visual=_check_visual(req.visual) or spec.visual,
                        cover=_cover, layout=_lay, format=_fmt)

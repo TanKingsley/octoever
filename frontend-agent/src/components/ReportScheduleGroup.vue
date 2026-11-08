@@ -141,7 +141,7 @@
             <option value="0">不加封面</option>
           </select>
           <span></span>
-          <span class="rpt-hint">只对 <b>docx</b> 生效</span>
+          <span class="rpt-hint">只对 <b>docx</b> / <b>pdf</b> 生效</span>
 
           <label for="rpt-format">导出格式</label>
           <select id="rpt-format" v-model="form.format" class="rpt-in">
@@ -151,7 +151,7 @@
             </option>
           </select>
           <span></span>
-          <span class="rpt-hint">每期送达的文件格式 · 非 Word 只走通用版式、没有封面</span>
+          <span class="rpt-hint">每期送达的文件格式 · 非 Word / PDF 只走通用版式、没有封面</span>
 
           <label for="rpt-notify">失败时通知</label>
           <!-- 🆕 批 C②：收件人常常不是创建者 ⇒ 计划悄悄失败时只有创建者该知道

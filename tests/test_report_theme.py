@@ -100,7 +100,9 @@ _WRITERS = {"_write_docx_plain", "_write_docx_styled", "_style_table",
             "_pptx_border", "_pptx_rect",
             # 🆕 网页演示稿（.html）—— 同一条纪律：颜色只从 `Theme` 来
             "_write_html_deck", "_deck_css", "_deck_cover", "_deck_title",
-            "_deck_text", "_deck_table", "_deck_picture", "_deck_footer"}
+            "_deck_text", "_deck_table", "_deck_picture", "_deck_footer",
+            # 🆕 2026-11-08：xlsx 换肤 与 PDF 装帧 —— 同一条纪律
+            "_write_xlsx", "_stamp_pdf", "_pdf_fit_text", "_pdf_rgb"}
 
 
 def test_no_hardcoded_colors_in_docx_writers():
@@ -160,6 +162,48 @@ def test_theme_css_carries_the_same_colors():
     assert theme.heading in css and theme.table.head_bg in css
     # ⛔ 主题不碰字号/边距（那是版式的事）
     assert "font-size" not in css and "margin" not in css
+
+
+# ═══════════════════════════════════════════════════════════
+#  ③b xlsx：默认色不变 / 主题生效
+# ═══════════════════════════════════════════════════════════
+
+def _sheet(data: bytes):
+    """第一张**表格** sheet（`正文` 那张 prose sheet 排在它前面）。"""
+    from openpyxl import load_workbook
+
+    wb = load_workbook(io.BytesIO(data))
+    return wb[wb.sheetnames[-1]]
+
+
+def test_xlsx_default_keeps_the_legacy_indigo_header():
+    """🔴 `theme=None` ⇒ 与历史逐字节一致：表头靛蓝 + 白字、无斑马纹、无边框。"""
+    ws = _sheet(export(_MD, "xlsx"))
+    head = ws.cell(1, 1)
+    assert head.fill.start_color.rgb.endswith("4F46E5")
+    assert head.font.color.rgb.endswith("FFFFFF")
+    assert not ws.cell(3, 1).fill.start_color.rgb.endswith("F2F5F9"), \
+        "无主题时⛔ 不能凭空出现斑马纹"
+    assert ws.cell(3, 1).border.left.style is None
+
+
+def test_xlsx_theme_paints_header_zebra_and_border():
+    theme = doc_theme.THEMES["gov"]
+    ws = _sheet(export(_MD, "xlsx", theme=theme))
+    assert ws.cell(1, 1).fill.start_color.rgb.endswith(
+        theme.table.head_bg.lstrip("#").upper())
+    assert ws.cell(1, 1).font.color.rgb.endswith(
+        theme.table.head_fg.lstrip("#").upper())
+    # 斑马纹从**第二个数据行**开始（row 3）—— 与 docx `_style_table` 同一条
+    assert ws.cell(3, 1).fill.start_color.rgb.endswith(
+        theme.table.zebra.lstrip("#").upper())
+    assert ws.cell(2, 1).fill.start_color.rgb.endswith("00000000"), \
+        "第一个数据行不该有底纹（否则 zebra 变成整列上色）"
+    assert ws.cell(3, 1).border.left.color.rgb.endswith(
+        theme.table.border.lstrip("#").upper())
+    assert ws.cell(3, 1).font.name == theme.cjk_font
+    assert ws.cell(3, 1).font.color.rgb.endswith(
+        theme.text.lstrip("#").upper())
 
 
 # ═══════════════════════════════════════════════════════════

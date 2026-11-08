@@ -15,8 +15,8 @@
 | 格式 | 谁写 | 实测要点 |
 |---|---|---|
 | `docx` | python-docx | 🔴 必须给样式挂 `w:eastAsia`，否则中文走西文字体 |
-| `xlsx` | openpyxl | **每个表格一个 sheet**；表头样式照 `api/routes_query.py:1274-1280` |
-| `pdf` | pymupdf (`Story`) | 🔴 **只认文件路径**（`DocumentWriter` 不吃 BytesIO）⇒ 走临时文件 |
+| `xlsx` | openpyxl | **每个表格一个 sheet**；无主题时表头照 `api/routes_query.py:1274-1280`（靛蓝），有主题改读 `Theme.table`（🆕 2026-11-08） |
+| `pdf` | pymupdf (`Story`) | 🔴 **只认文件路径**（`DocumentWriter` 不吃 BytesIO）⇒ 走临时文件；装帧（封面/页眉页脚）在**出完之后**由 `_stamp_pdf` 盖 |
 | `pptx` | python-pptx | 16:9 自绘版式（见 `_write_pptx`）：主题配色 / 指标条 / 按量选字号 |
 | `md` / `txt` | 直接落原文 | —— |
 | `csv` | 手写 | 🔴 带 BOM（`utf-8-sig`），照 `routes_query.py:1252` 那条 Excel 兼容先例 |
@@ -63,8 +63,9 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .doc_theme import (DEFAULT_THEME, NEUTRAL_CARD_FILL, PAPER, Theme,
-                        theme_css, tint)
+from .doc_theme import (DEFAULT_THEME, LEGACY_XLSX_HEAD_BG, LEGACY_XLSX_HEAD_FG,
+                        NEUTRAL_CARD_FILL, NEUTRAL_INK, NEUTRAL_MUTED, NEUTRAL_RULE,
+                        PAPER, Theme, theme_css, tint)
 
 logger = logging.getLogger(__name__)
 
@@ -1303,18 +1304,43 @@ def _sheet_name(blocks: list[Block], idx: int, fallback: str) -> str:
     return fallback[:31]
 
 
-def _write_xlsx(blocks: list[Block], title: str) -> bytes:
+def _write_xlsx(blocks: list[Block], title: str,
+                *, theme: Theme | None = None) -> bytes:
+    """每张表一个 sheet；主题给表头底/字、斑马纹、细边框与正文字体。
+
+    🔴 `theme=None` ⇒ **与历史逐字节一致**（表头靛蓝、无斑马纹、无边框）。
+    ⚠️ 不做数字右对齐：单元格存的是**文本**（`_plain()` 的结果），自动转数值
+    会把 `007`、`1,204` 这类原样字符串变成 Excel 的另一种类型 —— 那是内容变化，
+    不是换肤。docx 那条能右对齐是因为它本来就有数字列的判定。
+    """
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
     wb = Workbook()
     wb.remove(wb.active)
 
+    head_bg = theme.table.head_bg if theme else LEGACY_XLSX_HEAD_BG
+    head_fg = theme.table.head_fg if theme else LEGACY_XLSX_HEAD_FG
+    head_font = Font(bold=True, color=head_fg.lstrip("#"),
+                     name=(theme.cjk_font if theme else None))
+    head_fill = PatternFill(start_color=head_bg.lstrip("#"),
+                            end_color=head_bg.lstrip("#"), fill_type="solid")
+    side = (Side(style="thin", color=theme.table.border.lstrip("#")) if theme else None)
+    border = Border(left=side, right=side, top=side, bottom=side) if side else None
+
     prose = _text_lines(blocks)
     if prose:
         ws = wb.create_sheet("正文")
-        for r, line in enumerate([p for p in [title] if p] + prose, 1):
-            ws.cell(row=r, column=1, value=line)
+        lines = [p for p in [title] if p] + prose
+        for r, line in enumerate(lines, 1):
+            c = ws.cell(row=r, column=1, value=line)
+            if theme:
+                c.font = Font(
+                    name=theme.cjk_font,
+                    size=14 if (r == 1 and title) else None,
+                    bold=bool(r == 1 and title),
+                    color=(theme.heading if (r == 1 and title) else theme.text).lstrip("#"),
+                )
         ws.column_dimensions["A"].width = 80
 
     n = 0
@@ -1329,15 +1355,23 @@ def _write_xlsx(blocks: list[Block], title: str) -> bytes:
         seen.add(name)
         ws = wb.create_sheet(name)
         rows = b[1]
-        # 表头样式照 `api/routes_query.py:1274-1280` 那条导出先例（同一套品牌色）
-        hf = Font(bold=True, color="FFFFFF")
-        fill = PatternFill(start_color="4F46E5", end_color="4F46E5", fill_type="solid")
         for ci, cell in enumerate(rows[0], 1):
             c = ws.cell(row=1, column=ci, value=_plain(cell))
-            c.font, c.fill, c.alignment = hf, fill, Alignment(horizontal="center")
+            c.font, c.fill, c.alignment = head_font, head_fill, Alignment(horizontal="center")
+            if border:
+                c.border = border
         for ri, row in enumerate(rows[1:], 2):
             for ci, cell in enumerate(row, 1):
-                ws.cell(row=ri, column=ci, value=_plain(cell))
+                c = ws.cell(row=ri, column=ci, value=_plain(cell))
+                if theme:
+                    c.font = Font(name=theme.cjk_font, color=theme.text.lstrip("#"))
+                    # 斑马纹从**第二个数据行**开始（与 docx `_style_table` 同一条）
+                    if (ri - 2) % 2 == 1:
+                        c.fill = PatternFill(start_color=theme.table.zebra.lstrip("#"),
+                                             end_color=theme.table.zebra.lstrip("#"),
+                                             fill_type="solid")
+                    if border:
+                        c.border = border
         for ci in range(1, max(len(r) for r in rows) + 1):
             width = max([len(str(rows[0][ci - 1])) if ci <= len(rows[0]) else 0]
                         + [min(len(str(r[ci - 1])), 50) for r in rows[1:] if ci <= len(r)]
@@ -1446,8 +1480,109 @@ _PDF_CSS = (
 )
 
 
-def _write_pdf(blocks: list[Block], title: str, *,
+def _pdf_rgb(color: str) -> tuple[float, float, float]:
+    """`#RRGGBB` → PyMuPDF 要的 0~1 三元组。非法值给黑色（⛔ 不抛：颜色不该挡出件）。"""
+    v = str(color or "").lstrip("#")
+    if len(v) == 3:
+        v = "".join(ch * 2 for ch in v)
+    if len(v) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in v):
+        v = "000000"
+    return tuple(int(v[i:i + 2], 16) / 255.0 for i in (0, 2, 4))  # type: ignore[return-value]
+
+
+def _pdf_fit_text(text: str, size: float, maxw: float) -> str:
+    """按实际字宽裁到一行（页眉标题不能换行，也不能压到版心）。"""
+    import pymupdf
+
+    if pymupdf.get_text_length(text, fontname="china-s", fontsize=size) <= maxw:
+        return text
+    t = text
+    while t and pymupdf.get_text_length(t + "..", fontname="china-s",
+                                        fontsize=size) > maxw:
+        t = t[:-1]
+    return (t + "..") if t else ""
+
+
+def _stamp_pdf(data: bytes, *, title: str, cover: dict,
                theme: Theme | None = None) -> bytes:
+    """给**已经出好的 PDF** 盖装帧层：首页插封面、其余页逐页写页眉与页脚。
+
+    🔴 为什么是"出完再盖"而不是"让每条渲染路径自己画"：
+      pdf 有**两条**渲染路径（PyMuPDF Story / chromium 打印），装帧只写一份，
+      两条路才对得上；也让 `cover=None` 时两条路**逐字节不变**。
+    🔴 页码把封面算第 1 页（正文从「第 2 页」起），封面自己不盖页眉页脚 ——
+      与 docx 的 `different_first_page_header_footer` 同一条口径。
+    """
+    import html as _h
+
+    import pymupdf
+
+    ink = theme.heading if theme else NEUTRAL_INK
+    muted = theme.muted if theme else NEUTRAL_MUTED
+    rule = theme.accent if theme else NEUTRAL_RULE
+
+    doc = pymupdf.open("pdf", data)
+    if not doc.page_count:
+        return data
+    box = doc[0].rect
+    w, h, m = box.width, box.height, PDF_MARGIN
+
+    # ---- 封面页 ----
+    fams = ["'Noto Sans CJK SC'", "'PingFang SC'", "'Microsoft YaHei'",
+            "'Heiti SC'", "sans-serif"]
+    if theme and theme.cjk_font:            # 主题字体优先；服务器上没有就落回下一档
+        fams.insert(0, f"'{theme.cjk_font}'")
+    css = "*{font-family:" + ",".join(fams) + "}"
+
+    parts: list[str] = []
+    t = str(cover.get("title") or "").strip()
+    if t:
+        parts.append(f"<div style='font-size:28pt;font-weight:bold;line-height:1.3;"
+                     f"color:{ink}'>{_h.escape(t)}</div>")
+    # 🔴 细线必须**手算左边距**：`insert_htmlbox` 的 CSS 子集既不认 `margin:auto`，
+    # 也不把 `inline-block` 交给父级 `text-align:center`（实测两种都贴左缘）。
+    _rule_w = 120.0
+    _rule_left = max(0.0, (w - 2 * m - _rule_w) / 2)
+    parts.append(f"<div style='margin:22px 0 0 {_rule_left:.1f}px;"
+                 f"width:{_rule_w:.0f}px;border-top:1.5px solid {rule}'></div>")
+    sub = str(cover.get("subtitle") or "").strip()
+    if sub:
+        parts.append(f"<div style='margin-top:18px;font-size:15pt;color:{muted}'>"
+                     f"{_h.escape(sub)}</div>")
+    meta = [str(cover.get(k) or "").strip() for k in ("unit", "date")]
+    meta = [x for x in meta if x]
+    if meta:
+        parts.append(f"<div style='margin-top:44px;font-size:12pt;color:{muted}'>"
+                     + "　".join(_h.escape(x) for x in meta) + "</div>")
+
+    cover_page = doc.new_page(pno=0, width=w, height=h)   # pno=0 ⇒ 插在正文之前
+    # `insert_htmlbox` 用系统字体（主题的「仿宋_GB2312」在服务器上多半没有，
+    # CSS 的 font-family 列表会自动落到 Noto/PingFang）。
+    cover_page.insert_htmlbox(
+        pymupdf.Rect(m, h * 0.26, w - m, h * 0.82),
+        "<div style='text-align:center'>" + "".join(parts) + "</div>", css=css)
+
+    # ---- 正文页的页眉 / 页脚（封面跳过）----
+    total = doc.page_count                       # 含封面：与 Word 的「共 N 页」一致
+    head = _pdf_fit_text(str(title or "").strip(), 9, w - 2 * m)
+    for pno in range(1, total):
+        page = doc[pno]
+        if head:
+            page.insert_text(pymupdf.Point(m, 34), head, fontname="china-s",
+                             fontsize=9, color=_pdf_rgb(muted))
+        page.draw_line(pymupdf.Point(m, 42), pymupdf.Point(w - m, 42),
+                       color=_pdf_rgb(rule), width=0.7)
+        foot = f"第 {pno + 1} 页 / 共 {total} 页"
+        fw = pymupdf.get_text_length(foot, fontname="china-s", fontsize=9)
+        page.insert_text(pymupdf.Point((w - fw) / 2, h - 26), foot,
+                         fontname="china-s", fontsize=9, color=_pdf_rgb(muted))
+
+    return doc.tobytes(garbage=3, deflate=True)
+
+
+def _write_pdf(blocks: list[Block], title: str, *,
+               theme: Theme | None = None,
+               cover: dict | None = None) -> bytes:
     import pymupdf
 
     html = _html(blocks, title)
@@ -1472,7 +1607,9 @@ def _write_pdf(blocks: list[Block], title: str, *,
             if guard > 2000:                     # 防"版式吃掉一个字符"造成的死循环
                 raise ExportError("PDF 分页未能收敛（内容可能含有无法排版的形状）")
         writer.close()
-        return Path(path).read_bytes()
+        data = Path(path).read_bytes()
+        # 装帧在**出完之后**盖（见 `_stamp_pdf` 的理由）。`cover=None` 原样返回。
+        return _stamp_pdf(data, title=title, cover=cover, theme=theme) if cover else data
     finally:
         Path(path).unlink(missing_ok=True)
 
@@ -2277,6 +2414,24 @@ def _deck_picture(data: bytes) -> str:
     return f'<div class="pic">{_html([("image", "", data)], "", img_width=None)}</div>'
 
 
+_HTML_DOC_RE = re.compile(r"^\s*(?:<!doctype\s+html\b|<html\b)", re.IGNORECASE)
+
+
+def _is_html_document(content: str) -> bool:
+    """`content` 本身就是一份**完整的** HTML 文档（而不是要排成幻灯片的 Markdown）。
+
+    🔴 判据只看两件事：开头就是 `<!doctype html>` / `<html`，且结尾有 `</html>`。
+    ⛔ **不能放宽成"文中出现 `<div>` 就算"**：Markdown 正文里嵌一段 HTML 片段是
+    正常写法（表格外的 `<br>`、`<details>`），把它当文档原样吐出去，等于把整份
+    报告的内容丢掉、只剩那几个标签。
+
+    ⚠️ 没有 `</html>` 的（被截断的稿子）也**不**走这条路：原样存下来只会得到一个
+    打不开的半截页面；退回 Markdown 排版至少还能把文字放进幻灯片里。
+    """
+    t = (content or "").lstrip("﻿")
+    return bool(_HTML_DOC_RE.match(t)) and "</html>" in t.lower()
+
+
 def _write_html_deck(blocks: list[Block], title: str, *,
                      theme: Theme | None = None) -> bytes:
     """Markdown 块 → **自包含的网页演示稿**（`.html`）。
@@ -2345,13 +2500,14 @@ def export(content: str, fmt: str, *, title: str = "",
         sign_off: 落款 `{"unit": 单位名, "date": "YYYY年M月D日"}`（仅 `official` 用）。
             日期必须由调用方按**运行时刻**给，⛔ 不来自模型（它会给一个编的日期）。
         theme: 视觉主题（`utils/doc_theme.Theme`，`None` = 无视觉层 = 历史逐字节一致）。
-            docx / pdf / pptx 认；xlsx 不受影响（见 `doc_theme` 模块头那张表）。
+            docx / pdf / pptx / xlsx 认（见 `doc_theme` 模块头那张表）。
             ⚠️ pptx 的 `None` **不是**"无色"：演示稿用 `doc_theme.DEFAULT_THEME` 兜底
             （默认母版没有可交付的观感，见 `_write_pptx`）。
         cover: 装帧 `{"title", "subtitle", "unit", "date"}`（🆕 批 C）。给了就在正文前
             加**封面页**，并给除封面外的每一页加**页眉（标题 + 细线）**与**页脚
-            （第 X 页 / 共 Y 页，真 Word 域）**。`None` = 不加 = 历史逐字节一致。
-            🔴 只认 docx：pdf/pptx/xlsx 传了也**不生效**（那三套渲染没有装帧层）。
+            （第 X 页 / 共 Y 页）**。`None` = 不加 = 历史逐字节一致。
+            🔴 只认 docx 与 pdf（pdf 是出完之后由 `_stamp_pdf` 盖一层，两条渲染路径共用）；
+            pptx/xlsx/html/png **没有装帧层**，传了直接报错，⛔ 不静默忽略。
             ⛔ 不要在这里编单位/日期 —— 取不到就不写那一行。
 
     Raises:
@@ -2368,6 +2524,9 @@ def export(content: str, fmt: str, *, title: str = "",
         raise ExportError(
             f"「{'公文' if way == 'official' else '简报'}版式」只在 docx 上成立；"
             f"导出 {fmt} 请改用通用版式（pdf/pptx 是另外两套渲染）")
+    if cover and fmt not in ("docx", "pdf"):
+        raise ExportError(f"{fmt} 没有装帧层（封面 / 页眉页脚）；"
+                          "要装帧请导成 docx 或 pdf")
     if not (content or "").strip():
         raise ExportError("内容为空，没有可导出的东西")
     miss = _missing(fmt)
@@ -2380,15 +2539,24 @@ def export(content: str, fmt: str, *, title: str = "",
         # 这个同步入口在 async 调用方里跑，再 `asyncio.run()` 会直接抛。
         raise ExportError("长图（png）要由浏览器排版后截屏，请走 export_async()")
 
+    # 🆕 2026-11-08 用户报障：「刚生成的 html 里面的代码在文件页面渲染不出来」——
+    # 模型把**一整份 HTML 文档**写进 `content`（它以为 `html` 就是"HTML 文件"），
+    # 而 `_write_html_deck` 把 Markdown 排成幻灯片时会把 `<...>` 转义成文字
+    # ⇒ 文件页里看到的是一屏 `&lt;div&gt;`。这一档原样存字节。
+    # 🔴 安全检查不变：预览永远是 `srcdoc` + `sandbox="allow-scripts"` 的不透明源
+    # （见 FilesView 那条注释），下载下来的也只是一份文件 —— 与导出的演示稿同性质。
+    if fmt == "html" and _is_html_document(content):
+        return content.lstrip("﻿").encode("utf-8")
+
     blocks = _blocks(content, images)
     try:
         if fmt == "docx":
             data = _write_docx(blocks, title, layout=way, sign_off=sign_off,
                                theme=theme, cover=cover)
         elif fmt == "xlsx":
-            data = _write_xlsx(blocks, title)
+            data = _write_xlsx(blocks, title, theme=theme)
         elif fmt == "pdf":
-            data = _write_pdf(blocks, title, theme=theme)
+            data = _write_pdf(blocks, title, theme=theme, cover=cover)
         elif fmt == "pptx":
             data = _write_pptx(blocks, title, theme=theme)
         elif fmt == "html":
@@ -2507,11 +2675,15 @@ _PDF_FOOTER = (
 
 
 async def _write_pdf_browser(blocks: list[Block], title: str, *,
-                             theme: Theme | None = None) -> bytes:
+                             theme: Theme | None = None,
+                             cover: dict | None = None) -> bytes:
     """PDF：把同一份 HTML 交给 chromium 按 A4 分页打印。
 
     与 `_write_pdf`（PyMuPDF Story）**不是替代关系**：那条路在没有 chromium 的
     部署里是唯一能出 PDF 的路。两条路的分工写在 `export_async` 里。
+
+    🔴 有装帧时**关掉 chromium 的页脚**（`display_header_footer=False`），
+    改由 `_stamp_pdf` 统一盖 —— 否则页脚会叠两份，且页码从 1 起算（漏掉封面）。
     """
     import html as _h
 
@@ -2529,11 +2701,12 @@ async def _write_pdf_browser(blocks: list[Block], title: str, *,
     page = await browser.new_page()
     try:
         await page.set_content(html, wait_until="load")
-        return await page.pdf(
+        pdf = await page.pdf(
             format="A4", print_background=True, prefer_css_page_size=True,
-            display_header_footer=True,
+            display_header_footer=not cover,
             header_template="<span></span>",
             footer_template=_PDF_FOOTER)
+        return _stamp_pdf(pdf, title=title, cover=cover, theme=theme) if cover else pdf
     finally:
         await page.close()
 
@@ -2559,6 +2732,8 @@ async def export_async(content: str, fmt: str, *, title: str = "",
     if fmt not in ("png", "pdf"):
         return export(content, fmt, title=title, images=images, layout=layout,
                       sign_off=sign_off, theme=theme, cover=cover)
+    if cover and fmt == "png":               # png 在下面自己出，绕过了 `export()` 那道闸
+        raise ExportError("png 没有装帧层（封面 / 页眉页脚）；要装帧请导成 docx 或 pdf")
     if not (content or "").strip():
         raise ExportError("内容为空，没有可导出的东西")
     miss = _missing(fmt)
@@ -2576,7 +2751,7 @@ async def export_async(content: str, fmt: str, *, title: str = "",
     blocks = _blocks(content, images)
     if fmt == "png":
         return await _write_png(blocks, title, theme=theme)
-    return await _write_pdf_browser(blocks, title, theme=theme)
+    return await _write_pdf_browser(blocks, title, theme=theme, cover=cover)
 
 
 def suggested_name(title: str, fmt: str) -> str:

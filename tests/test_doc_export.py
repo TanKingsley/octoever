@@ -643,6 +643,42 @@ def test_html_deck_escapes_model_text():
     assert "<script>alert(1)" not in html
 
 
+def test_html_整份文档原样保存_不当_markdown_转义():
+    """用户报障（2026-11-08）：模型把一整份 HTML 写进 `content`，导出后文件页里
+    看到的是一屏 `&lt;div&gt;`。判据：**完整文档 ⇒ 逐字节原样**，且原样里那份
+    文档自己的 `<style>` / 脚本都在（⛔ 不被套进演示稿模板、⛔ 不被转义）。"""
+    from octoever.utils.doc_export import export
+
+    doc = ("<!doctype html>\n<html lang=\"zh-CN\"><head><style>.a{color:red}</style>"
+           "</head><body><h1>周报</h1><script>1+1</script></body></html>")
+    out = export(doc, "html", title="周报").decode("utf-8")
+    assert out == doc
+    assert "&lt;h1&gt;" not in out
+    assert 'class="slide"' not in out
+
+
+def test_html_不是完整文档时仍按_markdown_排版():
+    """⛔ 别把"文中有一个 `<div>`"当成 HTML 文档：片段照样按 Markdown 排成幻灯片，
+    否则整份报告会被替换成那几个标签。"""
+    from octoever.utils.doc_export import export
+
+    md = "# 标题\n\n<div>片段</div>\n"
+    out = export(md, "html").decode("utf-8")
+    assert out.startswith("<!doctype html>")
+    assert 'class="slide"' in out
+    assert "&lt;div&gt;片段&lt;/div&gt;" in out
+
+
+def test_html_文档缺结束标签时退回演示稿排版():
+    """被截断的稿子（有 `<!doctype html>` 没有 `</html>`）**不走原样**：
+    那样只会得到一个打不开的半截页面，退回排版至少文字还在。"""
+    from octoever.utils.doc_export import export
+
+    out = export("<!doctype html><html><body><h1>半截</h1>", "html").decode("utf-8")
+    assert 'class="slide"' in out
+    assert "&lt;h1&gt;半截&lt;/h1&gt;" in out
+
+
 def test_html_deck_without_a_theme_uses_the_fallback_palette():
     from octoever.utils import doc_theme
     from octoever.utils.doc_export import export

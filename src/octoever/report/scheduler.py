@@ -97,9 +97,9 @@ def resolve_plan_spec(tenant_id: str, plan):
         if spec.layout != "plain" and fmt != "docx":
             return None, (f"模板版式是 {spec.layout}，而 {fmt} 只支持通用版式"
                           f"（plain）⇒ 请把计划格式改回 docx，或把模板版式改回 plain。")
-        if spec.cover and fmt != "docx":
+        if spec.cover and fmt not in ("docx", "pdf"):
             return None, (f"模板开了封面（装帧），而 {fmt} 没有装帧层 ⇒ "
-                          f"请把计划格式改回 docx，或在计划里显式关掉封面。")
+                          f"请把计划格式改成 docx / pdf，或在计划里显式关掉封面。")
         spec = dataclasses.replace(spec, format=fmt)
     return spec, ""
 

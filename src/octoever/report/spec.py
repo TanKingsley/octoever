@@ -195,14 +195,16 @@ class ReportSpec:
     #: **逐字节一致**（同 `layout=plain` 的 O-12 纪律）。
     #: 🔴 与 `layout` **正交**：版式管排版（边距/字体/序号/落款）、视觉管颜色
     #: （表格底纹、标题色、图表色板）。公文版式 + 商务配色是合法组合。
-    #: ⚠️ 覆盖 docx / pdf / pptx / html；xlsx 不受影响（见 `doc_theme` 模块头那张表）。
+    #: ⚠️ 覆盖 docx / pdf / pptx / html / xlsx（🆕 2026-11-08 起 xlsx 也换肤；
+    #: 见 `doc_theme` 模块头那张表）。
     #: 🔴 pptx/html 上 `""` **不等于"无色"**：演示稿没有可交付的默认观感，导出层用
     #: `doc_theme.DEFAULT_THEME` 兜底（`_write_pptx` / `_write_html_deck` 的 docstring 写了理由）。
     visual: str = ""
     #: 🆕 装帧：封面页 + 页眉页脚页码（`doc_export.export(..., cover=...)`）。
     #: 🔴 默认 `False` ⇒ 输出与加装帧之前**逐字节一致**（同 `theme=None` 纪律）。
-    #: 只认 `format="docx"`：pdf/pptx 是另外两套渲染，装帧层不在那里
-    #: （自检期挡住，⛔ 别让界面存成 pdf 还宣称"有封面"）。
+    #: 只认 `format="docx"` / `"pdf"`：pdf 是出完之后由 `doc_export._stamp_pdf`
+    #: 统一盖一层（两条渲染路径共用）；pptx/html/png 没有装帧层
+    #: （自检期挡住，⛔ 别让界面存成 pptx 还宣称"有封面"）。
     cover: bool = False
     #: 🆕 S3 ①：**两遍式叙述**。`True` ⇒ 数据章逐章隔离写（payload 互相看不见），
     #: 综合章（`narrative=True` 且**没有数据槽位**的章）单独一遍只看定稿正文；
@@ -885,12 +887,13 @@ def validate_registry(registry: dict[str, ReportSpec] | None = None) -> None:
             raise ValueError(
                 f"报告模板 {spec.id} 的 layout={spec.layout} 只支持 format=docx；"
                 f"当前是 {spec.format!r}（pdf/pptx/html/png 只能走通用版式 layout=plain）")
-        if spec.cover and spec.format != "docx":
-            # 🔴 装帧只在 docx 那套渲染里有。放行 ⇒ 用户按 pdf 存、界面写着"有封面"，
-            # 拿到的是一份没有封面的 pdf —— 而这一点在文件上**看不出来**。
+        if spec.cover and spec.format not in ("docx", "pdf"):
+            # 🔴 装帧只在 docx 与 pdf 两套出口里有（pdf 由 `_stamp_pdf` 盖）。
+            # 放行 ⇒ 用户按 pptx 存、界面写着"有封面"，拿到的是一份没有封面的文件
+            # —— 而这一点在文件上**看不出来**。
             raise ValueError(
-                f"报告模板 {spec.id} 开了 cover 却只支持 format=docx；"
-                f"当前是 {spec.format!r}（pdf/pptx/html/png 没有装帧层）")
+                f"报告模板 {spec.id} 开了 cover 却只支持 format=docx/pdf；"
+                f"当前是 {spec.format!r}（pptx/html/png 没有装帧层）")
         if not spec.sections:
             raise ValueError(f"报告模板 {spec.id} 一章都没有（整份只有标题 = 不是报告）")
 

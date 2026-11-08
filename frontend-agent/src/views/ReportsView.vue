@@ -3997,18 +3997,19 @@ const expRange = ref(true)
 const expWarnDoc = ref('1')
 const expUnit = ref('')
 
-/** 非 docx 能不能选：official/brief 只有 docx 那套渲染；封面也一样（那三套没有装帧层）。
+/** 非 docx 能不能选：official/brief 只有 docx 那套渲染；封面只有 docx / pdf 有。
     口径与后端 `report/spec.py::REPORT_FORMATS` 一致：pdf/pptx/md 都只走通用版式。 */
 function expFmtOk(key) {
-  if (key !== 'docx') return expLayout.value === 'plain' && form.value.cover !== '1'
-  return true
+  if (key === 'docx') return true
+  if (expLayout.value !== 'plain') return false
+  return key === 'pdf' || form.value.cover !== '1'
 }
 const expFmtWhy = computed(() => {
   if (expLayout.value !== 'plain' && expFmt.value !== 'docx') {
     return '公文版式只有 Word 有 —— 选其他格式只会拿到一份通用版式的文件，而报告上看不出来。'
   }
-  if (form.value.cover === '1' && expFmt.value !== 'docx') {
-    return '这份要封面：只有 Word 有装帧层，先关掉封面或改用 Word。'
+  if (form.value.cover === '1' && expFmt.value !== 'docx' && expFmt.value !== 'pdf') {
+    return '这份要封面：装帧只有 Word 和 PDF 有，先关掉封面或改用 Word / PDF。'
   }
   return ''
 })

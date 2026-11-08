@@ -71,7 +71,7 @@ def cover_payload(spec, title: str, sign: dict | None) -> dict | None:
     🔴 `sign` 必须是**同一份**落款数据（`_sign_off` 的结果），⛔ 不在这里另取一次：
     跨零点生成时，封面上一个日期、落款另一个日期，而两边都"没错"。
     """
-    if not (getattr(spec, "cover", False) and spec.format == "docx"):
+    if not (getattr(spec, "cover", False) and spec.format in ("docx", "pdf")):
         return None
     return {
         "title": title,
@@ -451,7 +451,7 @@ async def generate_report(spec, *, tenant_id: str, username: str,
     # 单位名取空间名，取不到就留空 —— 渲染层只写日期，⛔ 不编一个单位。
     # 🆕 批 C：装帧。封面要的"单位/日期"与公文落款**同一份** `_sign_off`
     # （⛔ 两处各取一次：那会出现封面上一个日期、落款另一个日期）。
-    _decorated = bool(getattr(spec, "cover", False)) and spec.format == "docx"
+    _decorated = bool(getattr(spec, "cover", False)) and spec.format in ("docx", "pdf")
     _sign = (_sign_off(tenant_id, sign_off_unit)
              if (spec.layout == "official" or _decorated) else None)
     sign_off = _sign if spec.layout == "official" else None

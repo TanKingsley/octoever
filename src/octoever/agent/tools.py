@@ -2912,7 +2912,8 @@ async def _file_export(args: dict, ctx: ToolCtx, *,
 
     try:
         # `theme` / `cover`（🆕 视觉层与装帧）：只有报告那条路会传；
-        # 通用导出默认 None = 历史行为（`export` 对非 docx 也忽略 cover）。
+        # 通用导出默认 None = 历史行为。⚠️ 装帧只认 docx / pdf —— 其余格式传了
+        # `export()` 会**报错**（⛔ 不是静默忽略）。
         # 🔴 `export_async`：png（长图）要浏览器排版，同步入口起不了事件循环。
         data = await export_async(content, fmt, title=title, images=images,
                                   theme=theme, cover=cover)
@@ -2971,7 +2972,11 @@ FILE_EXPORT = ToolSpec(
         "· `docx` = Word 文档；`xlsx` = Excel（**每个表格一个 sheet**）；"
         "`pdf` = 定版 PDF（版式固定、不可编辑）；"
         "`pptx` = 演示文稿（**一级标题 `#` 就是新的一页**，每张表格单独占一页）；"
+        "`html` = 网页演示稿（Markdown 按幻灯片排版）；"
         "`md` / `txt` = 原样文本；`csv` = 逗号分隔（**必须含一张表格**）。\n"
+        "🔴 `html` 的两种写法：正文是 **Markdown** ⇒ 排成幻灯片；正文是**一份完整的"
+        " HTML 文档**（`<!doctype html>` 开头、`</html>` 结尾）⇒ **原样保存**，"
+        "平台不再转义或套模板。用户要一个网页/交互页面时，把整份 HTML 写进 `content` 即可。\n"
         "支持的写法（只认这些，其余按普通段落）：`#` / `##` / `###` 标题、"
         "`- ` 无序列表、`1. ` 有序列表、`| 列A | 列B |` 加一行 `|---|---|` 的表格、"
         "`**粗体**`、空行分段。\n"
@@ -3256,7 +3261,7 @@ async def _report_generate(args: dict, ctx: ToolCtx) -> str:
     # 🆕 批 C：装帧。对话这条路与定期计划**同一份**入参构造（`cover_payload`），
     # 否则"对话里生成的报告没有封面、定时发的有"会在同一份模板上长成两个样子。
     cover = None
-    if getattr(spec, "cover", False) and spec.format == "docx":
+    if getattr(spec, "cover", False) and spec.format in ("docx", "pdf"):
         from ..report.runner import _sign_off, cover_payload
 
         cover = cover_payload(spec, built.title, _sign_off(ctx.tenant_id))

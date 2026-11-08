@@ -1153,14 +1153,14 @@ assert(/\.rpt-bind-out \.rpt-kindsel\{/.test(css),
   '🆕🔴 ① 行的图型下拉要有自己的样式（`.rpt-kindsel` 只写在结构编辑器里 ⇒ 这行是裸控件）')
 /* 🆕 2026-11-03 批 4（轴 C）：文件格式。
    🔴 后端一直支持 pptx / md，界面没摆出来 ⇒ 用户只能改代码；
-   🔴 非 docx 没有公文版式、也没有装帧层 ⇒ 选择时必须当场灰掉并说明，
+   🔴 非 docx 没有公文版式；装帧只有 docx / pdf 有 ⇒ 选择时必须当场灰掉并说明，
       否则用户在屏上选了、每期跑到导出层才失败（或者更糟：静默降级）。 */
 assert(/const EXP_FORMATS = \[[\s\S]*?key: 'pptx'[\s\S]*?key: 'md'[\s\S]*?key: 'png'/.test(script),
   '🆕🔴 导出格式要摆全 docx / pdf / pptx / md / png（后三个后端一直支持）')
 const expOkFn = (script.match(/function expFmtOk\(key\)[\s\S]*?\n\}/) || [''])[0]
-assert(/key !== 'docx'/.test(expOkFn) && /expLayout\.value === 'plain'/.test(expOkFn)
-  && /form\.value\.cover !== '1'/.test(expOkFn),
-  '🆕🔴 非 docx（pdf/pptx/md）只在通用版式 + 无封面时可选（与后端同一条规则）')
+assert(/key === 'docx'/.test(expOkFn) && /expLayout\.value !== 'plain'/.test(expOkFn)
+  && /key === 'pdf'/.test(expOkFn) && /form\.value\.cover !== '1'/.test(expOkFn),
+  '🆕🔴 docx 恒可选；pdf 要通用版式；pptx/md/png 还要无封面（与后端同一条规则）')
 assert(/<select id="rpt-format" v-model="form\.format" class="rpt-in">/.test(tplSrc)
   && /<option value="">跟随模板（默认）<\/option>/.test(tplSrc),
   '🆕🔴 计划表单要有「导出格式」三态下拉（空 = 跟随模板）')
@@ -3631,11 +3631,10 @@ const MUTATIONS = [
     ["{ key: 'md', label: 'Markdown（.md）' }", "{ key: 'pdf', label: 'Markdown（.md）' }"]],
    '导出格式要摆全 docx / pdf / pptx / md / png'],
 
-  ['RFT2 🆕🔴 非 docx 也能选（公文版式/封面会静默丢失，而屏上看不出来）',
+  ['RFT2 🆕🔴 所有格式都能选（公文版式/封面会静默丢失，而屏上看不出来）',
    'src/views/ReportsView.vue',
-   [["if (key !== 'docx') return expLayout.value === 'plain' && form.value.cover !== '1'",
-     "if (key !== 'docx') return true"]],
-   '只在通用版式 + 无封面时可选'],
+   [["return key === 'pdf' || form.value.cover !== '1'", "return true"]],
+   'docx 恒可选；pdf 要通用版式；pptx/md/png 还要无封面'],
 
   ['RFT3 🆕🔴 保存计划不带格式（用户选的 PDF 存进去就没了）',
    'src/views/ReportsView.vue',
