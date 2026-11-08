@@ -33,8 +33,10 @@
     </div>
 
     <div v-else-if="!rows.length" class="empty-fill">
+      <div class="empty-ico" v-html="Icons.list"></div>
       <div class="eh">现在没有进行中的任务</div>
       <div class="es">去「对话」里提问吧 —— 需要你确认、或者被你暂停的任务会出现在这里。</div>
+      <button class="tk-btn primary sm empty-act" @click="app.activeTab = 'chat'">去对话</button>
     </div>
 
     <!-- 🆕 `show-trace` 只有这一屏传：轨迹是**任务**的属性，而这是唯一的任务屏

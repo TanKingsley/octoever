@@ -41,9 +41,11 @@
     </div>
 
     <div v-else-if="!rows.length" class="empty-fill">
+      <div class="empty-ico" v-html="Icons.folder"></div>
       <div class="eh">还没有文件</div>
       <div class="es">去「对话」里把一份文档拖进输入框上方的那一条，或者让模型
         「把结果导出成 docx」—— 两种都会出现在这里。</div>
+      <button class="tk-btn primary sm empty-act" @click="app.activeTab = 'chat'">去对话</button>
     </div>
 
     <template v-else>

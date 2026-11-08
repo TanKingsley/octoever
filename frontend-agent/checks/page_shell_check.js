@@ -129,6 +129,19 @@ const MUTATIONS = [
     [['font-size:12px;cursor:pointer;transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s}',
       'font-size:12px;cursor:pointer;transition:all .15s}']],
     'Ⓟ34'],
+  ['P26 对话屏空态撤掉图标（七屏又变回"两行灰字一个样"）', 'src/views/ChatView.vue',
+    [['<div class="empty-ico" v-html="Icons.sparkle"></div>',
+      '<div class="empty-ico-x" v-html="Icons.sparkle"></div>']],
+    'Ⓟ35'],
+  ['P27 空态图标尺寸去掉 `!important`（被 `I()` 的内联 18px 盖掉，看着像没生效）',
+    '../src/octoever/static/css/agent.css',
+    [['.empty-fill .empty-ico svg{width:36px!important;height:36px!important}',
+      '.empty-fill .empty-ico svg{width:36px;height:36px}']],
+    'Ⓟ36'],
+  ['P28 任务屏空态按钮接错动作（看着能点，点了不回对话）', 'src/views/TasksView.vue',
+    [['<button class="tk-btn primary sm empty-act" @click="app.activeTab = \'chat\'">去对话</button>',
+      '<button class="tk-btn sm empty-act" @click="load(true)">去对话</button>']],
+    'Ⓟ37'],
 ]
 
 function read(p) { return fs.readFileSync(p, 'utf8') }
@@ -140,8 +153,9 @@ const css = read(path.join(REPO, 'src/octoever/static/css/agent.css'))
 
 /* ── 模板 AST ─────────────────────────────────────────────────────────────── */
 function templateAst(view) {
-  const src = read(path.join(ROOT, 'src/views', view))
-  const { descriptor } = parse(src, { filename: view })
+  const abs = path.isAbsolute(view) ? view : path.join(ROOT, 'src/views', view)
+  const src = read(abs)
+  const { descriptor } = parse(src, { filename: path.basename(abs) })
   return descriptor.template.ast
 }
 function walk(node, fn) {
@@ -161,9 +175,40 @@ function staticClasses(el) {
   return out
 }
 function elementsOf(view) {
+  // `view` 可以是 `XxxView.vue`（默认在 `src/views`），也可以是 `components/Xxx.vue`。
+  const abs = view.includes('/')
+    ? path.join(ROOT, 'src', view)
+    : path.join(ROOT, 'src/views', view)
   const els = []
-  walk(templateAst(view), el => { if (el.tag) els.push(el) })
+  walk(templateAst(abs), el => { if (el.tag) els.push(el) })
   return els
+}
+/* 这个元素**自己或后代**里有没有某个 class（`walk` 不含节点自身，所以分两步）。 */
+function subtreeHasClass(el, cls) {
+  if (staticClasses(el).includes(cls)) return true
+  let hit = false
+  walk(el.children || [], n => { if (staticClasses(n).includes(cls)) hit = true })
+  return hit
+}
+/* 整屏空态（`.empty-fill` 默认档）里的按钮动作。
+   ⚠️ `.tight` / `.mid` 是面板内空态，按设计**不该**长动作按钮（它们旁边就是工具条）。 */
+function emptyActionHandlers(view) {
+  const out = []
+  for (const el of elementsOf(view)) {
+    const cls = staticClasses(el)
+    if (!cls.includes('empty-fill') || cls.includes('tight') || cls.includes('mid')) continue
+    walk(el.children || [], n => {
+      if (n.tag !== 'button') return
+      // 指令节点的形状：`@click` ⇒ `{type:7, name:'on', arg:{content:'click'}}`（⛔ 不是 `onClick`）
+      const handler = (n.props || []).find(p => p.type === 7 && p.name === 'on'
+        && p.arg && p.arg.content === 'click' && p.exp)
+      out.push({
+        expr: handler ? handler.exp.content.trim() : '',
+        cls: staticClasses(n),
+      })
+    })
+  }
+  return out
 }
 
 /* ── Ⓐ 页面壳：五张滚动页 ────────────────────────────────────────────────── */
@@ -392,6 +437,48 @@ assert(!/transition:all/.test(css) && explicitTrans >= 8,
   'Ⓟ34 全文件 **0 条 `transition:all`**（8 条已显式列出 color / background / border-color / '
   + 'box-shadow / opacity / transform）—— `all` 会把宽高/边距一并动画，看起来像文字在跳；'
   + '而且多一行布局属性就悄悄开始动，没人会发现')
+
+/* ── Ⓙ 真正的空态：图标 / 尺寸 / 动作（2026-11-08 视觉批 D）──────────────────
+   改之前七个屏的空态都是**两行灰字、长得一样**，也不告诉人下一步点哪。
+   判据分三层：① 真空态必须有图标；② 图标尺寸必须真的盖过 `I()` 的内联 18px；
+   ③ 有动作的屏，按钮必须接**真动作**（接错动作比没有按钮更糟：点了不回对话）。 */
+const emptyNoIcon = []
+for (const dir of ['views', 'components']) {
+  const abs = path.join(ROOT, 'src', dir)
+  for (const f of fs.readdirSync(abs).filter(x => x.endsWith('.vue'))) {
+    for (const el of elementsOf(dir + '/' + f)) {
+      const cls = staticClasses(el)
+      if (!cls.includes('empty-fill') || cls.includes('tight') || cls.includes('mid')) continue
+      // `.eh` 才是「这一屏真的没有内容」；加载档只有转圈 + 一行字，不给图标。
+      if (!subtreeHasClass(el, 'eh')) continue
+      if (!subtreeHasClass(el, 'empty-ico')) {
+        emptyNoIcon.push(dir + '/' + f + ':' + (el.loc ? el.loc.start.line : '?'))
+      }
+    }
+  }
+}
+assert(emptyNoIcon.length === 0,
+  'Ⓟ35 每个整屏空态（`.empty-fill` 默认档且带 `.eh`）都有一枚 `.empty-ico` —— '
+  + '七屏的空态不再是无差别两行灰字' + (emptyNoIcon.length ? ' —— 缺：' + emptyNoIcon.join('、') : ''))
+
+const emptyIcoRule = /^\.empty-fill \.empty-ico svg\{([^}]*)\}/m.exec(css)
+assert(!!emptyIcoRule
+  && /width:36px!important/.test(emptyIcoRule[1])
+  && /height:36px!important/.test(emptyIcoRule[1]),
+  'Ⓟ36 空态图标 36px 且**带 `!important`** —— `I()` 把 width/height 写成内联 style，'
+  + '普通规则盖不过它（去掉 `!important` ⇒ 仍渲染 18px，看着像"图标没加"）')
+
+const ACT_EXPECT = [
+  ['TasksView.vue', "app.activeTab = 'chat'"],
+  ['FilesView.vue', "app.activeTab = 'chat'"],
+  ['EvalView.vue', 'showNewSet = true'],
+]
+const actBad = ACT_EXPECT.filter(([v, expr]) => !emptyActionHandlers(v)
+  .some(a => a.expr === expr && a.cls.includes('empty-act')))
+assert(actBad.length === 0,
+  'Ⓟ37 有空态的屏，动作按钮接的是**真动作**：任务/文件 → 去对话（`app.activeTab`），'
+  + '评估 → 展开新建表单（`showNewSet`）；且按钮带 `.empty-act` 统一上边距'
+  + (actBad.length ? ' —— 不符：' + actBad.map(x => x[0]).join('、') : ''))
 
 console.log(bad ? '\n🔴 ' + bad + ' 条不符' : '\n✅ 结构核对全部通过')
 /* 收尾用 `process.exitCode` 而不是 `process.exit()`：stdout 是管道时（`mutate.js`

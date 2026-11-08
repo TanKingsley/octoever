@@ -79,6 +79,7 @@
         <!-- 空态：给三条**多跳 / 跨源**的示例 —— 这正是本模块相对数据问答的不可替代性，
              单跳问题不该往这里引（R1：与数据问答重叠是最大的产品风险）。 -->
         <div v-if="!messages.length" class="empty-fill">
+          <div class="empty-ico" v-html="Icons.sparkle"></div>
           <div class="eh">丢一句话，我来拆解</div>
           <div class="es">我会自己判断该查业务库、该翻文档，还是两边都要；需要多步就自己串起来，最后给你一个合成的答案。</div>
           <div class="samples">

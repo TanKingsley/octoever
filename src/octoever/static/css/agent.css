@@ -746,6 +746,16 @@ input,select,textarea,button{font-family:inherit}
    ⚠️ 只有**纵向**收窄（`… 0`）：横向留白由父容器给，⛔ 别在这里再叠一层。 */
 .empty-fill.tight{padding:18px 0}
 .empty-fill.mid{padding:24px 0}
+/* 🆕 2026-11-08（视觉批 D）：整屏空态从「两行灰字」改成**一枚图标 + 结论 + 解释 +（有动作时）一颗按钮**。
+   之前七个屏的空态长得一模一样，且都不告诉人下一步点哪；图标先把"这是哪一屏"分开，
+   按钮只在**真有动作**时给（没有动作的屏宁可不给，⛔ 别放一颗点了没反应的）。
+   🔴 `!important` 不是偷懒：`components/icons.js::I()` 把 width/height 写成**内联** style，
+   普通规则盖不过它（同 `.fl-ico svg` 那条的理由）。
+   ⚠️ 只管**整屏**空态（`.empty-fill` 默认档）。`.tight` / `.mid` 是面板里的空态，
+   上面本来就挨着标题与控件，再塞一枚 36px 图标会把版面撑得很空。 */
+.empty-fill .empty-ico{display:inline-flex;color:var(--c-text-muted);margin-bottom:12px}
+.empty-fill .empty-ico svg{width:36px!important;height:36px!important}
+.empty-fill .empty-act{margin-top:18px}
 .samples{display:flex;flex-direction:column;gap:var(--space-3);margin-top:22px;width:100%;max-width:520px}
 .sample{text-align:left;background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:11px 14px;font-size:13px;color:var(--c-text-secondary);cursor:pointer;transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s;line-height:1.75}
 .sample:hover{border-color:var(--c-accent);color:var(--c-accent);box-shadow:var(--shadow-sm)}

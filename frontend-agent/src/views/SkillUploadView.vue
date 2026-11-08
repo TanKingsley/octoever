@@ -171,6 +171,7 @@
       </div>
 
       <div v-else-if="!rows.length" class="empty-fill">
+        <div class="empty-ico" v-html="Icons.upload"></div>
         <div class="eh">平台还没有上传过技能</div>
         <div class="es">用上面的「选择 zip 并上传」装第一条 —— 它随后会出现在每个工作台左栏的「技能」组里。</div>
       </div>

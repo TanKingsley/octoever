@@ -58,6 +58,7 @@
       <!-- 🔴 窗口内一行都没有时**不画卡片**：一整屏 `0` 会被读成"系统很健康"，
            而真相是"这个窗口里没有数据"。两者处置方向完全相反。 -->
       <div v-if="!turns" class="empty-fill">
+        <div class="empty-ico" v-html="Icons.statistics"></div>
         <div class="eh">这个窗口内没有执行记录</div>
         <div class="es">把窗口调大一点再看 —— 这一屏的 `0` 只代表"这段时间没人用过"，不代表"没有问题"。</div>
       </div>

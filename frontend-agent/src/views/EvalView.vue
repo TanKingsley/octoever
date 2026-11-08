@@ -53,8 +53,10 @@
             <div><b>读取失败</b><br>{{ setMsg }}</div>
           </div>
           <div v-else-if="!sets.length" class="empty-fill">
+            <div class="empty-ico" v-html="Icons.select"></div>
             <div class="eh">还没有评估集</div>
             <div class="es">先建一个，再从「历史提问」里挑几条真正难的问题放进去。</div>
+            <button class="tk-btn primary sm empty-act" @click="showNewSet = true">新建评估集</button>
           </div>
 
           <template v-else>
@@ -210,8 +212,10 @@
 
         <div v-if="!setId" class="ev-card ev-res-prompt">
           <div class="empty-fill">
+            <div class="empty-ico" v-html="Icons.select"></div>
             <div class="eh">先建或选一个评估集</div>
             <div class="es">评估集就是「这一批问题」—— 建好之后，同一批问题才能在改动前后各跑一次。</div>
+            <button class="tk-btn primary sm empty-act" @click="showNewSet = true">新建评估集</button>
           </div>
         </div>
 
