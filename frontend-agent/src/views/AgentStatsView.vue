@@ -44,7 +44,7 @@
     <!-- 🔴 三态：**别让「还没读到」渲染成「一条都没有」**。本屏尤其致命 ——
          统计面上一排 `0` 与"真的没有失败"长得一模一样，而它正是用来判断
          "问题严不严重"的数字。 -->
-    <div v-if="state === 'loading'" class="empty-fill" style="padding:40px 0;">
+    <div v-if="state === 'loading'" class="empty-fill">
       <span class="tk-spin" style="width:14px;height:14px"></span>
       <div style="margin-top:10px">正在统计…</div>
     </div>

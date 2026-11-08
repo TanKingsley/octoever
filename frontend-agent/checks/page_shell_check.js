@@ -99,6 +99,36 @@ const MUTATIONS = [
     [['.fl-main:focus-visible,.tv-row:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}',
       '.fl-main:focus-visible,.tv-row:focus-visible{outline:2px solid #3b82f6;outline-offset:-2px}']],
     'Ⓟ27'],
+  ['P18 `.tk-btn.sm` 规则被删（25 处按钮又按默认尺寸渲染，类名撒谎）', '../src/octoever/static/css/agent.css',
+    [['.tk-btn.sm{padding:3px 8px;font-size:11px;gap:var(--space-1)}\n', '']],
+    'Ⓟ30'],
+  ['P19 空态 `.tight` 档漂回 20px（六种留白的第一种回来）', '../src/octoever/static/css/agent.css',
+    [['.empty-fill.tight{padding:18px 0}', '.empty-fill.tight{padding:20px 0}']],
+    'Ⓟ28'],
+  ['P20 一处空态又写回内联 padding（三档被绕开）', 'src/views/EvalView.vue',
+    [['<div v-if="!setId" class="empty-fill tight">',
+      '<div v-if="!setId" class="empty-fill" style="padding:18px 0">']],
+    'Ⓟ29'],
+  ['P21 按钮焦点环改 none（Tab 得到、看不见停在哪）', '../src/octoever/static/css/agent.css',
+    [['.tk-btn:focus-visible{outline:2px solid var(--c-accent);outline-offset:2px}',
+      '.tk-btn:focus-visible{outline:none}']],
+    'Ⓟ31'],
+  ['P22 `<summary>` 焦点环改 none（折叠卡键盘不可见）', '../src/octoever/static/css/agent.css',
+    [['summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}',
+      'summary:focus-visible{outline:none}']],
+    'Ⓟ31'],
+  ['P23 对话屏标题下边距漂回 2px（切标签时版面跳 2px）', '../src/octoever/static/css/agent.css',
+    [['.chat-head h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}',
+      '.chat-head h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:2px}']],
+    'Ⓟ32'],
+  ['P24 外部工具的警告胶囊又换回 `color-mix 14%`（同语义两档重量）', '../src/octoever/static/css/agent.css',
+    [['.ext-badge.warn{background:var(--c-warning-light);color:var(--c-warning-text)}',
+      '.ext-badge.warn{background:color-mix(in srgb, var(--c-warning) 14%, transparent);color:var(--c-warning-text)}']],
+    'Ⓟ33'],
+  ['P25 `.tk-btn` 的过渡退回 `all`（布局属性也一起动）', '../src/octoever/static/css/agent.css',
+    [['font-size:12px;cursor:pointer;transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s}',
+      'font-size:12px;cursor:pointer;transition:all .15s}']],
+    'Ⓟ34'],
 ]
 
 function read(p) { return fs.readFileSync(p, 'utf8') }
@@ -298,6 +328,70 @@ assert(sharedBlocks.length === 9 && hexBad.length === 0,
   'Ⓟ27 本批统一的九条共用规则里**0 个写死颜色**（只走 `var(--…)` / `color-mix(…var…)`）'
   + ' —— 写死 hex 的规则在深色主题下会"底不变、字变了"，而浅色里全绿'
   + (hexBad.length ? ' —— ' + hexBad.join(' | ') : ''))
+
+/* ── Ⓗ 空态三档 / 小号键 / 焦点环 / 标题同档（2026-11-08 视觉批 A）─────────── */
+const emptyTight = /^\.empty-fill\.tight\{([^}]*)\}/m.exec(css)
+const emptyMid = /^\.empty-fill\.mid\{([^}]*)\}/m.exec(css)
+assert(!!emptyTight && /padding:18px 0/.test(emptyTight[1])
+  && !!emptyMid && /padding:24px 0/.test(emptyMid[1]),
+  'Ⓟ28 空态垂直留白只有三档：默认 40px / `.tight` 18px / `.mid` 24px'
+  + '（改之前同一件事在七个视图里是六种值）')
+
+const inlineEmpty = []
+for (const dir of ['views', 'components']) {
+  const abs = path.join(ROOT, 'src', dir)
+  for (const f of fs.readdirSync(abs).filter(x => x.endsWith('.vue'))) {
+    if (/class="empty-fill"[^>]*style="padding/.test(read(path.join(abs, f)))) {
+      inlineEmpty.push(dir + '/' + f)
+    }
+  }
+}
+assert(inlineEmpty.length === 0,
+  'Ⓟ29 空态不再用内联 `style="padding:…"`（源码里 0 处）—— 有三档类名却绕开它，'
+  + '留白会重新长成六种' + (inlineEmpty.length ? ' —— ' + inlineEmpty.join('、') : ''))
+
+const btnSm = /^\.tk-btn\.sm\{([^}]*)\}/m.exec(css)
+assert(!!btnSm && /padding:3px 8px/.test(btnSm[1]) && /font-size:11px/.test(btnSm[1]),
+  'Ⓟ30 `.tk-btn.sm` 有真规则（3px/8px · 11px）—— 25 处 `sm` 按钮不再按默认尺寸渲染，'
+  + '类名不再撒谎')
+
+const btnFocus = /^\.tk-btn:focus-visible\{([^}]*)\}/m.exec(css)
+const sumFocus = /^summary:focus-visible\{([^}]*)\}/m.exec(css)
+assert(!!btnFocus && /outline:2px solid var\(--c-accent\)/.test(btnFocus[1])
+  && !!sumFocus && /outline:2px solid var\(--c-accent\)/.test(sumFocus[1]),
+  'Ⓟ31 按钮与 `<summary>` 都有焦点环、颜色只走 `--c-accent`'
+  + '（⛔ 写死 hex ⇒ 深色主题里"环不见了"，浅色全绿）')
+
+const chatH2 = /^\.chat-head h2\{([^}]*)\}/m.exec(css)
+const toolsH2 = /^\.tools-view h2\{([^}]*)\}/m.exec(css)
+const extH2 = /^\.ext-view h2\{([^}]*)\}/m.exec(css)
+const titleBlocks = [pageTitle, chatH2, toolsH2, extH2]
+assert(titleBlocks.every(m => m && /font-size:22px/.test(m[1]) && /font-weight:700/.test(m[1]))
+  && /margin-bottom:4px/.test(chatH2[1]),
+  'Ⓟ32 四个页头（共用壳 / 对话 / 可用能力 / 外部工具）标题同档：22px / 700 / 下边距 4px；'
+  + '报告屏走衬线（原型要求）、字号仍守 22px')
+
+/* ── Ⓘ 警告胶囊同配方 / 过渡显式化（2026-11-08 视觉批 B）──────────────────── */
+const WARN_CHIPS = [
+  /^\.ext-badge\.warn\{([^}]*)\}/m,
+  /^\.rpt-tag\.warn\{([^}]*)\}/m,
+  /^\.rpt-st\.warn\{([^}]*)\}/m,
+]
+const warnChipBad = WARN_CHIPS.map(re => re.exec(css)).filter(m => !m
+  || !/background:var\(--c-warning-light\)/.test(m[1])
+  || !/color:var\(--c-warning-text\)/.test(m[1]))
+assert(warnChipBad.length === 0,
+  'Ⓟ33 三处「警告胶囊」（`.ext-badge.warn` / `.rpt-tag.warn` / `.rpt-st.warn`）'
+  + '共用同一条配方：`--c-warning-light` 底 + `--c-warning-text` 字'
+  + '（改之前外部工具那处是 `color-mix 14%`，同一语义在屏与屏之间差一档重量）'
+  + (warnChipBad.length ? ' —— ' + warnChipBad.length + ' 处不符' : ''))
+
+const explicitTrans = (css.match(
+  /transition:color \.15s,background \.15s,border-color \.15s,box-shadow \.15s,opacity \.15s,transform \.15s/g) || []).length
+assert(!/transition:all/.test(css) && explicitTrans >= 8,
+  'Ⓟ34 全文件 **0 条 `transition:all`**（8 条已显式列出 color / background / border-color / '
+  + 'box-shadow / opacity / transform）—— `all` 会把宽高/边距一并动画，看起来像文字在跳；'
+  + '而且多一行布局属性就悄悄开始动，没人会发现')
 
 console.log(bad ? '\n🔴 ' + bad + ' 条不符' : '\n✅ 结构核对全部通过')
 /* 收尾用 `process.exitCode` 而不是 `process.exit()`：stdout 是管道时（`mutate.js`

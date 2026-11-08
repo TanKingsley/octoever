@@ -160,7 +160,7 @@
 
       <!-- 🔴 三态：**别让「还没读到」渲染成「一条都没有」** —— 本仓反复吃过的形状。
            本屏尤其致命：一个假空态会让人以为"上传失败了"，然后重传一次。 -->
-      <div v-if="state === 'loading'" class="empty-fill" style="padding:30px 0;">
+      <div v-if="state === 'loading'" class="empty-fill mid">
         <span class="tk-spin" style="width:14px;height:14px"></span>
         <div style="margin-top:10px">正在读取已装技能…</div>
       </div>

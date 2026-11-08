@@ -239,7 +239,7 @@ input,select,textarea,button{font-family:inherit}
 .sidebar-brand .logo{width:28px;height:28px;background:var(--grad-brand);border-radius:var(--radius-sm);display:flex;align-items:center;justify-content:center;font-size:15px;color:var(--c-on-accent)}
 .sidebar-brand h1{font-size:17px;font-weight:700;letter-spacing:-0.3px}
 .sidebar-nav{flex:1;padding:4px 8px;display:flex;flex-direction:column;gap:1px}
-.nav-item{display:flex;align-items:center;gap:var(--space-3);padding:11px 10px;border-radius:var(--radius-sm);cursor:pointer;font-size:15px;font-weight:500;color:var(--c-text-secondary);transition:all .15s;position:relative;white-space:nowrap}
+.nav-item{display:flex;align-items:center;gap:var(--space-3);padding:11px 10px;border-radius:var(--radius-sm);cursor:pointer;font-size:15px;font-weight:500;color:var(--c-text-secondary);transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s;position:relative;white-space:nowrap}
 .nav-item:hover{background:var(--c-accent-light);color:var(--c-accent)}
 .nav-item.active{background:var(--c-accent-light);color:var(--c-accent);font-weight:600}
 .nav-item.active::before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:2px;background:var(--c-accent);border-radius:0 2px 2px 0}
@@ -278,7 +278,7 @@ input,select,textarea,button{font-family:inherit}
   border-radius:var(--radius-sm);background:var(--c-danger);color:var(--c-on-accent);
   font-size:11px;font-weight:600;line-height:1;display:inline-flex;align-items:center;
   justify-content:center;font-variant-numeric:tabular-nums;pointer-events:none;box-sizing:border-box}
-.sidebar-fold-btn{display:flex;align-items:center;justify-content:flex-end;padding-right:10px;height:35px;margin-top:auto;cursor:pointer;color:var(--c-text-muted);border-top:1px solid color-mix(in srgb,var(--c-text-muted) 18%,transparent);transition:all .15s}
+.sidebar-fold-btn{display:flex;align-items:center;justify-content:flex-end;padding-right:10px;height:35px;margin-top:auto;cursor:pointer;color:var(--c-text-muted);border-top:1px solid color-mix(in srgb,var(--c-text-muted) 18%,transparent);transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s}
 .sidebar-fold-btn:hover{color:var(--c-accent);background:var(--c-accent-light)}
 .sidebar-fold-icon{width:24px;height:24px;display:block;transition:transform .2s}
 .sidebar.collapsed .sidebar-fold-icon{transform:scaleX(-1)}
@@ -312,7 +312,11 @@ input,select,textarea,button{font-family:inherit}
    动它要先看窄屏折行。
    🔴 同批那条「说明 12→**13**」**已随副标题本身一起删**（见下）⇒ 本屏今天**没有说明段**，
    跨屏判据里「对话」那一项也同步撤了，**说明那半现在覆盖六屏、标题那半仍是七屏**。 */
-.chat-head h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:2px}
+/* 🆕 2026-11-08（视觉批 B4 收尾）：下边距 2px → **4px**，与 `.page-title` / `.tools-view h2`
+   / `.ext-view h2` 同档。对话屏那一格原来比别的屏少 2px —— 切换标签时标题到内容的距离
+   会变，而 2px 小到看不出来、只能靠量。报告屏是**衬线 + 0.04em**（原型要求），字号仍
+   守 22px，⛔ 别把它一起改平。 */
+.chat-head h2{font-size:22px;font-weight:700;letter-spacing:-0.5px;margin-bottom:4px}
 /* 🔴 `.chat-head p{font-size:13px;color:var(--c-text-muted)}` 那条**已随副标题一起删**
    （2026-10-05，用户点掉「一句话说清你要什么，模型自己决定查业务库还是检索知识库，
    多步就自己串多步」；连带面写在 `ChatView.vue` 的 `.chat-head` 上方）。
@@ -733,8 +737,17 @@ input,select,textarea,button{font-family:inherit}
 .empty-fill{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px;color:var(--c-text-muted);text-align:center}
 .empty-fill .eh{font-size:15px;font-weight:600;color:var(--c-text-secondary);margin-bottom:6px}
 .empty-fill .es{font-size:12px;line-height:1.75;max-width:460px}
+/* 🆕 2026-11-08（视觉批 A2）：空态的**垂直留白只有三档**，⛔ 不许再内联 `style="padding:…"`。
+   改之前同一件事在七个视图里是六种值（14/18/20/24/30/40）—— 切屏时版面会跳，
+   而"跳多少"没人量得出来。三档按**容器性质**分，不按像素分：
+     · 默认（无类）= 40px：**整屏**空态（这一屏本来就没有内容）；
+     · `.tight`     = 18px：卡片 / 面板**内部**的空态（它上面还有标题与工具条）；
+     · `.mid`       = 24px：夹在中间的一层（评估屏的列表区、报告向导的候选区）。
+   ⚠️ 只有**纵向**收窄（`… 0`）：横向留白由父容器给，⛔ 别在这里再叠一层。 */
+.empty-fill.tight{padding:18px 0}
+.empty-fill.mid{padding:24px 0}
 .samples{display:flex;flex-direction:column;gap:var(--space-3);margin-top:22px;width:100%;max-width:520px}
-.sample{text-align:left;background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:11px 14px;font-size:13px;color:var(--c-text-secondary);cursor:pointer;transition:all .15s;line-height:1.75}
+.sample{text-align:left;background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:11px 14px;font-size:13px;color:var(--c-text-secondary);cursor:pointer;transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s;line-height:1.75}
 .sample:hover{border-color:var(--c-accent);color:var(--c-accent);box-shadow:var(--shadow-sm)}
 .sample b{font-weight:600;color:var(--c-text);display:block;margin-bottom:2px;font-size:12px}
 
@@ -1421,7 +1434,7 @@ input,select,textarea,button{font-family:inherit}
 /* 运行态（P1）：同一枚徽章，只换色档 —— 形状/字号/圆角全沿用上面那条，
    别新造一套（用户看这一屏时应该在**同一行**上比出「正常 / 需要留意」的差别）。
    底与字都用 color-mix / `--c-warning-text`，两个主题各自成立（见 token 处的注释）。 */
-.ext-badge.warn{background:color-mix(in srgb, var(--c-warning) 14%, transparent);color:var(--c-warning-text)}
+.ext-badge.warn{background:var(--c-warning-light);color:var(--c-warning-text)}
 /* 🆕 2026-09-30 第二批（每卡状态胶囊）：同一枚徽章再加三档色 —— 形状 / 字号 / 圆角
    全沿用上面那条，⛔ 别新造一套（三档要能在同一行上比出「通 / 不通 / 还没查」的差别，
    这跟 `.ext-badge.warn` 那条注释讲的是同一件事）。
@@ -1572,14 +1585,14 @@ input,select,textarea,button{font-family:inherit}
    里的图标实际都是 18px。🔴 **本批刻意不动它**：改它要动 `icons.js`（本模块图标契约的
    唯一出处），而三颗按钮**彼此**是齐的 —— 用户说的是"统一"，不是"变小"。 */
 .ext-btn{display:inline-flex;align-items:center;gap:var(--space-2);padding:6px 12px;border:1px solid var(--c-border);border-radius:var(--radius-xs);
-  background:var(--c-surface);color:var(--c-text-secondary);font-size:13px;font-weight:400;cursor:pointer;transition:all .15s}
+  background:var(--c-surface);color:var(--c-text-secondary);font-size:13px;font-weight:400;cursor:pointer;transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s}
 .ext-btn svg{width:15px;height:15px}
 .ext-btn:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
 .ext-btn:disabled{opacity:.5;cursor:not-allowed}
 /* 🆕 第六十批（2026-10-01）。用户原话：「刚才那个颜色切换，为啥**一闪而过**，不能是
    **按键实时触发**吗，这种动作人眼都能看出请求，你不觉得有问题吗」（点名的是标题行那对
    「添加外部服务」/「保存全部更改」）。
-   🔴 真身在**上面 `.ext-btn` 那条 `transition:all .15s`** —— 它把 `background` 也算了进去
+   🔴 真身在**上面 `.ext-btn` 那条 `transition`** —— 它显式列了 `background`
    ⇒ `primary` 加减那一刻，底色不是**切换**，是**在 150ms 里渐变**过去（字色 / 边色同时
    稀释成中间色）。🔴 **一个"有过程"的状态变化，与"在等什么"在观感上是一回事** ——
    用户读到的就是"按下去之后它还在动，像在等一个请求"，而这一颗**根本不发请求**
@@ -1814,7 +1827,7 @@ input,select,textarea,button{font-family:inherit}
    轮数已经进下面的汇总卡片了 ⇒ 徽标删掉、位置留给导出（同一个 slot 不摆两样东西）。 */
 .trace-panel .tp-export{margin-left:auto;font:inherit;font-size:11px;line-height:1;
   color:var(--c-text-secondary);background:var(--c-surface);cursor:pointer;
-  border:1px solid var(--c-border-light);border-radius:var(--radius-pill);padding:4px 9px;transition:all .15s}
+  border:1px solid var(--c-border-light);border-radius:var(--radius-pill);padding:4px 9px;transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s}
 .trace-panel .tp-export:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
 .trace-panel .tp-export:disabled{opacity:.45;cursor:not-allowed}
 
@@ -1865,11 +1878,11 @@ input,select,textarea,button{font-family:inherit}
 .trace-panel .tp-more{display:block;width:100%;text-align:center;font:inherit;
   font-size:11px;color:var(--c-text-secondary);background:none;cursor:pointer;
   border:1px dashed var(--c-border);border-radius:var(--radius-xs);padding:5px;
-  margin-bottom:2px;transition:all .15s}
+  margin-bottom:2px;transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s}
 .trace-panel .tp-more:hover{border-color:var(--c-accent);color:var(--c-accent)}
 .trace-panel .tp-loc{margin-left:auto;font:inherit;font-size:11px;line-height:1;
   color:var(--c-text-muted);background:none;cursor:pointer;flex-shrink:0;
-  border:1px solid var(--c-border-light);border-radius:var(--radius-pill);padding:2px 6px;transition:all .15s}
+  border:1px solid var(--c-border-light);border-radius:var(--radius-pill);padding:2px 6px;transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s}
 .trace-panel .tp-loc:hover{border-color:var(--c-accent);color:var(--c-accent)}
 
 /* 边界提示行：**收成一行 + 可展开**（2026-09-24 用户拍板）。
@@ -2542,10 +2555,22 @@ body.col-resizing iframe{pointer-events:none}
 .tk-actions{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap}
 .tk-btn{display:inline-flex;align-items:center;gap:var(--space-2);padding:5px 11px;border:1px solid var(--c-border);
   border-radius:var(--radius-xs);background:var(--c-surface);color:var(--c-text-secondary);
-  font-size:12px;cursor:pointer;transition:all .15s}
+  font-size:12px;cursor:pointer;transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s}
 .tk-btn svg{width:13px;height:13px}
+/* 🆕 2026-11-08（视觉批 A1）：`class="tk-btn … sm"` 此前**全仓没有对应规则**
+   （25 处：效果评估 20 / 技能管理 5）⇒ 那些按钮按默认尺寸渲染，类名在自己撒谎。
+   小号按**行内动作**定（表格行、页头那几颗），不是按"看起来小一点"：
+   5px/11px → 3px/8px，11px 字与 `.tk-meta` 同档（同一个 `--c-text-secondary`，
+   对比度不受字号影响；AA 由 `test_对比度_文字_token_达_AA` 钉住）。 */
+.tk-btn.sm{padding:3px 8px;font-size:11px;gap:var(--space-1)}
 .tk-btn:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
 .tk-btn:disabled{opacity:.5;cursor:not-allowed}
+/* 🆕 2026-11-08（视觉批 A3）：键盘焦点环。改之前 `:focus-visible` 只有 8 条——全在
+   主从两栏的行、报告屏与滑杆上；**按钮与 `<summary>` 这两类最常用的可聚焦元素没有一条**，
+   键盘用户能 Tab 到却看不出停在哪（UA 默认环在深色主题下与底色几乎同色）。
+   颜色只走 `--c-accent`（⛔ 写死 hex ⇒ 深色主题里"底不变、环不见了"，浅色全绿）。 */
+.tk-btn:focus-visible{outline:2px solid var(--c-accent);outline-offset:2px}
+summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 .tk-btn.primary{background:var(--c-accent);border-color:var(--c-accent);color:var(--c-on-accent)}
 .tk-btn.primary:hover:not(:disabled){background:var(--c-accent-hover);color:var(--c-on-accent)}
 /* 🆕 等待采集那三颗键的 **hover 填充**（2026-09-28 用户：「三个按钮 hover 时能不能加点
@@ -4159,7 +4184,7 @@ body.col-resizing iframe{pointer-events:none}
    "分隔 + 计数"，视觉上让位给模板卡。 */
 .rpt-group-h{display:flex;align-items:center;gap:var(--space-2);width:100%;min-height:24px;
   margin:6px 0 0;padding:0 4px;background:none;
-  border:none;border-radius:6px;
+  border:none;border-radius:var(--radius-xs);
   font:inherit;text-align:left;cursor:pointer;color:var(--rp-ink-3);
   transition:color .15s ease}
 /* 悬停：底色退回 `--c-surface`（比浅底更"亮一档"），而不是加深 ——
@@ -4188,7 +4213,7 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-item{display:flex;align-items:flex-start;gap:var(--space-3);width:100%;
   text-align:left;font:inherit;color:var(--rp-ink);cursor:pointer;
   background:var(--c-surface);border:1px solid transparent;
-  border-radius:8px;
+  border-radius:var(--radius-sm);
   /* 🆕 2026-10-31：高度 72→64、内边距 12/14→10/12 —— 文件夹条抬起来之后，
      卡片不再需要靠"大"来证明自己是主体（用户：「里面卡片又这么大」）。 */
   padding:9px 11px 9px 13px;min-height:0;
@@ -4245,7 +4270,7 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-item-wrap.act .rpt-item-go{display:none}
 .rpt-item-del{position:absolute;right:7px;top:50%;transform:translateY(-50%);
   width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;
-  padding:0;border:1px solid transparent;border-radius:6px;background:transparent;
+  padding:0;border:1px solid transparent;border-radius:var(--radius-xs);background:transparent;
   color:var(--rp-ink-4);cursor:pointer;opacity:0;pointer-events:none;
   transition:opacity .12s ease,background .15s ease,color .15s ease,border-color .15s ease}
 .rpt-item-wrap:hover .rpt-item-del,
@@ -4281,7 +4306,7 @@ body.col-resizing iframe{pointer-events:none}
    ⚠️ 选中行的底也是 `--rp-primary-050`，所以 `.mine` 的底取 `--rp-primary-100` 一档，
    选中时药丸仍在（同 token 会让角标在选中行上**静默消失**）。 */
 .rpt-item-badge{flex:0 0 auto;display:inline-flex;align-items:center;
-  padding:3px 7px;border-radius:999px;font-size:var(--rpt-fs-badge);font-weight:600;line-height:1;
+  padding:3px 7px;border-radius:var(--radius-pill);font-size:var(--rpt-fs-badge);font-weight:600;line-height:1;
   letter-spacing:.02em;white-space:nowrap;
   color:var(--rp-ink-3);background:var(--c-surface-alt);border:1px solid var(--rp-line-2)}
 .rpt-item-badge.mine{color:var(--rp-primary);background:var(--rp-primary-100);border-color:var(--rp-primary-200)}
@@ -4613,7 +4638,7 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-obody{flex:1 1 auto;min-width:0}
 .rpt-otitle{font-size:var(--rpt-fs-lede);font-weight:500;line-height:1.5;color:var(--c-text-secondary)}
 .rpt-ochips{display:flex;flex-wrap:wrap;gap:var(--space-1);margin-top:5px}
-.rpt-oslot{display:inline-flex;align-items:center;gap:var(--space-1);padding:2px 6px;border-radius:4px;
+.rpt-oslot{display:inline-flex;align-items:center;gap:var(--space-1);padding:2px 6px;border-radius:var(--radius-code);
   border:1px solid transparent;font-size:var(--rpt-fs-tag);line-height:1.5;
   background:var(--c-surface-alt);color:var(--c-text-muted)}
 .rpt-oslot.bound{background:color-mix(in srgb,var(--c-success) 12%,transparent);
@@ -4623,7 +4648,7 @@ body.col-resizing iframe{pointer-events:none}
 .rpt-oslot.none{background:transparent;border:1px dashed var(--c-border)}
 /* 只读的每章写作要求（`narrative_hint`）：像**引文**不像表单 —— 左侧一道细竖线，底比卡面再深一档。
    🔴 底走 `--c-surface-alt`（与槽位芯片同族），字走 token，⛔ 别写死 hex（深色会消失）。 */
-.rpt-ohint{display:flex;gap:var(--space-2);margin-top:5px;padding:4px 7px;border-radius:4px;
+.rpt-ohint{display:flex;gap:var(--space-2);margin-top:5px;padding:4px 7px;border-radius:var(--radius-code);
   border-left:2px solid var(--c-border);background:var(--c-surface-alt)}
 .rpt-ohint.plain{background:transparent;border-left-style:dashed}
 .rpt-ohint-k{flex:0 0 auto;font-size:var(--rpt-fs-tag);line-height:1.6;color:var(--c-text-muted)}
@@ -5567,7 +5592,7 @@ body.col-resizing iframe{pointer-events:none}
   color: var(--c-text-secondary);
   background: var(--c-bg);
   border-left: 2px solid var(--c-border);
-  border-radius: 4px;
+  border-radius: var(--radius-code);
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -5724,13 +5749,13 @@ body.col-resizing iframe{pointer-events:none}
   background:color-mix(in srgb,var(--c-danger-text) 12%,transparent)}
 .rpt-fg-intent{margin-top:2px;font-size:11px;line-height:1.6;color:var(--c-text-muted)}
 .rpt-fg-slots{display:flex;flex-wrap:wrap;gap:var(--space-1);margin-top:5px}
-.rpt-fg-slot{display:inline-flex;align-items:center;padding:2px 6px;border-radius:4px;
+.rpt-fg-slot{display:inline-flex;align-items:center;padding:2px 6px;border-radius:var(--radius-code);
   font-size:11px;line-height:1.5;
   color:var(--c-text-secondary);background:var(--c-surface-alt)}
 /* 「按 月」＝这一项会多一张图。⛔ 别用主色实心：它是说明，不是状态。 */
 .rpt-fg-dim{margin-left:4px;padding:0 4px;border-radius:3px;font-style:normal;
   font-size:11px;line-height:1.4;color:var(--c-text-muted);background:var(--c-surface)}
-.rpt-fg-none{margin-top:4px;padding:2px 6px;display:inline-block;border-radius:4px;
+.rpt-fg-none{margin-top:4px;padding:2px 6px;display:inline-block;border-radius:var(--radius-code);
   font-size:11px;color:var(--c-text-muted);border:1px dashed var(--c-border)}
 .rpt-fg-u{margin-right:6px}
 .rpt-fg-note{margin-top:8px;font-size:11px;line-height:1.7;color:var(--c-text-muted)}

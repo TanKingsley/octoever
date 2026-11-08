@@ -122,7 +122,12 @@ _RPT_ONLY_GAP = {
     "8px 12px", "var(--space-2) var(--space-3)",
 }
 _RPT_ONLY_RADII = {
-    "3px", "4px", "5px", "6px", "7px", "8px", "10px", "20px", "999px",
+    # 🆕 2026-11-08（视觉批 C3a）：与 token **取值正好重合**的四档
+    # （4 / 6 / 8 / 999px = `--radius-code` / `--radius-xs` / `--radius-sm` /
+    #  `--radius-pill`）已就地换成 token（9 处，**值一个没改** ⇒ 视觉零变化）。
+    # 理由与 `.rpt-*` 的 gap 那批逐字相同：重合的那几档不该有第二个写法，
+    # ⛔ 别再把它们加回来（加回来 = 允许"同一个 6px 既写 token 又写数字"）。
+    "3px", "5px", "7px", "10px", "20px",
     "2px 2px 0 0",
     # 🔴 `var(--radius-md)` / `var(--radius-lg)` **刻意不在**任何一份白名单里：
     #    这两个 token 全仓从来没定义过 ⇒ `var(--radius-md)` 整条声明失效（四角变直角，

@@ -103,7 +103,7 @@
       <!-- 🆕 2026-09-29：本屏**回归只读呈现面**，于是读取中只看**一条腿** ——
            `app.toolsLoaded`。能力包那份清单已经搬回「外部工具」屏（那里才是它的编辑面），
            本屏不再去取 ⇒ 原来那句"等两条腿"（`capLoading`）连同 `loadCaps()` 一起删掉了。 -->
-      <div v-if="!app.toolsLoaded" class="empty-fill" style="padding:40px 0;">正在读取…</div>
+      <div v-if="!app.toolsLoaded" class="empty-fill">正在读取…</div>
 
       <!-- 🔴 **没读到 ≠ 一个都没有**（三态见 `stores/app.js` 的 `toolsFailed` 那段）：
            合成一条的话，一次请求失败会被渲染成"该空间未开通模块"这个**假结论**，

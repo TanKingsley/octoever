@@ -163,7 +163,7 @@
         </span>
       </div>
       <div v-for="(n, ni) in wizOut.notes" :key="'wn' + ni" class="ext-sk-note">{{ n }}</div>
-      <div v-if="!wizOut.candidates.length" class="empty-fill" style="padding:20px 0;">
+      <div v-if="!wizOut.candidates.length" class="empty-fill tight">
         <div class="eh">这次一条候选都没给出来</div>
         <div class="es">把第 ① 题换成一张具体的表，或在第 ② 题里填一两个业务词再试。</div>
       </div>

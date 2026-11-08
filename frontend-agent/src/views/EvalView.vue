@@ -44,7 +44,7 @@
             </div>
           </div>
 
-          <div v-if="setsState === 'loading'" class="empty-fill" style="padding:24px 0;">
+          <div v-if="setsState === 'loading'" class="empty-fill mid">
             <span class="tk-spin" style="width:14px;height:14px"></span>
             <div style="margin-top:10px">正在读取评估集…</div>
           </div>
@@ -88,17 +88,17 @@
             </button>
           </div>
 
-          <div v-if="!setId" class="empty-fill" style="padding:18px 0;">
+          <div v-if="!setId" class="empty-fill tight">
             <div class="es">先选一个评估集。</div>
           </div>
           <!-- 🔴 三态必须分开：读取中 / 读失败 / 真的没跑过。
                原来只有"没跑过"一支 ⇒ 请求在途时、以及读取失败后
                （catch 把 `runs` 清成 `[]`）都会说"这个集合还没跑过"，
                而下面那条红色的「回放列表读取失败」同时还在 —— 两句话互相打脸。 -->
-          <div v-else-if="runsBusy && !runs.length" class="empty-fill" style="padding:18px 0;">
+          <div v-else-if="runsBusy && !runs.length" class="empty-fill tight">
             <div class="es">正在读取回放记录…</div>
           </div>
-          <div v-else-if="!runs.length && !runsMsg" class="empty-fill" style="padding:18px 0;">
+          <div v-else-if="!runs.length && !runsMsg" class="empty-fill tight">
             <div class="es">这个集合还没跑过 —— 用下面的「开始回放」。</div>
           </div>
           <div v-else class="ev-runs">
@@ -229,7 +229,7 @@
             <button class="tk-btn sm" :disabled="!canRun" @click="startRun">发起回放</button>
           </div>
 
-          <div v-if="!tlMerged.length" class="empty-fill" style="padding:18px 0;">
+          <div v-if="!tlMerged.length" class="empty-fill tight">
             <div class="es">这个集合还没有回放或配置变更。跑一次之后，这里会按时间列出「每一次的配置事实」。</div>
           </div>
 
@@ -317,7 +317,7 @@
 
           <div v-if="historyNote && showHist" class="ev-note">{{ historyNote }}</div>
 
-          <div v-if="pickState === 'loading' && showHist" class="empty-fill" style="padding:20px 0;">
+          <div v-if="pickState === 'loading' && showHist" class="empty-fill tight">
             <span class="tk-spin" style="width:13px;height:13px"></span>
             <div style="margin-top:8px">正在读历史提问…</div>
           </div>
@@ -359,7 +359,7 @@
 
           <!-- 🔴 三态：**别让「还没读到」渲染成「这个集合是空的」** —— 本仓反复吃过的形状。
                一个假空态会让人以为"用例丢了"，然后再录一遍（上限就是在这时候被撑破的）。 -->
-          <div v-if="caseState === 'loading'" class="empty-fill" style="padding:20px 0;">
+          <div v-if="caseState === 'loading'" class="empty-fill tight">
             <span class="tk-spin" style="width:13px;height:13px"></span>
             <div style="margin-top:8px">正在读用例…</div>
           </div>
@@ -377,7 +377,7 @@
               </tr>
             </tbody>
           </table>
-          <div v-else-if="setId" class="empty-fill" style="padding:18px 0;">
+          <div v-else-if="setId" class="empty-fill tight">
             <div class="es">这个集合还没有用例 —— 上面「从历史提问里挑」或直接录入。</div>
           </div>
         </section>
@@ -392,14 +392,14 @@
             </span>
           </div>
 
-          <div v-if="reportState === 'loading'" class="empty-fill" style="padding:24px 0;">
+          <div v-if="reportState === 'loading'" class="empty-fill mid">
             <span class="tk-spin" style="width:14px;height:14px"></span>
             <div style="margin-top:10px">正在读取报告…</div>
           </div>
           <div v-else-if="reportState === 'error'" class="chat-banner err" style="margin:0;">
             <div><b>报告读取失败</b><br>{{ reportMsg }}</div>
           </div>
-          <div v-else-if="!report" class="empty-fill" style="padding:18px 0;">
+          <div v-else-if="!report" class="empty-fill tight">
             <div class="es">在左边点某一次回放的「看报告」。</div>
           </div>
 
@@ -505,7 +505,7 @@
             </button>
           </div>
 
-          <div v-if="!aId || !bId" class="empty-fill" style="padding:18px 0;">
+          <div v-if="!aId || !bId" class="empty-fill tight">
             <div class="eh">还没有选好两次回放</div>
             <div class="es">在左边勾选两行，再点「对比这两次」；或在「最近改动」里点「与上一条对比」。</div>
             <button v-if="runs.length >= 2" class="tk-btn primary sm" style="margin-top:12px;"
@@ -520,7 +520,7 @@
                  放在这里而不是顶栏，是因为它只跟「逐条对比」这一屏有关。 -->
             <div v-if="rateMsg" class="ev-note ev-warn" style="margin:0 0 10px;">{{ rateMsg }}</div>
 
-            <div v-if="cmpState === 'loading'" class="empty-fill" style="padding:24px 0;">
+            <div v-if="cmpState === 'loading'" class="empty-fill mid">
               <span class="tk-spin" style="width:14px;height:14px"></span>
               <div style="margin-top:10px">正在配对…</div>
             </div>

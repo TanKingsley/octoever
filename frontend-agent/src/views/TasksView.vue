@@ -22,7 +22,7 @@
 
     <!-- 🔴 三态：**别让「还没读到」渲染成「一条都没有」** —— 那是本仓反复
          吃过的形状（一条假的空态会让人以为任务丢了，然后去别处找）。 -->
-    <div v-if="state === 'loading'" class="empty-fill" style="padding:40px 0;">
+    <div v-if="state === 'loading'" class="empty-fill">
       <span class="tk-spin" style="width:14px;height:14px"></span>
       <div style="margin-top:10px">正在读取任务…</div>
     </div>

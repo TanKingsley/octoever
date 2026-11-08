@@ -563,9 +563,9 @@ assert(byCls('rpt-item-badge').length === 2 && /v-if="t\.custom"/.test(tplCode)
 /* 🆕 2026-11-01（用户：「这个自定义的标志能不能弄的好看点」）：来源角标是**实底药丸**
    （999 圆角 + `--rp-primary-100` 底）。⛔ 退回"只描边" —— 一行 10px 灰字更像备注，
    看不出"这份是我建的"；⛔ 写死浅色 hex —— 深色模式下就是一格白。 */
-assert(/\.rpt-item-badge\{[^}]*border-radius:999px/.test(css)
+assert(/\.rpt-item-badge\{[^}]*border-radius:var\(--radius-pill\)/.test(css)
   && /\.rpt-item-badge\.mine\{[^}]*background:var\(--rp-primary-100\)/.test(css),
-  '🆕 自定义角标改成**实底药丸**（`--rp-primary-100` 底 + 999 圆角）——'
+  '🆕 自定义角标改成**实底药丸**（`--rp-primary-100` 底 + `--radius-pill` 圆角 = 999px）——'
   + '只描边的小字在列表里像"备注"，不像"这份是我建的"')
 assert(/function tplReady\(t\) \{ return !!t && !!t\.modules_ready && !t\.error \}/.test(script),
   '🔴 坏掉的自定义模板也必须算"不可选"（`tplReady` 必须带 `!t.error`）'

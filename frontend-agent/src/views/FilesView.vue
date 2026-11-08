@@ -23,7 +23,7 @@
       <span v-if="err" class="tk-note err">{{ err }}</span>
     </div>
 
-    <div v-if="state === 'loading'" class="empty-fill" style="padding:40px 0;">
+    <div v-if="state === 'loading'" class="empty-fill">
       <span class="tk-spin" style="width:14px;height:14px"></span>
       <div style="margin-top:10px">正在读取文件…</div>
     </div>

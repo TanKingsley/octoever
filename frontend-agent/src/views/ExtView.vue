@@ -102,7 +102,7 @@
 
     <!-- 🔴 三态，别让「还没读到」渲染成「没有」（`extCfg` 的初值长得就像一个
          已停用、零服务的平台）。加载失败与加载中都不许落进表单。 -->
-    <div v-if="state === 'loading'" class="empty-fill" style="padding:40px 0;">
+    <div v-if="state === 'loading'" class="empty-fill">
       <span class="ext-spin"></span> 正在读取…
     </div>
 
