@@ -1286,7 +1286,7 @@ app.component('pinned-question', {
   </button>`,
 });
 
-/* HelpCenter — 产品文档入口：右下角常驻 FAB + 右侧滑出抽屉（产品逻辑 / 使用手册 / 接口文档）
+/* HelpCenter — 产品文档入口：右下角常驻 FAB + 右侧滑出抽屉（产品逻辑 / 使用手册 / 接口文档 / 技术架构）
 
    为什么是**抽屉**而不是独立页面：抽屉一个路由都不用加。走独立页要同时改
    `main.py` 的 `_PAGES` 和 `middleware/tenant.py` 的 `_PUBLIC_EXACT`，漏一处就是 401 白屏。
@@ -1352,6 +1352,9 @@ app.component('help-center', {
         { id: 'product', label: '产品逻辑', file: 'product-logic.md' },
         { id: 'manual',  label: '使用手册', file: 'manual.md' },
         { id: 'api',     label: '接口文档', file: 'api.md' },
+        // 🔴 加 tab **必须同时**在下面 docs 里补同 id 的一条：load() 里 `const d = this.docs[id]`
+        //    查不到就直接 return，标签会出现、点开永远空白，且一个字都不报错。
+        { id: 'arch',    label: '技术架构', file: 'architecture.md' },
       ],
       tab: 'product',
       // 每个 tab 一份独立三态。按需加载 + 记 loaded：切回来不重复 fetch；
@@ -1360,6 +1363,7 @@ app.component('help-center', {
         product: { loading: false, error: '', text: '', loaded: false },
         manual:  { loading: false, error: '', text: '', loaded: false },
         api:     { loading: false, error: '', text: '', loaded: false },
+        arch:    { loading: false, error: '', text: '', loaded: false },
       },
       // FAB 位置。**null = 用户没拖过 → 完全不写 inline style，继续吃 CSS 里那条默认位**
       // （右下角贴边、让开 #input-area）。拖过一次才落库、才接管纵向定位。

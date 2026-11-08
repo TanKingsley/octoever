@@ -80,6 +80,16 @@ curl -X POST http://<host>/api/v1/auth/login \
 
 > 前端各处「按钮显不显示」都由 `level >= permissions[能力名]` 算出来。
 
+**API Key（给外部程序用）**
+
+在「用户中心 → API 密钥」签发，表头同样是 `Authorization: Bearer <key>`，
+平台在校验登录 token 之前先认它 —— 两者对调用方是无感的替换。
+
+- Key **绑定一个真实用户 + 单一空间**：它继承那个用户的角色与数据权限，
+  给一把 viewer 用户的 Key 就是纯只读。
+- 明文**只在签发时显示一次**，之后只能作废重签。
+- `GET /auth/me` 对 Key 请求同样有效，可用来自检这把钥匙到底是谁。
+
 ---
 
 ## 三、查询与问答（核心）
@@ -367,7 +377,66 @@ curl "http://<host>/api/v1/cost/my-usage?days=30&limit=100" \
 
 ---
 
-## 十、MCP 服务端（给外部 AI 客户端）
+## 十、智能调度、报告与全局大屏
+
+> **前置**：`/agent` 与 `/reports` 整族都过**智能调度模块闸**（空间没开通 ⇒ 403），
+> `/reports` 的路径前缀虽是资源族，闸门仍归智能调度。
+
+### 智能调度 `/agent`
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/agent/tools` | 本空间**实际可用**的工具清单 |
+| GET/PUT | `/agent/config` | 运行参数（轮数上下文、预算、工具启停、能力包等） |
+| POST | `/agent/run` | **开始一次提问**，返回 `text/event-stream`（SSE） |
+| GET | `/agent/conversations` | 我的历史对话（只列有轮次的、最近 30 天、最多 100 条） |
+| GET/PATCH/DELETE | `/agent/conversations/{conv_id}` | 读 / 改名 / 删 |
+| POST | `/agent/attachments` | 上传会话附件 |
+| GET | `/agent/attachments` | 我的全部附件（「文件」屏的数据源） |
+| GET | `/agent/attachments/{conv_id}/{aid}` | 下载原件；`?inline=1` 供页内预览 |
+| GET | `/agent/attachments/{conv_id}/{aid}/text` | 文本预览（服务端解析过的前若干字） |
+| GET/POST/DELETE | `/agent/attachments/{conv_id}/{aid}/share` | 读 / 建 / 撤**匿名分享**（`expire_hours`，0 = 永久） |
+| PUT | `/agent/attachments/{conv_id}/{aid}/content` | 编辑文本类附件 |
+| PUT | `/agent/attachments/{conv_id}/{aid}/cell` | 改网格里的一个单元格 |
+| GET | `/agent/tasks` | 未走完的任务（暂停 / 等审批 / 等补充信息） |
+| GET | `/agent/tasks/{task_id}/trace` | 某次运行的逐轮轨迹 |
+| POST | `/agent/tasks/{task_id}/pause` · `/resume` · `/stop` | 生命周期控制（202，异步生效） |
+| POST | `/agent/tasks/{task_id}/decisions/{did}/approve` · `/reject` | 人工审批 |
+
+> **SSE 终止语义**：一次流**恰好**一个终止事件。漏发等于调用方永远在等 —— 这是契约，不是实现细节。
+>
+> **附件接口是 `/agent` 下的，但它服务的是「文件」屏** —— 业务数据，不是平台配置。
+
+### 报告 `/reports`
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/reports/templates` | 模板列表 / 新建（可存个人模板） |
+| PUT/DELETE | `/reports/templates/{template_id}` | 改 / 删 |
+| GET/POST | `/reports/plans` | 定期报告计划列表 / 新建 |
+| PUT/DELETE | `/reports/plans/{plan_id}` | 改 / 删 |
+| POST | `/reports/plans/{plan_id}/run` | 立即跑一次 |
+| POST | `/reports/bindings/check` | **试绑**：返回这份绑定能取到哪些数、哪些空槽 |
+| POST | `/reports/preview` | 预览（**不落文件**） |
+| POST | `/reports/generate` | 生成并落文件 |
+| GET | `/reports/runs` · `/reports/runs/{run_id}` | 运行记录 |
+| GET | `/reports/runs/{run_id}/file` | 下载这次生成的文件 |
+| POST | `/reports/free` | 一次性自由报告（不绑计划） |
+| GET | `/reports/mail-status` | 邮件送达配置是否可用 |
+
+### 全局大屏
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/stats/bigscreen` | 运行大屏数据（`?fresh=1` 绕过缓存） |
+| GET | `/stats/bigscreen/geo` | 地图下钻（按城市码） |
+
+> 大屏按 `(空间, 是否管理员)` 做缓存；**成本 / 审计 / 通知**三块对非管理员返回 `denied`，
+> 调用方要把 `denied` / `error` / `disabled` 与真实的 `0` 分开渲染。
+
+---
+
+## 十一、MCP 服务端（给外部 AI 客户端）
 
 除了上面这些 REST 接口，平台还把一组能力以 **MCP（Model Context Protocol）工具**的形式暴露出去，
 供 Claude Desktop、MCP Inspector 这类**外部 AI 客户端**直接调用。
@@ -437,7 +506,7 @@ curl "http://<host>/api/v1/cost/my-usage?days=30&limit=100" \
 
 ---
 
-## 十一、对接建议
+## 十二、对接建议
 
 1. **先调 `GET /auth/me`** 拿到角色与能力表，再决定界面上给用户显示哪些入口——
    不要自己在前端硬编码角色判断。
@@ -446,7 +515,7 @@ curl "http://<host>/api/v1/cost/my-usage?days=30&limit=100" \
 4. **注意 `from_cache`**：命中缓存的返回可能不含最新的库内数据。
 5. **分页**：列表类接口普遍接受 `page` / `page_size`（`/crawl/usage`、`/cost/my-usage` 的 `limit` 等），
    以 Swagger 上的签名为准。
-6. **接的是外部 AI 客户端**（Claude Desktop 之类）而不是自己的代码，走**第十节**的 MCP 端点，
+6. **接的是外部 AI 客户端**（Claude Desktop 之类）而不是自己的代码，走**第十一节**的 MCP 端点，
    不用逐个对接 REST；两者**共用同一把 API Key**，权限也同样由 Key 绑定的用户决定。
 
 ---
