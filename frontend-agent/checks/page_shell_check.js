@@ -138,6 +138,14 @@ const MUTATIONS = [
     [['.empty-fill .empty-ico svg{width:36px!important;height:36px!important}',
       '.empty-fill .empty-ico svg{width:36px;height:36px}']],
     'Ⓟ36'],
+  ['P29 🔴 底部标签栏的 `!important` 被拿掉（`setCollapsed()` 的内联宽度压回来 ⇒ '
+    + '手机上侧栏仍是 50px 竖条、底部栏散架）', '../src/octoever/static/css/agent.css',
+    [['.sidebar,.sidebar.collapsed{width:100%!important;',
+      '.sidebar,.sidebar.collapsed{width:100%;']],
+    'Ⓟ39'],
+  ['P30 🔴 label 的 `isPhone` 放行被删（窄窗收起侧栏时底部栏只剩图标）', 'src/App.vue',
+    [['v-show="!sidebarCollapsed || isPhone"', 'v-show="!sidebarCollapsed"']],
+    'Ⓟ41'],
   ['P28 任务屏空态按钮接错动作（看着能点，点了不回对话）', 'src/views/TasksView.vue',
     [['<button class="tk-btn primary sm empty-act" @click="app.activeTab = \'chat\'">去对话</button>',
       '<button class="tk-btn sm empty-act" @click="load(true)">去对话</button>']],
@@ -479,6 +487,30 @@ assert(actBad.length === 0,
   'Ⓟ37 有空态的屏，动作按钮接的是**真动作**：任务/文件 → 去对话（`app.activeTab`），'
   + '评估 → 展开新建表单（`showNewSet`）；且按钮带 `.empty-act` 统一上边距'
   + (actBad.length ? ' —— 不符：' + actBad.map(x => x[0]).join('、') : ''))
+
+/* 🆕 2026-11-08 · 手机端（≤720px）：壳 + 对话屏。
+   用户：「大屏和智能调度还没有适配手机端」。这一层全是**只有真机才看得见**的观感，
+   没有浏览器时唯一的护栏就是这几条结构判据：
+   - 底部标签栏靠 `width:100%!important` 压住 `setCollapsed()` 写的**内联**宽度；
+   - 对话屏的 Trace 右栏在手机上必须是**全宽浮层**（380px 定宽 + 300px 对话下限
+     会把 `.chat-wrap` 顶出横向滚动条）；
+   - label 由 `isPhone` 放行（窄窗初始化会收起侧栏，`v-show` 正是按那个状态藏字）。 */
+const mobileCss = /@media \(max-width:720px\)\{([\s\S]*?)\n\}/.exec(css)
+const mcss = mobileCss ? mobileCss[1] : ''
+assert(!!mobileCss, 'Ⓟ38 有手机端媒体层 `@media (max-width:720px)`（少了它，窄窗只剩'
+  + '桌面布局硬挤 —— 这一步不会让任何别的检查红）')
+assert(/\.sidebar,\.sidebar\.collapsed\{width:100%!important/.test(mcss),
+  'Ⓟ39 底部标签栏用 `width:100%!important` 压住内联宽度'
+  + '（`setCollapsed()` 写的是 `el.style.width`，普通声明盖不过它 ⇒ 手机上侧栏仍是 50px 竖条）')
+assert(/\.chat-wrap\.with-trace \.trace-panel\{[^}]*width:100%!important/.test(mcss),
+  'Ⓟ40 手机上调出 Trace 时右栏是**全宽浮层**（`width:100%!important`，'
+  + '压住组件上的内联 `width`）—— 否则 375px 屏上对话列 + 380px 右栏只能横向拖')
+
+const appSrc = read(path.join(ROOT, 'src/App.vue'))
+assert(/v-show="!sidebarCollapsed \|\| isPhone"/.test(appSrc)
+  && /const isPhone = ref\(/.test(appSrc),
+  'Ⓟ41 底部栏的 label 由 `isPhone` 放行（只判 `!sidebarCollapsed` 的话，'
+  + '窄窗初始化收起侧栏 ⇒ 底部栏只剩图标，认不出「外部工具」）')
 
 console.log(bad ? '\n🔴 ' + bad + ' 条不符' : '\n✅ 结构核对全部通过')
 /* 收尾用 `process.exitCode` 而不是 `process.exit()`：stdout 是管道时（`mutate.js`

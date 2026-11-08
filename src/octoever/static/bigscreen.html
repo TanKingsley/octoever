@@ -209,6 +209,33 @@
     .kpis, .kpis.modules { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .hd-right { flex-wrap: wrap; justify-content: flex-end; }
   }
+  /* 🆕 2026-11-08 · 手机端（≤560px）：投屏仍是主场景，但站在手机上也必须读得下去。
+     只做「折行 + 收到单列 + 放大触摸目标」，⛔ 不改任何取数口径 / 不隐藏任何数字。
+     ⚠️ 这一档必须排在 1180/760 之后：三条都是宽屏那套的**覆盖**，顺序反了会被压回去。 */
+  @media (max-width: 560px) {
+    body { overflow: auto; }
+    #bigscreen-app { height: auto; min-height: 100vh; padding: 10px; gap: 8px; }
+    header { flex-direction: column; align-items: stretch; gap: 8px; }
+    header h1 { font-size: 17px; }
+    .hd-left .logo svg { width: 18px !important; height: 18px !important; }
+    .hd-right { flex-wrap: wrap; justify-content: flex-start; gap: 6px; }
+    /* 触摸目标 ≥32px：投屏那套 5px 内边距在拇指下点不准。 */
+    .btn, .pill, .health, .auto { min-height: 32px; }
+    .pill, .health { display: inline-flex; align-items: center; }
+    .kpis, .kpis.modules { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .kpi { padding: 8px 10px; }
+    .kpi-value { font-size: 22px; }
+    .wall { grid-template-columns: 1fr; grid-auto-rows: auto; }
+    .wcard, .w-xl, .w-wide { grid-column: 1 / -1; grid-row: auto; min-height: 240px; }
+    .w-xl, .w-wide { min-height: 320px; }
+    .focus-wall .card { min-height: 320px; }
+    /* 资产视图的 6 块：1180 档给的固定 `repeat(6,280px)` 在手机上就是"永远超高"，
+       这里恢复成内容高度（图表自己带 min-height）。 */
+    .panels { grid-template-columns: 1fr; grid-template-rows: none; gap: 8px; }
+    .panel, .panel.wide { grid-column: auto; min-height: 240px; }
+    .wall-foot { gap: 10px; font-size: 10.5px; }
+    .wall-foot .sp { margin-left: 0; }
+  }
 </style>
 </head>
 <body>

@@ -5985,3 +5985,43 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 .rpt-tplfree:hover{color:var(--rp-primary);background:var(--rp-primary-050);
   border-color:transparent}
 .rpt-tplfree svg{width:13px;height:13px}
+
+/* ══════════ 🆕 手机端（≤720px，2026-11-08）══════════
+   用户：「大屏和智能调度还没有适配手机端」。本段只做**壳 + 对话屏**这两层：
+   - 侧栏从左侧图标栏改成**底部标签栏**（label 由 App.vue 的 `isPhone` 放行）；
+   - 对话屏的 Trace 右栏改成**全宽浮层**（380px 定宽在 375px 屏上只能横向滚动）；
+   - 输入区/消息区收窄内边距，底部条吃 `safe-area-inset-bottom`（刘海机不压手势条）。
+   🔴 全部包在 720px 里 —— 宽屏观感逐像素不变。
+   ⚠️ 字号 / gap / 圆角仍走闭集（`tests/test_agent_css_scale.py` 会红）。 */
+@media (max-width:720px){
+  #app{height:100dvh;flex-direction:column-reverse}
+  /* `!important` 是因为 `setCollapsed()` 会把宽度写成**内联** style。 */
+  .sidebar,.sidebar.collapsed{width:100%!important;max-width:none;min-width:0;height:auto;
+    flex-direction:row;border-right:0;border-top:1px solid var(--c-border);
+    padding-bottom:env(safe-area-inset-bottom)}
+  .sidebar-brand,.sidebar-resize,.sidebar-fold-btn,.nav-sep{display:none}
+  .sidebar-nav{flex-direction:row;flex:1;min-width:0;padding:4px;gap:0;overflow-x:auto}
+  /* 52px：7 个标签在 375px 屏上刚好排满一行（64 会变成必须横滑）。 */
+  .sidebar.collapsed .nav-item,.nav-item{flex:1 0 auto;min-width:52px;
+    flex-direction:column;justify-content:center;gap:1px;padding:6px 2px;font-size:11px}
+  /* 激活竖条在底部栏里翻成**上边**一条横线（原来那条指在左边，方向反了）。 */
+  .nav-item.active::before{left:8px;right:8px;top:0;bottom:auto;width:auto;height:2px;border-radius:0}
+  .main{min-height:0}
+
+  /* 对话屏 */
+  .chat-head{padding:12px 14px 8px;gap:var(--space-2)}
+  .msg-list{padding:12px 14px 8px;gap:var(--space-3)}
+  .msg-body{max-width:92%}
+  .composer{padding:8px 12px calc(8px + env(safe-area-inset-bottom))}
+  .composer-box{padding:6px 6px 6px 10px}
+  /* 🔴 `min-width:0` 是承重的：`.chat-col` 外层有一条 300px 下限，
+     不放开的话 375px 屏上 `.chat-wrap` 会出横向滚动条（不是缩放，是能拖）。 */
+  .chat-col{min-width:0}
+  .chat-wrap{overflow-x:hidden}
+  .chat-wrap.with-trace .trace-panel{position:absolute;top:0;right:0;bottom:0;
+    width:100%!important;max-width:none;z-index:12;border-left:0}
+  .col-handle{display:none}
+  /* 展开/收起按钮的 `right` 是内联算出来的（宽屏跟着右栏宽度走）——
+     手机上右栏占满屏，那个数没有意义，钉回右上角。 */
+  .trace-toggle{top:8px;right:8px!important;transform:none}
+}

@@ -62,7 +62,10 @@
               <span v-html="t.icon" class="nav-icon"></span>
               <span v-if="t.key === 'files' && app.filesUnread" class="nav-badge">{{ app.filesUnread }}</span>
             </span>
-            <span v-show="!sidebarCollapsed">{{ t.label }}</span>
+            <!-- 🆕 2026-11-08 手机端：底部标签栏**必须显示 label**。
+                 ⛔ 不能只判 `!sidebarCollapsed` —— 窄窗初始化就会收起侧栏（见 `onMounted`），
+                 而那正是 `v-show` 把 label 藏掉的时候 ⇒ 底部栏只剩图标，认不出「外部工具」。 -->
+            <span v-show="!sidebarCollapsed || isPhone">{{ t.label }}</span>
           </div>
         </template>
       </nav>
@@ -564,6 +567,12 @@ function toggleSidebar() { setCollapsed(!sidebarCollapsed.value) }
    拖宽没有意义，故**只留结构占位**（`.sidebar-resize` 的命中区），不实现拖拽。 */
 function startResize() {}
 const NARROW_MQ = window.matchMedia('(max-width: 1020px)')
+/* 🆕 2026-11-08 · 手机端（≤720px）：侧栏改成**底部标签栏**（`agent.css` 文末那段
+   `@media (max-width:720px)`）。这里只负责"label 要不要显示"：
+   窄窗初始化会把侧栏收起（`setCollapsed(true)`），而 `v-show` 正是按那个状态藏字。 */
+const PHONE_MQ = window.matchMedia('(max-width: 720px)')
+const isPhone = ref(PHONE_MQ.matches)
+function onPhoneChange(e) { isPhone.value = e.matches }
 let _rszTimer = null
 function onViewportResize() {
   clearTimeout(_rszTimer)
@@ -576,6 +585,10 @@ onMounted(async () => {
   // （见 `tabs` 的注释），窄窗下同样要收成图标栏。
   if (NARROW_MQ.matches) setCollapsed(true)
   window.addEventListener('resize', onViewportResize)
+  PHONE_MQ.addEventListener('change', onPhoneChange)
 })
-onBeforeUnmount(() => { window.removeEventListener('resize', onViewportResize) })
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onViewportResize)
+  PHONE_MQ.removeEventListener('change', onPhoneChange)
+})
 </script>
