@@ -730,7 +730,6 @@ if static_dir.exists():
         ("/crawl",       "crawl-dist/index.html"),
         # 智能调度：页面壳**匿名可达**（与 /extraction、/crawl 同），空态只能在 SPA 内渲染
         ("/agent",       "agent-dist/index.html"),
-        ("/spaces",      "spaces.html"),
         ("/docs",        "docs.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
     ]
     for _p in _PAGES:
@@ -765,6 +764,19 @@ if static_dir.exists():
         ⚠️ 用 307（而非 308）保方法语义，与 SSO 那条的既有口径一致。
         """
         return RedirectResponse(url="/user?tab=cost-models", status_code=307)
+
+    @app.get("/spaces", include_in_schema=False)
+    async def spaces_legacy_redirect():
+        """老「空间管理」独立页（`spaces.html`）的地址。
+
+        2026-11-08 用户拍板：它**全站没有任何入口链接**（真正的写侧界面是
+        `/user?tab=spaces`），而「代码执行 / 并行子智能体」两列当时加在了这个孤儿页上
+        ⇒ 看起来"功能有了"，实际谁也点不进去。两列已搬进 `/user` 的空间管理 tab，
+        `spaces.html` 已删除。
+
+        ⚠️ 这条 307 是旧书签的唯一出口，⛔ 别顺手清掉（与 `/alerts` `/cost` 同一条口径）。
+        """
+        return RedirectResponse(url="/user?tab=spaces", status_code=307)
 
     @app.get("/share/{sid}", include_in_schema=False)
     async def share_page(sid: str):

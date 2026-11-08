@@ -8,6 +8,7 @@ r"""门户提示条（toast）的**单一来源**闸门：配色 token 齐全 + 
   ① index.html 的 `<toast-container>`（`Q.toast`） —— 右上角，整块内联样式
   ② user.html 自带的 `toast()`                     —— 右下角，页面内联 `<style>`
   ③ spaces.html 自带的 `toast()`                   —— 右下角，页面内联 `<style>`
+     （⚠️ 2026-11-08 该孤儿页已删除，`/spaces` 只剩 307 跳 `/user?tab=spaces`）
   ④ board.html 自带的 `toast()`                    —— 右下角，**注释里写着「抄自 spaces.html:51-53」**
 
 所以用户看到的「原生提醒」不是浏览器弹窗（四个前端源码里 `alert`/`confirm`/`prompt`
@@ -49,7 +50,9 @@ from pathlib import Path
 STATIC = Path(__file__).resolve().parents[1] / "src" / "octoever" / "static"
 
 #: 引了 toast.css 的页面。新增页面时把它加进来 —— 用例里另有哨兵防"抽取退化"。
-_PAGES = ("index.html", "user.html", "spaces.html", "board.html")
+#: ⚠️ 2026-11-08：`spaces.html`（无人链接的孤儿页）已删除，`/spaces` 只剩 307 跳
+#: 到 `/user?tab=spaces` ⇒ 它不再是被检查的「页面」。新增页面时把它加回来。
+_PAGES = ("index.html", "user.html", "board.html")
 
 #: 四档配色。`info` 是 `<toast-container>` 的**基类兜底档**（见 toast.css 里的理由），
 #: 所以它没有 `.toast-item.info` 规则，值写在 `.toast-item` 本身上。
@@ -164,7 +167,7 @@ def test_会弹提示的页面都引了_toast_css():
     四个页面的新注释里**都写着这个路径**（「外观已收进 /css/toast.css」）⇒ 那样写的话
     删掉 `<link>` 照样绿。这正是本仓 `false-green-test-traps` 里「字符串包含 ≠ 声明存在」那张脸。
 
-    变异：删掉 spaces.html 或 board.html 里那枚 `<link … /css/toast.css …>` ⇒ 红。
+    变异：删掉 board.html 里那枚 `<link … /css/toast.css …>` ⇒ 红。
     （user.html 已不再消费 toast.css，对它做这条变异**不会**红 —— 别照着旧注释试。）
     """
     consumers = [n for n in _PAGES
@@ -172,7 +175,7 @@ def test_会弹提示的页面都引了_toast_css():
     # 🆕 2026-10-25：user.html 的 `toast()` 改成写页内 `.action-msg`（调用点一处没动、只换实现），
     #    它**不再是** toast.css 的消费页。这里由「数个数 ≥4」改成**按名字钉住**：
     #    数个数换个页面也能凑满 4，钉名字才真能发现「谁又偷偷造了一份 / 谁悄悄退出了」。
-    assert set(consumers) == {"index.html", "spaces.html", "board.html"}, (
+    assert set(consumers) == {"index.html", "board.html"}, (
         f"toast.css 的消费页集合变了：{sorted(consumers)} —— "
         "新页面要么引 toast.css 用 `.toast-item`，要么走页内提示（⛔ 别再抄第五份）")
     missing = [n for n in consumers

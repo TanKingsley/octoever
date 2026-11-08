@@ -40,7 +40,7 @@ make dev                  # → http://localhost:8000
 
 > ⚠️ 交互式 API 文档在 **`/api/docs`** —— `/docs` 这个路径被知识库页面占用了。
 
-### Docker（6 个容器）
+### Docker（7 个容器）
 
 ```bash
 docker compose up -d      # → http://localhost:8000
@@ -51,6 +51,7 @@ docker compose up -d      # → http://localhost:8000
 | `octoever` | 主应用（四大引擎 + 静态前端） | `8000:8000` |
 | `reranker` | 重排侧车 | `8002:8002` |
 | `asr` | 语音转写侧车（可选；刻意**不对外发端口**，浏览器够不着它，由主进程代理） | — |
+| `sandbox` | 代码执行沙箱（可选；`run_python` 的执行体，network none + 只读根，走共享 unix socket） | — |
 | `chromadb` | 向量库（仅容器内部访问） | — |
 | `mysql` | 元数据库 | — |
 | `redis` | 缓存 / 快照（连不上时**自动降级 no-op**，不阻塞主流程） | — |
@@ -71,7 +72,7 @@ docker compose up -d      # → http://localhost:8000
 | `/crawl` | 爬虫采集台 |
 | `/extraction` | 智能提取台 |
 | `/agent` | 智能调度台 |
-| `/spaces` | 空间管理 |
+| `/spaces` | 空间管理（已并入 `/user?tab=spaces`；此处 **307 跳转**，别删） |
 | `/docs` | 知识库 / 业务文档管理（KB 前台） |
 | `/share/{sid}` | 分享页 |
 | `/api/docs` | Swagger 交互式 API 文档 |

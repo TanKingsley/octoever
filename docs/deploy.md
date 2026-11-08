@@ -53,15 +53,16 @@ git -C /opt/octoever describe --tags        # 例：v0.172.0
 
 本文档以下所有「自 vX.Y 起」的说法，指的都是 **git tag** 这套编号。
 
-### 0.3 六个容器各是干什么的
+### 0.3 七个容器各是干什么的
 
-Docker 部署会起 **6 个容器**（compose 里还会看到一个被注释掉的 `postgres`，那是可选的，默认不用）：
+Docker 部署会起 **7 个容器**（compose 里还会看到一个被注释掉的 `postgres`，那是可选的，默认不用）：
 
 | 容器 | 对外端口 | 干什么 | 缺了它行不行 |
 |---|---|---|---|
 | `octoever` | **8000** | 主应用（FastAPI + 全部前端页面） | ❌ 不行，它就是本体 |
 | `reranker` | **8002** | Cross-Encoder 精排（RAG 检索质量） | ❌ 不行，RAG 没它不成立 |
 | `asr` | **不发**（见下） | 语音输入转写（sherpa-onnx 侧车） | ✅ **可以** —— 是可选功能 |
+| `sandbox` | **不发**（unix socket） | 代码沙箱：`run_python` 的执行体（network none + 只读根） | ✅ **可以** —— 不启用代码执行时它只是个空闲容器 |
 | `chromadb` | 内部 | 向量数据库 | ❌ 不行，知识库/文档检索靠它 |
 | `mysql` | 内部 | 元数据库 + 业务数据库**宿主** | ❌ 不行（除非你改用外部 MySQL） |
 | `redis` | 内部 | 试抓预览快照缓存（纯 TTL，重启即清） | ✅ 可以，连不上自动降级 |
@@ -176,12 +177,12 @@ python3 -c "import secrets; print(secrets.token_hex(32))"
 | 业务数据库 | 你要查询的那份数据（MySQL/PG/...），需自行导入到容器里的 MySQL | ✅ 必需 |
 | ASR 模型权重 | **只有想用语音输入才需要**，~74MB，不在仓库里，要手动放进去 | 可选 |
 
-> ⚠️ **内存为什么从「2 核 4G」抬到「4 核 8G」**：六个容器的内存上限加起来是
-> **1.5 + 1.5 + 0.75 + 1 + 0.5 + 0.125 ≈ 5.4 GB**，再加上宿主系统本身，4G 的机器会持续吃 swap。
+> ⚠️ **内存为什么从「2 核 4G」抬到「4 核 8G」**：七个容器的内存上限加起来是
+> **1.5 + 1.5 + 0.75 + 0.5 + 1 + 0.5 + 0.125 ≈ 5.9 GB**，再加上宿主系统本身，4G 的机器会持续吃 swap。
 > 这些是 compose 里写死的 `deploy.resources.limits`（**想省内存得改 compose，不是改 `.env`**）：
 > 主应用 1.5G（embedding + torch 常驻 ~520M，OCR 处理扫描件时峰值会冲破 512M 被 OOM kill）、
 > reranker 1.5G（常驻 ~757M + 首次加载 1.1GB 模型）、chromadb 1G（HNSW 索引常驻约向量体积 2~3 倍）、
-> mysql 512M、asr 768M、redis 128M。
+> mysql 512M、asr 768M、redis 128M、sandbox 512M（空闲 ~35MB，跑一次 pandas 150–250MB）。
 
 ---
 
@@ -377,7 +378,7 @@ docker compose ps
 docker compose logs octoever --tail 50
 ```
 
-**`docker compose ps` 应该看到 6 行**。逐个确认：
+**`docker compose ps` 应该看到 7 行**。逐个确认：
 
 | 容器 | 期望状态 | 不是这个怎么办 |
 |---|---|---|
@@ -385,6 +386,7 @@ docker compose logs octoever --tail 50
 | `reranker` | healthy | 首次要下载 ~1.1GB 模型，**给到 10 分钟**（健康检查已放宽到 `start_period: 300s`） |
 | `chromadb` / `mysql` / `redis` | healthy | 看各自日志 |
 | `asr` | **`unhealthy` 是正常的** | 见下 |
+| `sandbox` | **`running`（没有 healthcheck，这是正常的）** | 看 `docker compose logs sandbox`；跑 §第 10 步的 `ping()` |
 
 > 🔴 **`asr` 显示 `unhealthy` 不是故障**，只要它的 `/health` 回的是 503 而非超时，就说明「进程活着、模型没放」。
 > 这是**设计**（见 0.3 那两处例外）：语音输入是可选功能，没有资格阻塞启动。
@@ -556,6 +558,64 @@ docker compose exec octoever python -c \
 ⚠️ **内存**：chromium 常驻约 150–300MB。2 核 4G 的机器**先加 2G swap**。
 失败怎么判、怎么回退，见 [server-upgrade-runbook.md](server-upgrade-runbook.md) §2.9。
 
+### 第 10 步（可选）：启用代码执行沙箱（`run_python`）
+
+**不做这一步，系统完全可用** —— 智能调度里没有「执行代码」这个工具。做了也**仍然默认关**：
+沙箱跑起来只是"有能力"，还要超管在 `/user` → 「空间管理」tab 里**逐个空间勾「代码执行」**
+才真正开通（缺键 = 关，只有字面 `True` 才算）。两件事别混。
+
+```bash
+cd /opt/octoever
+
+# 1. 构建 + 起沙箱（第一次要拉 pandas/numpy，几分钟）
+docker compose build sandbox
+docker compose up -d sandbox
+
+# 2. 🔴 如果这次同时升级了主服务（compose 新增了 sandbox_run 命名卷），
+#    主容器必须**重建**才挂得上那个卷 —— restart 不行，会一直回「沙箱没有启动」
+docker compose up -d octoever
+```
+
+四条边界逐条验证（前一条是连通性，后三条是**安全边界**，每条都应当"失败"）：
+
+```bash
+# ① 主服务能不能连上（期望 {'ok': True, 'pong': True, 'v': 1, 'pid': ...}）
+docker compose exec octoever python -c \
+  "import asyncio; from octoever.agent.sandbox import ping; print(asyncio.run(ping()))"
+
+# ② 断网：应非 0 退出（network_mode: none，容器里根本没网卡）
+docker compose exec sandbox python -c \
+  "import socket; socket.create_connection(('1.1.1.1', 80), timeout=2)"
+
+# ③ 只读根：应非 0 退出（Errno 30 Read-only file system）
+docker compose exec sandbox python -c "open('/.probe','w').write('x')"
+
+# ④ 内存：1GiB > 512M 上限 ⇒ MemoryError 或进程被 OOM 杀，应非 0 退出
+docker compose exec sandbox python -c "x = bytearray(1024**3)"
+
+# ⑤ ④ 之后**再跑一次 ①**：确认沙箱主进程还活着（OOM killer 理论上可能误杀它；
+#    容器是 restart: unless-stopped，真被杀了会自愈，但值得看一眼）
+```
+
+开通给某个空间（不需要重启）：`/user` → 「空间管理」→ 某空间「编辑」→ 勾「代码执行」→ 保存，
+徽章变「已开通」。模型**下一次运行**才会看到这个工具（在途任务不受影响）。
+
+> 🔴 **四条边界别顺手放开**（理由写在 `docker-compose.yml` 的沙箱段）：
+> `network_mode: none`（连不出去）、`read_only: true` + 仅 `/work` `/tmp` 两个 tmpfs、
+> 512M / 1 CPU / pids 64、**单并发**（客户端用跨进程 `flock` 排队，最多等 20s）。
+> ⛔ 别把 pandas/numpy 装进主镜像；⛔ 别改 `privileged`；⛔ 别为"跑快点"加并发。
+>
+> **代价**：空闲 ~35MB；跑一次 pandas 150–250MB。2 核 4G 的机器它和其余 6 个容器抢内存，
+> 所以上限刻意压在 512M。
+>
+> **降级**：沙箱没起 / 忙 / 超时 ⇒ 工具回一句原因（「沙箱没有启动」等），
+> **不会**让整个对话崩掉，模型会换路。
+
+升级注意：
+- 改 `src/octoever/agent/sandbox_server.py` ⇒ `docker compose restart sandbox`（源码只读挂载）；
+- 改 `sandbox/Dockerfile` 或 compose 里的沙箱服务 ⇒ `docker compose build sandbox && docker compose up -d sandbox`；
+- `sandbox_run` 命名卷只放 unix socket，不存业务数据；`docker compose down`（不带 `-v`）会保留它。
+
 ---
 
 ## 3. 日常运维
@@ -574,6 +634,10 @@ docker compose up -d        # 重新应用配置（源码已挂载，秒级生�
 > ```bash
 > docker compose build --no-cache && docker compose up -d
 > ```
+>
+> 🔴 **`docker compose up -d` 不能换成 `restart`**：compose 文件新增/改动**挂载卷**时
+> （例如 `v0.206.0` 给主服务加了 `sandbox_run:/run/sandbox`），`restart` 只是重启旧容器、
+> **新卷挂不进去**，主服务会一直回「沙箱没有启动」。只有 `up -d` 才会按新配置重建容器。
 
 ### 查看日志
 
@@ -613,6 +677,7 @@ crontab -e
 ```bash
 docker compose restart octoever      # 重启单个服务
 docker compose restart asr           # 重启侧车（改了 ASR_* 配置后要这样）
+docker compose restart sandbox       # 重启沙箱（改了 sandbox_server.py 后要这样）
 docker compose down                  # 停止全部（数据保留）
 docker compose up -d                 # 再次启动
 ```
@@ -775,6 +840,7 @@ v0.91 把这些个人接口一并抬到 analyst+，代价是 **viewer / editor �
 | `octoever` | 8000 | FastAPI 主应用 + 内嵌前端页面 | 1.5G |
 | `reranker` | 8002 | Cross-Encoder 精排服务（独立的 BGE 模型服务） | 1.5G |
 | `asr` | **不发** | 语音输入转写（sherpa-onnx，`data/models/` 里的权重） | 768M |
+| `sandbox` | **不发** | 代码执行沙箱（`run_python` 的执行体；network none + 只读根 + 非 root 执行） | 512M |
 | `chromadb` | 内部 | ChromaDB 向量数据库（`chromadb/chroma:1.5.9`），仅内部访问 | 1G |
 | `mysql` | 内部 | MySQL 8.0（元数据库 + 业务数据库宿主），仅内部访问 | 512M |
 | `redis` | 内部 | Redis 7（试抓预览快照缓存等；纯 TTL、重启清空不落盘），仅内部访问 | 128M |
@@ -833,7 +899,7 @@ v0.91 把这些个人接口一并抬到 analyst+，代价是 **viewer / editor �
 | `/extraction` | 智能提取（文件/DB → LLM → 结构化） |
 | `/agent` | 智能调度工作台（`agent-dist`） |
 | `/docs` | 知识库/业务文档管理页 |
-| `/spaces` | 空间 |
+| `/spaces` | ⚠️ 旧地址，**307 跳转**到 `/user?tab=spaces`（`spaces.html` 已删） |
 | `/user` | 用户中心（账户/成员/审计/我的消耗） |
 | `/share/{sid}` | 分享页 |
 | `/alerts` `/cost` | ⚠️ 两代老地址，**307 跳转**到 `/user?tab=cost-models` |

@@ -3066,7 +3066,8 @@ _以下为立项时的原始判断（2026-11-06，保留作对照）_
   （`needs_approval=True` / `write_op="create"` / `replayable=False`）+ handler 二次复验
   opt-in（fail-closed）+ 日配额（默认 50，锁内判上限与自增、跨日重置）+ 结果落会话附件
   + 审计只记 `code_sha1`；`build_tools` **仅开通时装配**。超管页「代码执行」列
-  （`spaces.html`）、`TenantUpdateRequest/Out.run_python_on`（`None` = 不动）。
+  （`user.html` 空间管理 tab —— 原先落在孤儿页 `spaces.html`，2026-11-08 搬入并删页）、
+  `TenantUpdateRequest/Out.run_python_on`（`None` = 不动）。
   判据 `tests/test_agent_run_python.py` **13 passed**，变异 `RP-1~RP-6` 6/6 红；
   受影响 12 份文件 **414 passed**；前端结构检查全绿 + `agent-dist` 已重建。
   细节与偏离见设计稿 §4.10。

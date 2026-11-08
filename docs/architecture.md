@@ -286,7 +286,7 @@ static/
 ├── board.html          ← 业务看板
 ├── user.html           ← 用户中心
 ├── share.html          ← 分享页
-├── spaces.html / docs.html
+├── docs.html           ← 知识库页（⚠️ 空间管理已并入 user.html?tab=spaces；`/spaces` 只剩 307）
 ├── js/
 │   ├── app.js          ← 主 Vue 3 应用（组件内联）
 │   ├── icons.js        ← SVG 图标库

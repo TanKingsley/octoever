@@ -73,7 +73,7 @@ _FILES = ("app.js", "docs-page.js")
 # 手写门户页：**只**用于「裸下划线标识符」那一条（它们的模板是 in-DOM 的，不能拿去 compile，
 # 理由见模块 docstring）—— 这些是加载 vue.global.prod.js 的页（`login.html` 不加载，排除）。
 # 🆕 `bigscreen.html`：全局大屏（2026-10-25）。它的结构闸门在下面单独一条**切片**用例里。
-_HTML_FILES = ("index.html", "board.html", "user.html", "spaces.html", "dashboard.html",
+_HTML_FILES = ("index.html", "board.html", "user.html", "dashboard.html",
                "share.html", "docs.html", "nl2sql-eval.html", "bigscreen.html")
 _COMPILER = _REPO / "frontend-agent" / "node_modules" / "@vue" / "compiler-dom"
 

@@ -306,7 +306,7 @@ killpg、stdout 截断、软链过滤、qid 白名单、超时夹紧。
 | `src/octoever/utils/agent_config_store.py` | `run_python_on / set_run_python_on / take_run_python_quota`；模块级 `run_python_on_of`（**只认字面 `True`**） |
 | `src/octoever/config.py` + `settings_registry.py` | `agent_run_python_daily_limit`（默认 50/天）+ `agent_tool_run_python_timeout`（60s，盖住 排队 20 + 执行 10 + 读余量 15）；全 hot、desc 齐全、**不进 `_WRITABLE`** |
 | `src/octoever/api/schemas.py` + `admin/tenant_routes.py` | `TenantUpdateRequest.run_python_on`（`None` = 这一次不动它）、`TenantOut.run_python_on`（恒下发显式 bool）；更新时写审计 `修改租户代码执行` |
-| `src/octoever/static/spaces.html` | 租户列表新增「代码执行」列：编辑态是勾选框、只读态是 `badge-ok` / `badge-muted` |
+| `src/octoever/static/user.html`（空间管理 tab） | 租户列表新增「代码执行」列：编辑态是勾选框、只读态是「已开通」/「未开通」徽章（⚠️ 2026-11-08 从孤儿页 `spaces.html` 搬来，该页已删） |
 | `frontend-agent/src/lib/tool-labels.js` | `run_python: '执行代码'` / 归「数据查询」组（纯装饰，缺键回落裸名） |
 | `tests/test_agent_run_python.py` | 13 条判据 + `RP-1~RP-6` 六条变异 |
 
@@ -476,7 +476,7 @@ run_subagents(tasks: […], background: true) → 立刻返回句柄（"已派�
 | `src/octoever/config.py` | `agent_subagent_max_parallel`（默认 2，1~8）+ `agent_tool_run_subagents_timeout`（170s） |
 | `src/octoever/settings_registry.py` | 两项 hot + 可写 + desc；🔴 加在 **SR3 锚点之外**（那三行是变异唯一锚点，插进去会让它变空操作） |
 | `src/octoever/utils/agent_config_store.py` | `subagents_parallel_on` / `set_subagents_parallel_on` / `subagents_parallel_on_of`（缺键 = 关） |
-| `src/octoever/api/schemas.py` + `admin/tenant_routes.py` + `static/spaces.html` | `TenantOut` / `TenantUpdateRequest` / 三处回显 / 超管页多一列「并行子智能体」（`None` = 不动它） |
+| `src/octoever/api/schemas.py` + `admin/tenant_routes.py` + `static/user.html`（空间管理 tab） | `TenantOut` / `TenantUpdateRequest` / 三处回显 / 空间列表多一列「并行子智能体」（`None` = 不动它）；⚠️ 2026-11-08 从孤儿页 `spaces.html` 搬来 |
 | `src/octoever/agent/events.py` + `loop.py` | 契约 **6 → 7**（`subagent_progress` 加 `sub`）；`_subagent_sink(emit, idx, sub=None)`，`sub is None` ⇒ **一个键都不写**；`_sink.with_sub(n)` 给并行那几路盖序号 |
 | `frontend-agent/` | `agent-events.js` 版本 7；`ChatView` 按 `sub` 给文案加「子N · 」前缀、按路记轮号（单发文案逐字不变）；`tool-labels.js` 加 `run_subagents: '同时派多个子智能体'` / 「系统」组；T2 变异锚串同步；产物已重建 |
 | `tests/` | `test_agent_subagent.py` +6 条判据（opt-in / 真并发 / 超上限拒绝 / 一项写错全不派 / 逐个扣配额 / `sub` 帧）+ 变异 `SUB-23~26`；`MODULE_BUILTINS` / 可配置目录 27→28 / `_stub_features` 补 stub；`test_settings_registry.py` 两处补判；`test_agent_flow_step.py` 契约 5→7（此前**已是红的**，与 events.py 的 6 脱节） |

@@ -109,7 +109,7 @@ octoever/  (= 仓库根)
 | `/crawl` | `crawl-dist/index.html` | 爬虫采集台 |
 | `/extraction` | `extraction-dist/index.html` | 智能提取台 |
 | `/agent` | `agent-dist/index.html` | 智能调度台（第 4 个模块，见 [agent-design.md](archive/agent-design.md)） |
-| `/spaces` | `spaces.html` | 空间 |
+| `/spaces` | —（**307** → `/user?tab=spaces`） | 空间（已并入用户中心；`spaces.html` 已删） |
 | `/docs` | `docs.html` | 知识库/业务文档管理页（KB 前台） |
 | `/user` | `user.html` | 用户中心 |
 | `/share/{sid}` | `share.html` | 分享页 |
@@ -139,7 +139,7 @@ make dev                      # PYTHONPATH=src python -m octoever.main → http:
 | `make frontend` | 构建 extraction 前端 → `static/extraction-dist/` |
 | `make docker` | Docker 构建 + compose up |
 
-> 本地无 Docker 时用 `.env.example` 默认 SQLite 即可；Docker 部署（**6 个容器**：octoever/reranker/asr/chromadb/mysql/redis，其中 `asr` 语音转写可选、非默认必开）见 [deploy.md](deploy.md)（在维护）+ [server-upgrade-runbook.md](server-upgrade-runbook.md)（升级专用）。
+> 本地无 Docker 时用 `.env.example` 默认 SQLite 即可；Docker 部署（**7 个容器**：octoever/reranker/asr/sandbox/chromadb/mysql/redis，其中 `asr` 语音转写、`sandbox` 代码执行沙箱均可选、非默认必开）见 [deploy.md](deploy.md)（在维护）+ [server-upgrade-runbook.md](server-upgrade-runbook.md)（升级专用）。
 
 **前端改动须知**：crawl/extraction 是 Vite 工程，改完**要重新 build** 并提交产物 hash；主工作台是 CDN 无构建、改 js/css 直接生效（`{{CACHE_VER}}` 自动按文件 mtime 换版本，前端改动无需重启后端；**Python 改动需重启**）。
 

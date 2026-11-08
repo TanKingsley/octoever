@@ -1970,6 +1970,14 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <th>描述</th>
               <th style="width:180px">已开通能力 / 已停用工具与能力包</th>
               <th style="width:60px">用户数</th>
+              <!-- 🆕 2026-11-08：「代码执行 / 并行子智能体」两列从孤儿页 `spaces.html`
+                   搬进来（用户拍板：`/user?tab=spaces` 才是真入口，孤儿页删除）。
+                   🔴 两列都是**空间级 opt-in**（`agent_config` 下的子键，**缺键 = 关**），
+                   ⛔ 与左边那组「已开通能力」不是一回事：那边是 features（缺键=**开**）
+                   与停用表（缺键=**全开**），三条方向互相相反，合并进同一个 dict / 同一列
+                   迟早写错。语义与后端 `TenantOut.run_python_on` / `subagents_parallel_on` 对齐。 -->
+              <th style="width:96px">代码执行</th>
+              <th style="width:110px">并行子智能体</th>
               <th style="width:130px">创建时间</th>
               <th style="width:150px">操作</th>
             </tr></thead>
@@ -2065,6 +2073,35 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                   </template>
                 </td>
                 <td style="text-align:center"><span class="badge badge-count">{{ t.user_count ?? 0 }}</span></td>
+                <!-- 代码执行（`run_python`）：**缺键 = 关**。编辑态才出现勾选框，
+                     只读态恒画徽章（两态底色不同，扫一眼就能分辨）—— ⛔ 不要改成
+                     "开通了才画"：没开通才是这一列要让人看见的事。 -->
+                <td style="text-align:center">
+                  <template v-if="spEditingId === t.id">
+                    <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer">
+                      <input type="checkbox" v-model="spEditForm.run_python_on"> 开通
+                    </label>
+                  </template>
+                  <template v-else>
+                    <span class="badge" :style="t.run_python_on
+                      ? {background:'var(--primary-light)',color:'var(--primary)'}
+                      : {background:'var(--bg-soft,#f8fafc)',border:'1px solid var(--border)',color:'var(--text-dim)'}">{{ t.run_python_on ? '已开通' : '未开通' }}</span>
+                  </template>
+                </td>
+                <!-- 并行子智能体（`run_subagents`）：与上一列同形、但开的是**资源面**
+                     （一次同时起几个子运行），不是执行面。缺键同样是**关**。 -->
+                <td style="text-align:center">
+                  <template v-if="spEditingId === t.id">
+                    <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer">
+                      <input type="checkbox" v-model="spEditForm.subagents_parallel_on"> 开通
+                    </label>
+                  </template>
+                  <template v-else>
+                    <span class="badge" :style="t.subagents_parallel_on
+                      ? {background:'var(--primary-light)',color:'var(--primary)'}
+                      : {background:'var(--bg-soft,#f8fafc)',border:'1px solid var(--border)',color:'var(--text-dim)'}">{{ t.subagents_parallel_on ? '已开通' : '未开通' }}</span>
+                  </template>
+                </td>
                 <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(t.created_at) || '—' }}</td>
                 <td style="white-space:nowrap">
                   <template v-if="spEditingId === t.id">
@@ -2671,7 +2708,12 @@ const app = Vue.createApp({
       // ⚠️ 本仓「三个子键恒在」这条纪律从 ⑥ 起就写在设计稿 §7.5，新增子键时
       // **四个字面量都要补**（本行 / `startEditSpace` / `cancelEditSpace` / `spToggleExt`）
       // —— 漏一处的症状是"点一下外部工具开关，刚停用的内置工具全回来了"。
-      spEditForm: { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[], disabled_tools:[] } },
+      // 🆕 2026-11-08：两个空间级 opt-in（`run_python_on` / `subagents_parallel_on`）。
+      // 它们是 `agent_config` 的子键、**缺键 = 关**；与上面 `features`（缺键=开）和
+      // `mcp_ext` 的两张停用表（缺键=全开）**方向各不相同** ⇒ 各占独立字段，
+      // ⛔ 不合并进任何一个 dict（合并写错的后果是"保存一次把别人的开通静默关掉"）。
+      spEditForm: { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[], disabled_tools:[] },
+                    run_python_on:false, subagents_parallel_on:false },
       spDeletingId: null,
       // 能力包清单（⑥）：来自 `GET /api/v1/admin/mcp-ext` 的 `servers[].skills`，摊平成
       // `{key, label, tool, enabled}`。**零新端点**（H4）——那个 GET 本来就是
@@ -4302,7 +4344,12 @@ const app = Vue.createApp({
         // `_mcp_ext_out` 归一 + 排序，三键恒在）。服务端会在落库前拿它比当前值，
         // 不一致 ⇒ 409（有人在你编辑期间改过这一列）而不是**静默覆盖**。
         // ⛔ 别拿 `spEditForm.mcp_ext` 当基线：那是草稿，用户一勾选就不等于"打开时的版本"了。
-        mcp_ext_baseline: this.spMcpBaseline(t) }
+        mcp_ext_baseline: this.spMcpBaseline(t),
+        // 🆕 两个 opt-in 的草稿值必须**从服务端取**（`TenantOut` 恒下发显式 bool）。
+        // ⛔ 别写成 `undefined` 再指望后端"没表态就不动"：PUT 的载荷就是整个 form，
+        // 缺这个键 = `None` = 这一次不动它 —— 那会让"我明明勾了却没生效"变成静默失败。
+        run_python_on: !!t.run_python_on,
+        subagents_parallel_on: !!t.subagents_parallel_on }
     },
     // 基线的**唯一**产地（`startEditSpace` 与 409 后的重取都用它）。
     // ⚠️ 三个子键都要带：只带停用表的话，「超管把外部工具开关关掉」这件事会被
@@ -4314,7 +4361,8 @@ const app = Vue.createApp({
     },
     cancelEditSpace() {
       this.spEditingId = null
-      this.spEditForm = { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[], disabled_tools:[] } }
+      this.spEditForm = { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[], disabled_tools:[] },
+                          run_python_on:false, subagents_parallel_on:false }
     },
     // 能力开关的可读文案：`!== false` 与后端 features_of() 的「缺键=开」同一条不变式
     //（列刚加、老行 features 为空时，界面不能把三个模块都画成关闭）。

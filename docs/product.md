@@ -39,7 +39,7 @@
 | 路由归属 | `MODULE_ROUTES` + `matches_module()`：精确匹配，或「前缀 + `/`」的段边界 |
 | 永不加闸 | `/health`、`/system`、`/admin/` |
 | 写接口 | `PUT /api/v1/admin/tenants/{id}`，**按键合并** |
-| 写界面 | `/user?tab=spaces`（不是孤儿页 `static/spaces.html`） |
+| 写界面 | `/user?tab=spaces`（唯一入口；`/spaces` 只是 307 跳转到它） |
 | 门户读法 | `features[mod] === false`；读失败即放行 |
 
 `MODULE_ROUTES` 的真实内容：
@@ -283,7 +283,7 @@
 | `ensure_schema_indexed` 是自愈的（集合不一致即清空重建）⇒ 关闭期间落库的表，重开后下一次查询自动补齐 | tenant-capability-design.md |
 | 迁移里别写 `nullable=False`，否则失去「可回滚」性质，回滚时要额外处理存量行 | tenant-capability-design.md |
 | 测试下限用按模块声明的 `MODULE_GATE_FLOOR`，替代绝对的 `n >= 5` | tenant-capability-design.md |
-| 孤儿页 `static/spaces.html` 没人链接，真正的写侧界面在 `user.html?tab=spaces` | tenant-capability-design.md |
+| 孤儿页 `static/spaces.html` 已于 2026-11-08 删除（无人链接），写侧界面只有 `user.html?tab=spaces`；`/spaces` 保留 307 给旧书签 | tenant-capability-design.md |
 | 验收钉死两条：关 `extraction` 后 `POST /tasks/{id}/retry` 仍返回 200；关 `nl2sql` 后 `POST /query` 返回 403 而非 500 | tenant-capability-design.md |
 | 「缺键=开」意味着每上一个商业分层新模块都默认开通 ⇒ 发布说明必须点名，否则客户把账单多一项当 bug | tenant-capability-design.md |
 | 新模块必须有属于自己路径前缀的端点，否则会变成一个「没有端点、因而关不掉」的模块 | tenant-capability-design.md |
@@ -393,7 +393,7 @@
 | 限流不能把旧 `RateLimitMiddleware` 搬进内层（会丢掉防未认证洪水那层）；正解是新增 `KeyRateLimitMiddleware`，两层两个类 | api-key-design.md |
 | 审计的 `api_key_id` 走 contextvar，不能给 `audit()` 加参数（几十处调用点手里没有 request） | api-key-design.md |
 | MCP server 必须走 HTTP 回环，不得直接 import 内部函数，否则 key 校验和模块门控一起被绕过 | api-key-design.md |
-| 不要碰孤儿页 `static/spaces.html` | api-key-design.md |
+| 孤儿页 `static/spaces.html` 已删（2026-11-08）⇒ 别再"去 `spaces.html` 加一列"，加到 `user.html?tab=spaces` | api-key-design.md |
 | `grep` 时别只搜 `settings.api_key`：fixture 里用的是局部别名 `_s` | api-key-design.md |
 | 角色从 User 行取实时值；`request.scope["tenant_id"] = key.tenant_id`，不是 `user.tenant_id` | api-key-design.md |
 | `Authorization: Bearer `（只有前缀和空格）能过检查、剥出空串 ⇒ `caller_token` 必须判空，否则会盖掉真因 | api-key-design.md |

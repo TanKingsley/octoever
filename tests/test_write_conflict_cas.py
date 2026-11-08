@@ -340,6 +340,48 @@ def test_portal_sends_a_baseline_and_recovers_from_409():
     assert "await this.loadSpaces()" in tail, "409 之后要先回读列表"
 
 
+def test_portal_空间管理编辑面带上两个空间级开通开关():
+    """「代码执行 / 并行子智能体」两列从孤儿页 `spaces.html` 搬进 `/user?tab=spaces`。
+
+    🔴 漏键的症状是**静默不生效**：PUT 的载荷就是整个 `spEditForm`；缺这个键 ⇒
+    后端 `TenantUpdateRequest.run_python_on` 收到 `None` ⇒ "这一次不动它" ⇒
+    用户勾了、保存成功、列表还是「未开通」。没有任何报错。
+
+    变异见文件末尾 `MUTATIONS`（W1 去掉播种 / W2 勾选框绑错键）。
+    """
+    html = _portal()
+    # ① 表头两列（用户按这两列找开关）
+    assert "代码执行" in html, "表头缺「代码执行」列"
+    assert "并行子智能体" in html, "表头缺「并行子智能体」列"
+    # ② 编辑态的勾选框（v-model 必须绑到 `spEditForm` 的那两个键）
+    assert 'v-model="spEditForm.run_python_on"' in html
+    assert 'v-model="spEditForm.subagents_parallel_on"' in html
+    # ③ 草稿必须**从服务端值播种**（⛔ 写成 false 会把已开通的空间保存成关）
+    assert "run_python_on: !!t.run_python_on" in html
+    assert "subagents_parallel_on: !!t.subagents_parallel_on" in html
+    # ④ 默认值 / 取消编辑两个字面量也要带这两个键（漏一个 ⇒ 下次打开时是 undefined）
+    assert html.count("run_python_on:false") == 2
+    assert html.count("subagents_parallel_on:false") == 2
+    # ⑤ 只读态必须两态可辨（⛔ 不要改成"开通了才画"）
+    assert "t.run_python_on ? '已开通' : '未开通'" in html
+    assert "t.subagents_parallel_on ? '已开通' : '未开通'" in html
+
+
+# ── 变异清单（跑法：python scripts/mutate.py tests/test_write_conflict_cas.py --only W1,W2）──
+
+MUTATIONS = [
+    ("W1 门户编辑面不再从服务端播种 run_python_on", "src/octoever/static/user.html",
+     "run_python_on: !!t.run_python_on,\n        subagents_parallel_on: !!t.subagents_parallel_on }",
+     "run_python_on: false,\n        subagents_parallel_on: !!t.subagents_parallel_on }",
+     "tests/test_write_conflict_cas.py::test_portal_空间管理编辑面带上两个空间级开通开关"),
+
+    ("W2 代码执行勾选框绑错键（勾它其实改的是名称）", "src/octoever/static/user.html",
+     'v-model="spEditForm.run_python_on"',
+     'v-model="spEditForm.name"',
+     "tests/test_write_conflict_cas.py::test_portal_空间管理编辑面带上两个空间级开通开关"),
+]
+
+
 def test_workbench_pushes_the_baseline_forward_after_success():
     """🔴 工作台：成功后基线必须推进到**刚发出去的那份**。
 

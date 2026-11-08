@@ -55,7 +55,11 @@ _PUBLIC_PREFIXES = (
 )
 # 完整路径匹配（避免 "/" 误匹配所有路径）
 _PUBLIC_EXACT = {
-    "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction", "/spaces",
+    "/login", "/user", "/dashboard", "/", "/board", "/share", "/extraction",
+    # 老「空间管理」独立页地址（`spaces.html` 已于 2026-11-08 删除，只剩 307 跳
+    # `/user?tab=spaces`）。**必须保持公开** —— 同 /cost、/alerts：否则匿名访问
+    # 先被这里拦成 401，永远走不到那个跳转。
+    "/spaces",
     "/bigscreen",  # 全局大屏页面壳（与 /dashboard 同）：壳里塞不进按租户的信息，
                    # 数据面走 /api/v1/stats/bigscreen —— 登录即可，敏感三块由端点回 denied
     "/nl2sql-eval",  # 标注队列页面壳；数据接口不公开（/api/v1/admin/... 走角色门）

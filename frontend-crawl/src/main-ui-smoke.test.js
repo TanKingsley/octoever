@@ -25,7 +25,7 @@ const JS = resolve(STATIC, 'js')
 // 其反闪结构不同（html 标签无静态 data-theme，靠脚本运行时设置），单独断言于下方用例。
 const PAGES = [
   'board.html', 'dashboard.html', 'docs.html',
-  'index.html', 'login.html', 'share.html', 'spaces.html', 'user.html',
+  'index.html', 'login.html', 'share.html', 'user.html',
 ]
 
 function makeLocalStorage() {

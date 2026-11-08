@@ -41,6 +41,7 @@ git log -1 --format='%ci' -- requirements.txt Dockerfile  # ② 依赖/镜像定
 | 本次带了数据库结构改动 | **额外**做 §4 的迁移（独立一步，restart 不会自动迁移） |
 | **想让导出件里出图**（Mermaid → 图片） | **必须重建**，且带 `ENABLE_PLAYWRIGHT=1`（见 §2.9）—— `restart` 不会装 chromium |
 | **`.env` 里可能有新增键**（旧部署升级几乎必然） | **额外**做 §2.5 的对照补齐（独立一步，缺键**不报错、只静默降级**） |
+| **compose 改了挂载卷/新增服务**（v0.206.0 的沙箱就是） | **必须 `up -d` 重建容器**，`restart` 挂不上新卷（见 §2.10） |
 
 > 本次实例：镜像 `2026-08-17`、依赖 `2026-09-06` → 缺 `cryptography / prometheus-client / cssselect / redis`
 > 四个运行时依赖（分别服务 SMTP/正文加密、爬虫观测指标、合规检查 CSS 选择器、试抓预览快照缓存）→ 必须重建。
@@ -447,7 +448,7 @@ docker compose exec octoever ls /opt/ms-playwright
 
 #### 🔴 内存账（2 核 4G 必读）
 
-chromium 常驻约 **150–300MB**。本机 6 个容器 limit 合计 5.4G、常驻约 2G ⇒
+chromium 常驻约 **150–300MB**。本机 7 个容器 limit 合计约 5.9G、常驻约 2G ⇒
 **开之前先加 2G swap**：
 
 ```bash
@@ -475,6 +476,34 @@ docker compose stop asr
 #### 回退
 
 **不需要改代码**：去掉 `ENABLE_PLAYWRIGHT` 重新 build 即可，图自动降级成代码块。
+
+### 2.10 本版特有（v0.206.0）：代码沙箱 sidecar 与 compose 卷改动
+
+v0.206.0 的 compose 有两处结构变化（不是纯代码）：
+
+1. 主服务新增挂载 `sandbox_run:/run/sandbox`（与沙箱共享的 unix socket 命名卷）；
+2. 新增 `sandbox` 服务（`network_mode: none` + `read_only: true` + 512M/1CPU/pids 64）。
+
+🔴 **`docker compose restart` 不会重建容器 ⇒ 新卷挂不进去**，主服务会一直回
+「沙箱没有启动」。升级这一步必须用 `up -d`：
+
+```bash
+cd /opt/octoever
+git pull
+docker compose up -d                 # 重建应用了新配置的容器（含新增的 sandbox_run 卷）
+
+# 想启用代码执行才做（默认关；不做也不影响其余功能）
+docker compose build sandbox         # 首次要拉 pandas/numpy，几分钟
+docker compose up -d sandbox
+```
+
+本次**没有数据库结构改动**（`models/` 只有注释变化）⇒ §4 的迁移整段可跳过。
+
+验证与四条安全边界见 [deploy.md](deploy.md) 「第 10 步（可选）：启用代码执行沙箱」。
+关键判据：`docker compose exec octoever python -c "..."` 里的 `ping()` 回
+`{'ok': True, 'pong': True, ...}`；②③④ 三条**必须失败**。
+
+升级后代码执行仍**默认关**：要超管在 `/user` → 「空间管理」tab 里按空间勾选。
 
 ---
 
