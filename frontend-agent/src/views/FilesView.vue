@@ -879,6 +879,21 @@ async function pick(r) {
   await preview(r)
 }
 
+/** 这份 `.html` 是不是**我们生成的演示稿**（`doc_export._write_html_deck`）。
+ *  🔴 判据是**稿子自己带的标记** `<meta name="octoever-deck" content="1">`；
+ *  标记之前生成的旧稿子（服务器上已经存着的那批）没有它，退回认
+ *  `<main class="deck">` + `class="slide"` 两件（它们与翻页脚本同源，一起出现）。
+ *  ⛔ 别只凭后缀就承诺"能翻页"：`.html` 还有另一条路 —— 模型把**一整份 HTML 文档**
+ *  写进正文时，`export()` 是**逐字节原样保存**的，那份文档里没有我们的翻页脚本。
+ *  2026-11-08 用户当场指出：「网页演示稿：先点一下稿子，再用方向键 / PageDown 翻页。
+ *  但实际不可用啊」。⚠️ 同一条判据在 `static/fileshare.html::isDeckHtml` 有一份副本
+ *  （匿名分享页是手写页面、不共享代码），改一处必须同改另一处。 */
+function isDeckHtml(text) {
+  const s = String(text || '')
+  return /<meta[^>]+name=["']octoever-deck["']/i.test(s)
+    || (/class=["']deck["']/.test(s) && /class=["']slide(?: cover)?["']/.test(s))
+}
+
 /** 取内容。三种格式三条路（见本段抬头），⛔ 别把"读字节"与"读文字"合成一条。 */
 async function preview(r) {
   releaseBlob()
@@ -903,7 +918,11 @@ async function preview(r) {
     try {
       const blob = await app.attachmentBlob(r.conversation_id, r.id)
       deckHtml.value = await blob.text()
-      pvNote.value = '网页演示稿：一页一张幻灯片（先点一下稿子，再用方向键 / PageDown 翻页）。'
+      /* 🔴 文案跟着**内容**分档（判据见 `isDeckHtml`）：没有翻页脚本的那份文档上
+         写着"用方向键翻页"，就是一句我们做不到的承诺。 */
+      pvNote.value = isDeckHtml(deckHtml.value)
+        ? '网页演示稿：一页一张幻灯片（先点一下稿子，再用方向键 / PageDown 翻页）。'
+        : '网页文件：按原样显示（这份文件没有自带翻页脚本，直接滚动看）。'
       pv.value = 'deck'
     } catch (e) {
       pv.value = 'error'

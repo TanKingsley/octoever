@@ -1,3 +1,26 @@
+462. 🔴 **预览一份 `.html` 时写着「先点一下稿子，再用方向键 / PageDown 翻页」，实际按了没反应**
+     （2026-11-08 用户报障；`doc_export._write_html_deck` + `FilesView.vue` + `static/fileshare.html`）。
+     根因：`.html` 有**两条**路 —— 我们排的演示稿（带翻页脚本），与**模型把一整份 HTML 文档
+     写进正文**时走的那条"逐字节原样保存"（没有翻页脚本）。两个预览面此前只看后缀、
+     对**所有** `.html` 都写那句提示 ⇒ 第 ② 类文件上是一句做不到的承诺，且零报错。
+     修法：演示稿 head 里加 `<meta name="octoever-deck" content="1">`；两个预览面各加
+     `isDeckHtml()`（以标记为准，标记之前生成的旧稿子退回认 `class="deck"` + `class="slide"`），
+     非演示稿改说「网页文件：按原样显示（这份文件没有自带翻页脚本，直接滚动看）」。
+     · 机器已验：`test_html_deck_carries_the_marker_the_previews_key_on` +
+       `test_html_原样保存的整份文档不盖演示稿标记`；结构判据 Ⓕ80b，变异 `F80b`/`F80c`
+       **2/2 如期红**；`run_all` 28 份 / **2017** 条全绿。
+     · 真浏览器核对过一半（Playwright + 真实 CSP 头 + `srcdoc`/`sandbox="allow-scripts"`）：
+       **生成出来的演示稿**点一下之后 ArrowDown / PageDown 都能翻（scrollY 0→526→1032）
+       ⇒ 机制本身没坏，坏的是"对所有 `.html` 都承诺"。
+     🔴 **改了 `.py` ⇒ 重启 :8000**；`fileshare.html` 是静态页，⌘⇧R 即可。
+     ⇒ 要看：
+       ① 打开一份**真演示稿**（报告导出的 .html）⇒ 提示仍是「网页演示稿…翻页」，
+          点一下稿子后 ←/→/PageDown 都能翻；
+       ② 打开一份**模型写的整份 HTML**（例如那份「杭州市涉诈案件…html」）⇒ 提示变成
+          「网页文件：按原样显示…」，⛔ 不再承诺翻页；
+       ③ 匿名分享页（`/fs/{sid}`）两档文案同源，且演示稿仍能翻；
+       ④ 旧文件（标记之前生成的那批演示稿）⇒ 仍判为演示稿（`deck`+`slide` 那条）。
+
 461. 🔴 **点「分享」500：`(1146) Table 'octoever_meta.file_shares' doesn't exist`**
      （2026-11-08 用户报障；`models/utilities.py` + `models/base.py`）。
      根因：服务器元库有 `alembic_version` ⇒ `init_meta_db()` 跳过 `create_all`；

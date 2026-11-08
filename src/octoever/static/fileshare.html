@@ -190,9 +190,23 @@ pre.text { flex:1 1 auto; min-height:0; margin:0; padding:16px 20px; overflow:au
     stage.appendChild(f)
   }
 
+  /* 🔴 「能不能承诺翻页」按**稿子自己带的标记**判，判据与 `FilesView.vue::isDeckHtml`
+     同一份（匿名分享页是手写页面、不共享代码，改一处必须同改另一处）：
+     `.html` 还有另一条路 —— 模型把一整份 HTML 文档写进正文时，服务端是**逐字节原样**
+     保存的，那份文档里没有翻页脚本。⛔ 只凭后缀就写「用方向键翻页」是一句做不到的承诺
+     （2026-11-08 用户：「网页演示稿：先点一下稿子，再用方向键 / PageDown 翻页。但实际不可用啊」）。
+     旧稿子没有那枚 meta，退回认 `<main class="deck">` + `class="slide"`。 */
+  function isDeckHtml(text) {
+    var s = String(text || '')
+    return /<meta[^>]+name=["']octoever-deck["']/i.test(s)
+      || (/class=["']deck["']/.test(s) && /class=["']slide(?: cover)?["']/.test(s))
+  }
+
   function showDeck(text) {
     clear()
-    stage.appendChild(note('网页演示稿：先点一下稿子，再用方向键 / PageDown 翻页。'))
+    stage.appendChild(note(isDeckHtml(text)
+      ? '网页演示稿：先点一下稿子，再用方向键 / PageDown 翻页。'
+      : '网页文件：按原样显示（这份文件没有自带翻页脚本，直接滚动看）。'))
     var f = document.createElement('iframe')
     f.className = 'frame'
     f.setAttribute('title', '网页演示稿')

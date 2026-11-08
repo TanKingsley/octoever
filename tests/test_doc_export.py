@@ -622,6 +622,38 @@ def test_html_deck_is_a_self_contained_slideshow():
     assert "**" not in html                                  # 粗体标记不能漏到页面上
 
 
+def test_html_deck_carries_the_marker_the_previews_key_on():
+    """🔴 两个预览面（`FilesView.vue` / `static/fileshare.html`）只在**这枚标记**上
+    才承诺「用方向键 / PageDown 翻页」。删掉它**不报错**，只是每一份演示稿的提示
+    都退化成"这份文件没有自带翻页脚本"——用户照着提示去按，什么都不会发生。
+
+    反面就是 2026-11-08 那次报障的另一半：`.html` 还有一条"整份文档原样保存"的路，
+    那份文档（模型写的）**没有**翻页脚本，而预览面此前对**所有** `.html` 都写那句提示
+    ⇒ 「但实际不可用啊」。
+    """
+    from octoever.utils.doc_export import export
+
+    html = export(MD, "html").decode("utf-8")
+    assert '<meta name="octoever-deck" content="1">' in html
+    # 顺着标记还能认出翻页脚本（判据的第二道：旧稿子没有 meta，认这两个 class）
+    assert 'class="deck"' in html and 'class="slide' in html
+
+
+def test_html_原样保存的整份文档不盖演示稿标记():
+    """反过来钉住：**别人的文档**上不能出现我们的标记。
+
+    盖上了就等于在预览面上承诺一份外国文档"能翻页"（它没有我们的脚本），
+    而那份文档是逐字节原样保存的 ⇒ 唯一可能的来源就是这里被进了一条"顺手加个 meta"。
+    """
+    from octoever.utils.doc_export import export
+
+    doc = ("<!doctype html>\n<html><head><meta charset=\"utf-8\"></head>"
+           "<body><h1>模型写的整份文档</h1></body></html>")
+    out = export(doc, "html").decode("utf-8")
+    assert out == doc
+    assert "octoever-deck" not in out
+
+
 def test_html_deck_kpi_band_and_numeric_alignment():
     md = ("## 指标\n\n- **案件总数**：128 起\n- **受害人数**：96\n\n"
           "## 明细\n\n| 区县 | 案件数 |\n|---|---|\n| 西湖 | 12 |\n| 余杭 | 9 |\n")

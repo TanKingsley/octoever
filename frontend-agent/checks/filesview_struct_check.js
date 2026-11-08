@@ -2002,6 +2002,38 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
     + '⛔ 不许 `v-html` 塞进本页（那是在本站源里执行稿子的脚本）—— '
     + '同源 URL 会被 CSP/XFO 拒嵌、blob 继承父页 CSP 也会白屏')
 
+  /* 🆕 2026-11-08 用户：「为啥生成的报告，会有这么一句：网页演示稿：先点一下稿子，
+     再用方向键 / PageDown 翻页。但实际不可用啊」。
+     🔴 `.html` 有**两条**路，长得一样、能力不一样：
+        ① 我们生成的演示稿（`doc_export._write_html_deck`）—— 带翻页脚本 + 一枚
+           `<meta name="octoever-deck">` 标记；
+        ② 模型把**一整份 HTML 文档**写进正文时 `export()` 的那条"逐字节原样保存"
+           —— 一份外国文档，**没有**翻页脚本。
+     提示文案此前只凭后缀就承诺"用方向键翻页" ⇒ 第 ② 类文件上那是一句做不到的话，
+     而且**零报错**（用户只会以为自己点错了）。
+     两个预览面各有一份判据（分享页是手写页面、不共享代码），此处两处一起钉。
+     变异 F80b。 */
+  /* ⚠️ `flatScript` 是**压过空白**的（`flat()`），所以这里先压平再切片 ——
+     带 `\n` 的正则在这条路上永远匹配不到（它会让这条断言**恒红**，看起来像源码有问题）。 */
+  const isDeckFn = (src) => {
+    const s = flat(src)
+    const i = s.indexOf('function isDeckHtml(text)')
+    if (i < 0) return false
+    const seg = s.slice(i, i + 900)
+    return /octoever-deck/.test(seg) && /slide/.test(seg)
+  }
+  const shareSrc = read('../src/octoever/static/fileshare.html')
+  assert(isDeckFn(flatScript) && isDeckFn(shareSrc)
+    && /pvNote\.value = isDeckHtml\(deckHtml\.value\)/.test(flatScript)
+    && /note\(isDeckHtml\(text\)/.test(shareSrc)
+    && !/pvNote\.value = '网页演示稿：一页一张幻灯片/.test(flatScript)
+    && !/note\('网页演示稿：先点一下稿子/.test(shareSrc),
+    'Ⓕ80b 🔴🔴 「能不能承诺翻页」必须按**稿子自己带的标记**判（`isDeckHtml`：'
+    + '`<meta name="octoever-deck">`，旧稿子退回 `deck`+`slide` 两个 class），'
+    + '⛔ 不能见到 `.html` 就写「用方向键 / PageDown 翻页」—— 模型写的一整份 HTML 文档'
+    + '也走 `.html` 这一档，它没有翻页脚本（2026-11-08 用户当场指出）。'
+    + '两个预览面（`FilesView.vue` / `static/fileshare.html`）必须同一套判据')
+
   /* 🆕 2026-11-07 文件分享（用户：「所有的文件，都加上一个分享的按钮，可以设定分享的时间」）。
      🔴 守四件**静默**的事：
      ① 按钮在**每一行**（⛔ 不按 status / 后缀收窄）—— 收窄了就是"某些文件分享不了"，
@@ -3008,6 +3040,18 @@ const MUTATIONS = [
    [[':srcdoc="deckHtml" sandbox="allow-scripts"',
      ':srcdoc="deckHtml" sandbox="allow-scripts allow-same-origin"']],
    'Ⓕ80 🔴🔴'],
+
+  ['F80b 🔴🔴 提示文案退回"见到 `.html` 就承诺翻页"（模型写的一整份 HTML 文档也走这一档 —— '
+   + '那句提示对它是一句做不到的话，而屏上零报错）',
+   'src/views/FilesView.vue',
+   [['pvNote.value = isDeckHtml(deckHtml.value)', 'pvNote.value = true']],
+   'Ⓕ80b 🔴🔴'],
+
+  ['F80c 🔴 分享页那份判据被摘掉（两个预览面从此各说各话：应用里说"按原样显示"、'
+   + '分享页照样承诺翻页）',
+   '../src/octoever/static/fileshare.html',
+   [['note(isDeckHtml(text)', 'note(true']],
+   'Ⓕ80b 🔴🔴'],
 
   ['F81 🔴🔴 「永久」那档的 hours 写成 24（选了永久、第二天链接自己死了，两边都不报错）',
    'src/views/FilesView.vue',

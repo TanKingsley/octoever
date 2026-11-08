@@ -2468,8 +2468,15 @@ def _write_html_deck(blocks: list[Block], title: str, *,
         page = 1
         slides.append(f'<section class="slide" id="p1">{_deck_title(deck or "导出内容")}'
                       f'<div class="body"></div>{_deck_footer(deck, 1)}</section>')
+    # 🔴 `octoever-deck` 这枚标记是给**预览面**判"能不能承诺翻页"用的：
+    #    `.html` 还有另一条路（`export()` 里"整份文档原样保存"），那份文档是模型写的、
+    #    **没有**翻页脚本。两个预览面（`FilesView.vue` / `static/fileshare.html`）此前
+    #    见到 `.html` 就写「用方向键 / PageDown 翻页」—— 2026-11-08 用户当场指出
+    #    「但实际不可用啊」。⇒ 提示文案必须按**稿子自己带的标记**分档，
+    #    ⛔ 不能只凭后缀。改这里要同改那两处 `isDeckHtml()`。
     doc = ("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+           "<meta name=\"octoever-deck\" content=\"1\">"
            f"<title>{_h.escape(deck or '演示稿')}</title><style>{_deck_css(th)}</style>"
            "</head><body><main class=\"deck\">" + "".join(slides)
            + f"</main><script>{_DECK_JS}</script></body></html>")
