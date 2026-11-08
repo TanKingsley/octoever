@@ -1093,3 +1093,36 @@ async def test_a_checkpoint_never_reaches_the_model_history(monkeypatch):
     assert _MARKER not in repr(hist), "快照里的工具结果混进了模型上下文"
     assert "untrusted_document" not in repr(hist), (
         "不可信块的原文进了模型上下文 —— 模型会把它当成既定事实")
+
+
+# ═══════════════════════════════════════════════════════════
+#  总耗时**跨尝试累计**（2026-11-08 用户报障「计算不对」）
+# ═══════════════════════════════════════════════════════════
+
+def test_snapshot_payload_带着累计墙钟():
+    """快照里必须存**到这次暂停为止、跨所有尝试**的毫秒数。
+
+    变异：把 `_snapshot_payload` 里那个键删掉（或改成 `int(elapsed_ms)` 不夹负）
+    ⇒ 恢复时前面的时间整段丢失，总耗时报小一个数量级。
+    """
+    p = L._snapshot_payload([], [], [], 3, "问题", _ctx(), elapsed_ms=4321)
+    assert p["elapsed_ms"] == 4321, "快照没带累计墙钟 —— 恢复之后总耗时只剩最后一段"
+    # ⚠️ 负数/垃圾值一律夹成 0：恢复侧拿它做加法，负数会让总耗时**静默变小**
+    assert L._snapshot_payload([], [], [], 3, "问题", _ctx(),
+                               elapsed_ms=-5)["elapsed_ms"] == 0
+
+
+@pytest.mark.asyncio
+async def test_resume_reports_prior_attempts_elapsed(env):
+    """恢复跑完的 `elapsed_ms` = 快照里的累计 + 这一次的墙钟。
+
+    🔴 为什么这是**终局数字的判据**：`file_export` 这类 `needs_approval` 的工具
+    每次都先暂停、批准后走恢复 ⇒ 用户看到的「总耗时」几乎总是这条路的产物。
+    变异：把 `run_agent` 里 `prior_elapsed_ms` 恒置 0 ⇒ 下面那个 `>= 5000` 变红。
+    """
+    payload = _snapshot([], [])
+    payload["elapsed_ms"] = 5000
+    out = await _resume(env, _ScriptedLLM([_say("答完了")]), [], payload)
+    assert out["elapsed_ms"] >= 5000, (
+        f"恢复后的总耗时 {out['elapsed_ms']}ms 掉了暂停前那 5000ms —— "
+        "用户看到的就是「跑了很久，显示 5 秒」")

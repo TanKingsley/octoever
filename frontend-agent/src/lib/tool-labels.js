@@ -53,9 +53,59 @@ export const TOOL_LABELS = {
   // 🔴 真正的警告不靠这个标签：它是 `write_op="create"` + `replayable=False`
   // ⇒ 批准条上说的是「不可撤销」那一档（同 `crawl_run` / `extraction_run`）。
   file_export:             '导出文件',
+  // 🆕 2026-11-08：补齐剩下八条。此前缺键 ⇒ `labelOf` 回落成裸名，而左栏那一行
+  // 是「中文名 + id」两个都画 ⇒ 屏幕上出现 `metrics_dictionary metrics_dictionary`
+  // （用户 2026-11-08 点名的那个现象）。⛔ 别只补一半。
+  metrics_dictionary:      '查指标口径',
+  metric_query:            '按指标取数',
+  questions_library:       '问题库',
+  corpus_examples_list:    '查问答语料',
+  notifications_list:      '我的通知',
+  load_skill:              '展开技能正文',
+  read_skill_file:         '读技能附件',
+  report_generate:         '生成报告',
 }
 
 export function labelOf(name) { return TOOL_LABELS[name] || name }
+
+/* 工具 → 业务分组（**只给左栏「内部能力包」用**）。
+ *
+ * 🔴 纯装饰，与上面 `TOOL_LABELS` 同一条纪律：缺键回落「其他」，⛔ 不丢行、⛔ 不报错。
+ *    平台哪天加一个工具而这里没补 ⇒ 它落进「其他」，照样可见、照样能勾 ——
+ *    只是没归到业务组里。**名单的唯一权威仍是后端 `configurable`**，这里只决定"怎么摆"。
+ * ⚠️ 判据是**用户会在哪件事上找它**，不是代码模块：`metrics_dictionary` / `metric_query`
+ *    归「数据查询」（用户问的是数），`schema_reindex` 归「系统」（它重建索引，不取数）。
+ */
+export const TOOL_GROUPS = {
+  sql_query:               '数据查询',
+  schema_describe:         '数据查询',
+  schema_preview:          '数据查询',
+  describe_capabilities:   '数据查询',
+  metrics_dictionary:      '数据查询',
+  metric_query:            '数据查询',
+  questions_library:       '数据查询',
+  corpus_examples_list:    '数据查询',
+  sources_list:            '采集',
+  crawl_quota:             '采集',
+  crawl_run:               '采集',
+  crawl_run_snapshot:      '采集',
+  extraction_configs_list: '采集',
+  extraction_run:          '采集',
+  report_generate:         '报告',
+  file_export:             '报告',
+  kb_search:               '系统',
+  kb_list:                 '系统',
+  schema_reindex:          '系统',
+  notifications_list:      '系统',
+  load_skill:              '系统',
+  read_skill_file:         '系统',
+}
+
+/** 展示顺序。⚠️ 不在表里的组名由调用方追加到末尾（⛔ 不能让那几条整组消失）。 */
+export const TOOL_GROUP_ORDER = ['数据查询', '采集', '报告', '系统']
+export const TOOL_GROUP_OTHER = '其他'
+
+export function groupOf(name) { return TOOL_GROUPS[name] || TOOL_GROUP_OTHER }
 
 /* 🔴 这里**曾经**有一个 `isBuiltinTool(t) = !name.startsWith('mcp__')`（按名字前缀判内置）。
    步 2 之后它**已删除**，因为它成了一个**陷阱**：按前缀判只是一条启发式，而

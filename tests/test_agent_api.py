@@ -396,6 +396,13 @@ def test_run_streams_tool_events_and_done(_user, _fake_agent, monkeypatch):
                 "iters", "total_elapsed_ms"):
         assert key in done, f"done 载荷缺 {key}"
     assert done["answer"] == "合成答案"
+    # 🆕 2026-11-08：总耗时**必须是 `run_agent` 报的那个数**（假实现给的 12），
+    # ⛔ 不是 `perf_counter() - t0`。理由：`t0` 每次尝试各起一个，而人工确认
+    # （`file_export` 必经）会断流再恢复 ⇒ 用墙钟会把整个任务说成最后那几秒
+    # （用户实测 70s 报成 5.9s）。变异：改回 `round((perf_counter() - t0) * 1000)`
+    # ⇒ 这里拿到的是几毫秒不等于 12 ⇒ 红。
+    assert done["total_elapsed_ms"] == 12, (
+        "总耗时没用 `run_agent` 的累计值 —— 恢复过的任务会被报小一个数量级")
 
 
 def test_run_streams_error_event_on_failure(_user, _fake_agent, monkeypatch):

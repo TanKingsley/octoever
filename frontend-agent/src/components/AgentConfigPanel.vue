@@ -167,6 +167,9 @@
       <details class="cfg-grp">
         <summary>
           内部能力包<span class="cfg-n">{{ enabledCount }}/{{ app.builtinCatalog.length }}</span>
+          <!-- 🆕 2026-11-08：高危是**少数派**（22 项里 4 项），而它是这面墙里唯一
+               需要多看一眼的东西 ⇒ 收起时也在标题行露一个数，展开后有整行汇总。 -->
+          <span v-if="highRiskOn.length" class="cfg-n cfg-risk-n">⚠ {{ highRiskOn.length }} 高危</span>
         </summary>
         <div class="cfg-in">
           <!-- 🔴 **三态**（`toolsLoaded` + `toolsFailed` 这一对，见 `stores/app.js`）：
@@ -182,32 +185,78 @@
             本空间还没有可配置的内置能力 —— 可能只是「数据问答」等模块未开通。
           </div>
 
-          <!-- 🔴 勾选态读的是**`agentCfg.disabledTools`（本地乐观值）**，
-               ⛔ 不是 `t.disabled`（那是目录里那份服务端快照）。用后者的话，
-               点一下 → 本地改了、目录没变 ⇒ 框会**弹回原状**（看着像点不动）。
-               目录只负责"有哪些、各自只读与否"，状态归 `agentCfg`。 -->
-          <label v-for="t in app.builtinCatalog" :key="t.name" class="cfg-tool"
-                 :class="{ off: isToolOff(t.name) }" :title="t.description">
-            <input type="checkbox" :checked="!isToolOff(t.name)" @change="toggleTool(t)">
-            <span class="cfg-tool-nm">{{ labelOf(t.name) }}</span>
-            <code>{{ t.name }}</code>
-            <!-- 🔴 判定用 `readonly`，⛔ **不是** `side_effect === 'write'` ——
-                 后者对内置工具**恒假**（它们没有 `side_effect` 字段，见
-                 `lib/tool-labels.js` 那张表）。
+          <template v-else>
+            <!-- 🆕 2026-11-08（用户点单）：22 行复选框墙 ⇒ 搜索 + 业务分组 + 高危汇总。
+                 🔴 三样都只改**呈现**：数据源仍只有 `app.builtinCatalog`、勾选态仍读
+                 `agentCfg.disabledTools`（⛔ 别按 `app.tools` 过滤 —— 停用一行就
+                 整行消失，再也没有勾回来的入口）。分组表在 `lib/tool-labels.js`。 -->
+            <div class="cfg-tsearch">
+              <input v-model="toolQuery" type="search" class="cfg-tsearch-in"
+                     placeholder="搜中文名或 id，例如：采集 / crawl"
+                     aria-label="筛选内部能力包" />
+              <button v-if="toolQuery || riskOnly" type="button" class="cfg-tfilter-x"
+                      @click="clearToolFilter">清除</button>
+            </div>
 
-                 ✅ **写工具批（2026-09-25）起「高危」标真的会亮了**：后端
-                 `space_toggleable` 已放宽成「只读 **or**（needs_approval 且
-                 write_op ∈ WRITE_OPS）」，`schema_reindex` 是第一个进来的写工具。
-                 **本文件一个字没改**就是当初把判据收在 `readonly` 上的收益 ——
-                 那个注释写的预言（"等写工具落地，橙标会自动变亮"）已兑现。
+            <!-- 高危汇总：⛔ 不是"再列一遍"，是**少数派视图** —— 22 项里只有 4 项会
+                 改数据，把它们从墙里提出来。点它 = 只看这几项（再点回全部）。
+                 着色走 warning：它不是错误，是"这几项请多看一眼"（同 `.cfg-tag.hi`）。 -->
+            <button v-if="highRiskOn.length" type="button" class="cfg-risk"
+                    :class="{ on: riskOnly }" @click="riskOnly = !riskOnly">
+              <span class="cfg-risk-ic" aria-hidden="true">!</span>
+              <!-- 🔴 只报**个数**，⛔ 不在条上把名字铺开（用户 2026-11-08：四项名字一长，
+                   这一行自己就变成第二面墙）；要看具体是哪几项，点右侧「查看」。 -->
+              <span>已启用 <b class="cfg-risk-count">{{ highRiskOn.length }}</b> 项高危能力</span>
+              <span class="cfg-risk-act">{{ riskOnly ? '显示全部' : '查看' }}</span>
+            </button>
 
-                 ⚠️ 但「高危」只说明**它会改东西**，⛔ 不是"用户要额外做什么"：
-                 那一层的动作是**批准**（`TaskCard.vue` 的批准条），每次调用单独点头，
-                 与本屏的停用/启用**互不替代**。 -->
-            <!-- ⛔ 别为了让橙标出现去造一个假字段：这个标读的就是 `readonly`。 -->
-            <span v-if="t.readonly" class="cfg-tag">普通</span>
-            <span v-else class="cfg-tag hi">高危</span>
-          </label>
+            <div v-if="!visibleTools.length" class="cfg-none">
+              没有匹配的能力 —— 换个词，或者点「清除」。
+            </div>
+
+            <!-- 🔴 分组只是**摆放**：勾选态、停用表、落库格式一个字都没变。
+                 组头那颗框是**三态**（全开 / 半选 / 全关），一次提交整组。
+                 ⚠️ 默认**全部收起**：22 行全摊开正是这面墙本身；组头的 `已选/总数`
+                 与标题行的 `N 高危` 让人不展开也知道大概。 -->
+            <div v-for="g in toolGroups" :key="g.name" class="cfg-tgrp">
+              <div class="cfg-tgrp-hd">
+                <input type="checkbox" :checked="groupOn(g) === g.items.length"
+                       :indeterminate="groupOn(g) > 0 && groupOn(g) < g.items.length"
+                       @change="toggleGroupTools(g)" :aria-label="'整组启用：' + g.name" />
+                <button type="button" class="cfg-tgrp-btn" @click="toggleGroupOpen(g.name)"
+                        :aria-expanded="isGroupOpen(g.name) ? 'true' : 'false'">
+                  <span class="cfg-tgrp-nm">{{ g.name }}</span>
+                  <span class="cfg-n">{{ groupOn(g) }}/{{ g.items.length }}</span>
+                  <span class="cfg-tgrp-chev" :class="{ open: isGroupOpen(g.name) }"
+                        aria-hidden="true"></span>
+                </button>
+              </div>
+              <div v-show="isGroupOpen(g.name)" class="cfg-tgrp-bd">
+                <!-- 🔴 勾选态读本地乐观值，⛔ 不是 `t.disabled`（目录快照）——
+                     用后者点一下会**弹回原状**（看着像点不动）。 -->
+                <label v-for="t in g.items" :key="t.name" class="cfg-tool"
+                       :class="{ off: isToolOff(t.name) }" :title="t.description">
+                  <input type="checkbox" :checked="!isToolOff(t.name)" @change="toggleTool(t)">
+                  <span class="cfg-tool-nm">{{ labelOf(t.name) }}</span>
+                  <!-- 🔴 id 只在**它不是名字本身**时出现：缺 label 的工具此前会把 id
+                       连画两遍（`metrics_dictionary metrics_dictionary`，用户 11-08 点名）。 -->
+                  <code v-if="labelOf(t.name) !== t.name" class="cfg-tool-id"
+                        :title="t.name">{{ t.name }}</code>
+                  <!-- 🔴 判定用 `readonly`，⛔ **不是** `side_effect === 'write'` ——
+                       后者对内置工具**恒假**（它们没有 `side_effect` 字段）。
+                       写工具批起 `space_toggleable` 已放宽到写工具 ⇒ 这个标真的会亮。
+                       ⚠️ 「高危」只说明**它会改东西**，⛔ 不是"用户要额外做什么"：
+                       那一层的动作是**批准**（`TaskCard.vue` 的批准条），与本屏互不替代。
+                       🔴 「普通」标已撤（用户 11-08：22 项里 18 项都是它 = 纯噪音）：
+                       只标少数派，未勾选的行由 `.off` 灰显。 -->
+                  <!-- 🔴 2026-11-08 用户：「高危的用红色标识」⇒ 走 danger 一族。
+                       ⚠️ 刻意**不复用** `.cfg-tag.hi`：那一对（warning 琥珀）还被知识库
+                       行上的「⚠ 此处检不到」用着，染红会把"提示"读成"出错"。 -->
+                  <span v-if="!t.readonly" class="cfg-tag danger">高危</span>
+                </label>
+              </div>
+            </div>
+          </template>
         </div>
       </details>
 
@@ -254,7 +303,14 @@
                  填了系统默认那个字符串的库走的是同一个集合，完全没问题。
                  位置在 id 之前：`<code>` 是行尾的机器口径，人话标注都排在它左边。 -->
             <span v-if="k.modelMismatch" class="cfg-tag inline hi">⚠ 此处检不到</span>
-            <code>{{ k.id }}</code>
+            <!-- 🆕 2026-11-08：12 位 hex 直接外露（`44c2023ad556`）⇒ 截断 + 等宽 +
+                 悬浮看全 + 点击复制。🔴 复制按钮**嵌在 `<code>` 里面**：
+                 `checks/trace_struct_check.js` 钉着「这一行的 `<code>` 排在最后」
+                 （它是行尾的机器口径），按钮挪到外面就把那条判据打成红的。 -->
+            <code class="cfg-tool-id" :title="k.id">{{ shortId(k.id) }}<button
+              type="button" class="cfg-copy" :class="{ ok: copiedKb === k.id }"
+              :title="'复制 id：' + k.id" :aria-label="'复制 id：' + k.id"
+              @click.stop.prevent="copyKbId(k.id)">{{ copiedKb === k.id ? '已复制' : '复制' }}</button></code>
           </label>
 
           <!-- 🔴 这段**已知代价**必须留在界面上，不是只写进代码注释。
@@ -396,7 +452,21 @@
            ⛔ 别加 `open` —— 判据在 `checks/step2b_struct_check.js` ③ 的 `FOLDED` 表里。 -->
       <details class="cfg-grp">
         <summary>
-          预算<span class="cfg-n">{{ budgetSummary }}</span>
+          预算<span v-if="!app.agentCfg.loaded" class="cfg-n">—</span>
+          <!-- 🆕 2026-11-08：从一行字改成**两条进度条**（当前设置 / 平台允许上限）。
+               ⚠️ 不是「已用」—— 本屏没有用量数据源，⛔ 别编一个出来
+               （用量在 `agent_turns` / 成本表里，不在这条读面上）。
+               🔴 `!loaded` 时仍显示「—」：未知 ≠ 零（同 `budgetSummary` 原口径）。 -->
+          <span v-else class="cfg-n cfg-budgetsum">
+            <span class="cfg-mb" :class="meterClass(app.agentCfg.maxIters, app.agentCfg.maxItersMax)"
+                  :title="'调用次数：当前 ' + app.agentCfg.maxIters + ' / 平台上限 ' + app.agentCfg.maxItersMax">
+              <i :style="meterStyle(app.agentCfg.maxIters, app.agentCfg.maxItersMax)"></i>
+            </span>{{ app.agentCfg.maxIters }} 次
+            <span class="cfg-mb" :class="meterClass(app.agentCfg.totalTimeoutS, app.agentCfg.totalTimeoutSMax)"
+                  :title="'单轮预算：当前 ' + app.agentCfg.totalTimeoutS + ' 秒 / 平台上限 ' + app.agentCfg.totalTimeoutSMax + ' 秒'">
+              <i :style="meterStyle(app.agentCfg.totalTimeoutS, app.agentCfg.totalTimeoutSMax)"></i>
+            </span>{{ fmtTimeout(app.agentCfg.totalTimeoutS) }}
+          </span>
           <!-- 🆕 2026-10-05（用户：「左边的预算当中的提示信息太长了，要么就 hover 时显示，
                要么直接删掉，要么学习知识库右侧的提示符」）⇒ 走**第三条**（= 前两条的合体）：
                两段散文搬进标题行那颗 `Icons.info` 的 tooltip，**文案逐字保留**，
@@ -768,7 +838,8 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
-import { labelOf } from '../lib/tool-labels.js'
+import { groupOf, labelOf, TOOL_GROUP_ORDER, TOOL_GROUP_OTHER } from '../lib/tool-labels.js'
+import { copyText } from '../lib/clipboard.js'
 
 /* 左栏 = PRD 的「Agent 配置」。
  *
@@ -985,10 +1056,8 @@ function fmtTimeout(s) {
   if (!s) return '—'
   return s % 60 === 0 ? `${s / 60} 分钟` : `${s} 秒`
 }
-// 摘要行走的是**真值**，滑块旁边那个走**草稿** —— 两者在拖动过程中本来就不同。
-const budgetSummary = computed(() => (app.agentCfg.loaded
-  ? `${app.agentCfg.maxIters} 次调用 · ${fmtTimeout(app.agentCfg.totalTimeoutS)}`
-  : '—'))
+// 标题行那两条进度条走**真值**，滑块旁边那个走**草稿** —— 拖动过程中本来就不同。
+// 🔄 2026-11-08：原来的 `budgetSummary`（一行字）被进度条取代，那个 computed 已删。
 const timeoutDraftLabel = computed(() => fmtTimeout(timeoutDraft.value))
 /** 滑块左半段（已经走过的那一截）的填充百分比 —— 交给 CSS 变量 `--slider-p`，
  *  由 `agent.css` 的 `::-webkit-slider-runnable-track` 那条渐变读它。
@@ -1042,6 +1111,89 @@ const atKbCap = computed(() => app.agentCfg.kbIds.length >= app.agentCfg.kbMax)
 
 function isToolOff(name) { return app.agentCfg.disabledTools.includes(name) }
 function isKbOn(id) { return app.agentCfg.kbIds.includes(id) }
+
+/* ── 内部能力包：搜索 / 业务分组 / 高危汇总（2026-11-08，用户点单）─────────────
+   🔴 三样都只改**呈现**：数据源仍只有 `app.builtinCatalog`（⛔ 不是 `app.tools` ——
+   停用一个，那一行就整行消失、再也没有勾回来的入口），勾选态仍读
+   `agentCfg.disabledTools`（本地乐观值）。分组表在 `lib/tool-labels.js`（纯装饰）。
+   ⚠️ 「高危」的判据仍是 `readonly` —— 后端 `space_toggleable` 放宽到写工具时，
+   这个标会自动亮（写工具批已兑现过一次），⛔ 别在这里另造一个字段。 */
+const toolQuery = ref('')
+const riskOnly = ref(false)
+/** 组名 → 是否展开。缺键 = **默认收起**（22 行全摊开正是用户要消掉的那面墙）。 */
+const toolGroupsOpen = ref({})
+
+const highRiskTools = computed(() => app.builtinCatalog.filter(t => !t.readonly))
+const highRiskOn = computed(() => highRiskTools.value.filter(t => !isToolOff(t.name)))
+
+const visibleTools = computed(() => {
+  const q = toolQuery.value.trim().toLowerCase()
+  return app.builtinCatalog.filter(t => {
+    if (riskOnly.value && t.readonly) return false
+    if (!q) return true
+    return t.name.toLowerCase().includes(q)
+      || String(labelOf(t.name)).toLowerCase().includes(q)
+  })
+})
+
+const toolGroups = computed(() => {
+  const buckets = new Map()
+  for (const t of visibleTools.value) {
+    const g = groupOf(t.name)
+    if (!buckets.has(g)) buckets.set(g, [])
+    buckets.get(g).push(t)
+  }
+  const names = [...TOOL_GROUP_ORDER, TOOL_GROUP_OTHER].filter(g => buckets.has(g))
+  // ⚠️ 兜底：`groupOf` 哪天返回一个不在顺序表里的组名，那几条⛔ 不能整组消失。
+  for (const g of buckets.keys()) if (!names.includes(g)) names.push(g)
+  return names.map(g => ({ name: g, items: buckets.get(g) }))
+})
+
+function groupOn(g) { return g.items.filter(t => !isToolOff(t.name)).length }
+function isGroupOpen(name) {
+  // 🔴 筛选时**一律展开**：搜到了却折叠着，用户会以为「没搜到」。
+  if (toolQuery.value.trim() || riskOnly.value) return true
+  return !!toolGroupsOpen.value[name]
+}
+function toggleGroupOpen(name) {
+  toolGroupsOpen.value = { ...toolGroupsOpen.value, [name]: !isGroupOpen(name) }
+}
+/** 组头那颗三态框：一次提交**整组** ⇒ 只发一次 PUT。
+ *  ⛔ 别在循环里逐条调 `toggleTool`（那是 N 次落库、N 次防抖，中间态还会闪）。 */
+function toggleGroupTools(g) {
+  const off = new Set(app.agentCfg.disabledTools)
+  const allOn = g.items.every(t => !off.has(t.name))
+  for (const t of g.items) { if (allOn) off.add(t.name); else off.delete(t.name) }
+  app.saveAgentConfig({ disabled_tools: [...off].sort() })
+}
+function clearToolFilter() { toolQuery.value = ''; riskOnly.value = false }
+
+/* ── 知识库 id：截断 + 悬浮看全 + 点击复制 ─────────────────────────────────
+   🔴 复制走 `lib/clipboard.js`（⛔ 不自己写 `navigator.clipboard`：本平台 http
+   内网部署下它**不存在**，只写现代 API 那条会点一下什么都不发生、也不报错）。 */
+const copiedKb = ref('')
+function shortId(id) {
+  const s = String(id || '')
+  return s.length > 8 ? s.slice(0, 8) + '…' : s
+}
+async function copyKbId(id) {
+  if (!(await copyText(id))) return
+  copiedKb.value = id
+  setTimeout(() => { if (copiedKb.value === id) copiedKb.value = '' }, 1500)
+}
+
+/* ── 预算：**当前设置 / 平台允许上限**的进度条 ───────────────────────────────
+   ⚠️ 不是「已用」—— 本屏没有用量数据源（用量在 `agent_turns` / 成本表里，
+   不在这条读面上），⛔ 别编一个「已用」出来。 */
+function meterStyle(v, max) {
+  const n = Number(v); const m = Number(max)
+  const pct = (m > 0 && Number.isFinite(n)) ? Math.min(100, Math.max(0, (n / m) * 100)) : 0
+  return { '--meter-p': pct.toFixed(1) + '%' }
+}
+function meterClass(v, max) {
+  const n = Number(v); const m = Number(max)
+  return m > 0 && Number.isFinite(n) && n / m >= 0.8 ? 'warn' : ''
+}
 
 /* ── 外部能力包（分组 2b）──────────────────────────────────────────────────
    🔴 阻断码 → 人话。**码表与后端 `mcp_ext/loader.py::BLOCKERS` 一一对应**

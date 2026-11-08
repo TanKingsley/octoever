@@ -107,8 +107,10 @@ const MUTATIONS = [
   // 接了一半、把"没挂流程"兜成 0。
   ['T15 `round_end` 那一帧没人接（收尾那一帧的步号丢掉 —— 只接了开头那一帧）',
     'src/views/ChatView.vue',
-    [['  round_end(evt, m) { noteRoundStep(evt, m) },',
-      '  round_end(evt, m) { },']],
+    // ⚠️ 2026-11-08：处理体改成多行了（同批加了「记这一轮的模型耗时」）⇒ 变异把
+    // **第一句**换成空壳即可（判据认的是"第一句就是它"）。
+    [['  round_end(evt, m) {\n    noteRoundStep(evt, m)',
+      '  round_end(evt, m) {\n    void 0']],
     '`round_end` 处理体'],
   ['T16 🔴 缺键兜成 0（`step` 是 0 基、`0` 是**合法的第一步** ⇒ "没挂流程"显示成「第 1 步」）',
     'src/views/ChatView.vue',
@@ -297,7 +299,10 @@ assert(vue.indexOf('v-if="p.attempts > 1"') >= 0,
    `round_end` 被改成空壳、而 `round_start` 还在时照样绿（假绿陷阱 25：判据取到了邻居）。 */
 assert(/round_start\(evt, m\)\s*\{\s*noteRoundStep\(evt, m\)\s*\}/.test(script),
   '`round_start` 处理体**逐字**调 `noteRoundStep`（不是"文件里见过这个名字"）')
-assert(/round_end\(evt, m\)\s*\{\s*noteRoundStep\(evt, m\)\s*\}/.test(script),
+/* ⚠️ 2026-11-08：`round_end` 的处理体**第一句**必须是 `noteRoundStep(evt, m)`，但
+   后面允许再有别的语句（同一批加了「记这一轮的模型耗时」—— 见 `ChatView` 里那段）。
+   ⛔ 别把正则放宽成"文件里出现过这个名字"：T15 那条变异（整段换成 `{ }`）仍是判据。 */
+assert(/round_end\(evt, m\)\s*\{\s*noteRoundStep\(evt, m\)/.test(script),
   '`round_end` 处理体**逐字**调 `noteRoundStep`（两帧带的是同一对数，⛔ 别只接开头那一帧）')
 assert(script.indexOf("if (typeof evt.step !== 'number' || typeof evt.steps !== 'number') return") >= 0,
   '`noteRoundStep` 里**缺键就整个不记** —— 不许把"没挂流程"兜成 0：`step` 是 **0 基**，'

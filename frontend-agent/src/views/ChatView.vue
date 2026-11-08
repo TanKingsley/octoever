@@ -91,7 +91,11 @@
 
         <!-- `data-mi` = 这一条在 `messages` 里的下标，**只给右栏的「定位」用**
              （见 `locateTurn`）。用它而不是轮次 id：实时那一轮没有 id。 -->
-        <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role" :data-mi="i">
+        <!-- 🆕 `.xref` = 右栏悬停的那一轮（或这里正悬停的这一条）。底色走 accent-light，
+             ⛔ 不描边：描边会改变盒子尺寸，长会话滚动时会看到一行在抖。 -->
+        <div v-for="(m, i) in messages" :key="i" class="msg"
+             :class="[m.role, { xref: hoverMi === i }]" :data-mi="i"
+             @mouseenter="hoverMi = i" @mouseleave="hoverMi = -1">
           <!-- 两侧头像：**人是人、机器是机器**。⚠️ 用户侧这里曾用过 `Icons.doc` ——
                `doc` 在本产品里是「知识库」的意思（门户顶栏 `/docs` 那个入口），
                2026-09-29 换成 `user`。原因与取舍写在 `components/icons.js` 那两颗键上。 -->
@@ -526,7 +530,8 @@
     </button>
     <div v-if="showTrace" class="col-handle" @mousedown="startTraceResize"></div>
     <TracePanel v-if="showTrace" :style="{ width: traceW + 'px' }" :messages="messages"
-                :label-of="labelOf" @locate="locateTurn" />
+                :label-of="labelOf" :active-mi="hoverMi"
+                @locate="locateTurn" @hover="hoverMi = $event" />
   </div>
 </template>
 
@@ -571,6 +576,11 @@ const emit = defineEmits(['trace-obs'])
    「窄屏不默认展开」的下限）引用的口径 ⇒ **改一处必须改另一处**（AST 脚本钉两者相等）。
    2026-09-26 用户要求 340 → 360 → 380（同一晚连提两次，第二次是「380px 吧」）。 */
 const { width: traceW, start: startTraceResize } = useColumnResize(380, { min: 240, max: 700, dir: -1 })
+
+/* 🆕 2026-11-08：左右两栏的悬停联动。存的是 `messages` 下标（与「定位」同一口径）。
+   🔴 只有**一个**方向的数据源，两个组件都读写它 —— 各自存一份必然漂移
+   （左边闪了右边没亮，而两边都"看起来正常"）。 */
+const hoverMi = ref(-1)
 
 const app = useAppStore()
 
@@ -1605,6 +1615,9 @@ function restore(turns) {
       // 而两份迟早不一致（比如流程改版后 `roundSteps` 是新 M、落库那份是旧 M）。
       // ⚠️ 留着这个空对象只为**形状一致**（`TracePanel.build` 无条件读它）。
       roundSteps: {},
+      // 🆕 2026-11-08 同一条纪律：实时副本（每轮正文 / 模型耗时）**翻历史必须为空**
+      // —— 权威值就在 `meta.rounds` 里，这里再填一份就是第二个真值源。
+      roundLive: {},
       streaming: false,
     }))
   }
@@ -1670,7 +1683,12 @@ const HANDLERS = {
   },
 
   llm_delta(evt, m) {
-    if (evt.text) m.answer += evt.text
+    if (evt.text) {
+      m.answer += evt.text
+      // 🆕 2026-11-08：同时攒进**这一轮**的正文（`noteRoundText`），
+      // 面板在 `done` 之前就有东西可显示（见那个函数的注释）。
+      noteRoundText(evt, m)
+    }
     // 🔴 `reasoning` 是**模型思考**（deepseek 的 `reasoning_content`）。
     // 它走的是「两块缓冲各自攒够 40 字就一起发」的攒批（见 `agent/loop.py::_mk_delta_cb`）
     // ⇒ 每次事件里 text 或 reasoning **可能有一个是空的**，两条累加都必须是"有才加"。
@@ -1682,15 +1700,25 @@ const HANDLERS = {
     m.notes += (m.notes ? '\n' : '') + (evt.text || '')
   },
 
-  /* 🆕 批 ⑦：轮级起止两帧 —— 本屏**只**从它们取「这一轮挂在流程的哪一步」。
-     🔴 **其余轮级数字（耗时 / 用量 / 金额）仍然只走 `done.rounds`**，⛔ 别顺手把
-     `elapsed_ms` 之类也抄进来：那一份与刷新后走 REST 的是**同一份**，从这里再攒一遍
-     就是"同一屏两种口径"（本文件栽过的坑）。
-     分界线的判据：**步号只有这两帧有**（`done` 要等流结束），别的数字两处都有。
-     ⚠️ 两帧都记是**有意的**，不是重复：后端两帧都带这对键（见
+  /* 🆕 批 ⑦：轮级起止两帧 —— 本屏从它们取「这一轮挂在流程的哪一步」。
+     🆕 2026-11-08 用户报障「五轮全跑完才一次性输出」⇒ `round_end` **另外**记下
+     这一轮的模型耗时（`elapsed_ms`，只包模型调用）。原来的纪律是"轮级数字只走
+     `done.rounds`"，代价是**跑着的时候一条轮级数据都没有**（面板的轮分组要等流结束
+     才长出时间条与正文）—— 用户宁可见到实时值，也不接受最后一次性冒出来。
+     🔴 两条路的先后由 `TracePanel.build()` 写死：**live 先、`meta.rounds` 后**
+     （后者是权威值，`done` / 刷新后 REST 同源）⇒ 不会出现"实时一个数、结束另一个数"
+     且无人裁决的情况。耗时这一帧与 `done` 里那个数**同一次测量**（`_emit_round_end`
+     与 `_note_round_usage` 取的 `_llm_ms` 相差几毫秒，面板会以 `done` 为准）。
+     ⚠️ 两帧都记步号是**有意的**，不是重复：后端两帧都带这对键（见
      `agent/loop.py::_emit_round_start` 那段），谁先到谁先用。 */
   round_start(evt, m) { noteRoundStep(evt, m) },
-  round_end(evt, m) { noteRoundStep(evt, m) },
+  round_end(evt, m) {
+    noteRoundStep(evt, m)
+    if (typeof evt.iter !== 'number' || typeof evt.elapsed_ms !== 'number') return
+    if (!m.roundLive) m.roundLive = {}
+    const e = m.roundLive[evt.iter] || (m.roundLive[evt.iter] = { text: '', ms: null })
+    e.ms = evt.elapsed_ms
+  },
 
   tool_call(evt, m) {
     m.procs.push({ idx: String(evt.idx ?? m.procs.length), tool: evt.tool, args: evt.args || '', status: 'running', summary: '', ms: 0 })
@@ -1792,6 +1820,24 @@ function noteRoundStep(evt, m) {
   if (typeof evt.step !== 'number' || typeof evt.steps !== 'number') return
   if (!m.roundSteps) m.roundSteps = {}
   m.roundSteps[evt.iter] = { step: evt.step, steps: evt.steps }
+}
+
+/* 🆕 2026-11-08：把**这一轮模型正在说**的话按 `iter` 攒起来。
+   🔴 为什么要有它：`meta.rounds`（每轮正文 + 耗时 + 用量）**只在 `done` 帧里**下发
+   ⇒ 用户盯着一轮轮跑，轮分组里的「模型说」直到流结束才一次性冒出来
+   （用户原话：「执行了五轮，直到最终结束才一次性输出了五轮」）。
+   这里攒的是同一份数据的**实时副本**，`done` / 刷新后的 REST 一到就整份覆盖——
+   面板里那个先后顺序是判据（见 `TracePanel.build()`，⛔ 别反过来）。
+   ⚠️ 截到 200 字，与 `loop._ROUND_TEXT_MAX` 同长：不截的话 `done` 一到正文会
+   **缩短**（服务端落库那份是截过的），看起来像"说出去的话被吞回去"。
+   ⚠️ `evt.step` 是 **0 基轮次号**（字符串），与 `trace.iter` / `rounds.iter` 同源；
+   ⛔ 别在这里 `Number()` 之后又当 1 基用。 */
+function noteRoundText(evt, m) {
+  const k = String(evt.step ?? '')
+  if (!k) return
+  if (!m.roundLive) m.roundLive = {}
+  const e = m.roundLive[k] || (m.roundLive[k] = { text: '', ms: null })
+  e.text = (e.text + evt.text).slice(0, 200)
 }
 
 function handleEvent(evt, m) {
@@ -1983,7 +2029,7 @@ async function send() {
   // 直到别的什么把它碰一下才一次性刷出来）。
   // 🆕 `charts: []` —— 流式期间恒为空（服务端在 `done` 才建 option），
   // 但**先声明**它，指令的绑定值从一开始就是个数组（⛔ 别让 `v-chart` 先收 undefined）。
-  const m = reactive({ role: 'assistant', procs: [], answer: '', thinking: '', notes: '', restored: false, unfinished: '', err: '', meta: null, streaming: true, cid: app.conversationId, roundSteps: {}, charts: [] })
+  const m = reactive({ role: 'assistant', procs: [], answer: '', thinking: '', notes: '', restored: false, unfinished: '', err: '', meta: null, streaming: true, cid: app.conversationId, roundSteps: {}, roundLive: {}, charts: [] })
   messages.value.push(m)
   sending.value = true
   scrollToEnd()

@@ -195,9 +195,19 @@ let SFC_SRC = ''
   assert(!!detS, '③ 提取器取到了「内部能力包」那个 details')
   if (detS) {
     const srcs = forSources([detS])
-    assert(srcs.length === 1, `③ 内部能力包组内恰好 1 条 v-for（实际 ${srcs.length}）`)
-    assert(srcs.some(s => /app\.builtinCatalog/.test(s)),
-      `③ 🔴 内部能力包组的 v-for 仍遍历 builtinCatalog（实际：${srcs.join(' | ') || '(无)'}）`)
+    // 🔄 2026-11-08：组内从 **1 条** v-for 变成 **2 条**（外层业务分组 `toolGroups`、
+    //    内层 `g.items`）—— 「恰好 1 条」那条判据随之作废。⚠️ 但**两条各自的作用**
+    //    必须钉住，而数据源这一半**不能靠 v-for 原文**判了：`forSources` 给的是
+    //    `v-for="…"` 那段原文，而 `app.builtinCatalog` 现在只出现在脚本里的
+    //    `visibleTools` computed 里（模板遍历的是它的产物 `toolGroups`）。
+    //    ⇒ 下半条改读**组件源码**：分组的数据源仍必须是 `builtinCatalog`。
+    const panelSrc = fs.readFileSync(path.join(ROOT, 'src/components/AgentConfigPanel.vue'), 'utf8')
+    assert(srcs.some(s => /toolGroups/.test(s)) && srcs.some(s => /\bin\s+g\.items\b/.test(s)),
+      `③ 🔴 内部能力包按业务分组渲染（外层 toolGroups / 内层 g.items）`
+      + `（实际：${srcs.join(' | ') || '(无)'}）`)
+    assert(/app\.builtinCatalog\.filter\(/.test(panelSrc),
+      '③ 🔴 分组的数据源仍是 `builtinCatalog`（⛔ 换成 `app.tools` ⇒ 停用的整行消失、'
+      + '再也没有勾回来的入口）')
 
   }
 

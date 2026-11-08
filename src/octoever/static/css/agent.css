@@ -130,6 +130,11 @@
   --c-success: #10b981; --c-success-light: #ecfdf5; --c-success-text: #0a7a55;
   --c-warning: #f59e0b; --c-warning-light: #fffbeb; --c-warning-text: #92610a;
   --c-danger: #ef4444; --c-danger-light: #fef2f2; --c-danger-text: #a02020;
+  /* 🆕 2026-11-08：「高危」标记用的**亮红**。`--c-danger-text`(#a02020) 是给正文/错误句
+     调的深砖红，压在 `--c-danger-light` 上像褪了色（用户：「这个红色不好看，用更明亮的红色」）。
+     ⚠️ 这已经是**在 #fef2f2 上还能过 AA 的最亮一档**：实测 4.54:1（再亮 4 个色阶
+     就掉到 4.41）—— ⛔ 别再往上提，提了就是拿小字对比度换观感。 */
+  --c-danger-bright: #dc1c1c;
   --c-info: #6366f1; --c-info-light: #eef2ff;
   --radius: 12px; --radius-sm: 8px; --radius-xs: 6px;
   /* 2026-09-27 新增：之前同一件事有两套写法（胶囊有 999/9/10px 三种、行内 code 有 3/4px
@@ -184,6 +189,9 @@
   /* 深色下的「浅底深字」三兄弟：底由 *-light 负责变深，字由 *-text 负责变亮。
      这两个值就是原先散在各处的 per-rule 覆盖里用的色，现在收成 token。 */
   --c-success-text: #6ee7b7; --c-danger-text: #f1a1a1;
+  /* 亮红在深色下**必须自己提亮**：`--c-danger-text`(#f1a1a1) 是粉白（salmon），读着不像"高危"。
+     压在深色 `--c-danger-light`（`color-mix(danger 16%, surface)` = #36273a）上实测 5.02:1。 */
+  --c-danger-bright: #ff6b6b;
   --c-info-light: color-mix(in srgb, var(--c-info) 16%, var(--c-surface));
   /* 单独提亮的警告文字色：深色下"琥珀底 + 深琥珀字"读不清，配这个亮琥珀才行。
      （原文这里写的是"深色下 `--c-warning-light` 没被覆盖，仍是近白"—— 那条告警
@@ -1856,7 +1864,9 @@ input,select,textarea,button{font-family:inherit}
       `test_对比度_AA` 允许的最浅一档，再小/再浅就要动跨屏 token 表）。 */
 .trace-panel .tp-card{background:var(--c-surface);border:1px solid var(--c-border);
   border-radius:var(--radius-sm);padding:10px;margin-bottom:10px;box-shadow:var(--shadow-sm)}
-.trace-panel .tp-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--space-2)}
+/* `auto-fit`：第四格「未得出结论」为 0 时整块不渲染（2026-11-08），
+   固定 4 列会留一格空洞 —— 三个数就该均分三份。 */
+.trace-panel .tp-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(60px,1fr));gap:var(--space-2)}
 .trace-panel .tp-stat{display:flex;flex-direction:column;align-items:center;gap:1px;
   padding:6px 2px;border-radius:var(--radius-xs);
   background:var(--c-bg);border:1px solid var(--c-border-light)}
@@ -1873,14 +1883,29 @@ input,select,textarea,button{font-family:inherit}
 .trace-panel .tp-stat.hot{background:var(--c-danger-light);
   border-color:color-mix(in srgb,var(--c-danger) 30%,transparent)}
 .trace-panel .tp-stat.hot b{color:var(--c-danger-text)}
-.trace-panel .tp-filter{display:flex;align-items:center;gap:var(--space-2);margin-top:7px;
-  padding-top:7px;border-top:1px dashed var(--c-border-light)}
-.trace-panel .tp-filter label{display:flex;align-items:center;gap:var(--space-2);font-size:11px;
-  color:var(--c-text-muted)}
-.trace-panel .tp-filter select{font:inherit;font-size:11px;color:var(--c-text);
-  background:var(--c-surface-alt);border:1px solid var(--c-border-light);
-  border-radius:var(--radius-xs);padding:2px 4px;cursor:pointer;max-width:120px}
-.trace-panel .tp-hit{margin-left:auto;font-size:11px;color:var(--c-text-muted);
+/* 筛选区（2026-11-08 用户：**四个并排一行**、方块四角带弧、**不填底色**）。
+   🔴 `background:transparent` 是用户点名的：它们读起来是"一排细边的开关"，
+   ⛔ 别再给 `--c-surface-alt` 那类填充 —— 一排实底方块会把旁边的数字压下去。
+   ⚠️ `max-width` 必须有：工具名可能很长（`mcp__server__pack`），不封顶会把
+   其余三个挤成一条缝。
+   ⚠️ 用原生 `<select>` 而不是自制浮层：下拉的层叠由浏览器画，不受 `.chat-wrap`
+   裁剪（那是本仓已知的坑），也不需要额外的打开/关闭状态。 */
+/* 🔴 **`nowrap` 是刻意的**：用户要的就是"并排一行"。右栏内容宽 352px，
+   四格各 `flex:1 1 0`（基线 0 ⇒ 平分，`max-width` 只在宽裕时封顶）⇒ 无论工具名多长
+   （`mcp__server__pack` 这类）都**永远一行**，长名字由原生下拉自己截断。
+   ⛔ 不要换行兜底：一换行就不是用户要的那个形状了。
+   「命中 N / 共 M」「清除」已挪到下面 `.tp-hits` —— 它们留在这一行会挤掉下拉宽度。 */
+.trace-panel .tp-filters{display:flex;align-items:center;flex-wrap:nowrap;min-width:0;
+  gap:var(--space-1);margin:2px 0 4px}
+.trace-panel .tp-sel{font:inherit;font-size:11px;line-height:1.4;padding:1px 4px;
+  color:var(--c-text-secondary);background:transparent;cursor:pointer;
+  border:1px solid var(--c-border-light);border-radius:var(--radius-xs);
+  max-width:112px;min-width:0;flex:1 1 0;
+  transition:color .15s,border-color .15s}
+.trace-panel .tp-sel:hover{border-color:var(--c-accent);color:var(--c-accent)}
+.trace-panel .tp-hits{display:flex;align-items:center;gap:var(--space-2);min-width:0;
+  margin:0 0 8px}
+.trace-panel .tp-hit{font-size:11px;color:var(--c-text-muted);
   font-family:var(--font-mono);flex-shrink:0}
 
 /* 「展开前 N 轮 / 只看最新一轮」：整行一条，与 `.tp-call` 同语言但更轻
@@ -2073,6 +2098,72 @@ input,select,textarea,button{font-family:inherit}
 .trace-panel .tp-agg-n{color:var(--c-text-muted)}
 .trace-panel .tp-agg-f{color:var(--c-danger)}
 
+/* ── 🆕 2026-11-08：参数两列 + 时间线 + 悬停联动 ──────────────────────────
+   ① 参数：`k=v | k=v` 拆成两列（用户：「原始 args 一大坨裸文本」）。长值用**原生
+      `<details>`** 折叠（零状态）；拆不出形状的仍走 `.tp-args-raw`（旧那行）。
+   ② 时间线：一条 = 一次调用/一段模型时间，条长 = 耗时、失败染红。
+      🔴 trace 只有**每段耗时**、没有起始时间戳 ⇒「按时间」是顺序累加的**相对位置**，
+      注记常驻在下面（⛔ 别省：省了就会被当成真实墙钟的甘特图去对齐外部日志）。
+   ③ `.xref`：左右两栏悬停联动的高亮。底色走 accent-light，⛔ 不描边（描边会改盒子尺寸）。 */
+.trace-panel .tp-args{position:relative;padding-right:44px}
+.trace-panel .tp-args-raw{word-break:break-all;color:var(--c-text-secondary)}
+.trace-panel .tp-kv{display:flex;align-items:flex-start;gap:var(--space-3);padding:2px 0;
+  border-top:1px dashed var(--c-border-light)}
+.trace-panel .tp-kv:first-of-type{border-top:0}
+.trace-panel .tp-kv-k{flex-shrink:0;min-width:62px;color:var(--c-text-muted)}
+.trace-panel .tp-kv-v{min-width:0;word-break:break-word;color:var(--c-text-secondary)}
+.trace-panel .tp-kv-long{flex:1;min-width:0}
+.trace-panel .tp-kv-long>summary{display:flex;align-items:center;gap:var(--space-2);
+  cursor:pointer;list-style:none}
+.trace-panel .tp-kv-long>summary::-webkit-details-marker{display:none}
+.trace-panel .tp-kv-long>summary::after{content:'展开';font-size:11px;color:var(--c-accent);
+  flex-shrink:0}
+.trace-panel .tp-kv-long[open]>summary::after{content:'收起'}
+.trace-panel .tp-kv-full{margin-top:var(--space-1);padding:var(--space-2) var(--space-3);
+  background:var(--c-surface-alt);border:1px solid var(--c-border-light);
+  border-radius:var(--radius-code);white-space:pre-wrap;word-break:break-word;color:var(--c-text)}
+.trace-panel .tp-args-cp{position:absolute;top:0;right:0;font:inherit;font-size:11px;
+  line-height:1;padding:2px 6px;cursor:pointer;border:1px solid var(--c-border-light);
+  border-radius:var(--radius-code);background:var(--c-surface);color:var(--c-text-muted)}
+.trace-panel .tp-args-cp:hover{color:var(--c-text);border-color:var(--c-accent)}
+.trace-panel .tp-args-cp.ok{color:var(--c-accent);border-color:var(--c-accent)}
+.trace-panel .tp-filter-hit{font-size:11px;color:var(--c-text-muted);padding:2px 0}
+.trace-panel .tp-filter-x{font:inherit;font-size:11px;padding:0 4px;cursor:pointer;
+  border:1px solid var(--c-border-light);border-radius:var(--radius-code);
+  background:transparent;color:var(--c-accent)}
+/* 每轮耗时的堆叠条：一行 = 一轮，段 = 模型 / 工具（失败的工具段染红）。
+   🔴 2026-11-08 用户订正：**每轮都从左边（`left:0`）起算**，分母 = 本线程最慢的一轮
+   ⇒ 直接比长短。⛔ 不再做首尾相接的累计轴 —— 那读的是"什么时候发生"，
+   而这一屏要回答的是"每一轮各花了多少"。
+   ⚠️ 段宽最小 0.35%（`makeTl` 里兜的），否则 0ms 的调用会整段消失。 */
+.trace-panel .tp-tl{display:flex;flex-direction:column;gap:var(--space-1);margin:2px 0 6px}
+.trace-panel .tp-tl-row{display:flex;align-items:center;gap:var(--space-2);font-size:11px}
+.trace-panel .tp-tl-k{flex-shrink:0;width:78px;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;color:var(--c-text-secondary)}
+.trace-panel .tp-tl-track{position:relative;flex:1;min-width:0;height:8px;overflow:hidden;
+  border-radius:var(--radius-pill);background:var(--c-border-light)}
+.trace-panel .tp-tl-seg{position:absolute;top:0;bottom:0;min-width:1px;border-radius:var(--radius-code);
+  background:var(--c-accent);transition:left .15s,width .15s}
+.trace-panel .tp-tl-seg.model{background:color-mix(in srgb,var(--c-accent) 38%,var(--c-surface))}
+.trace-panel .tp-tl-seg.fail{background:var(--c-danger)}
+/* ⚠️ 每轮的毫秒数不上屏（2026-11-08 用户明确要求：只留标题里的「总耗时」）——
+   这条轨道因此吃满整行。⛔ 别把 `tp-tl-ms` 那一列加回来。 */
+.trace-panel .tp-tl-legend{display:flex;gap:var(--space-3);font-size:11px;
+  color:var(--c-text-muted);padding-top:2px}
+.trace-panel .tp-tl-legend>span{display:inline-flex;align-items:center;gap:var(--space-1)}
+.trace-panel .tp-tl-dot{display:inline-block;width:8px;height:8px;border-radius:var(--radius-code);
+  background:var(--c-accent)}
+.trace-panel .tp-tl-dot.model{background:color-mix(in srgb,var(--c-accent) 38%,var(--c-surface))}
+.trace-panel .tp-tl-dot.fail{background:var(--c-danger)}
+.trace-panel .tp-agg-wrap{margin-top:6px}
+.trace-panel .tp-agg-wrap>summary{font-size:11px;color:var(--c-text-muted);cursor:pointer;
+  list-style:none}
+.trace-panel .tp-agg-wrap>summary::-webkit-details-marker{display:none}
+.trace-panel .tp-agg-wrap>summary::before{content:'▸';display:inline-block;margin-right:4px}
+.trace-panel .tp-agg-wrap[open]>summary::before{content:'▾'}
+.trace-panel .tp-turn.xref{background:var(--c-accent-light);border-radius:var(--radius-xs)}
+.msg.xref{background:var(--c-accent-light);border-radius:var(--radius-sm)}
+
 /* ══ 调试工作台的三栏外壳（Agent 配置 │ 对话调试 │ Trace 观测）═════════
    `docs/agent-workbench-design.md` §3。结构两层：
    `.wb-wrap`（纵向：Header + 三栏）→ `.wb-cols`（横向：左栏 + 把手 + `ChatView`）。
@@ -2196,7 +2287,15 @@ body.col-resizing iframe{pointer-events:none}
 /* 展开时：上面两个角跟着卡片圆角走，下缘补一条**极细**分隔线（标题行 / 内容之间）——
    "用线分开、不用色块"就是这一条。 */
 .cfg-grp[open]>summary{border-radius:var(--radius-sm) var(--radius-sm) 0 0;border-bottom:1px solid var(--c-border-light)}
-.cfg-grp>summary:hover{background:var(--c-accent-light)}
+/* 🆕 2026-11-08（用户：「「提示词 历史 2」「记忆设置 带 5 轮历史」这类行，看不出能不能点」）：
+   hover 从"几乎看不出的一层浅色"改成**能看见的**一档，并且那颗展开三角跟着染成 accent
+   —— 三角是这一行"能展开"的唯一形状线索，它不动、只是泛一层色，用户读不出可点。
+   ⛔ 别把 hover 做成大面积色块：题头那批轻卡片是一条既有纪律（见上面那段）。 */
+.cfg-grp>summary{transition:background .12s,color .12s}
+.cfg-grp>summary:hover{background:color-mix(in srgb,var(--c-accent) 12%,var(--c-surface))}
+.cfg-grp>summary:hover::before{border-left-color:var(--c-accent)}
+.cfg-grp>summary:active{background:var(--c-accent-light)}
+.cfg-grp>summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 .cfg-grp[open]>summary:hover{border-radius:var(--radius-sm) var(--radius-sm) 0 0}
 /* 标题行里那个计数（「带 5 轮历史」）：同「数值标签」一档（灰蓝），⛔ 不跟着标题一起用
    `--c-text` —— 它是**值**不是标题，同深就看不出谁主谁次。 */
@@ -2329,6 +2428,12 @@ body.col-resizing iframe{pointer-events:none}
 .cfg-tag{margin-left:auto;flex-shrink:0;font-size:11px;padding:0 6px;border-radius:var(--radius-pill);
   border:1px solid var(--c-border-light);color:var(--c-text-muted);background:var(--c-surface-alt)}
 .cfg-tag.hi{color:var(--c-warning-text);background:var(--c-warning-light);border-color:color-mix(in srgb,var(--c-warning) 30%,transparent)}
+/* 「高危」药丸（2026-11-08 用户：「高危的用红色标识」）。
+   ⚠️ **单独一类**，⛔ 不直接把 `.hi` 改红：`.hi` 还压在知识库行的「⚠ 此处检不到」上，
+   那个是"提示"，红色会被读成"出错"。这一对是 `--c-danger-light`+`--c-danger-text`
+   （本仓实测 7.05:1），字 11px 加粗按小字算仍过 AA。 */
+.cfg-tag.danger{color:var(--c-danger-bright);background:var(--c-danger-light);
+  border-color:color-mix(in srgb,var(--c-danger) 30%,transparent)}
 /* 知识库行上的 ⚠ 用 `inline` 取消 `.cfg-tag` 的 `margin-left:auto`。
    🔴 那个 auto 是给**技能行**的（一行一个标签，顶到行尾、与"停用"语义对得上）；
    知识库行要的是 `库名 · 文件夹 · ⚠ · id` **顺序读下来** ——
@@ -2341,6 +2446,79 @@ body.col-resizing iframe{pointer-events:none}
 /* 「（默认）」——库名后面的括注，**不是**标签：它修饰的是名字本身，
    所以 ⛔ 不能 `margin-left:auto`（会飘到行尾去修饰 id）。 */
 .cfg-kb-def{flex-shrink:0;font-size:11px;color:var(--c-text-muted)}
+
+/* ── 🆕 2026-11-08「内部能力包」：搜索 / 业务分组 / 高危汇总 ──────────────────
+   22 行复选框墙的三件解药。🔴 三条都**只改呈现**，勾选态与落库格式一个字没动。
+   ⚠️ 所有颜色走 token（同本文件既有纪律），⛔ 别在这里写 hex。 */
+.cfg-tsearch{display:flex;align-items:center;gap:var(--space-2);margin:2px 0 8px}
+.cfg-tsearch-in{flex:1;min-width:0;font:inherit;font-size:12px;padding:4px 8px;
+  border:1px solid var(--c-border);border-radius:var(--radius-xs);
+  background:var(--c-surface);color:var(--c-text)}
+.cfg-tsearch-in:focus-visible{outline:none;border-color:var(--c-accent);
+  box-shadow:0 0 0 3px var(--c-accent-light)}
+.cfg-tfilter-x{flex-shrink:0;font:inherit;font-size:11px;padding:2px 8px;cursor:pointer;
+  border:1px solid var(--c-border);border-radius:var(--radius-xs);
+  background:transparent;color:var(--c-text-secondary)}
+.cfg-tfilter-x:hover{color:var(--c-text);background:var(--c-accent-light)}
+/* 高危汇总：**少数派视图**（22 项里 4 项）。框体走 warning 一族（它不是错误，
+   是"这几项会改数据，请多看一眼"）；但**那个数**与「高危」药丸走 danger 红 ——
+   红色在这面屏上专门代表"会改数据"，⛔ 别把它挪用去标错误提示。 */
+.cfg-risk{display:flex;align-items:center;gap:var(--space-2);width:100%;text-align:left;
+  font:inherit;font-size:11px;padding:5px 8px;margin:0 0 8px;cursor:pointer;
+  border:1px solid color-mix(in srgb,var(--c-warning) 30%,transparent);
+  border-radius:var(--radius-xs);background:var(--c-warning-light);color:var(--c-warning-text)}
+.cfg-risk:hover{border-color:var(--c-warning)}
+.cfg-risk.on{border-color:var(--c-warning);box-shadow:inset 0 0 0 1px var(--c-warning)}
+.cfg-risk-ic{flex-shrink:0;width:14px;height:14px;border-radius:50%;
+  display:inline-flex;align-items:center;justify-content:center;
+  font-size:11px;font-weight:700;background:var(--c-warning);color:var(--c-on-accent)}
+/* 🔴 条里那个**数**染红（用户 2026-11-08 点名）：它是这一行里唯一需要立刻读到的量。
+   ⚠️ 条本身仍是 warning 一族 —— 它是"请多看一眼"的提示框，⛔ 不是错误块。 */
+.cfg-risk-count{color:var(--c-danger-bright);font-weight:700}
+.cfg-risk-act{margin-left:auto;flex-shrink:0;text-decoration:underline}
+/* 标题行那颗「N 高危」：只在有高危启用时出现（⛔ 不是常驻徽章）。
+   2026-11-08：跟着「高危」的红色身份走 `--c-danger-text`。 */
+.cfg-risk-n{margin-left:8px;color:var(--c-danger-bright)}
+/* 业务分组：组头一行（三态框 + 名字 + 计数 + 箭头），行仍复用 `.cfg-tool`。 */
+.cfg-tgrp{border-top:1px solid var(--c-border-light);padding-top:4px;margin-top:4px}
+.cfg-tgrp:first-of-type{border-top:0;margin-top:0;padding-top:0}
+.cfg-tgrp-hd{display:flex;align-items:center;gap:var(--space-2)}
+.cfg-tgrp-hd input[type=checkbox]{flex-shrink:0;cursor:pointer}
+.cfg-tgrp-btn{flex:1;min-width:0;display:flex;align-items:center;gap:var(--space-2);
+  font:inherit;font-size:12px;font-weight:600;color:var(--c-text-secondary);
+  background:transparent;border:0;padding:4px 6px;border-radius:var(--radius-xs);
+  cursor:pointer;text-align:left;transition:background .12s,color .12s}
+.cfg-tgrp-btn:hover{background:var(--c-accent-light);color:var(--c-text)}
+.cfg-tgrp-btn:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
+.cfg-tgrp-nm{flex-shrink:0}
+.cfg-tgrp-chev{margin-left:auto;width:0;height:0;flex-shrink:0;
+  border-left:4px solid var(--c-text-muted);border-top:3.5px solid transparent;
+  border-bottom:3.5px solid transparent;transition:transform .15s}
+.cfg-tgrp-chev.open{transform:rotate(90deg)}
+/* 子项缩进：组头那颗三态框 + 组名是第一层，组内每一行往里退一格并带一条**极淡**的
+   竖向引导线 —— 只靠 `padding-left` 的话，组头行和子行在深色下都是同一种字色，
+   读起来像平级（用户 2026-11-08：「内部的子类是不是最好缩进点」）。
+   ⚠️ 缩进量 = 组头复选框宽 + 两个 gap（约 24px），让子行文字对齐**组名**而不是组头框。 */
+.cfg-tgrp-bd{margin-left:13px;padding-left:11px;
+  border-left:1px solid var(--c-border-light)}
+/* 预算标题行的两条进度条（当前设置 / 平台允许上限）。🔴 不是"已用" —— 见模板注释。 */
+.cfg-budgetsum{display:inline-flex;align-items:center;gap:var(--space-1)}
+.cfg-mb{display:inline-block;width:36px;height:4px;border-radius:var(--radius-pill);
+  background:var(--c-border);overflow:hidden;vertical-align:middle;margin-left:4px}
+.cfg-mb i{display:block;height:100%;width:var(--meter-p,0%);
+  background:var(--c-accent);border-radius:var(--radius-pill);transition:width .15s}
+.cfg-mb.warn i{background:var(--c-warning)}
+/* 知识库 id：截断 + 等宽 + 悬浮看全；「复制」贴在 id 里侧，hover 才现形
+   （⚠️ 触屏没有 hover ⇒ 单独一档常显，⛔ 别让它只活在 hover 里）。 */
+.cfg-tool-id{display:inline-flex;align-items:center;gap:var(--space-1)}
+.cfg-copy{font:inherit;font-size:11px;line-height:1;padding:1px 5px;margin-left:2px;
+  border:1px solid var(--c-border-light);border-radius:var(--radius-xs);
+  background:transparent;color:var(--c-text-muted);cursor:pointer;opacity:0;
+  transition:opacity .12s,color .12s}
+.cfg-tool:hover .cfg-copy,.cfg-copy:focus-visible{opacity:1}
+.cfg-copy:hover{color:var(--c-text);background:var(--c-accent-light)}
+.cfg-copy.ok{opacity:1;color:var(--c-accent)}
+@media (hover:none){.cfg-copy{opacity:1}}
 
 /* ── 提示词预览 / 编辑 / 历史（分组 1，施工步 4）───────────────────────────
    🔴 预览**全文回显、不截断**（种子只有 18 行）：加省略号会让人在"我到底改了哪一段"

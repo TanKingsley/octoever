@@ -150,6 +150,9 @@ _RPT_SCOPE_MARK = ".rpt-"
 # 它们当然不在 CSS 里有定义 —— 但**只有**这一份名单可以例外，且必须带理由。
 _INLINE_SET_TOKENS = {
     "--slider-p",  # 滑块左半段填充位置，见 agent.css 轨道那条长注释
+    # 预算条填充百分比：`AgentConfigPanel.vue::meterStyle()` 按「当前设置/平台上限」写进行内
+    # style（CSS 里只读，带 0% 兜底）。⚠️ 不是"已用"—— 那个数本屏没有数据源。
+    "--meter-p",
 }
 
 # 「浅底深字」三兄弟：值只能出现在 token 定义行里

@@ -79,19 +79,54 @@
           <div class="tp-stat"><b>{{ turns.length }}</b><span>轮</span></div>
           <div class="tp-stat"><b>{{ sum.calls }}</b><span>工具调用</span></div>
           <div class="tp-stat" :class="{ hot: sum.fails }"><b>{{ sum.fails }}</b><span>失败调用</span></div>
-          <div class="tp-stat" :class="{ hot: sum.bad }"><b>{{ sum.bad }}</b><span>未得出结论</span></div>
+          <!-- 🔴 「未得出结论」只在**非 0**时出现（2026-11-08 用户：内部术语、0 时别占位）。
+               它是一档**坏**信号（触顶/超时/模型故障/空答案），常态 0 ⇒ 常驻一个 0
+               反而在喊"你有问题"。⚠️ 不改成「被拦截」：这一档不含权限拦截，
+               把它叫成"被拦截"会把这四种故障说成一件没发生过的事。 -->
+          <div v-if="sum.bad" class="tp-stat" :class="{ hot: sum.bad }"><b>{{ sum.bad }}</b><span>未得出结论</span></div>
         </div>
-        <div class="tp-filter">
-          <label>
-            <span>筛选</span>
-            <select v-model="filter">
-              <option v-for="(label, k) in FILTERS" :key="k" :value="k">{{ label }}</option>
-            </select>
-          </label>
-          <span v-if="filter !== 'all'" class="tp-hit">
-            命中 {{ shown.length }} / 共 {{ turns.length }} 轮
-          </span>
-        </div>
+      </div>
+
+      <!-- 🆕 2026-11-08 用户：四个筛选器**并排一行**，形状是**四角带弧的方块**、
+           **不填底色**（只有一根细边）。仍是原生 `<select>` —— 点开就是选项，
+           选中值直接写在按钮上，不需要额外的标签（选项文字自带"轮次/状态"语义）。
+           卡片只留四个数字：那四个数说的是本线程全量，而筛选是"看哪几条"的开关，
+           两件事不该挤在同一块里抢注意力（同 `.tp-card` 那段注释）。
+           ⚠️ 原生下拉的**层叠**由浏览器画，不受 `.chat-wrap` 裁剪影响 —— 这正是
+           它比自制浮层稳的地方（本仓那条「浮层被 `.chat-wrap` 裁」的教训）。 -->
+      <div class="tp-filters">
+        <select v-model="filter" class="tp-sel" title="轮次筛选">
+          <option v-for="(label, k) in FILTERS" :key="k" :value="k">{{ label }}</option>
+        </select>
+        <!-- 🆕 调用级筛选（2026-11-08 用户：「98 次调用里一旦有失败，要能快速定位」）。
+             它只影响**渲染哪几条**，⛔ 不动上面四个数字（那四个数本线程全量，
+             理由见 `.tp-card` 那段注释）。 -->
+        <select v-model="stFilter" class="tp-sel" title="调用状态筛选">
+          <option value="all">全部调用</option>
+          <option value="fail">仅失败</option>
+          <option value="retry">仅重试</option>
+        </select>
+        <select v-model="toolFilter" class="tp-sel" title="按工具筛选">
+          <option value="">全部工具</option>
+          <option v-for="n in toolNames" :key="n" :value="n">{{ labelOf(n) }}</option>
+        </select>
+        <select v-model="sortMode" class="tp-sel" title="执行时序排序">
+          <option value="time">按时间</option>
+          <option value="dur">按耗时</option>
+        </select>
+      </div>
+
+      <!-- 「命中 N / 共 M」与「清除」**另起一行**：它们在四个下拉的同一行里会挤掉
+           下拉本身的宽度（右栏内容宽只有 352px），而用户点名要的是"四个并排一行"
+           ⇒ 那一行只放四个 `<select>`，提示另起。 -->
+      <div v-if="filter !== 'all' || callFilterOn" class="tp-hits">
+        <span v-if="filter !== 'all'" class="tp-hit">
+          命中 {{ shown.length }} / 共 {{ turns.length }} 轮
+        </span>
+        <span v-if="callFilterOn" class="tp-hit">
+          调用筛选中：
+          <button type="button" class="tp-filter-x" @click="clearCallFilter">清除</button>
+        </span>
       </div>
 
       <div v-if="!shown.length" class="tp-none">
@@ -107,7 +142,11 @@
           {{ showAll ? '只看最新一轮' : `展开前 ${shown.length - 1} 轮` }}
         </button>
 
-        <div v-for="(t, k) in list" :key="t.mi" class="tp-turn">
+        <!-- 🆕 双向联动（2026-11-08 用户）：「悬停消息 ⇒ 高亮这一轮的 trace 节点」。
+             这里只负责**报**悬停的是哪一轮，⛔ 不自己去看 DOM —— 跟「定位」同一条理由。 -->
+        <div v-for="(t, k) in list" :key="t.mi" class="tp-turn"
+             :class="{ xref: t.mi === activeMi }"
+             @mouseenter="emit('hover', t.mi)" @mouseleave="emit('hover', -1)">
           <!-- 最新的那一轮默认展开，历史折叠（<details> 是原生元素，零依赖、零状态） -->
           <details :open="k === list.length - 1">
             <summary>
@@ -125,8 +164,12 @@
               <!-- 「定位」到中栏那条消息。🔴 传的是 `messages` 的**下标**（见 ChatView
                    的 `locateTurn`）：轮次 id 只有回放出来的轮次才有（`done` 帧不带它），
                    用 id 会让**实时**那一轮点了没反应。 -->
-              <button class="tp-loc" title="在中栏把这一轮滚出来" @click.stop="emit('locate', t.mi)">
-                定位
+              <!-- 🆕 2026-11-08：原按钮只写「定位」，用户看不出它跳到哪 ⇒ 改成
+                   说清动作的「跳到消息」；绑定没变（仍是 `messages` 下标 + `locateTurn`）。
+                   ⚠️ 悬停联动是**另一条**路（`emit('hover')`），两者互不替代。 -->
+              <button class="tp-loc" title="在中栏跳到这一轮对应的消息（悬停可与左侧消息互相高亮）"
+                      @click.stop="emit('locate', t.mi)">
+                跳到消息
               </button>
             </summary>
 
@@ -145,7 +188,31 @@
                  现在 summary 自带 `M 次调用` + 成功/失败，**不过折叠也知道该收哪一段**。
                  ⚠️ 这是**嵌套 `<details>`**（外面那层是"轮次"）。原生行为是对的：
                  点内层 summary 只切内层，不会把外层一起收掉 —— ⛔ 别为此改成手写状态机。 -->
-            <div class="tp-sec">执行时序</div>
+            <!-- 🆕 执行时序（2026-11-08 用户两次订正）：**一行 = 一轮迭代**，条内**堆叠
+                 模型段 + 工具段**（两族不同色），条长 = 该轮耗时。
+                 🔴 **每轮都从最左边起算**，分母 = 本线程最慢的一轮 ⇒ 直接比长短；
+                 ⛔ 不做首尾相接的累计轴（用户明确否掉了：他要的是"每轮各花多少"，
+                 不是"什么时候发生"）。「排序」只决定行序。 -->
+            <div class="tp-sec">执行时序 · 总耗时 {{ t.hasMeta ? secs(t.ms) : '—' }}</div>
+            <div v-if="!t.tl.rows.length" class="tp-none">没有匹配的调用</div>
+            <div v-else class="tp-tl">
+              <div v-for="r in t.tl.rows" :key="r.key" class="tp-tl-row" :title="r.tip">
+                <span class="tp-tl-k">{{ r.label }}</span>
+                <span class="tp-tl-track">
+                  <i v-for="(s, x) in r.segs" :key="x" class="tp-tl-seg"
+                     :class="{ model: s.model, fail: !s.ok }"
+                     :style="{ left: s.left + '%', width: s.width + '%' }"
+                     :title="s.tip"></i>
+                </span>
+              </div>
+              <div class="tp-tl-legend">
+                <span><i class="tp-tl-dot model"></i>模型</span>
+                <span><i class="tp-tl-dot tool"></i>工具</span>
+                <span><i class="tp-tl-dot fail"></i>失败</span>
+              </div>
+            </div>
+
+            <div class="tp-sec">调用明细</div>
             <div v-if="!t.groups.length" class="tp-none">这一轮没有调用工具</div>
             <!-- ⚠️ `class="tp-round"` 挂在 **`<details>` 自己身上**，⛔ 不是外面再套一个 div：
                  套了 div 的话 `.tp-round > summary` 全都匹配不到（summary 是 details 的孩子），
@@ -225,7 +292,12 @@
                    ⚠️ 文案与样式各占一半：`.tp-say-tag` 的规则在 `agent.css`，
                    改类名要两处一起改（只改一处 = 静默套不上样式，构建照样绿）。 -->
               <div v-if="g.text" class="tp-round-say"><span class="tp-say-tag">模型说</span>{{ g.text }}</div>
-              <div v-for="(r, j) in g.items" :key="j" class="tp-call" :class="{ fail: !r.ok }">
+              <!-- 🔴 调用筛只**藏**不删：命中数写在上面，让"这一组本来有几条"始终可读 ——
+                   一排全空的组最容易被误读成"这一轮没调工具"。 -->
+              <div v-if="callFilterOn && visItems(g).length !== g.items.length" class="tp-filter-hit">
+                {{ visItems(g).length }} / {{ g.items.length }} 条调用命中筛选
+              </div>
+              <div v-for="(r, j) in visItems(g)" :key="j" class="tp-call" :class="{ fail: !r.ok }">
                 <div class="tp-call-head">
                   <span class="tp-dot"></span>
                   <code>{{ r.tool }}</code>
@@ -241,21 +313,45 @@
                        分清「一次就成了」与「试了三次才成」。 -->
                   <span class="tp-rt" v-if="r.attempts > 1">重试 {{ r.attempts - 1 }} 次</span>
                 </div>
-                <div v-if="r.args" class="tp-args">{{ r.args }}</div>
+                <!-- 🆕 参数（2026-11-08 用户：「原始 args 一大坨裸文本」）。
+                     `k=v | k=v` 拆成两列；长值（content / sql / 正文）默认折成一行，
+                     点了才铺全文。拆不出形状就**原样回落**成旧的那行 —— 猜格式比不拆更糟。
+                     首屏优先读的 title / format 天然排在最前（`ARG_ORDER`）。 -->
+                <div v-if="r.args" class="tp-args">
+                  <template v-if="r.kv">
+                    <div v-for="(kv, x) in r.kv" :key="x" class="tp-kv">
+                      <span class="tp-kv-k">{{ kv.k }}</span>
+                      <span v-if="kv.v.length <= 60" class="tp-kv-v">{{ kv.v }}</span>
+                      <details v-else class="tp-kv-long">
+                        <summary><span class="tp-kv-v">{{ kv.v.slice(0, 60) }}…</span></summary>
+                        <div class="tp-kv-full">{{ kv.v }}</div>
+                      </details>
+                    </div>
+                  </template>
+                  <div v-else class="tp-args-raw">{{ r.args }}</div>
+                  <button type="button" class="tp-args-cp" :class="{ ok: copied === r.uid }"
+                          title="复制格式化后的这次调用（工具 · 耗时 · 状态 · 参数 · 结果）"
+                          @click.stop="copyCall(r)">{{ copied === r.uid ? '已复制' : '复制' }}</button>
+                </div>
                 <div v-if="r.summary" class="tp-sum">{{ r.summary }}</div>
               </div>
             </details>
 
             <!-- 2. 工具聚合：同一轮里哪个工具在反复失败。逐个数字都来自 trace 本身，
-                 不在前端另算口径（服务端 `agent/stats.py` 是跨轮的那一份）。 -->
-            <div class="tp-sec">工具聚合</div>
-            <div v-if="!t.agg.length" class="tp-none">—</div>
-            <div v-for="a in t.agg" :key="a.tool" class="tp-agg">
-              <code>{{ labelOf(a.tool) }}</code>
-              <span class="tp-agg-n">{{ a.calls }} 次</span>
-              <span v-if="a.fails" class="tp-agg-f">失败 {{ a.fails }}</span>
-              <span class="tp-agg-n">中位 {{ secs(a.median) }}</span>
-            </div>
+                 不在前端另算口径（服务端 `agent/stats.py` 是跨轮的那一份）。
+                 🆕 2026-11-08 用户：「两个标签页内容互相关联但分开看」⇒ 收进**同一轮**里
+                 一个默认收起的折叠块。它说的是时间线同一件事（谁慢/谁失败多），
+                 并列两个大标题会让人以为这是两个互不相干的视图。 -->
+            <details class="tp-agg-wrap">
+              <summary>工具聚合 · {{ t.agg.length }} 种</summary>
+              <div v-if="!t.agg.length" class="tp-none">—</div>
+              <div v-for="a in t.agg" :key="a.tool" class="tp-agg">
+                <code>{{ labelOf(a.tool) }}</code>
+                <span class="tp-agg-n">{{ a.calls }} 次</span>
+                <span v-if="a.fails" class="tp-agg-f">失败 {{ a.fails }}</span>
+                <span class="tp-agg-n">中位 {{ secs(a.median) }}</span>
+              </div>
+            </details>
           </details>
         </div>
       </template>
@@ -267,6 +363,7 @@
 import { computed, ref, watch } from 'vue'
 import { secs } from '../lib/duration.js'
 import { money, toks } from '../lib/usage.js'
+import { copyText } from '../lib/clipboard.js'
 import { useAppStore } from '../stores/app.js'
 
 const props = defineProps({
@@ -275,12 +372,14 @@ const props = defineProps({
   messages: { type: Array, default: () => [] },
   // 工具名 → 人话（与主界面同一张表，由 ChatView 传进来，避免两份）。
   labelOf: { type: Function, default: (n) => n },
+  // 🆕 2026-11-08：中栏正悬停的那条消息下标（-1 = 没有）。用来给对应轮次打高亮。
+  activeMi: { type: Number, default: -1 },
 })
 
 // 「定位」是**中栏的事**（滚到那条消息 / 闪一下）—— 面板只报"哪一条"，
 // ⛔ 不在这里去查 DOM：面板与对话列是两个组件，跨组件摸 DOM 会把两边的
-// 结构耦死（中栏换个容器，这里静默失效且不报错）。
-const emit = defineEmits(['locate'])
+// 结构耦死（中栏换个容器，这里静默失效且不报错）。悬停同理：只报 `hover`。
+const emit = defineEmits(['locate', 'hover'])
 
 const app = useAppStore()
 
@@ -288,6 +387,63 @@ const app = useAppStore()
    ⛔ 别把键写成中文再在下面比字符串：那样加一项要改两处，且拼错一个字就静默恒假。 */
 const FILTERS = { all: '全部轮次', bad: '仅异常', tool: '仅工具调用' }
 const filter = ref('all')
+
+/* 🆕 调用级筛选（2026-11-08 用户：「98 次调用里一旦有失败，要能快速定位」）。
+   三档彼此独立、任意组合；⚠️ 它们**只**决定渲染哪几条（时间线 + 执行时序），
+   ⛔ 不动上面四个统计数 —— 那四个数说的是本线程全量。 */
+const stFilter = ref('all')
+const toolFilter = ref('')
+const sortMode = ref('time')
+const callFilterOn = computed(() => stFilter.value !== 'all' || !!toolFilter.value)
+function clearCallFilter() { stFilter.value = 'all'; toolFilter.value = '' }
+
+const copied = ref('')
+let copiedTimer = null
+
+/* 参数串 `k=v | k=v` → `[{k,v}]`。🔴 只在**每一截都以 `key=` 开头**时才拆，
+   否则返回 `null`、模板回落成原文。⛔ 别硬猜形状：`content` 里常自带 ` | `
+   （markdown 表格），硬切会把正文劈成两半、再给它编一个假的键名。
+   切分用**前瞻** `(?=key=)` ⇒ 正文里的 ` | ` 不会被当成字段边界。 */
+function parseArgs(raw) {
+  const s = String(raw || '')
+  if (!s) return null
+  const parts = s.split(/\s\|\s(?=[A-Za-z_][\w-]*=)/)
+  const out = []
+  for (const p of parts) {
+    const m = /^([A-Za-z_][\w-]*)=([\s\S]*)$/.exec(p)
+    if (!m) return null
+    out.push({ k: m[1], v: m[2] })
+  }
+  // 首屏优先读的字段排前面（用户：「顶部优先展示 title / format / 文件大小」）。
+  // ⚠️ 只调**顺序**、不删任何键 —— 认不出的键排在后面，照样可见。
+  const order = ['title', 'format', 'filename', 'file', 'path', 'size', 'bytes',
+    'query', 'sql', 'url', 'content', 'text']
+  return out.map((kv, i) => ({ kv, i }))
+    .sort((a, b) => {
+      const ia = order.indexOf(a.kv.k), ib = order.indexOf(b.kv.k)
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.i - b.i
+    })
+    .map(x => x.kv)
+}
+
+/** 复制**格式化后**的整次调用（工具 · 耗时 · 状态 · 参数 · 结果），⛔ 不复制原始一行。 */
+async function copyCall(r) {
+  const lines = ['工具: ' + r.tool, '耗时: ' + secs(r.ms), '状态: ' + (r.ok ? '成功' : '失败')]
+  if (r.args) lines.push('参数:', r.kv ? r.kv.map(kv => kv.k + ': ' + kv.v).join('\n') : r.args)
+  if (r.summary) lines.push('结果:', r.summary)
+  if (!(await copyText(lines.join('\n')))) return
+  copied.value = r.uid
+  if (copiedTimer) clearTimeout(copiedTimer)
+  copiedTimer = setTimeout(() => { if (copied.value === r.uid) copied.value = '' }, 1500)
+}
+
+function passCall(r) {
+  if (stFilter.value === 'fail' && r.ok) return false
+  if (stFilter.value === 'retry' && !r.retried) return false
+  if (toolFilter.value && r.tool !== toolFilter.value) return false
+  return true
+}
+function visItems(g) { return g.items.filter(passCall) }
 
 const turns = computed(() => {
   const out = []
@@ -333,20 +489,100 @@ const sum = computed(() => {
   return { calls, fails, bad }
 })
 
+/** 本线程出现过的工具（工具筛选的下拉项）。⚠️ 从**全量** rows 取，⛔ 不跟着筛选缩，
+ *  否则筛过一次之后下拉里只剩那一个工具，再想切回来就只能刷新页面。 */
+const toolNames = computed(() => {
+  const s = new Set()
+  for (const t of turns.value) for (const r of t.rows) if (r.tool) s.add(r.tool)
+  return [...s].sort()
+})
+
+/* 执行时序（2026-11-08 用户两次订正口径）：**一行 = 一轮迭代**，条内堆叠**模型 + 工具**
+   两种色块，长度 = 该轮耗时。🔴 **每一轮都从最左边起算**、分母恒为「本线程最慢的一轮」
+   ⇒ 一眼比长短就知道哪一轮慢。⛔ 不做"首尾相接的累计轴"：那是"什么时候发生"，
+   而这一屏要回答的是"每一轮各花了多少"（也顺带绕开了"trace 没有起始时间戳、
+   累计位置是编出来的相对值"那个坑）。「排序」只改行序（执行先后 / 耗时从长到短）。
+   🔴🔴 每轮的具体耗时**不上屏**（用户 2026-11-08 明确要求）：时间只体现在**条长 / 段长**
+   上，唯一露出来的数字是章节标题的「总耗时」。⛔ 别把 `secs(r.ms)` 加回行上或悬浮提示。
+   ⚠️ 模型段只在这一轮有 `usage.ms` 时才有（老数据没有；**进行中有** —— 来自
+   `roundLive`，见 `build()` 里那段）⇒ 缺的时候就只有工具段。 */
+function makeTl(groups) {
+  const rounds = []
+  for (const g of groups) {
+    const segs = []
+    let ms = 0
+    if (g.usage && typeof g.usage.ms === 'number' && g.usage.ms > 0) {
+      segs.push({ model: true, ok: true, tool: '', ms: g.usage.ms })
+      ms += g.usage.ms
+    }
+    let visible = 0
+    for (const r of g.items) {
+      if (!passCall(r)) continue
+      visible++
+      const d = Math.max(0, Number(r.ms) || 0)
+      segs.push({ model: false, ok: r.ok, tool: r.tool, ms: d })
+      ms += d
+    }
+    // 调用筛激活时，只剩模型时间的轮次**整行不画**：那不是"命中了什么"，
+    // 而是一条没有工具的模型段混在筛选结果里，读起来像"这轮调了但被藏了"。
+    if (callFilterOn.value && !visible) continue
+    if (!segs.length) continue
+    rounds.push({ key: g.key, iter: g.iter, segs, ms })
+  }
+  if (!rounds.length) return { rows: [], total: 0 }
+
+  /* 🔴 2026-11-08 用户再订正：**每一轮都从最左边起算**，条长直接对比（谁长谁慢），
+     ⛔ 不再把各轮首尾相接铺在一条累计轴上 —— 那样读的是"什么时候发生"，
+     而这里要读的是"每一轮各花了多少"。⇒ 分母恒为**本线程最慢的一轮**。
+     「排序」只决定**行的先后**（执行先后 / 耗时从长到短），不改变起点了。 */
+  const isDur = sortMode.value === 'dur'
+  const scale = Math.max(...rounds.map(r => r.ms)) || 1
+  const ordered = isDur ? rounds.slice().sort((a, b) => b.ms - a.ms) : rounds
+  const rows = ordered.map((r, i) => {
+    let segAt = 0
+    const segs = r.segs.map(s => {
+      const o = {
+        ...s,
+        left: segAt / scale * 100,
+        width: Math.max(0.35, s.ms / scale * 100),
+        // 🔴 悬浮提示**只报段是什么**，不报时间（时间只上标题那一处，见函数头）。
+        tip: s.model ? '模型' : s.tool,
+      }
+      segAt += s.ms
+      return o
+    })
+    return {
+      key: r.key, i, segs,
+      label: r.iter === null ? '轮次未知' : ('第 ' + (r.iter + 1) + ' 轮'),
+      // ⚠️ `ms` 只为算条长 / 排序留着，⛔ 不上屏（用户明确要求不显示每轮耗时）。
+      tip: (r.iter === null ? '轮次未知' : ('第 ' + (r.iter + 1) + ' 轮'))
+        + (isDur ? ' · 按耗时排序' : ' · 按执行先后'),
+    }
+  })
+  return { rows }
+}
+
 function build(m, mi) {
   // 结束的轮次读 `meta.trace`（有 `iter`）；进行中的轮次只有 `procs`
   // （SSE `tool_call` 的 `idx` 是 `"轮.slot"` ⇒ 轮次号从它来，别丢）。
   const trace = (m.meta && m.meta.trace) || []
   const rows = trace.length
-    ? trace.map(e => ({
+    ? trace.map((e, xi) => ({
         tool: e.tool || '',
         ok: e.ok !== false,
         ms: e.elapsed_ms || 0,
         args: e.args || '',
         summary: e.summary || '',
         iter: (typeof e.iter === 'number') ? e.iter : null,
+        // 🆕 2026-11-08：复制按钮认的一次调用、参数展开、以及「仅重试」筛选。
+        // `uid` 只在**渲染**内唯一（`m` 下标 + 行列号），⛔ 不是后端 id。
+        uid: mi + '-t' + xi,
+        kv: parseArgs(e.args || ''),
+        // 缺键 = **未知**（老 trace 行没有这个键）⇒ `retried` 为 false，与
+        // 「确实只试了一次」在筛选上同一档；界面上的「重试 N 次」仍是 `> 1` 判据。
+        retried: (Number(e.attempts) || 1) > 1,
       }))
-    : (m.procs || []).map(p => ({
+    : (m.procs || []).map((p, xi) => ({
         tool: p.tool || '',
         ok: p.status !== 'fail',
         ms: p.ms || 0,
@@ -354,6 +590,9 @@ function build(m, mi) {
         summary: p.summary || '',
         // `idx` 是 `"轮.slot"`；进行中的那一轮它比 trace 更即时
         iter: (() => { const n = parseInt(String(p.idx).split('.')[0], 10); return Number.isNaN(n) ? null : n })(),
+        uid: mi + '-p' + xi,
+        kv: parseArgs(p.args || ''),
+        retried: (Number(p.attempts) || 1) > 1,
       }))
 
   // 分组**按出现顺序**建（不排序）：`iter` 为 null 的（上线前的历史行）自成一组，
@@ -404,6 +643,26 @@ function build(m, mi) {
     if (!e || typeof e.step !== 'number' || typeof e.steps !== 'number') continue
     const g = groups.find(x => x.key === String(k))
     if (g) { g.step = e.step; g.steps = e.steps }
+  }
+
+  /* 🆕 2026-11-08：**实时副本**（`ChatView` 从 `llm_delta` / `round_end` 攒的）。
+     🔴 存在的理由：`meta.rounds` 只在 `done` 帧里有 ⇒ 以前跑着的五轮要等流结束
+     才一起长出「模型说」和时间条（用户报障）。这里的值由**同一次运行**产生，
+     紧接着的 `meta.rounds` 覆盖它 —— 先后顺序与上面 `roundSteps` 同一条纪律：
+     ⛔ 反过来的话，`done` 一到权威值会被实时值顶掉，而那是**倒退**。
+     ⚠️ `rounds` 里没这一轮 ⇒ 这里也不造组（`if (g)`）：只有工具调用才建组，
+     答案轮没有 trace 行，凭空造一个分组等于说"这一轮调了工具"。 */
+  for (const k of Object.keys(m.roundLive || {})) {
+    const e = m.roundLive[k]
+    if (!e) continue
+    const g = groups.find(x => x.key === String(k))
+    if (!g) continue
+    if (typeof e.text === 'string' && e.text) g.text = e.text
+    if (typeof e.ms === 'number') {
+      // ⚠️ 只填 `ms`，token/金额**未知就是 `null`**（模板显示 `—`）——
+      // ⛔ 不补 0：那会把"还没拿到"说成"0 token / 免费"。
+      g.usage = { ms: e.ms, in: null, out: null, cached: null, cost: null, cur: '' }
+    }
   }
 
   for (const e of ((m.meta && m.meta.rounds) || [])) {
@@ -472,6 +731,9 @@ function build(m, mi) {
     turnId: m.turnId || '',
     createdAt: m.createdAt || '',
     rows, groups, agg, cls, statusText,
+    // 🆕 每轮耗时的堆叠条（一行一轮，段 = 模型 + 命中筛选的工具调用），
+    // 位置/长度由 `makeTl` 定。
+    tl: makeTl(groups),
     // 🆕 原始 `rounds`（`[{iter, text}]`）—— 界面上只经 `groups[].text` 显示，
     // 留着它是给**导出**用：`groups[].text` 已经把那条并进去了，但导出要如实
     // 还出服务端给的那份形状（含 `iter`），而不是让读文件的人从 DOM 结构里猜。

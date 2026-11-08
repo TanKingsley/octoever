@@ -2858,7 +2858,8 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
                       rounds: list[dict] | None = None,
                       scenario_ids: list[str] | None = None,
                       skill_versions: dict[str, str] | None = None,
-                      flow: dict | None = None) -> dict:
+                      flow: dict | None = None,
+                      elapsed_ms: int = 0) -> dict:
     """攒断点快照的 payload。**这是快照格式的唯一定义处**（`models/agent.py` 里那份
     是给人读的副本，改这里要同步那边）。
 
@@ -2872,7 +2873,8 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
      "rounds":    [...],  # 🆕 每轮 `[{iter, text, ms, in, out, cached, cost, cur}]`
                            #    （暂停前那几轮：模型说的话 + 耗时 / 用量 / 金额）
      "scenario_ids": [...]|null,  # 🆕 暂停那一刻**模型看见的方案**（`null` = 未知）
-     "skill_versions": {...}|null}  # 🆕 同上的**版本**（`{id: "1.0.0"}`，`null` = 未知）
+     "skill_versions": {...}|null,  # 🆕 同上的**版本**（`{id: "1.0.0"}`，`null` = 未知）
+     "elapsed_ms": N}  # 🆕 到这次暂停为止**跨所有尝试**已花的墙钟（毫秒）
     ```
 
     🔴 **存的是「最终字节」**：`steps[].out_final` 里放的是**已经 `_truncate` 且
@@ -2904,6 +2906,14 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
     ⚠️ 它与 `rounds` 同罪同罚：**形状不对也不 fail-closed**（判型失败只记 warning 当未知）。
     ⚠️ 本键之前落的快照里没有它 ⇒ 读侧 `.get()` 得 `None` = **未知**，
     ⛔ 别在那儿 `or []`（把"不知道"写成"知道、且一条都没挂"）。
+
+    🆕 `elapsed_ms` 也存（2026-11-08 用户报障「总耗时计算不对」）：`runner._execute`
+    的 `t0` 是**每次尝试**各起一个的，暂停 / 人工确认之后恢复 ⇒ 新一次 `t0`
+    从零算起，而 `agent_turns.elapsed_ms` 与 `done.total_elapsed_ms` 用的是
+    最后一次尝试的墙钟 ⇒ 一个跑了 70s、中途等你批准过的任务会显示成 5.9s
+    （实测：`rounds[].ms` 求和 64s、落库 `elapsed_ms` 5894）。这里存的是
+    **到这次暂停为止、跨所有尝试**的累计，恢复时接回去继续加。
+    ⚠️ 缺这个键的老快照 ⇒ 读侧按 0 起算（只影响"这次暂停之前的那段"，如实未知）。
     """
     from dataclasses import asdict
 
@@ -2945,6 +2955,9 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
         # 的那道闸（少了它，恢复过的任务 system 里会有两份第 1 步）。
         # ⛔ 别写成 `or {}`：那会把"不知道"压成"知道、且没挂流程"（同 `scenario_ids`）。
         "flow": flow,
+        # 🆕 跨尝试累计的墙钟（见 docstring）。⚠️ `int` + 非负：恢复侧要拿它当
+        # 起算点做加法，负数/字符串会让总耗时静默变小（帧里那个数没人校验）。
+        "elapsed_ms": max(0, int(elapsed_ms or 0)),
     }
 
 
@@ -2954,7 +2967,8 @@ def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
                      scenario_ids: list[str] | None = None,
                      skill_versions: dict[str, str] | None = None,
                      flow: dict | None = None,
-                     on_event: Callable[[dict], None] | None = None) -> None:
+                     on_event: Callable[[dict], None] | None = None,
+                     elapsed_ms: int = 0) -> None:
     """落快照。**存不下也要让暂停照常完成**（记 warning 就够）。
 
     ⚠️ 反过来说：存不下 ⇒ 这次暂停**恢复不了**（恢复端点会因为没有断点返回 409，
@@ -2969,7 +2983,7 @@ def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
     try:
         store.save_checkpoint(task_id, _snapshot_payload(
             messages, steps, tool_names, iters, question, ctx, rounds, scenario_ids,
-            skill_versions, flow))
+            skill_versions, flow, elapsed_ms))
     except Exception as e:  # noqa: BLE001 —— 见 docstring
         logger.warning(f"[agent] 断点快照落库失败（任务 {task_id}，将无法恢复）：{e}")
         if on_event is not None:
@@ -3406,7 +3420,7 @@ def _paused_unfinished(p) -> str:
 def _paused_result(*, answer, trace, tool_names, note, unfinished, iters,
                    elapsed_ms: int, max_iters: int, total_timeout: float,
                    rounds, usage_total, scenario_ids, skill_versions,
-                   paused_kind: str, awaited, specs) -> dict:
+                   paused_kind: str, awaited, specs, charts=None) -> dict:
     """暂停/终止这条路的返回值（形状与 `_final_result` **刻意不同**）。"""
     return {
         "answer": answer,
@@ -3437,6 +3451,11 @@ def _paused_result(*, answer, trace, tool_names, note, unfinished, iters,
         "scenario_ids": scenario_ids,
         # 🆕 版本 map：与上一列**同一套三态、同一次判断**（`None` = 未知）。
         "skill_versions": skill_versions,
+        # 🆕 答案里的图（`[{"src", "option"}]`）。与 `_final_result` **同形**：
+        # 两条路的返回 dict **键集必须相等**（`test_agent_pause` 那条形状用例钉着
+        # 它，判据是「落库方读的是同一个形状」）。暂停时那半截答案里若已有
+        # `chart` 围栏，这里也照样建得出来（数据来自 `ctx.last_query`）。
+        "charts": list(charts or []),
         "paused": True,
         "pause_kind": paused_kind,
         # 🆕 站外提醒的两个新事实（见 `_tool_call_facts` 与上面的 `awaited`）。
@@ -3621,6 +3640,24 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     `_Paused` —— 翻标记那一步不能省，终局判定读的就是它。
     """
     t_start = time.perf_counter()
+    #: 🆕 2026-11-08：**这次尝试之前**（同一个任务的上一次尝试）已经花掉的墙钟。
+    #:
+    #: 🔴 `t_start` 是**每次 `run_agent` 各起一个**的，而暂停 / 人工确认之后恢复
+    #: 是**第二次** `run_agent` ⇒ 只报 `now - t_start` 会把一次 70s 的任务说成
+    #: 最后那 5.9s（实测：`rounds[].ms` 求和 64156、落库 `elapsed_ms` 5894）。
+    #: 恢复路径上快照里存着累计值（见 `_snapshot_payload` 的 `elapsed_ms`），
+    #: 这里接回来；老快照缺键 ⇒ 0（那一段如实未知，⛔ 不编）。
+    #: ⚠️ **只影响"报出去的总耗时"**，⛔ 不影响两预算：`total_timeout` 仍然只量
+    #: 这一次尝试（用户主动暂停的几十分钟不该吃掉任务的预算）。
+    prior_elapsed_ms = 0
+    if resume_from is not None:
+        v = resume_from.get("elapsed_ms")
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            prior_elapsed_ms = v
+
+    def _elapsed_ms() -> int:
+        """本任务**跨所有尝试**已花的墙钟（毫秒）。终局与落库两处共用这一份。"""
+        return prior_elapsed_ms + int((time.perf_counter() - t_start) * 1000)
 
     def emit(data: dict) -> None:
         if on_event is None:
@@ -4226,21 +4263,23 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             _note_round(rounds, state["cur"], state["full"],
                         flow_at=state.get("flow_at"))
         _save_checkpoint(store, task_id, messages, steps, tool_names, iters, question, ctx,
-                         rounds, scenario_ids, skill_versions, flow, on_event=emit)
+                         rounds, scenario_ids, skill_versions, flow, on_event=emit,
+                         elapsed_ms=_elapsed_ms())
         logger.info(f"[agent] 第 {iters} 轮被平台中断（{p.kind}），已落断点："
                     f"steps={len(steps)} done={sum(1 for s in steps if s['state'] == STEP_DONE)}")
         answer = state["full"]
         unfinished = _paused_unfinished(p)
         paused_kind = p.kind
         answer = (answer or "").strip()
-        elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+        elapsed_ms = _elapsed_ms()
         return _paused_result(
             answer=answer, trace=trace, tool_names=tool_names, note=note,
             unfinished=unfinished, iters=iters, elapsed_ms=elapsed_ms,
             max_iters=max_iters, total_timeout=total_timeout, rounds=rounds,
             usage_total=usage_total, scenario_ids=scenario_ids,
             skill_versions=skill_versions, paused_kind=paused_kind,
-            awaited=awaited, specs=specs)
+            awaited=awaited, specs=specs,
+            charts=_inline_charts(answer, ctx))
 
     answer = (answer or "").strip()
     if not answer and not unfinished:
@@ -4262,7 +4301,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
     if not unfinished:
         unfinished = _await_unread_unfinished(await_outcome, messages)
 
-    elapsed_ms = int((time.perf_counter() - t_start) * 1000)
+    elapsed_ms = _elapsed_ms()
     logger.info(f"[agent] 完成 iters={iters} tools={len(trace)} "
                 f"elapsed={elapsed_ms}ms unfinished={bool(unfinished)}")
     return _final_result(

@@ -616,6 +616,21 @@ async def _heartbeat_loop(store: AgentTaskStore, task_id: str) -> None:
             logger.warning(f"[agent] 心跳循环出错（任务 {task_id}）：{e}")
 
 
+def _out_elapsed_ms(out: dict, t0: float) -> int:
+    """这个任务**跨所有尝试**的墙钟（毫秒）。
+
+    🔴 优先用 `run_agent` 报回来的 `elapsed_ms` —— 它把暂停 / 人工确认之前那几次
+    尝试也累计了（快照里接力，见 `loop._snapshot_payload`）。`t0` 只量**这一次**
+    尝试，而 `file_export` 这类 `needs_approval` 的工具**每次都先暂停** ⇒ 只量
+    最后一段会把总耗时报小一个数量级（实测 70s 的任务报成 5.9s）。
+    ⚠️ 手搓 `out` 的用例没有这个键 ⇒ 回落墙钟（与从前逐字一致）。
+    """
+    v = out.get("elapsed_ms")
+    if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+        return v
+    return round((time.perf_counter() - t0) * 1000)
+
+
 def _finish_after_answer(job: Job, task_id: str, out: dict, t0: float) -> None:
     """落会话轮次。**同步**（在事件循环里直接调）—— 与阶段 1 的位置逐字一致。
 
@@ -636,7 +651,9 @@ def _finish_after_answer(job: Job, task_id: str, out: dict, t0: float) -> None:
             trace=out["agent_trace"],
             unfinished=out["unfinished"],
             iters=out["iters"],
-            elapsed_ms=round((time.perf_counter() - t0) * 1000),
+            # 🆕 同 `_emit_terminal` 的 `total_elapsed_ms`：`run_agent` 的这份含
+            # **暂停前那几次尝试**，而 `t0` 只量最后一段（见那个函数里的注释）。
+            elapsed_ms=_out_elapsed_ms(out, t0),
             task_id=task_id,
             # 🔴 本轮**实际**用的轮次上限，落库而不是读时现取 `settings`
             # （`stats.py` 的「触顶」分桶靠它；配置一改，历史分桶就全错，而
@@ -986,7 +1003,12 @@ async def _emit_terminal(job: Job, emit: Callable[[dict], None], task_id: str,
         # 🔴 **必须 `.get`**：手搓 `out` 的用例（同上面 `rounds` 那条）没有这个键。
         # ⚠️ 空数组 = 这一轮没有可画的图（也可能是画不出来）⇒ 前端保留围栏源码。
         "charts": out.get("charts") or [],
-        "total_elapsed_ms": round((time.perf_counter() - t0) * 1000),
+        # 🆕 2026-11-08：总耗时取 `run_agent` 报的那个数（它把**暂停前那几次尝试**
+        # 也累计进去了）。⛔ 别退回 `perf_counter() - t0`：`t0` 是**每次尝试**各起
+        # 一个的，而人工确认（`file_export` 必经）会断流再恢复 ⇒ 那个写法会把
+        # 一个 70s 的任务显示成最后那 5.9s（用户报障「总耗时计算不对」）。
+        # ⚠️ 手搓 `out` 的用例（同上）没有这个键 ⇒ 回落墙钟，形状不变。
+        "total_elapsed_ms": _out_elapsed_ms(out, t0),
         "task_id": task_id,
         # 降级（没建成任务行）时如实说是空的，而不是编一个没有对应行的状态
         "task_status": STATUS_COMPLETED if task_id else "",
