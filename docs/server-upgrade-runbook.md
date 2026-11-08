@@ -492,8 +492,9 @@ cd /opt/octoever
 git pull
 docker compose up -d                 # 重建应用了新配置的容器（含新增的 sandbox_run 卷）
 
-# 想启用代码执行才做（默认关；不做也不影响其余功能）
-docker compose build sandbox         # 首次要拉 pandas/numpy，几分钟
+# 这一步其实上面那条 `up -d` 已经带上了（sandbox 没有 profiles，是默认服务）
+# —— 只有想单独重建沙箱镜像时才需要：
+docker compose build sandbox         # 装 pandas/numpy；compose 默认走清华源
 docker compose up -d sandbox
 ```
 

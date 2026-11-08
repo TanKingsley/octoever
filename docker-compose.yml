@@ -309,6 +309,15 @@ services:
       # （副本只是兜底；运行时那一条只读挂载才是真源）。
       context: .
       dockerfile: sandbox/Dockerfile
+      # 🔴 构建源默认走国内镜像：直连 pypi.org 拿 numpy 时，那条索引请求经常超时，
+      #    pip 会把它报成 `Could not find a version ... (from versions: none)` ——
+      #    看起来像依赖冲突，其实是拉不到索引（`up -d` 会因此整条失败）。
+      # ⚠️ 覆盖用的是**独立变量**（`SANDBOX_PIP_INDEX_URL`），⛔ 别改成 `PIP_INDEX_URL`：
+      #    宿主机上为 pip 本身导出的那个变量会顺带改掉这里，而它可能指向一个没有
+      #    numpy 的私有源。改源举例：
+      #      SANDBOX_PIP_INDEX_URL=https://pypi.org/simple docker compose build sandbox
+      args:
+        PIP_INDEX_URL: ${SANDBOX_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
     image: octoever-sandbox:py311
     container_name: octoever-sandbox
     network_mode: none

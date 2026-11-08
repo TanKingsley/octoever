@@ -13,9 +13,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
 
 # 版本钉死（与主仓 Python 3.11 对齐）。升级时**同时**复核 numpy 与 pandas 的兼容矩阵。
-# PIP_INDEX_URL 可覆盖：国内构建时
-#   docker build -f sandbox/Dockerfile --build-arg \
-#     PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple -t octoever-sandbox:py311 .
+#
+# 🔴 索引源：走 compose 构建时，`docker-compose.yml` 的 `sandbox.build.args` 会传进来，
+#    默认是清华源 —— 直连 pypi.org 时 numpy 那条索引请求常常超时，pip 报
+#    `Could not find a version ... (from versions: none)`（看着像版本冲突，其实是拉不到）。
+#    改源：SANDBOX_PIP_INDEX_URL=https://pypi.org/simple docker compose build sandbox
+#    单独 docker build 时（不经 compose）用本文件的默认值，需要时自己带 --build-arg：
+#      docker build -f sandbox/Dockerfile --build-arg \
+#        PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple -t octoever-sandbox:py311 .
 ARG PIP_INDEX_URL=https://pypi.org/simple
 RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" \
         "pandas==2.2.3" "numpy==1.26.4"

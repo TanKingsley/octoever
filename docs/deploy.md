@@ -362,6 +362,9 @@ ALLOW_EXECUTION=true
 
 ```bash
 # 首次构建镜像（约 5~10 分钟，要下载 PyTorch + 模型）
+# ⚠️ 这一条会**连 `sandbox` 一起构建**（它没有 profiles，属于默认服务）。沙箱镜像要装
+#    pandas/numpy ⇒ compose 已默认走清华源（`SANDBOX_PIP_INDEX_URL`，见 yml 注释）；
+#    要改用别的源：SANDBOX_PIP_INDEX_URL=https://pypi.org/simple docker compose build
 docker compose build
 
 # 关键：放开 data 目录写权限（容器以非 root 用户 octoever 运行，否则会 Permission denied）
@@ -560,14 +563,19 @@ docker compose exec octoever python -c \
 
 ### 第 10 步（可选）：启用代码执行沙箱（`run_python`）
 
-**不做这一步，系统完全可用** —— 智能调度里没有「执行代码」这个工具。做了也**仍然默认关**：
+**这一步只讲"开通"，容器本身第 5 步已经起来了** —— `sandbox` 没有 `profiles`，
+是默认服务之一（第 5 步的 `docker compose build` / `up -d` 都已经带上它）。
+
+**不给任何空间开通，系统完全可用** —— 智能调度里没有「执行代码」这个工具。开通了也**仍然默认关**：
 沙箱跑起来只是"有能力"，还要超管在 `/user` → 「空间管理」tab 里**逐个空间勾「代码执行」**
 才真正开通（缺键 = 关，只有字面 `True` 才算）。两件事别混。
 
 ```bash
 cd /opt/octoever
 
-# 1. 构建 + 起沙箱（第一次要拉 pandas/numpy，几分钟）
+# 1. 如果第 5 步没建过（或改了 sandbox/Dockerfile）才需要构建：
+#    compose 默认走清华源；直连 pypi.org 会在 numpy 那一步报
+#    `Could not find a version ... (from versions: none)`（是拉不到，不是冲突）
 docker compose build sandbox
 docker compose up -d sandbox
 
@@ -944,6 +952,7 @@ v0.91 把这些个人接口一并抬到 analyst+，代价是 **viewer / editor �
 | 日志出现 `Redis 不可用...缓存自动降级` | 试抓预览快照缓存连不上 Redis。检查 `REDIS_URL` 是否正确、容器是否 healthy（`docker compose ps redis`）。该降级是**预期行为**，缓存关闭不影响主功能；本地无 Redis 时可忽略此 WARN |
 | 终止任务报 409「该任务正由其它服务实例执行」 | 该任务不在当前实例执行：给 `octoever` 加了 `--workers` / 多副本，或上次异常退出留下 running 残留行。**单实例**部署见第 4 节「已知限制 · 任务控制」——残留行由下一个调度 tick 接管处置，多实例则该缺口需先补跨进程终止 |
 | 容器起不来 | 用 `docker compose up -d`（不是 restart）；改了 yml 或 env 后要先 down 再 up |
+| **构建 `sandbox` 时报 `Could not find a version that satisfies the requirement numpy==1.26.4 (from versions: none)`** | 🆕 **不是版本冲突，是拉不到索引**（直连 `pypi.org` 时那条请求超时，pip 就报成"没有候选版本"）。compose 已默认走清华源；若被覆盖歪了，显式指定再建：`SANDBOX_PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple docker compose build sandbox`。换阿里/腾讯源同理 |
 | 静态页面没更新 | 源码已挂载，`git pull` 后 `docker compose restart octoever` |
 
 ---
