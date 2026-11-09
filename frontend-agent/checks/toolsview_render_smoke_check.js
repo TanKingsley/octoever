@@ -143,7 +143,7 @@ main()
 const MUTATIONS = [
   ['M1 TDZ：`watch(totalPages, …)` 挪到 `const totalPages` **之前**（注册那一刻就求值 ⇒ 用户报障的整屏白页）',
    'src/views/ToolsView.vue',
-   [['const ROW_H_FALLBACK = 38', 'watch(totalPages, () => {})\nconst ROW_H_FALLBACK = 38']],
+   [['const ROW_H_FALLBACK = 40', 'watch(totalPages, () => {})\nconst ROW_H_FALLBACK = 40']],
    '整屏白页'],
 
   ['M2 标题文案改掉（证明 ③ 不是"数空气"：内容断言真的在看 HTML）',

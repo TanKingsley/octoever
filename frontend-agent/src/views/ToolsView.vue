@@ -15,7 +15,9 @@
            `ref(false)`，不点的时候**一个像素都不占**（下面那块有完整记录）。 -->
       <h2>可用能力<button v-if="canHint" type="button" class="tools-hint-btn"
                           title="外部服务怎么接上？" aria-label="外部服务怎么接上？"
-                          :aria-expanded="hintOpen" @click="hintOpen = !hintOpen">?</button></h2>
+                          :aria-expanded="hintOpen" @click="hintOpen = !hintOpen">?</button><span
+            v-if="countsOn" class="tools-cnts"><span class="tools-cnt">共 {{ app.tools.length }} 项</span><span
+              class="tools-cnt danger">可写 {{ nWrite }}</span></span></h2>
       <!-- ══ 🆕 2026-10-01 第五十一批：说明**就地展开**（`?` 点开就长在标题下面）═══════
            用户原话：「目前里面问号的详细注释部分为啥又开了一个弹窗，能不能在原位置加一块
            文字信息更好呢，看看有没有这种合理的方案」。已请他复核并拍板：**就地展开、
@@ -67,10 +69,8 @@
            留下的是两根轴（内置模块 / 平台配置的外部服务）+ 「列的是能力，不是每次都用」
            + 「实际用了哪些看过程卡」这条下一跳。 -->
       <p>
-        模型一次提问能调用什么，取决于这个空间已开通的<strong>内置</strong>模块
-        与平台管理员配置的<strong>外部服务</strong>；
-        下面列的是<strong>能力</strong>，不是每次提问都会用到 ——
-        实际用了哪些，看对话里那张过程卡。
+        模型能调用的能力 = 本空间开通的<strong>内置</strong>模块 + 平台配置的<strong>外部服务</strong>；
+        列在这里 ≠ 每次都会用到 —— 实际用了哪些，看对话里那张过程卡。
       </p>
 
       <!-- 🆕 🔴 **一个外部行都没有时必须把这件事说出来**（用户 2026-09-29：
@@ -354,6 +354,11 @@
               </div>
               <!-- 参数自己那句说明：**对方/平台写的原文**，⛔ 不翻译、不改写 -->
               <p v-if="p.desc" class="tv-p-desc">{{ p.desc }}</p>
+              <!-- 🆕 示例 / 可选值：schema 里真写了才渲染（内置工具的 schema 目前都没写，
+                   外部工具的 JSON Schema 可能带 `examples` / `enum`）—— 有就照原文显示，
+                   ⛔ 不替对方编一个"看起来合理"的例子。 -->
+              <p v-if="p.ex" class="tv-p-ex">示例 <code>{{ p.ex }}</code></p>
+              <p v-else-if="p.en" class="tv-p-ex">可选 <code>{{ p.en }}</code></p>
             </div>
           </div>
           <!-- 🔴 出参：**平台没有这个概念** —— 工具的返回值是一段直接交给模型的文本
@@ -526,6 +531,14 @@ function paramRowsOf(schema) {
       // `JSON.stringify`：字符串带引号，且 `false` / `0` 不会被当成"没有默认值"
       def: d.default === undefined ? '' : JSON.stringify(d.default),
       desc: typeof d.description === 'string' ? d.description : '',
+      /* 示例优先取数组第一个；没有 `examples` 再看单数 `example`。字符串原样显示
+         （不加引号），其余类型走 `JSON.stringify`。⛔ 两者都没有就是空串 ⇒ 不渲染。 */
+      ex: Array.isArray(d.examples) && d.examples.length
+        ? (typeof d.examples[0] === 'string' ? d.examples[0] : JSON.stringify(d.examples[0]))
+        : (d.example === undefined ? ''
+          : (typeof d.example === 'string' ? d.example : JSON.stringify(d.example))),
+      // 枚举值：带引号，看出它是字符串
+      en: Array.isArray(d.enum) ? d.enum.map(v => JSON.stringify(v)).join(' · ') : '',
     }
   })
 }
@@ -656,6 +669,13 @@ const cap = computed(() => {
     + `共 ${nAll} 项 · 内置 ${nAll - nExt} · 外部 ${nExt}`
 })
 
+/* 🆕 头部两颗计数（2026-11-09 可用能力页观感批）：**整张清单**的口径，与筛选无关。
+   🔴 `countsOn` 必须有：读取中 / 读失败时 `app.tools` 是空数组，直接显示「共 0 项」
+   就是上面三条 banner 一直在防的那个假结论（"没读到" ≠ "一个都没有"）。
+   ⚠️ `nWrite` 复用 `writes()`（与红边、右栏两句披露同一口径），⛔ 不在模板里就地判。 */
+const countsOn = computed(() => app.toolsLoaded && !app.toolsFailed)
+const nWrite = computed(() => rows.value.filter(r => writes(r)).length)
+
 /* 🔴 右栏跟着筛选走（用户拍板「自动切到结果第一项」）—— 本屏的**第二处写点**，
    理由见上面 `selName` 那一段（"谁改的"不同类）。⛔ 写名字、⛔ 不写下标。 */
 watch(shown, list => {
@@ -671,7 +691,7 @@ watch(shown, list => {
    78 条断言）：**实测行区高 ÷ 实测行高**。与之唯一的差别是那边还要按屏幕反推行高去
    **填满**，这里行高由内容定（名字/介绍都是单行截断 ⇒ 行是等高的），只算"一页放几行"。
    用户拍板：自适应铺满（⛔ 不是 10/20/50 手选档）。 */
-const ROW_H_FALLBACK = 38        // 量不到行时的兜底（`.tv-row`：行盒 22.75 + 上下 padding 14 + 下边框 1）
+const ROW_H_FALLBACK = 40        // 量不到行时的兜底（`.tv-row`：行盒 22.75 + 上下 padding 16 + 下边框 1）
 const PAGE_SIZE_FALLBACK = 10    // 首帧、以及堆叠档（见 `measurePageSize`）的兜底
 const bodyEl = ref(null)
 const page = ref(1)

@@ -867,7 +867,7 @@ const DocsPage = {
   },
   template: `<div style="flex:1;display:flex;flex-direction:column;min-height:0;overflow:hidden;background:var(--bg)">
     <!-- 页面级 Tab：知识库管理 | 检索测试 -->
-    <div style="display:flex;align-items:flex-end;gap:4px;padding:6px 24px 0;background:linear-gradient(135deg,#f0f4ff,var(--surface));border-bottom:1px solid var(--border);flex-shrink:0">
+    <div style="display:flex;align-items:flex-end;gap:4px;padding:6px 24px 0;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0">
       <button class="kb-tab-btn" @click="switchTab('kb')" :style="tabStyle('kb')">
         <span v-html="Icons.rag"></span><span class="kb-tab-label">知识库管理</span>
       </button>
@@ -876,7 +876,7 @@ const DocsPage = {
       </button>
     </div>
     <!-- 顶部条（知识库管理 tab） -->
-    <div v-if="pageTab==='kb'" style="display:flex;align-items:center;justify-content:space-between;padding:10px 24px;border-bottom:1px solid var(--border);background:linear-gradient(135deg,#f0f4ff,var(--surface));flex-shrink:0">
+    <div v-if="pageTab==='kb'" style="display:flex;align-items:center;justify-content:space-between;padding:10px 24px;border-bottom:1px solid var(--border);background:var(--surface);flex-shrink:0">
       <div class="kb-breadcrumb" style="display:flex;align-items:center;gap:8px;font-size:13px;min-width:0;flex:1">
         <span v-if="view!=='root'" @click="backToRoot" style="cursor:pointer;color:var(--text-muted);display:inline-flex;align-items:center;gap:4px;transition:color .12s;white-space:nowrap" @mouseenter="e=>e.target.style.color='var(--primary)'" @mouseleave="e=>e.target.style.color=''">
           <span class="kb-crumb-ic" v-html="Icons.doc" style="color:var(--primary)"></span><span>知识库</span>
@@ -1500,20 +1500,14 @@ const DocsPage = {
   <div v-if="docTooltipShow" class="doc-tooltip" :style="{left:docTooltipX+'px',top:docTooltipY+'px'}" v-html="docTooltipHtml"></div>`,
 };
 
-/* ── 根组件：顶部导航栏（返回/标题/主题切换） ── */
+/* ── 根组件：顶部导航栏（返回 / 标题） ──
+   🆕 2026-11-09：主题开关**撤掉**（用户：「知识库里面就不需要了，现在统一在主页里面」）。
+   本页仍按主页存下的 `nl2sql-theme` 上色（`<head>` 里那句），并保留跨标签页同步 ——
+   在主页切完主题，回到本页不用刷新。⛔ 别再挂第二颗切换钮。 */
 const rootApp = createApp({
-  data() { return { Icons: window.Icons || {}, theme: (document.documentElement.getAttribute('data-theme') || 'light') }; },
-  methods: {
-    toggleTheme() {
-      this.theme = this.theme === 'light' ? 'dark' : 'light';
-      document.documentElement.setAttribute('data-theme', this.theme);
-      localStorage.setItem('nl2sql-theme', this.theme);
-    },
-  },
   mounted() {
     window.addEventListener('storage', e => {
       if (e.key === 'nl2sql-theme' && e.newValue) {
-        this.theme = e.newValue;
         document.documentElement.setAttribute('data-theme', e.newValue);
       }
     });

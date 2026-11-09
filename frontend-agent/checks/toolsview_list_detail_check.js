@@ -569,9 +569,34 @@ assert(!!gridRule && /border-left:3px solid transparent/.test(gridRule),
   + `实得 ${JSON.stringify(gridRule)}）`)
 assert(/\.tv-row\.w\{border-left-color:var\(--c-danger-text\)\}/.test(css),
   '⑧ CSS `.tv-row.w{border-left-color:var(--c-danger-text)}` —— 红边真的染上了')
+/* 🆕 2026-11-09：选中态从"只用底色"升级成"浅底 + 主色左条"，但**危险色仍然优先**
+   —— 可写行被选中时左条保持红。这条判的是那个优先级**真的写在规则里**：
+   少了 `.tv-row.w.on`，可写行的红边会被 `.tv-row.on` 的主色覆盖 ⇒ "会改数据"这个
+   唯一值得看的信号在**选中的那一刻**消失，而宽屏/构建全绿。 */
 const onRule = ruleBody(css, '.tv-row.on')
-assert(!!onRule && !/border-left/.test(onRule),
-  `⑧ 🔴 选中态**只用底色**，⛔ 不碰那条红边（两者要能同时看见；实得 ${JSON.stringify(onRule)}）`)
+assert(!!onRule && /background:var\(--c-accent-light\)/.test(onRule)
+  && /border-left-color:var\(--c-accent\)/.test(onRule),
+  `⑧ 🔴 选中态 = 浅底 + 主色左条（实得 ${JSON.stringify(onRule)}）`)
+assert(ruleBody(css, '.tv-row.w.on') !== null
+  && /border-left-color:var\(--c-danger-text\)/.test(ruleBody(css, '.tv-row.w.on')),
+  '⑧ 🔴 选中 + 可写时**危险色优先**（`.tv-row.w.on{border-left-color:var(--c-danger-text)}`）'
+  + '—— 少了它，用户点中一行可写工具时那条红边会被主色盖掉，"会改数据"的信号在选中瞬间消失')
+
+// ── ⑧c 🆕 头部两颗计数（2026-11-09）──────────────────────────────────────────
+/* 计数描述的是**整张清单**（与筛选无关）。🔴 它必须带 `countsOn` 门：读取中 / 读失败时
+   `app.tools` 是空数组，直接渲染「共 0 项」就是本屏三条 banner 一直在防的那个假结论
+   （"没读到" ≠ "一个都没有"）。「可写」复用 `writes()`，⛔ 不在模板里另判一次。 */
+const cntsEl = exactClass(tpl, 'tools-cnts')[0]
+assert(!!cntsEl && exactClass(cntsEl, 'tools-cnt').length === 2,
+  `⑧c 头部两颗计数（共 N 项 / 可写 M）都在同一个容器里（实得 .tools-cnt ${exactClass(tpl, 'tools-cnt').length} 颗）`)
+const countsSrc = flat(varSource('countsOn'))
+assert(/app\.toolsLoaded/.test(countsSrc) && /!app\.toolsFailed/.test(countsSrc),
+  '⑧c 🔴 计数的门同时带 `app.toolsLoaded` 与 `!app.toolsFailed`（实得 '
+  + `${JSON.stringify(countsSrc)}）—— 少了任一条，读取中/读失败时会显示「共 0 项」这个假结论`)
+const nWriteSrc = flat(varSource('nWrite'))
+assert(/rows\.value\.filter/.test(nWriteSrc) && /writes\(r\)/.test(nWriteSrc),
+  '⑧c 🔴 「可写」计数复用 `writes()`（与行上红边、右栏披露同一口径；实得 '
+  + `${JSON.stringify(nWriteSrc)}）`)
 
 // ── ⑨ 只读呈现面（第四批的产品决定；本屏最容易被悄悄改坏的一条）──────────────
 /* 用户原话：「当前的可用能力**只用于呈现展示而已啊**」⇒ 这一屏没有任何写点。
@@ -713,6 +738,14 @@ assert(/p\.required \? '必填' : '可选'/.test(secTxt),
   `⑭ 每个参数标了必填 / 可选（来自 schema.required；实得 ${secTxt.slice(0, 200)}）`)
 assert(/默认 \{\{ p\.def \}\}/.test(tplNoComment),
   '⑭ 有默认值的参数把默认值也写出来了（`默认 {{ p.def }}`）—— 入参说明里最常被问的就是它')
+/* 🆕 2026-11-09：入参卡里的**示例 / 可选值**。🔴 schema 里真写了才渲染（`p.ex` / `p.en`），
+   ⛔ 不替对方编一个"看起来合理"的例子 —— 编出来的示例比空着更坏（用户会照它填）。 */
+assert(/p\.ex/.test(tplNoComment) && /p\.en/.test(tplNoComment)
+  && /tv-p-ex/.test(tplNoComment),
+  '⑭b 入参卡渲染示例 / 可选值（`p.ex` / `p.en` / `.tv-p-ex`）')
+assert(/d\.examples/.test(paramRowsBody) && /d\.enum/.test(paramRowsBody),
+  '⑭b `paramRowsOf` 从 schema 的 `examples` / `enum` 取值（实得 '
+  + `${JSON.stringify(paramRowsBody.slice(0, 240))}）—— ⛔ 不编例子、⛔ 不翻译枚举值`)
 
 // ── ⑮ 出参：如实说"没有"，⛔ 不编 ────────────────────────────────────────────
 assert(/不提供出参说明/.test(tplNoComment),
@@ -1902,6 +1935,10 @@ assert(bundle !== '' && !bundle.includes('tv-flt-seg') && !bundle.includes('tv-f
 assert(bundle !== '' && bundle.includes('tv-name-p'),
   '④ 🔴 产物里有 `tv-name-p`（名字格里的前缀那一截）⇒ 本批真的重建进了线上那份'
   + '（⛔ 源码改了没 `npm run build` 时，列表上的名字还是整串一色）')
+/* 🆕 2026-11-09 观感批：头部计数 + 入参示例。 */
+assert(bundle !== '' && bundle.includes('tools-cnt') && bundle.includes('tv-p-ex'),
+  '④ 🔴 产物里有 `tools-cnt`（头部两颗计数）与 `tv-p-ex`（入参示例）⇒ 本批真的重建进了'
+  + '线上那份（⛔ 源码改了没 `npm run build` 时，标题右侧没有计数、示例也永远不显示）')
 /* 🆕 行区那一批的产物指纹（同样是"忘了 build 就命中这一条"）。 */
 assert(bundle !== '' && bundle.includes('tv-body'),
   '④ 🔴 产物里有 `tv-body`（行区那一层）⇒ 「只让行区滚」那一批真的重建进了线上那份'
@@ -2391,7 +2428,7 @@ const MUTATIONS = [
   ['T73 `?` 从 `<h2>` 里搬出来（这一栏就又多一个子元素 —— 上一批刚修掉的那种）',
    'src/views/ToolsView.vue',
    [['<h2>可用能力<button', '<h2>可用能力</h2>\n      <button'],
-    ['?</button></h2>', '?</button>']],
+    ['</span></h2>', '</span>']],
    '就长在 `<h2>` **里面**'],
 
   ['T74 空态那句「为什么？」**也改成 toggle**（`= true` ⇒ `= !hintOpen`）—— 从"一个外部'
@@ -2505,7 +2542,7 @@ const MUTATIONS = [
   //    `program.body`（那里没有变量声明 ⇒ ㉕ 会**静默全绿**，守卫自己先坏掉）。
   ['T90 TDZ：`watch(totalPages, …)` 挪到 `const totalPages` **之前**（注册那一刻就求值 ⇒ 整屏白页）',
    'src/views/ToolsView.vue',
-   [['const ROW_H_FALLBACK = 38', 'watch(totalPages, () => {})\nconst ROW_H_FALLBACK = 38']],
+   [['const ROW_H_FALLBACK = 40', 'watch(totalPages, () => {})\nconst ROW_H_FALLBACK = 40']],
    '顶层**立即求值**的引用'],
 
   ['T91 ㉕ 的扫描目标退回 `program.body`（那里只有 import 与 `export default` ⇒ 扫描恒空、**静默全绿**）',
@@ -2628,9 +2665,33 @@ const MUTATIONS = [
    '../src/octoever/static/css/agent.css',
    // ⚠️ 锚点必须带上 `.tv-flt-sel` 这个选择器：光那句 `border:1px solid…;border-radius:…`
    //    在 agent.css 里出现**六次**（`--preflight` 会当场拒绝：锚点必须恰好命中一次）。
-   [['.tv-flt-sel{flex:none;font-size:12px;line-height:1.75;padding:2px 6px;cursor:pointer;\n'
-     + '  border:1px solid var(--c-border);border-radius:var(--radius-sm);',
-     '.tv-flt-sel{flex:none;font-size:12px;line-height:1.75;padding:2px 6px;cursor:pointer;\n'
+   [['.tv-flt-sel{flex:none;appearance:none;-webkit-appearance:none;font-size:12px;line-height:1.75;\n'
+     + '  padding:4px 26px 4px 9px;cursor:pointer;outline:none;border:1px solid var(--c-border);\n'
+     + '  border-radius:var(--radius-sm);',
+     '.tv-flt-sel{flex:none;appearance:none;-webkit-appearance:none;font-size:12px;line-height:1.75;\n'
+     + '  padding:4px 26px 4px 9px;cursor:pointer;outline:none;\n'
      + '  border-radius:var(--radius-sm);']],
    '有**边框 + 圆角**'],
+
+  // ── 🆕 2026-11-09 观感批：头部计数 / 选中左条优先级 / 入参示例 ──────────────
+  ['T115 删掉 `.tv-row.w.on` 那条危险色优先规则（选中一行可写工具 ⇒ 红边被主色盖掉，'
+   + '"会改数据"的信号在选中瞬间消失）',
+   '../src/octoever/static/css/agent.css',
+   [['.tv-row.w.on{border-left-color:var(--c-danger-text)}', '']],
+   '危险色优先'],
+
+  ['T116 头部计数的门写成恒真（读取中/读失败时也显示「共 0 项」这个假结论）',
+   'src/views/ToolsView.vue',
+   [['const countsOn = computed(() => app.toolsLoaded && !app.toolsFailed)',
+     'const countsOn = computed(() => true)']],
+   '计数的门'],
+
+  ['T117 `paramRowsOf` 不再读 `examples`（schema 里写了示例也永远不显示）',
+   'src/views/ToolsView.vue',
+   [['      ex: Array.isArray(d.examples) && d.examples.length\n'
+     + "        ? (typeof d.examples[0] === 'string' ? d.examples[0] : JSON.stringify(d.examples[0]))\n"
+     + "        : (d.example === undefined ? ''\n"
+     + "          : (typeof d.example === 'string' ? d.example : JSON.stringify(d.example))),",
+     "      ex: '',"]],
+   'examples'],
 ]

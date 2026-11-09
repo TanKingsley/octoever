@@ -804,7 +804,7 @@ input,select,textarea,button{font-family:inherit}
    "`h2` 规则里有谁不一致"扫，六条 `h2` 里它是 22px 早就对了，**说明那半**因为
    选择器写的是 `.tools-main>p`（⛔ 不是 `.tools-view>p`）而不在那一轮的名单里。
    ⇒ 这就是那条跨屏判据**必须扫全文件**、⛔ 不能按屏点名白名单的理由。 */
-.tools-main>p{font-size:13px;color:var(--c-text-muted);line-height:1.75;margin-bottom:16px;flex:none}
+.tools-main>p{font-size:13px;color:var(--c-text-secondary);line-height:1.6;margin-bottom:18px;flex:none}
 /* ⚠️ 这一条**故意不改**：它是**后代**选择器，h2 搬进 `.tools-main` 后照样匹配。
    🆕 `.cap-h` / `.srv-sec` 的**祖先换过一次**（2026-09-29：能力包节从「可用能力」屏
    搬回「外部工具」屏 ⇒ `.tools-view` → `.ext-view`）。换的只是前缀，规则体一字未动；
@@ -825,10 +825,19 @@ input,select,textarea,button{font-family:inherit}
    （`<h2>` 之后直接是提示块 / 清单）⇒ 跨屏那条判据里它只在"标题"那半出现。 */
 .tools-view h2{display:flex;align-items:center;gap:var(--space-2);font-size:22px;font-weight:700;
   letter-spacing:-0.5px;margin-bottom:4px;flex:none}
+/* 🆕 2026-11-09：标题右侧两颗计数（共 N 项 / 可写 M）。`margin-left:auto` 把它们推到
+   行尾 —— 它们描述的是**整张清单**，不是筛选结果（筛选结果住在 `.tv-flt-n`）。
+   🔴 可写用危险色、只读量不单列：红的含义与行上那条红边、右栏披露逐字同源
+   （"这一行会改数据"），⛔ 别换成主色去跟"共 N 项"抢眼。 */
+.tools-cnts{display:inline-flex;align-items:center;gap:var(--space-2);margin-left:auto}
+.tools-cnt{font-size:11px;font-weight:500;line-height:1.75;padding:1px 8px;
+  border-radius:var(--radius-pill);background:var(--c-surface-alt);color:var(--c-text-secondary);
+  white-space:nowrap}
+.tools-cnt.danger{background:var(--c-danger-light);color:var(--c-danger-text)}
 /* 右栏：`~1/3` + 上下夹。抄 `.trace-panel`（定宽 / flex-shrink:0 / border-left /
    凹底 / 自己 overflow-y:auto）。 */
 .tools-detail{flex:0 0 33%;min-width:260px;max-width:420px;border-left:1px solid var(--c-border);
-  background:var(--c-surface-alt);overflow-y:auto;padding:16px 18px 24px}
+  background:var(--c-surface-alt);overflow-y:auto;padding:18px 20px 28px}
 
 /* ── 清单：四列（名称 │ 介绍 │ 类型 │ 读写）─────────────────────────────── */
 /* 🆕 2026-09-29：卡从"一整块"变成**竖排的三节** —— 筛选栏 / 表头 / 行区（`.tv-body`）。
@@ -899,11 +908,12 @@ input,select,textarea,button{font-family:inherit}
 .tv-pager{flex:none;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;
   gap:var(--space-2);padding:7px 10px;border-top:1px solid var(--c-border);background:var(--c-surface-alt)}
 .tv-pg-total{margin-right:var(--space-2);font-size:11px;line-height:1.75;color:var(--c-text-muted)}
-.tv-pg-b{padding:4px 13px;font-size:12px;line-height:1;border:1px solid var(--c-border);
-  border-radius:var(--radius-sm);background:var(--c-surface);color:var(--c-text-secondary);cursor:pointer}
+.tv-pg-b{padding:5px 14px;font-size:12px;line-height:1;border:1px solid var(--c-border);
+  border-radius:var(--radius-pill);background:var(--c-surface);color:var(--c-text-secondary);
+  cursor:pointer;transition:color .15s,border-color .15s}
 .tv-pg-b:hover:not(:disabled){color:var(--c-accent);border-color:var(--c-accent)}
 .tv-pg-b:disabled{opacity:.4;cursor:default}
-.tv-pg-pill{display:inline-flex;align-items:center;padding:5px 13px;border-radius:var(--radius-sm);
+.tv-pg-pill{display:inline-flex;align-items:center;padding:5px 14px;border-radius:var(--radius-pill);
   font-size:12px;font-weight:600;line-height:1;color:var(--c-text);white-space:nowrap;
   background:var(--grad-page);box-shadow:var(--shadow-sm)}
 .tv-pg-gap{font-size:11px;line-height:1.75;color:var(--c-text-muted);white-space:nowrap}
@@ -929,13 +939,21 @@ input,select,textarea,button{font-family:inherit}
    ⚠️ 取值必须落在 `tests/test_agent_css_scale.py` 的闭集里（font-size / line-height /
    gap / border-radius / color 五样都是白名单）—— 所以这套**不能**逐字抄
    `extraction.css` 的 `.seg-control` / `.search-input`（那边是 8px / 11.5px 那半档）。 */
-.tv-flt{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:7px 10px;
-  border-bottom:1px solid var(--c-border);background:var(--c-surface-alt)}
-.tv-flt-in{flex:0 1 200px;min-width:0;font-size:12px;padding:2px 8px;border:1px solid var(--c-border);
-  border-radius:var(--radius-sm);background:var(--c-surface);color:var(--c-text)}
+.tv-flt{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:9px 12px;
+  border-bottom:1px solid var(--c-border-light);background:var(--c-surface)}
+.tv-flt-in{flex:0 1 240px;min-width:0;font-size:12px;padding:5px 10px;border:1px solid var(--c-border);
+  border-radius:var(--radius-sm);background:var(--c-surface);color:var(--c-text);outline:none}
+.tv-flt-in:focus{border-color:var(--c-accent)}
+.tv-flt-in::placeholder{color:var(--c-text-muted)}
 /* 组名 + 它那个下拉：包在一起 ⇒ `flex-wrap` 换行时它们**一起**换（⛔ 不让组名与
    控件分到两行去）。组名与表头逐字同词（类型 / 读写）。 */
-.tv-flt-g{display:inline-flex;align-items:center;gap:var(--space-2)}
+.tv-flt-g{position:relative;display:inline-flex;align-items:center;gap:var(--space-2)}
+/* 🆕 2026-11-09：自绘箭头（`appearance:none` 之后 UA 那颗箭头就没了）。
+   绝对定位的伪元素不参与 flex 排版；颜色走 token，深色主题自动跟着翻。
+   它只负责「看着像个下拉」，弹出的列表仍然是**原生**的（见上面那段规格推理）。 */
+.tv-flt-g::after{content:"";position:absolute;right:9px;top:50%;width:6px;height:6px;
+  border-right:1.5px solid var(--c-text-muted);border-bottom:1.5px solid var(--c-text-muted);
+  transform:translateY(-70%) rotate(45deg);pointer-events:none}
 .tv-flt-lb{font-size:11px;color:var(--c-text-muted);line-height:1.75;white-space:nowrap}
 /* 下拉（两组筛选）：取值刻意与紧邻的 `.tv-flt-in`（搜索框）**同族** —— 同一栏里两个控件
    长成两套样子是最容易发生也最难被发现的一种不一致。
@@ -949,9 +967,10 @@ input,select,textarea,button{font-family:inherit}
    ⚠️ 焦点只补一个边框变色、**不加 `outline:none`**：紧邻的 `.tv-flt-in` 就没加，
    保留 UA 焦点环对"这一栏唯一能按的东西"是更合适的可供性。
    ⛔ 不用 `appearance:none`：那会连 UA 箭头一起拿掉，而手绘箭头不是本批的事。 */
-.tv-flt-sel{flex:none;font-size:12px;line-height:1.75;padding:2px 6px;cursor:pointer;
-  border:1px solid var(--c-border);border-radius:var(--radius-sm);
-  background:var(--c-surface);color:var(--c-text)}
+.tv-flt-sel{flex:none;appearance:none;-webkit-appearance:none;font-size:12px;line-height:1.75;
+  padding:4px 26px 4px 9px;cursor:pointer;outline:none;border:1px solid var(--c-border);
+  border-radius:var(--radius-sm);background:var(--c-surface);color:var(--c-text);
+  transition:border-color .15s}
 .tv-flt-sel:focus{border-color:var(--c-accent)}
 [data-theme="dark"] .tv-flt-sel{color-scheme:dark}
 /* 「清除」：无边框文字按钮（取值与它原来的 `.tv-flt-b` 逐字相同 ⇒ 观感零变化）。
@@ -959,7 +978,8 @@ input,select,textarea,button{font-family:inherit}
    谁 grep 到都可能"顺手清理"掉这条规则 ⇒ 界面静默退回 UA 默认灰按钮（深色下尤其难看），
    而全仓没有第二条断言看得见它。⑲ 与 T105 一起守着这条。 */
 .tv-flt-clear{padding:2px 8px;font-size:11px;line-height:1.75;border:0;background:transparent;
-  color:var(--c-text-secondary);cursor:pointer;white-space:nowrap}
+  color:var(--c-text-secondary);cursor:pointer;white-space:nowrap;border-radius:var(--radius-sm)}
+.tv-flt-clear:hover{background:var(--c-surface-alt);color:var(--c-text)}
 /* 汇总小字靠右（用户要的是"筛选栏右侧一行小字"）—— `margin-left:auto` 把它推到行尾 */
 .tv-flt-n{margin-left:auto;font-size:11px;color:var(--c-text-muted);line-height:1.75;white-space:nowrap}
 /* 「筛没了」那一句（两种"空"里的第二种，见 ToolsView 模板里那段注释）：它自己是一行
@@ -979,15 +999,18 @@ input,select,textarea,button{font-family:inherit}
    少改一份的表现是**只在窄屏**掉进隐式新行，而宽屏/构建/CI 全绿。 */
 .tv-head,.tv-row{display:grid;grid-template-columns:minmax(0,180px) minmax(0,1fr) 56px 56px;
   gap:var(--space-3);align-items:center;border-left:3px solid transparent}
-.tv-head{font-size:11px;color:var(--c-text-muted);line-height:1.75;padding:7px 10px 6px;
-  border-bottom:1px solid var(--c-border)}
-.tv-row{padding:7px 10px;border-bottom:1px solid var(--c-border-light);cursor:pointer;transition:background .15s}
+.tv-head{font-size:11px;letter-spacing:.4px;color:var(--c-text-muted);line-height:1.75;
+  padding:8px 12px;border-bottom:1px solid var(--c-border);background:var(--c-surface-alt)}
+.tv-row{padding:8px 12px;border-bottom:1px solid var(--c-border-light);cursor:pointer;transition:background .15s}
 .tv-row:last-child{border-bottom:0}
 .tv-row:hover{background:var(--c-surface-alt)}
 /* 「这一行会改数据」（= 对方自述可写 / 平台的写工具，判据见 ToolsView 的 `writes()`） */
 .tv-row.w{border-left-color:var(--c-danger-text)}
-/* 选中**只用底色**，⛔ 不抢那条红边 —— 两者要能同时看见 */
-.tv-row.on{background:var(--c-accent-light)}
+/* 选中 = 浅底 + 主色左条（2026-11-09 观感批）。🔴 **危险色优先**：可写行被选中时
+   左条仍是红的 —— 红条说的是"会改数据"，比"你选中了"更要紧；选中感由浅底继续承担。
+   ⛔ 别把两条并成一条再指望顺序去拼优先级，显式的 `.w.on` 是这里唯一的判据。 */
+.tv-row.on{background:var(--c-accent-light);border-left-color:var(--c-accent)}
+.tv-row.w.on{border-left-color:var(--c-danger-text)}
 /* 🔴 单行截断（抄 `.cfg-ver-pv` / `.tk-q`）。⛔ 不用 `-webkit-line-clamp`（本文件上面
    那段注释明确否决过）。`min-width:0` 是 grid item 的自动最小尺寸闸 —— 少了它
    ellipsis 不生效、文字直接顶破列宽，而构建依旧全绿。 */
@@ -997,7 +1020,7 @@ input,select,textarea,button{font-family:inherit}
    变轻 = 灰色 + 常规字重：⛔ `font-weight:400` 不能省 —— `.tv-name` 是 600 粗体，
    只换颜色的话那截还是"名字的主体"，与工具自己叫的那部分分不开。 */
 .tv-name-p{color:var(--c-text-muted);font-weight:400}
-.tv-desc{font-size:13px;color:var(--c-text-secondary);line-height:1.75}
+.tv-desc{font-size:12px;color:var(--c-text-secondary);line-height:1.75}
 /* 第三列：内置 / 外部。判据 = 名字前缀 `mcp__`（后端 `mcp_ext.PREFIX` 同一实现）。
    两档**刻意长得不一样**：内置是常态 ⇒ 中性浅底；外部是"跨服务来的" ⇒ 实心主色，
    一眼可见。⚠️ 实心底上的字走 `--c-on-accent`，⛔ 别写死 `#fff`（深色主题下主色被
@@ -1020,8 +1043,9 @@ input,select,textarea,button{font-family:inherit}
    ⚠️ `.tv-row.w`（红边）与 `.tools-detail`（右栏）**不受影响**，一个字没动。 */
 
 /* ── 右栏详情 ──────────────────────────────────────────────────────────── */
-.tv-d-head{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;margin-bottom:8px}
-.tv-d-name{min-width:0;font-family:var(--font-mono);font-size:13px;font-weight:600;
+.tv-d-head{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;
+  margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--c-border-light)}
+.tv-d-name{min-width:0;margin-right:auto;font-family:var(--font-mono);font-size:15px;font-weight:600;
   color:var(--c-text);overflow-wrap:anywhere}
 /* 🆕 介绍那两行：**列里短、右栏详**（2026-09-29）。这一行是**来源**（外部工具才有：
    `服务 / 远端工具 ·「包名」`，由前端从后端拼的机器头里拆出来），⛔ 不是内容 ⇒
@@ -1031,17 +1055,31 @@ input,select,textarea,button{font-family:inherit}
 .tv-d-desc{font-size:13px;color:var(--c-text-secondary);line-height:1.75;
   white-space:pre-wrap;overflow-wrap:anywhere}
 /* 副作用提醒（只在 write / 平台写工具时出现，后端 `_side_effect_note` 同一口径：
-   unknown 不给句子）。取值与原 `.tool-card .tc-warn` 逐字相同。 */
-.tv-d-warn{margin-top:10px;font-size:12px;line-height:1.75;color:var(--c-danger-text)}
+   unknown 不给句子）。取值与原 `.tool-card .tc-warn` 逐字相同。
+   🆕 2026-11-09：从"一行红字"升成**警示条**（浅红底 + 左侧红条）—— 它讲的是一件
+   会改数据的事，和下面那些"参考资料"（说明 / 入参）必须一眼分得开。
+   ⚠️ 底色/字色沿用 `.chip.rw` 那一对（已验过对比度），⛔ 别自创第三组红。 */
+.tv-d-warn{margin-top:10px;font-size:12px;line-height:1.75;color:var(--c-danger-text);
+  background:var(--c-danger-light);border-left:2px solid var(--c-danger-text);
+  border-radius:var(--radius-sm);padding:6px 8px}
 /* ── 右栏「入参」段（2026-09-29）───────────────────────────────────────────
    位置在两句披露**之后**：披露是危险信息、要紧贴说明；入参是参考资料。 */
 .tv-d-sec{margin-top:14px;padding-top:12px;border-top:1px solid var(--c-border-light)}
-.tv-d-sec-h{font-size:11px;font-weight:600;color:var(--c-text-muted);line-height:1.75;margin-bottom:6px}
+.tv-d-sec-h{display:flex;align-items:center;gap:var(--space-2);font-size:11px;font-weight:600;
+  letter-spacing:.6px;color:var(--c-text-muted);line-height:1.75;margin-bottom:8px}
+/* 🆕 2026-11-09：段标题前一枚小竖条（主色），把「参考资料」与上面那段披露分开。
+   1.5px 圆条：`border-radius:var(--radius-pill)` 在 3×10 的盒子上就是半圆端。 */
+.tv-d-sec-h::before{content:"";flex:none;width:3px;height:10px;border-radius:var(--radius-pill);
+  background:var(--c-accent)}
 /* 空态 / 拿不到 / 出参说明：三处共用一句灰字（"没有"是事实，⛔ 不用红的） */
 .tv-d-none{font-size:12px;color:var(--c-text-muted);line-height:1.75}
-.tv-params{display:flex;flex-direction:column;gap:var(--space-3)}
-/* 一条参数一行 + 左边一道浅竖线（比缩进更抗长参数名换行） */
-.tv-p{border-left:2px solid var(--c-border);padding-left:8px}
+.tv-params{display:flex;flex-direction:column;gap:var(--space-2)}
+/* 🆕 2026-11-09：参数从"左边一道竖线的一行"升成**一张小卡**。底色用 `--c-surface`
+   （右栏自己的底是 `--c-surface-alt`）⇒ 卡与栏的底**不同档**，卡片边界才看得见；
+   ⛔ 别改成和右栏同底，那会让卡"消失"（同 token 静默重合）。
+   卡内边距同时替代了原来"抗长参数名换行"的缩进 —— 长名字在卡里换行仍然是整齐的。 */
+.tv-p{border:1px solid var(--c-border-light);border-radius:var(--radius-sm);
+  background:var(--c-surface);padding:7px 10px}
 .tv-p-h{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
 .tv-p-name{font-family:var(--font-mono);font-size:12px;font-weight:600;color:var(--c-text);overflow-wrap:anywhere}
 .tv-p-type{font-family:var(--font-mono);font-size:11px;color:var(--c-text-muted)}
@@ -1050,6 +1088,11 @@ input,select,textarea,button{font-family:inherit}
 /* 必填**唯一**用强调色：一屏里绝大多数参数是可选，红了就不显眼了 —— 反过来标更省读者的眼 */
 .tv-p-tag.req{background:var(--c-accent-light);color:var(--c-accent)}
 .tv-p-desc{margin-top:2px;font-size:12px;color:var(--c-text-secondary);line-height:1.75;overflow-wrap:anywhere}
+/* 🆕 示例 / 可选值（2026-11-09）：schema 里写了才有。等宽 + 浅底，与"说明"区分开；
+   长值能断行（外部工具会塞整段 JSON 进 example）。 */
+.tv-p-ex{margin-top:3px;font-size:11px;line-height:1.6;color:var(--c-text-muted);overflow-wrap:anywhere}
+.tv-p-ex code{font-family:var(--font-mono);font-size:11px;background:var(--c-surface-alt);
+  border-radius:var(--radius-sm);padding:0 4px;white-space:pre-wrap;overflow-wrap:anywhere}
 
 /* 🗑️ 服务分组那套（`.tv-svc` / `.tv-svc-h` / `.tv-svc-hint` + 两条 `.tools-view .tv-svc …`
    覆盖）已删（2026-09-29）。用户原话：「外部能力包无法实现扁平吗，就和上方的内部能力
