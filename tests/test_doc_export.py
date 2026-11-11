@@ -733,15 +733,20 @@ def test_html_deck_embeds_images_as_data_uris():
 
 
 # ═══════════════════════════════════════════════════════════
-#  🆕 长图（png）—— 2026-11-07
+#  🆕 Mermaid 的 SVG（矢量）—— 2026-11-11
+#  用户报「PDF 里的 Mermaid 图特别模糊」：PNG 是 2 倍图，但 PDF 把**小图放大**摆
+#  （480 CSS px ≈ 127mm）⇒ 实际 ~120 dpi。pdf / html 改走 SVG ⇒ 矢量、放大不糊。
 # ═══════════════════════════════════════════════════════════
 
 
 def _chromium_ready() -> bool:
-    """装了 chromium 才算能渲长图：`import playwright` 成功 ≠ 有浏览器二进制。
+    """装了 chromium 才算能渲图：`import playwright` 成功 ≠ 有浏览器二进制。
 
     ⚠️ CI 只装 `.[dev]` 且**不下载** chromium ⇒ 下面那条真渲染的用例会 skip，
     这是既有取舍（同 docx/pdf 那几条）；"没浏览器时说什么话"由另一条用例覆盖。
+
+    🔴 必须定义在**第一条用它做 `skipif` 的用例之前**：装饰器在 import 期就求值，
+    放文件后面 ⇒ 整个文件 collection 直接 `NameError`（不是 skip、是 ERROR）。
     """
     import os
     from pathlib import Path
@@ -758,6 +763,129 @@ def _chromium_ready() -> bool:
                 p.name.startswith("chromium-") for p in Path(root).iterdir()):
             return True
     return False
+
+
+_SVG_SAMPLE = (b'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="140" '
+               b'viewBox="0 0 300 70"><rect width="100" height="40"/>'
+               b'<text x="6" y="24">\xe6\x95\xb0\xe6\x8d\xae</text></svg>')
+
+
+def test_svg_is_recognised_by_magic_bytes_not_assumed_png():
+    """🔴 data URI 的 mime 写错，浏览器**一个像素都不画**、且不报错 ——
+    只会在 PDF / 演示稿里留下一块空白。"""
+    from octoever.utils.doc_export import _img_mime
+
+    assert _img_mime(_SVG_SAMPLE) == "image/svg+xml"
+    assert _img_mime(b'<?xml version="1.0"?>\n' + _SVG_SAMPLE) == "image/svg+xml"
+    # PNG / JPEG 那几档一个字没动
+    assert _img_mime(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32) == "image/png"
+    assert _img_mime(b"\xff\xd8\xff\xe0" + b"\x00" * 16) == "image/jpeg"
+
+
+def test_svg_in_pdf_html_gets_an_explicit_display_width():
+    """SVG 是**矢量**：不像 PNG 那样"只缩不放"（放大不糊）。
+    ⛔ 少了 `width`，Story 与浏览器都会按 SVG 自己的像素尺寸摆 —— 同一张图忽然变小。"""
+    import base64
+
+    from octoever.utils.doc_export import PDF_IMG_WIDTH, export, mermaid_key
+
+    src = "graph LR\nA-->B\n"
+    # 🔴 键必须由 `mermaid_key(源码)` 算 —— 手写一个键 ⇒ 图对不上 ⇒ **静默**退回代码块
+    # （第一版本条用例就是手写的，结果只看到一段代码块，失败信息却在 data URI 上）。
+    html = export(f"# 甲\n\n```mermaid\n{src}```\n", "html",
+                  images={mermaid_key(src): _SVG_SAMPLE})
+    text = html.decode("utf-8")
+    assert "data:image/svg+xml;base64," in text
+    assert "image/png;base64," + base64.b64encode(_SVG_SAMPLE).decode() not in text
+
+    from octoever.utils.doc_export import _html
+    frag = _html([("image", "流程图", _SVG_SAMPLE)], "", img_width=PDF_IMG_WIDTH)
+    assert f"width='{PDF_IMG_WIDTH}'" in frag
+
+
+@pytest.mark.skipif(not _chromium_ready(), reason="本机没有 chromium（矢量渲染要真浏览器）")
+async def test_mermaid_vector_render_is_svg_without_foreign_object():
+    """两个关键形状：
+
+    ① 产物是 **SVG**（以 `<svg` 开头），不是 PNG；
+    ② **没有 `<foreignObject>`** —— 默认 `htmlLabels:true` 会把节点文字塞进去，
+       PNG 那条是截图所以看不出来，但 SVG 当 `<img>` 塞进 PDF 时那部分字**整块消失**。
+    """
+    from octoever.utils.mermaid_render import close as close_browser
+    from octoever.utils.mermaid_render import render_all
+
+    md = "```mermaid\nflowchart LR\n  A[数据接入] --> B[指标计算]\n```\n"
+    try:
+        out = await render_all(md, vector=True)
+    finally:
+        await close_browser()
+    assert len(out) == 1
+    svg = next(iter(out.values())).decode("utf-8")
+    assert svg.lstrip().startswith("<svg")
+    assert "foreignObject" not in svg
+    assert "数据接入" in svg
+
+
+@pytest.mark.skipif(not _chromium_ready(), reason="本机没有 chromium（倍率要真截图）")
+async def test_a_higher_scale_really_means_more_pixels():
+    """倍率是 dpi 的分母 ⇒ 4 倍的 PNG 必须**真的**是 2 倍的像素。
+
+    这条用一个字面量 `scale` 验证渲染层；"哪个格式该用 4"由
+    `test_agent_file_export.py::test_office_formats_ask_for_four_times_the_raster` 钉。
+    """
+    from octoever.utils.doc_export import _png_size
+    from octoever.utils.mermaid_render import close as close_browser
+    from octoever.utils.mermaid_render import render_all
+
+    md = "```mermaid\nflowchart LR\n  A[数据接入] --> B[指标计算]\n```\n"
+    try:
+        two = await render_all(md, scale=2)
+        four = await render_all(md, scale=4)
+    finally:
+        await close_browser()
+    w2, h2 = _png_size(next(iter(two.values())))
+    w4, h4 = _png_size(next(iter(four.values())))
+    assert abs(w4 - 2 * w2) <= 4 and abs(h4 - 2 * h2) <= 4, (w2, h2, w4, h4)
+
+
+@pytest.mark.skipif(not _chromium_ready(), reason="本机没有 chromium（矢量打印要真浏览器）")
+async def test_pdf_from_a_vector_diagram_has_no_raster_image():
+    """🔴 真正的判据是**出件之后**：PDF 里那张图必须是矢量。
+
+    `get_images()==0` + `get_drawings()>0` + 标签可选中 —— 三条缺一不可：
+    栅格图进 PDF 也是"能看见"，只是放大就糊（用户报的原话）。
+    """
+    pymupdf = pytest.importorskip("pymupdf")
+
+    from octoever.utils.doc_export import export_async
+    from octoever.utils.mermaid_render import close as close_browser
+    from octoever.utils.mermaid_render import render_all
+
+    md = ("# 图\n\n```mermaid\nflowchart LR\n  A[数据接入] --> B[指标计算]\n```\n")
+    try:
+        images = await render_all(md, vector=True)
+        data = await export_async(md, "pdf", title="图", images=images)
+    finally:
+        await close_browser()
+    assert data[:5] == b"%PDF-"
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    try:
+        page = doc[0]
+        assert page.get_images() == []          # 不是位图
+        assert len(page.get_drawings()) > 0     # 有矢量路径
+        text = page.get_text()
+        # 标签是**真文字**（可选中），不是描出来的曲线。
+        # ⚠️ 别拿 `数据接入` 当判据：本机 chromium 的 ToUnicode 表把 `入` 映射成
+        # `⼊`（U+2F0A 康熙部首），向量里是对的、复制出来是兼容字符 ——
+        # 那是字体子集的老毛病，与"有没有字"无关。取一段不带该字的标签来判。
+        assert "指标计算" in text
+    finally:
+        doc.close()
+
+
+# ═══════════════════════════════════════════════════════════
+#  🆕 长图（png）—— 2026-11-07
+# ═══════════════════════════════════════════════════════════
 
 
 def test_png_is_a_declared_format_and_the_sync_entry_points_at_the_async_one():

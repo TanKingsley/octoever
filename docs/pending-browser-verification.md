@@ -1,3 +1,96 @@
+471. 🆕 **docx / pptx 里的 Mermaid 图提到 4 倍位图（2026-11-11 用户：「只做 docx /
+     pptx 提到 4× 位图」）—— 已改，未用真 Word / PowerPoint 打开看过**：
+     根因是**倍率就是 dpi 的分母**：docx 把图按 **6 英寸**宽摆、pptx 按 **11.89 英寸**
+     （版心宽）摆，像素不跟着变 ⇒ 2 倍图（实测一张 1200 字体的流程图 = 600×60 px）
+     只有 **docx 100 dpi / pptx 50 dpi**。改后实测 **200 / 101 dpi**，文件 6.6KB→13.1KB。
+     落点：`mermaid_render.OFFICE_SCALE=4` + `scale_for(fmt)`（**唯一一处**判"谁用 4 倍"，
+     ⛔ 别在调用点写字面量）；`render_all(..., scale=)` 透传到 `device_scale_factor`；
+     三个调用点（`_file_export` / `_report_generate` / `runner._deliver`）都改成
+     `scale=scale_for(fmt)`。pdf / html 走 SVG，倍率只影响 `<img>` 内联尺寸 ⇒ 保持 2。
+     png 长图也保持 2（它是**屏上看**的，翻倍只让文件变大）。
+     ⚠️ **数据图表（`chart_render`）不用改**：它按 900 CSS px 出 2 倍图 = 1800 px，
+       放到 6 英寸上是 **300 dpi**，本来就够。
+     装置：`test_office_formats_ask_for_four_times_the_raster`（钉**调用参数**：
+     docx/pptx = 4 且 vector=False，pdf/html = 2 且 vector=True）+
+     `test_a_higher_scale_really_means_more_pixels`（真 chromium，4 倍宽度必须是 2 倍）；
+     `test_doc_export.py`+`test_agent_file_export.py` **70 passed**、
+     `test_report_schedule.py`+`test_report_preview.py`+`test_chart_render.py` **56 passed**。
+     🔴 **改了 3 个 `.py`**（`utils/mermaid_render.py`、`agent/tools.py`、
+        `report/runner.py`）⇒ **必须重启 :8000**。
+     ⇒ 真机要看（导出一份带流程图的 docx 与 pptx）：
+       ① Word 里放大到 200%、打印预览里图里的字不发虚（旧版这里会糊）；
+       ② PowerPoint 放映/编辑时图清晰，且**版式没变**（仍是铺满版心、居中）；
+       ③ 文件大小从 6.6KB 涨到 ~13KB 属正常（每张图翻 4 倍像素）。
+
+470. 🆕 **导出的 Mermaid 图：PDF 糊、HTML 报「渲染引擎加载失败」（2026-11-11 用户报
+     「pdf 里面 1 张 Mermaid 图已渲染成图片并嵌入文件，但是发现特别模糊；也试过生成
+     html，但是显示：未能渲染流程图（渲染引擎加载失败，可能无网络或 CDN 不可达）」）
+     —— 已修，未在真浏览器复看导出件**：
+     ① **Mermaid 没有专属二进制格式**，它的原生格式是 `.mmd` = 一段纯文本（`graph LR` /
+        `flowchart TD` 那种）；"图片"只是渲染产物（SVG / PNG）。本仓导出件里那张是
+        **服务端用 headless chromium 现渲**的，不依赖读者的网络。
+     ② **PDF 模糊的根因不是倍率小，是栅格进了 PDF**：`_render_one` 出的是 CSS 盒子
+        2 倍 PNG，而 `doc_export.PDF_IMG_WIDTH=480`（≈127mm）把它**放大**摆 ⇒ 实际
+        ~120 dpi，一放大就糊。改法：`render_all(content, vector=True)` 出 **SVG**，
+        `<img src="data:image/svg+xml;…">` 交给 chromium 打印 ⇒ 矢量化。
+        实测同一页 `get_images()==0` / `get_drawings()==16`，标签是**可选中真文字**。
+        ⚠️ docx / pptx / xlsx 只收位图 ⇒ 那三档仍走 PNG（`vector` 由调用方按格式选）。
+     ③ HTML 那句「未能渲染流程图（渲染引擎加载失败…）」**不是本仓产的**：全仓 grep 零命中；
+        本仓的 HTML 演示稿（`_write_html_deck`）不含 mermaid JS、不引 CDN，图是 data URI
+        内嵌的。那段 HTML 是**模型自己写的页面**（里面引了 CDN `<script>`，离线/被拦就
+        报这句）⇒ 要图就用平台的「导出 HTML」，别让模型手写页面。
+     ④ 两个必须写死的形状：`_img_mime` 按**魔数**认 SVG（写错 mime ⇒ 浏览器一个像素都
+        不画且不报错）；SVG 序列化时把 CSS 盒子尺寸 ×2 写进 `width`/`height`
+        （否则 `width="100%"` 当 `<img>` 时退回 300×150，与 PNG 相比突然缩一半）；
+        `htmlLabels:false` 必须在 mermaid config **根级**（否则节点字在 `<foreignObject>`
+        里，SVG 当 `<img>` 进 PDF 时**整块消失**）。
+     装置：`tests/test_doc_export.py` 新增 4 条（mime 魔数 / 演示稿 data URI + PDF `width` /
+     矢量渲染无 `foreignObject` / PDF 无位图且标签可选中），
+     `test_doc_export.py`+`test_agent_file_export.py` **68 passed**、
+     `test_report_schedule.py`+`test_report_preview.py` **49 passed**、
+     `test_chart_render.py` **7 passed**。
+     ⚠️ 已知小瑕疵：本机 chromium 的 ToUnicode 把 `入` 映射成 `⼊`（U+2F0A 康熙部首），
+        向量正确、复制出来是兼容字符 —— 字体子集老毛病，用例已避开该字。
+     🔴 **改了 4 个 `.py`**（`utils/mermaid_render.py`、`utils/doc_export.py`、
+        `agent/tools.py`、`report/runner.py`）⇒ **必须重启 :8000**。
+     ⇒ 真浏览器要看（导出「文件」屏里那份 PDF / HTML 演示稿）：
+       ① PDF 放大到 400% 图仍清晰、边线不发虚（旧版这里会糊成一片）；
+       ② 演示稿里那张图的**大小与改动前一致**（不是突然缩一半或撑破版心）；
+       ③ 图里中文标签能选中复制；深色主题下导出件仍是白底（导出件不跟主题）；
+       ④ docx / pptx 仍能出图（那两条还是 PNG，别被这次改动带坏）。
+
+469. 🆕 **「文件」屏预览里的 markdown 排版（2026-11-11 用户问：「markdown 无法正常渲染
+     出来是吗，因为我预览了下，样式不是特别好」）—— 已修，未在真浏览器复看**：
+     先答问题：**渲染没坏**——`.pv-md` 那份 HTML 是 `lib/md.js`（marked + DOMPurify）出的，
+     标题 / 列表 / 表格 / 代码块 / 引用一个不少。坏的是 CSS：正文排版那组规则原先**只挂**
+     `.answer .md`（对话屏），预览这一屏一条都没有 ⇒ 退回浏览器默认：h1~h3 是 2em/1.5em
+     （比 12px 正文大三倍）、全局 `*{margin:0;padding:0}` 把 `ul` 的行首符号和缩进一起清掉
+     （列表变成几行裸字）、表格没有框线和表头底、代码块与引用没有底色、块与块之间零间距。
+     修法：`agent.css` 里那组规则改成**选择器列表**，`.answer .md` 与 `.pv-md` 同时在场
+     （补了一条 `hr`）—— 两屏共用一份，⛔ 不是给预览再抄一份。
+     结构检查新增 Ⓕ89（`filesview_struct_check.js` 144→**145**，四处计数同步 **2040**）；
+     变异 **F88**（表格那条摘掉 `.pv-md`）**如期红**、逐字节还原后复跑全绿；
+     `test_agent_css_scale.py` **22 passed**；`run_all.js` 28 份 / 2040 全绿；
+     纯 CSS ⇒ 无需 build / 无需重启。
+     ⇒ 真浏览器要看（1440×900，深浅两主题；文件屏点开一份 `.md`）：
+       ① 标题 15px、块间 10px 间距，列表有行首符号、表格有框线与表头底；
+       ② 代码块有浅底 + 边框、引用有左侧竖线；
+       ③ 深色下表格表头底与代码块底**与卡片底可辨**（⛔ 不是同色静默消失）；
+       ④ 对话屏的回答正文**观感不变**（这组规则与它共用，改的是选择器不是值）。
+
+468. 🆕 **「文件」屏左栏行被压扁（2026-11-11 用户报：「所有文件都挤在当前页，每块不断
+     压缩高度，没有下滑」）—— 已修，未在真浏览器复看**：
+     `src/octoever/static/css/agent.css` 的 `.fl-row` 增加 `flex:none`。
+     根因：`.fl-rows` 是**列向 flex**，子项默认 `flex-shrink:1` ⇒ 放不下时浏览器先压行高、
+     永不溢出 ⇒ `overflow-y:auto` 没有东西可滚，写死的 `height:60px` 只在"装得下"时成立。
+     结构检查新增 Ⓕ88（`filesview_struct_check.js` 143→**144**，四处计数同步 **2039**）；
+     变异 **F87**（删掉 `flex:none`）**如期红**、逐字节还原后复跑全绿；
+     `test_agent_css_scale.py` **22 passed**；纯 CSS ⇒ 无需 build / 无需重启。
+     ⇒ 真浏览器要看（1440×900，深浅两主题，文件数 > 一屏）：
+       ① 左栏每块保持 60px 等高、列表内部出现纵向滚动条，页面本身不被顶长；
+       ② 滚到底能看到最后一份，右栏预览不跟着动；
+       ③ 窄屏（≤1080px）折成一栏后仍按内容排、整页滚，行不被压扁。
+
 467. 🆕 **「知识库管理」页头与大盘/标注队列对齐（2026-11-09；未在真浏览器看过）**：
      `src/octoever/static/docs.html` + `src/octoever/static/js/docs-page.js`。
      · 页头从"56px + 居中标题 + 带描边胶囊『返回工作台』"改成与「监控大盘」「NL2SQL

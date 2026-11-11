@@ -3349,7 +3349,7 @@ async def _file_export(args: dict, ctx: ToolCtx, *,
     from ..utils.chart_render import extract_specs as extract_chart_specs
     from ..utils.chart_render import render_all as render_charts
     from ..utils.doc_export import ExportError, export_async, suggested_name
-    from ..utils.mermaid_render import extract_sources, render_all
+    from ..utils.mermaid_render import extract_sources, render_all, scale_for
 
     content = str(args.get("content") or "")
     fmt = str(args.get("format") or "").strip().lower().lstrip(".")
@@ -3400,7 +3400,12 @@ async def _file_export(args: dict, ctx: ToolCtx, *,
             note += (f"\n⚠️ {fmt} 不支持插图：正文里 {len(mermaid_srcs)} 张 Mermaid 图"
                      f"已按源码原样保留。要出图请改用 docx / pdf / pptx。")
         else:
-            mermaid_images = await render_all(content)
+            # 🔴 pdf / html 要**矢量**（SVG）：那两个出口是浏览器排版，栅格图会被
+            # 放大摆进纸面 ⇒ 120 dpi、一放大就糊（用户 2026-11-11 报的就是这条）。
+            # docx / pptx / png 只收位图 ⇒ 仍走 PNG；其中 docx / pptx 的图会被**拉到
+            # 纸面宽**摆 ⇒ 要 4 倍（2 倍实测只有 100 / 50 dpi，见 `scale_for`）。
+            mermaid_images = await render_all(
+                content, vector=fmt in ("pdf", "html"), scale=scale_for(fmt))
             images.update(mermaid_images)
             if not mermaid_images:
                 note += (f"\n⚠️ 正文里有 {len(mermaid_srcs)} 张 Mermaid 图**没有渲染成图片**"
@@ -5147,11 +5152,14 @@ async def _report_generate(args: dict, ctx: ToolCtx) -> str:
     images = dict(built.images or {})
     diagram_note = ""
     if spec.format != "md":
-        from ..utils.mermaid_render import extract_sources, render_all
+        from ..utils.mermaid_render import extract_sources, render_all, scale_for
 
         sources = extract_sources(content)
         if sources:
-            rendered = await render_all(content)
+            # pdf / html 出矢量（同 `_file_export` 那条：栅格进 PDF 一放大就糊）；
+            # docx / pptx 要 4 倍位图（图被拉到纸面宽摆，`scale_for` 是唯一判据）。
+            rendered = await render_all(content, vector=spec.format in ("pdf", "html"),
+                                        scale=scale_for(spec.format))
             images.update(rendered)
             if len(rendered) < len(sources):
                 diagram_note = (f"{len(sources) - len(rendered)} 张示意图没有渲染出来，"

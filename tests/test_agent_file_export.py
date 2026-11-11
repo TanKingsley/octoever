@@ -313,6 +313,38 @@ def test_export_draws_charts_after_the_approval_snapshot_round_trip(sandbox, mon
     assert "✅ 已生成文件" in out, out
 
 
+def test_office_formats_ask_for_four_times_the_raster(sandbox, monkeypatch):
+    """🔴 docx / pptx 的图会被**拉到纸面宽摆**（6 英寸 / 11.89 英寸），像素不跟着变
+    ⇒ 倍率就是 dpi 的分母。2026-11-11 实测 2 倍图：docx 100 dpi、pptx 50 dpi。
+
+    判据是**调用参数**（"谁传了 4 倍"），不是图好不好看 —— 观感那条只能人眼看。
+    ⚠️ pdf / html 走 SVG，倍率只影响 `<img>` 的内联尺寸，保持 2 倍不动。
+    """
+    import asyncio
+
+    from octoever.agent.tools import _file_export
+    from octoever.utils import mermaid_render
+
+    seen: list[dict] = []
+
+    async def _fake_render_all(content, **kw):
+        seen.append(kw)
+        return {}
+
+    # `_file_export` 在**调用时**才 import ⇒ patch 模块属性即可
+    monkeypatch.setattr(mermaid_render, "render_all", _fake_render_all)
+
+    md = "```mermaid\nflowchart LR\n  A-->B\n```\n"
+    for fmt, want_scale, want_vector in (("docx", 4, False), ("pptx", 4, False),
+                                         ("pdf", 2, True), ("html", 2, True)):
+        seen.clear()
+        asyncio.run(_file_export({"content": md, "format": fmt, "title": "图"},
+                                 _ctx(_cid())))
+        assert seen, f"{fmt} 根本没走到 Mermaid 渲染 —— 这条用例就没测到东西"
+        assert seen[0]["scale"] == want_scale, (fmt, seen[0])
+        assert seen[0]["vector"] is want_vector, (fmt, seen[0])
+
+
 def test_exported_docx_parses_back_with_content(sandbox):
     """导出 → 解析 的回路（附件能力的第二半）。⚠️ 需要 docs extras，CI 里是 skip。"""
     pytest.importorskip("docx")

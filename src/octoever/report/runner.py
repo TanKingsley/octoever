@@ -433,11 +433,14 @@ async def generate_report(spec, *, tenant_id: str, username: str,
     images = dict(built.images or {})
     diagram_note = ""
     if spec.format != "md":
-        from ..utils.mermaid_render import extract_sources, render_all
+        from ..utils.mermaid_render import extract_sources, render_all, scale_for
 
         sources = extract_sources(content)
         if sources:
-            rendered = await render_all(content)
+            # pdf / html 出矢量（栅格图进 PDF 会被放大摆上纸面 ⇒ 一放大就糊）；
+            # docx / pptx 要 4 倍位图（图被拉到纸面宽摆，见 `scale_for`）。
+            rendered = await render_all(content, vector=spec.format in ("pdf", "html"),
+                                        scale=scale_for(spec.format))
             images.update(rendered)
             missing = len(sources) - len(rendered)
             if missing:
@@ -507,8 +510,14 @@ async def generate_report(spec, *, tenant_id: str, username: str,
         try:
             from ..agent.attachments import (KIND_CHUNKED, KIND_FULL,
                                              SMALL_TEXT_CHARS, AgentAttachmentStore)
+            # 🔴 那份 PDF 副本**不能直接用 docx 的 PNG**：`images` 里是位图，
+            # 进了 PDF 会被放大摆上纸面（120 dpi，一放大就糊）。docx 原件必须位图、
+            # PDF 副本必须矢量 ⇒ 同一个键再渲一遍 SVG 覆盖掉（键是源码哈希，不会串）。
+            pdf_images = dict(images)
+            if sources:
+                pdf_images.update(await render_all(content, vector=True))
             pdf_data = await export_async(content, "pdf", title=built.title,
-                                          images=images, theme=theme)
+                                          images=pdf_images, theme=theme)
             pdf_name = suggested_name(built.title, "pdf")
             pdf_id = AgentAttachmentStore(tenant_id, username, conv_id).store(
                 data=pdf_data, filename=pdf_name, ext="pdf",

@@ -601,17 +601,43 @@ input,select,textarea,button{font-family:inherit}
 /* ── 答案区（markdown）── */
 .answer{background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius);padding:14px 18px;font-size:13px;line-height:1.9;word-break:break-word}
 .answer.pending{border-style:dashed;color:var(--c-text-muted)}
-.answer .md>*+*{margin-top:10px}
-.answer .md h1,.answer .md h2,.answer .md h3{font-size:15px;font-weight:700;margin-top:14px}
-.answer .md ul,.answer .md ol{padding-left:22px}
-.answer .md li{margin:3px 0}
-.answer .md code{font-family:var(--font-mono);font-size:12px;background:var(--c-surface-alt);padding:1.5px 5px;border-radius:var(--radius-code);border:1px solid var(--c-border-light)}
-.answer .md pre{background:var(--c-surface-alt);border:1px solid var(--c-border-light);border-radius:var(--radius-xs);padding:10px 12px;overflow-x:auto}
-.answer .md pre code{background:none;border:none;padding:0;font-size:12px;line-height:1.6}
-.answer .md table{border-collapse:collapse;font-size:12px;width:100%}
-.answer .md th,.answer .md td{border:1px solid var(--c-border);padding:5px 9px;text-align:left}
-.answer .md th{background:var(--c-surface-alt);font-weight:600}
-.answer .md blockquote{border-left:3px solid var(--c-border);padding-left:12px;color:var(--c-text-secondary)}
+/* 🆕 2026-11-11：markdown 正文的排版**两屏共用一份** —— 对话屏 `.answer .md` 与
+   「文件」屏预览 `.pv-md`（`FilesView.vue:301`，两边走的是同一个 `lib/md.js`）。
+   此前只有对话那一半有这组规则，预览那边**一条都没有** ⇒ 渲染出来的是浏览器默认：
+   h1~h3 掉回 2em / 1.5em（比 12px 正文大三倍）、`*{margin:0;padding:0}` 把 `ul` 的缩进
+   连同行首符号一起清掉（列表变成几行裸字）、表格没有框线和表头底、`blockquote` 与
+   代码块没有底色、块与块之间没有间距。用户看到的「markdown 样式不是特别好」就是这组
+   缺失，**不是渲染没跑**（`v-html` 里 HTML 一条不少）。
+   🔴 两屏**必须同一份**：各写一份的代价是漂移（预览的 h2 迟早和对话不同档），而漂移在
+   屏上看着都"渲染得好好的"。⚠️ 字号 / 行高 / 圆角仍从共享壳的档位里挑
+   （`tests/test_agent_css_scale.py`）。
+   ⚠️ 标题那一条**刻意写成选择器列表**（⛔ 别收成 `:is()`）：`agentstats_struct_check.js`
+   的跨屏 h2 断言按选择器**逐字**排除 `.answer .md h2`（内容样式，15px），列表形态下
+   这条整条仍在排除名单里；收进 `:is()` 就只剩 `.pv-md h2`，那条断言会当场红。 */
+.answer .md>*+*,
+.pv-md>*+*{margin-top:10px}
+.answer .md h1,.answer .md h2,.answer .md h3,
+.pv-md h1,.pv-md h2,.pv-md h3{font-size:15px;font-weight:700;margin-top:14px}
+.answer .md ul,.answer .md ol,
+.pv-md ul,.pv-md ol{padding-left:22px}
+.answer .md li,
+.pv-md li{margin:3px 0}
+.answer .md code,
+.pv-md code{font-family:var(--font-mono);font-size:12px;background:var(--c-surface-alt);padding:1.5px 5px;border-radius:var(--radius-code);border:1px solid var(--c-border-light)}
+.answer .md pre,
+.pv-md pre{background:var(--c-surface-alt);border:1px solid var(--c-border-light);border-radius:var(--radius-xs);padding:10px 12px;overflow-x:auto}
+.answer .md pre code,
+.pv-md pre code{background:none;border:none;padding:0;font-size:12px;line-height:1.6}
+.answer .md table,
+.pv-md table{border-collapse:collapse;font-size:12px;width:100%}
+.answer .md th,.answer .md td,
+.pv-md th,.pv-md td{border:1px solid var(--c-border);padding:5px 9px;text-align:left}
+.answer .md th,
+.pv-md th{background:var(--c-surface-alt);font-weight:600}
+.answer .md blockquote,
+.pv-md blockquote{border-left:3px solid var(--c-border);padding-left:12px;color:var(--c-text-secondary)}
+.answer .md hr,
+.pv-md hr{border:0;border-top:1px solid var(--c-border)}
 
 /* ── 对话里的 Mermaid 图（`frontend-agent/src/lib/mermaid.js`，2026-10-23）──
    外壳沿用代码块的底与边框：图是从那个代码块**原地**换出来的，视觉上不该跳一下。
@@ -3719,8 +3745,15 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
    ① `flex-wrap:nowrap`（见下面 `.fl-split .fl-row` 那条 —— 折行后按钮占第二行，
       60px 装不下）；② 状态是**徽标**、与文件名同一行（模板里那两个 `v-if` 已搬进 `.fl-top`）。
    `overflow:hidden` 是兜底：宁可截一点，也不让一行撑破 60px 把邻居挤歪。 */
+/* 🔴🔴 2026-11-11 `flex:none`（用户报：「文件一多所有块都挤在当前页、每块不断变矮，
+   没有下滑」）：`.fl-rows` 是**列向 flex**，子项的默认 `flex-shrink:1` 会在放不下时
+   先压行高 —— 于是 `height:60px` 只在"装得下"时才是 60px，多了就一起变矮，
+   而 `overflow-y:auto` 永远等不到溢出（**没有任何滚动条**）。
+   ⇒ 行必须**不可伸缩**，让列表按 60px 溢出、由 `.fl-split .fl-rows` 自己滚。
+   ⛔ 别改成 `min-height`（只抬不压，等高还是空话，见下面那条注释）。 */
 .fl-row{display:flex;align-items:center;gap:var(--space-3);padding:6px 12px;height:60px;
   overflow:hidden;
+  flex:none;
   border:1px solid var(--c-border);border-radius:var(--radius-sm);background:var(--c-surface)}
 .fl-ico{flex-shrink:0;color:var(--c-text-muted);display:inline-flex}
 /* 🔴🔴 `!important` **必须有**：`components/icons.js` 的 `I()` 往每个 `<svg>` 上发的是

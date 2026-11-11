@@ -1,4 +1,18 @@
-"""Mermaid 源码 → PNG —— 报告出图的**可选**后端。
+"""Mermaid 源码 → 图片（PNG 或 SVG）—— 报告出图的**可选**后端。
+
+## 为什么有两个产物（🆕 2026-11-11）
+
+用户报「PDF 里那张 Mermaid 图特别模糊」。根因不是倍率写小了，是**栅格进了 PDF**：
+`_render_one` 的 PNG 是 CSS 盒子的 2 倍图，而 PDF 把它按 480 CSS px（≈127mm）摆，
+小图被**放大**到 1.6 倍 ⇒ 实际只有 ~120 dpi，一放大就糊。
+
+⇒ `vector=True` 时改出 **SVG**：`<img src="data:image/svg+xml;…">` 交给 chromium
+打印，出来的是**矢量**（实测：PDF 里 `get_images()==0`、`get_drawings()==20`，
+中文标签还能被选中复制）。代价见 `_render_one` 那条 `htmlLabels` 注释。
+
+⛔ **不能一律换 SVG**：docx（python-docx）、pptx（python-pptx）、xlsx（openpyxl）
+都只收位图 ⇒ 那几个格式继续用 PNG，由调用方按目标格式选（见 `render_all` 的
+`vector` 形参）。
 
 ## 为什么复用 playwright，而不是装 mermaid-cli
 
@@ -47,6 +61,23 @@ _MERMAID_RE = re.compile(r"^[ \t]*(```+)[ \t]*mermaid[ \t]*\n(.*?)^[ \t]*\1[ \t]
 
 #: 单张图的渲染预算。超过就降级成代码块 —— 一张图画不出来，不该让整次导出失败。
 RENDER_TIMEOUT = 8.0
+
+#: 位图倍率（`device_scale_factor`）。**默认 2**：屏上看 / 长图那条都够。
+DEFAULT_SCALE = 2
+
+#: docx / pptx 用 4 倍。这两个出口把图**拉到纸面/版心宽度**摆（docx 6 英寸、
+#: pptx 11.89 英寸），像素不会跟着变 ⇒ 倍率直接就是 dpi 的分母。2026-11-11 实测
+#: 一张 600×60 px 的流程图：2 倍时 docx 只有 **100 dpi**、pptx 只有 **50 dpi**
+#: （投屏 / 打印都糊）。4 倍 ⇒ 200 / 100 dpi，成本只是这几张图的字节数。
+#: ⚠️ 长图（png）与 xlsx 不用这个值：前者是**屏上看**的，翻倍只让文件变大；
+#: 后者不插图。
+OFFICE_SCALE = 4
+
+
+def scale_for(fmt: str) -> int:
+    """目标格式 → 位图倍率。唯一一处判"谁该用 4 倍"，⛔ 别在调用点各写一遍。"""
+    return OFFICE_SCALE if (fmt or "").strip().lower().lstrip(".") in ("docx", "pptx") \
+        else DEFAULT_SCALE
 
 #: 一次导出的**总**渲染预算。🔴 `file_export` 的工具超时是 30s（`agent_tool_kb_timeout`），
 #: 渲染是串行的 ⇒ 没有这条闸门，第 4 张图起就可能把整次导出撞成「工具超时」，
@@ -135,9 +166,10 @@ async def _launch():
     return _browser
 
 
-async def _render_one(browser, source: str) -> bytes | None:
+async def _render_one(browser, source: str, *, vector: bool = False,
+                      scale: int = DEFAULT_SCALE) -> bytes | None:
     page = await browser.new_page(viewport={"width": 1280, "height": 900},
-                                  device_scale_factor=2)   # 2 倍图，导出件里不糊
+                                  device_scale_factor=scale)   # 位图倍率见 `OFFICE_SCALE`
     try:
         await page.set_content(_PAGE)
         await page.add_script_tag(path=str(MERMAID_JS))
@@ -146,7 +178,17 @@ async def _render_one(browser, source: str) -> bytes | None:
         await page.evaluate(
             """async () => {
                 mermaid.initialize({startOnLoad: false, theme: 'default',
-                                    securityLevel: 'strict'});
+                                    securityLevel: 'strict',
+                                    // 🔴 只在 SVG 那条路上起作用，但**必须写根级**：
+                                    // 默认 `htmlLabels:true` 把节点文字塞进
+                                    // `<foreignObject>`（真 HTML）。PNG 那条是**截图**，
+                                    // foreignObject 照得下来；而 SVG 一旦被当成
+                                    // `<img>` 塞进 PDF，foreignObject 里的字在打印时
+                                    // **整块消失**（画布会被判跨源，chromium 干脆不画）。
+                                    // ⇒ 与前端 `lib/mermaid.js` 的下载按钮同一条坑。
+                                    htmlLabels: false,
+                                    flowchart: {htmlLabels: false},
+                                    class: {htmlLabels: false}});
                 await mermaid.run({nodes: [document.getElementById('m')]});
             }"""
         )
@@ -155,7 +197,25 @@ async def _render_one(browser, source: str) -> bytes | None:
             # 语法错误时 mermaid 会在 div 里插一段 error 文本、不产 svg
             logger.warning("mermaid 未产出 svg（源码可能有语法错误）：%s", source[:120])
             return None
-        return await el.screenshot()
+        if not vector:
+            return await el.screenshot()
+        # 🔴 SVG 的根是 `width="100%"`（mermaid 的默认）—— 当成 `<img>` 时没有父容器可依，
+        # 内联尺寸会退回 300×150 再把整张图**裁掉**。⇒ 必须把 CSS 盒子的实际尺寸
+        # 写死成 `width`/`height` 属性（与前端 `toBlobUrl` 同一个理由、同一套写法）。
+        # ⚠️ 乘 `scale` 是为了和 PNG 那条的**观感尺寸**对齐：截图是 scale 倍图，`<img>`
+        # 按像素尺寸摆 ⇒ 一张 300 CSS px 宽的图在 deck / 长图里显示成 600px（scale=2）。
+        # SVG 若写 300，同一个位置会**突然变成一半大**（html 演示稿尤其明显）。
+        svg = await page.evaluate(
+            """scale => {
+                const el = document.querySelector('#m svg');
+                const r = el.getBoundingClientRect();
+                const c = el.cloneNode(true);
+                c.setAttribute('width', String(Math.ceil(r.width) * scale));
+                c.setAttribute('height', String(Math.ceil(r.height) * scale));
+                return c.outerHTML;
+            }""", scale
+        )
+        return svg.encode("utf-8") if svg else None
     finally:
         try:
             await page.close()
@@ -163,8 +223,16 @@ async def _render_one(browser, source: str) -> bytes | None:
             logger.warning("mermaid 页面关闭失败：%s", type(e).__name__)
 
 
-async def render_all(content: str, *, timeout: float = RENDER_TIMEOUT) -> dict[str, bytes]:
-    """正文里所有 Mermaid 块 → `{mermaid_key(源码): PNG 字节}`。
+async def render_all(content: str, *, timeout: float = RENDER_TIMEOUT,
+                     vector: bool = False,
+                     scale: int = DEFAULT_SCALE) -> dict[str, bytes]:
+    """正文里所有 Mermaid 块 → `{mermaid_key(源码): PNG 或 SVG 字节}`。
+
+    `vector=True` ⇒ 出 **SVG**（只有 pdf / html 该用：那两个出口是浏览器排版，
+    `<img>` 里的 SVG 会被打成矢量，放大不糊）；默认出 PNG（docx / pptx / xlsx /
+    长图只能收位图，见模块头）。`scale` 是位图倍率，按目标格式用 `scale_for(fmt)`
+    取（docx/pptx = 4，其余 = 2），⛔ 别在调用点写字面量。
+    ⚠️ 键不变（`mermaid_key(源码)`）⇒ 两个产物可以用同一份 `images` 字典互不干扰地覆盖。
 
     **永不抛**：不可用 / 单图失败 / 超时 ⇒ 该图不进结果，调用方原样保留源码。
     这是"工具永不抛、把原因写成句子"那条约定在渲染层的落法。
@@ -191,7 +259,9 @@ async def render_all(content: str, *, timeout: float = RENDER_TIMEOUT) -> dict[s
                                TOTAL_BUDGET, len(sources) - idx)
                 break
             try:
-                png = await asyncio.wait_for(_render_one(browser, src), timeout=timeout)
+                png = await asyncio.wait_for(
+                    _render_one(browser, src, vector=vector, scale=scale),
+                    timeout=timeout)
             except asyncio.TimeoutError:
                 logger.warning("mermaid 渲染超时（%ss），该图降级为代码块：%s",
                                timeout, src[:80])

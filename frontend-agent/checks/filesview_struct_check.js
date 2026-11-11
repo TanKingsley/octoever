@@ -1310,6 +1310,31 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
       + '少了它窄屏会挤成一排，⛔ 不是"白折行"）。变异见 F29 / F30 / F31 / F32 / F33。')
   }
 
+  /* ①b markdown 正文的排版：预览与对话**共用同一条规则**（🆕 2026-11-11）
+     🔴 用户报「预览了下，样式不是特别好」—— **渲染是好的**（`v-html` 里 HTML 一条不少），
+     缺的是 CSS：排版那一组规则原先只挂 `.answer .md`，预览这边退回浏览器默认（h1~h3
+     2em、`*{margin:0;padding:0}` 把 `ul` 的行首符号和缩进一起清掉、表格无框线、代码块
+     无底色、块间无间距）。⇒ 现在每条排版规则的选择器列表里都带 `.pv-md`。
+     ⚠️ 只挑**正文排版**那组（`.mmd*` 是对话屏独有的图、`.ech*` 只随 `done` 帧给对话屏），
+     ⛔ 别要求那两组也带 `.pv-md`；判据是"`.answer .md` 出现时 `.pv-md` 也得在"。
+     ⚠️ 标题那条**可以**继续写成选择器列表（`:is(.answer .md,.pv-md) h1` 也能过这条），
+     但 `agentstats_struct_check.js` 的跨屏 h2 断言认的是**逐字**的 `.answer .md h2` ——
+     收进 `:is()` 会让那条当场红（见 agent.css 那段注释）。变异见 F88。 */
+  {
+    const mdRules = [...cssCode.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+      .map(m => m[1])
+      .filter(sel => /\.answer \.md/.test(sel) && !/\.mmd|\.ech/.test(sel))
+    const missing = mdRules.filter(sel => !/\.pv-md/.test(sel))
+      .map(sel => sel.trim().replace(/\s+/g, ' ').slice(0, 48))
+    assert(mdRules.length >= 11 && missing.length === 0,
+      'Ⓕ89 🔴🔴 markdown 正文的那组排版规则（间距 / 标题 / 列表 / 行内码 / 代码块 / 表格 / '
+      + '表头 / 引用 / 分隔线）**必须两屏共用一份**：每条带 `.answer .md` 的规则的选择器里'
+      + '也要有 `.pv-md`（`FilesView` 预览那个 `v-else` 的元素）。少了它，预览退回'
+      + '浏览器默认字号与零间距 —— 渲染没坏、界面不报错，只是"样式不是特别好"。'
+      + '（实得 排版规则 ' + mdRules.length + ' 条、缺 `.pv-md` 的：'
+      + JSON.stringify(missing) + '）')
+  }
+
   /* ② PDF 走同源 inline URL、图片走 blob（⛔ 裸下载端点不许上 src；⛔ 这一屏不自己 fetch） */
   /* ⚠️ `b` 已经过 `flat()` ⇒ 这里**没有换行**可用，两段之间只剩一个空格
      （写成 `\n` 的版本会**恒不匹配** ⇒ `pdfSeg` 恒为空串 ⇒ 本条恒红）。
@@ -1791,6 +1816,17 @@ const cssCode = cssRaw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '
     + '折行则把「下载 / 删除」推到第二行，60px 装不下、被 `overflow:hidden` 裁掉'
     + '（表现是"删除"整颗消失，而这一屏看着只是挤）。'
     + `（实得 .fl-row=${JSON.stringify(rowRule)} / 折行=${JSON.stringify(splitRowRule)}）`)
+
+  /* 🆕 2026-11-11 🔴🔴 行**不许被压扁**（用户报：「文件一多，所有文件都挤在当前页、
+     每一块不断变矮，没有下滑」）。`.fl-rows` 是列向 flex，子项默认 `flex-shrink:1`
+     ⇒ 放不下时浏览器先压行高、永不溢出 ⇒ `overflow-y:auto` 没有东西可滚，
+     60px 的等高只剩"装得下的时候"成立。判据必须落在**可伸缩性**上，
+     ⛔ 不是再测一次 `height`（那个值写死时也一直对）。 */
+  assert(/flex\s*:\s*none/.test(rowRule) || /flex-shrink\s*:\s*0/.test(rowRule),
+    'Ⓕ88 🔴🔴 `.fl-row` 必须 `flex:none`（或 `flex-shrink:0`）—— 列向 flex 里子项默认'
+    + '会被压缩：文件一多，每一块先变矮、列表永不溢出，`overflow-y:auto` 形同不存在'
+    + '（用户看到的正是"整个页面挤满、没有下滑换页"）。'
+    + `（实得 .fl-row=${JSON.stringify(rowRule)}）`)
 
   assert(/flex-direction\s*:\s*column/.test(ruleOf('.fl-main'))
     && /justify-content\s*:\s*center/.test(ruleOf('.fl-main'))
@@ -3090,5 +3126,19 @@ const MUTATIONS = [
    [['.fl-share-opts .tk-btn.on{',
      '.fl-share-opts .tk-btn.on-x{']],
    'Ⓕ87 🔴🔴'],
+
+  ['F87 🔴🔴 行允许被压缩（文件一多，每块先变矮、列表永不溢出、没有滚动条 —— '
+   + '用户报"全部挤在当前页、没有下滑"）',
+   '../src/octoever/static/css/agent.css',
+   [['  overflow:hidden;\n  flex:none;\n',
+     '  overflow:hidden;\n']],
+   'Ⓕ88 🔴🔴'],
+
+  ['F88 🔴🔴 预览的 markdown 排版掉回浏览器默认（表格那条不再带 `.pv-md` ⇒ 预览里 '
+   + '表格没框线、标题 2em、列表没行首符号 —— 渲染没坏、界面不报错）',
+   '../src/octoever/static/css/agent.css',
+   [['.answer .md table,\n.pv-md table{border-collapse:collapse;font-size:12px;width:100%}',
+     '.answer .md table{border-collapse:collapse;font-size:12px;width:100%}']],
+   'Ⓕ89 🔴🔴'],
 
 ]

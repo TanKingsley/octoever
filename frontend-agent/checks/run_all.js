@@ -5,7 +5,7 @@
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
  * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十八个**脚本是这半个前端
- * **唯一**的真检查（合计 **2038** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * **唯一**的真检查（合计 **2040** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -658,6 +658,19 @@
  *    🆕 2026-11-07「时长档点击没反应 + 分享管理不同步」：`filesview_struct_check.js`
  *    141→**142**（Ⓕ87 —— `.tk-btn` 全仓**没有通用 `on` 规则**，分享浮层不自己写一条，
  *    点档位只在内存里换值、屏上一像素不动）；变异 **+1**（F86）⇒ 138 条。合计 **2004→2005**。
+ *    🆕 2026-11-11「文件一多，全部挤在当前页」：用户原话「所有文件都挤在当前页，每块
+ *    不断压缩高度，没有下滑」—— `.fl-rows` 是**列向 flex**，子项默认 `flex-shrink:1`
+ *    ⇒ 放不下时先压行高、永不溢出，`overflow-y:auto` 没有东西可滚。
+ *    `filesview_struct_check.js` 143→**144**（Ⓕ88 —— `.fl-row` 必须 `flex:none`
+ *    或 `flex-shrink:0`；⛔ 别再测 `height`，那个值写死时也一直对）；
+ *    变异 **+1**（F87）⇒ 合计 **2038→2039**。
+ *    🆕 2026-11-11「预览里的 markdown 样式不好」：用户原话「我想知道目前 markdown 无法
+ *    正常渲染出来是吗，因为我预览了下，样式不是特别好」—— **渲染是好的**，缺的是 CSS：
+ *    排版那组规则原先只挂 `.answer .md`，`.pv-md` 一条都没有 ⇒ h1~h3 掉回 2em、
+ *    `*{margin:0;padding:0}` 把 `ul` 的行首符号和缩进一起清掉、表格无框线、代码块无底色。
+ *    `filesview_struct_check.js` 144→**145**（Ⓕ89 —— 每条正文排版规则的选择器列表里
+ *    `.answer .md` 与 `.pv-md` **必须同时在场**；`.mmd*`/`.ech*` 两组排除在外）；
+ *    变异 **+1**（F88 表格那条摘掉 `.pv-md`）⇒ 145 条。合计 **2039→2040**。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')
@@ -968,7 +981,7 @@ const EXPECTED = {
   'agentconfig_render_smoke_check.js': 6,
   'eval_render_smoke_check.js': 8,
   'conversationlist_struct_check.js': 62,
-  'filesview_struct_check.js': 143,
+  'filesview_struct_check.js': 145,
   'filesview_render_smoke_check.js': 11,
   'sheetpreview_smoke_check.js': 18,
   'voice_input_struct_check.js': 19,

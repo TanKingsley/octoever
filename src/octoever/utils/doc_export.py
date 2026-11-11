@@ -225,7 +225,12 @@ def chart_key(source: str) -> str:
 
 
 def _img_mime(data: bytes) -> str:
-    """按魔术字节认图片类型。⛔ 不引入 Pillow —— 只为加一个 `<img>` 的 mime 不值当。"""
+    """按魔术字节认图片类型。⛔ 不引入 Pillow —— 只为加一个 `<img>` 的 mime 不值当。
+
+    🆕 2026-11-11：认 **SVG**。pdf / html 两个出口现在拿的是矢量图
+    （`mermaid_render.render_all(vector=True)`）—— 标成 `image/png` 的话浏览器
+    一个像素都不画（data URI 的 mime 不对就直接失败，且不报错）。
+    """
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         return "image/png"
     if data[:3] == b"\xff\xd8\xff":
@@ -234,6 +239,10 @@ def _img_mime(data: bytes) -> str:
         return "image/gif"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
+    # SVG 是文本（可能带 `<?xml …?>` 或注释前缀）⇒ 看开头一小段里有没有 `<svg`
+    head = data[:512].lstrip().lower()
+    if head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in head):
+        return "image/svg+xml"
     return "image/png"          # 认不出就当 PNG：渲染器产出的就是 PNG
 
 
@@ -1456,11 +1465,18 @@ def _html(blocks: list[Block], title: str,
                 + "".join("<tr>" + "".join(f"<td>{_h.escape(_plain(c))}</td>" for c in row)
                           + "</tr>" for row in body) + "</table>")
         elif b[0] == "image" and b[2]:
-            src = f"data:{_img_mime(b[2])};base64,{base64.b64encode(b[2]).decode()}"
+            mime = _img_mime(b[2])
+            src = f"data:{mime};base64,{base64.b64encode(b[2]).decode()}"
             # 只缩不放：小图强行拉宽会糊。`Story` 对 CSS `max-width` 不生效，只认 width 属性。
+            # 🔴 SVG **没有这个顾虑**（矢量，放大不糊）⇒ 统一按 `img_width` 摆，与原先
+            # PNG 的观感尺寸一致（PNG 是 2 倍图，`min(png_px, 480)` 实际也是 480）。
             size = _png_size(b[2])
-            width = (f" width='{min(size[0], img_width)}'"
-                     if size and img_width else "")
+            width = ""
+            if img_width:
+                if size:
+                    width = f" width='{min(size[0], img_width)}'"
+                elif mime == "image/svg+xml":
+                    width = f" width='{img_width}'"
             parts.append(f"<img src='{src}'{width}/>")
         elif b[0] == "code":
             parts.append(f"<pre>{_h.escape(b[2])}</pre>")
@@ -2500,7 +2516,9 @@ def export(content: str, fmt: str, *, title: str = "",
         title: 文档标题（可选）；`docx`/`pdf` 会渲染成正标题，`pptx` 无一级标题时当封面标题。
         images: 预先渲染好的图片 —— 键是 `mermaid_key(源码)` 或正文里图片地址的原串。
             **渲染不在这个函数里做**：它保持同步、无 IO、无网络，调用方（agent 工具）
-            负责把 Mermaid 渲染成 PNG 再传进来。传空 = 所有 Mermaid 降级成代码块。
+            负责把 Mermaid 渲染成图片再传进来。传空 = 所有 Mermaid 降级成代码块。
+            🆕 PNG 与 **SVG** 都收（`_img_mime` 按魔术字节认）：pdf / html 用 SVG 才是
+            矢量（放大不糊），docx / pptx / xlsx 只能位图 ⇒ 由调用方按目标格式选。
         layout: `LAYOUTS` 之一（默认 `plain` = 历史行为，逐字节不变）。
             🔴 非 `plain` 档**只支持 docx**：pdf/pptx 是另外两套渲染，公文参数搬不过去
             ⇒ 这里如实报错，⛔ 不"存成 pdf 却照样宣称公文版式"。
