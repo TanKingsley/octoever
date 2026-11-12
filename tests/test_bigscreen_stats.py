@@ -24,8 +24,10 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -249,7 +251,7 @@ def test_一块取数失败不拖垮整屏(monkeypatch):
 
 
 def test_缓存按租户隔离且_fresh_能绕过(monkeypatch):
-    """15s 缓存：同租户第二次命中；**不同租户绝不共用**；`fresh=true` 绕过读缓存。
+    """服务端短缓存：同租户第二次命中；**不同租户绝不共用**；`fresh=true` 绕过读缓存。
 
     变异：把缓存写入键改成常量（`_bigscreen_cache["shared"]`，M1）⇒ 本用例红；
           `if not fresh:` 改成 `if True:`（M4）⇒ 最后一段红。
@@ -710,6 +712,62 @@ def test_大屏布局_读面逐元素归一_畸形元素不拖垮整屏():
     assert got == [{"key": "numbers", "size": "md"},
                    {"key": "geo", "size": "xl"}]
 
+
+def test_服务端缓存寿命不短于页面轮询间隔():
+    """🔴 缓存 TTL 短于 `bigscreen.html` 的自动刷新间隔 ⇒ **每一次**轮询都打穿缓存。
+
+    实测（2026-11-12）：TTL 15s × 页面 30s 轮询 = 大屏开着就每 30 秒把 12 个块全算一遍。
+    这不是"命中率低一点"，而是**这个短缓存从来没起过作用**。
+
+    变异：`_BIGSCREEN_TTL = 60.0` 改回 `15.0`（M24）⇒ 本用例红。
+    """
+    from octoever.api import routes_crud_stats as mod
+
+    html = (Path(mod.__file__).resolve().parents[1] / "static" / "bigscreen.html").read_text(
+        encoding="utf-8")
+    m = re.search(r"const\s+REFRESH_SECONDS\s*=\s*(\d+(?:\.\d+)?)", html)
+    assert m, "bigscreen.html 里找不到 `const REFRESH_SECONDS = N`（改名/改写法了？本判据要跟着改）"
+    interval = float(m.group(1))
+    assert mod._BIGSCREEN_TTL >= interval, (
+        f"服务端缓存 {mod._BIGSCREEN_TTL:g}s 短于页面轮询 {interval:g}s ⇒ 每次自动刷新都打穿缓存")
+
+
+def test_装配统计聚合器不建语义缓存(monkeypatch):
+    """🔴 `get_cache()` 会开 chroma 集合（进程内首次 ~600ms），而聚合器上只有
+    `cache_stats()` 用它 —— 大屏 `nl2sql` 块只调 `overview()`/`daily_trend()`，
+    一次都不碰缓存，却会替它付这 600ms（还和另外 11 块抢同一个线程池）。
+
+    ⇒ 装配只交**工厂**；`cache_stats()` 才解析，且只解析一次。
+
+    变异：`deps` 改回 `cache=get_cache(tid)`（M25）⇒ 第一段红；
+          `cache_stats` 每次都重建（去掉 `_cache_resolved` 的 memo，M26）⇒ 第二段红。
+    """
+    from octoever.api import deps
+
+    class _Cache:
+        def stats(self):
+            return {"hits": 7}
+
+    calls: list[str] = []
+
+    def _factory(*a, **k):
+        calls.append("built")
+        return _Cache()
+
+    monkeypatch.setattr(deps, "get_cache", _factory)
+    deps._get_stats_aggregator_cached.cache_clear()
+    try:
+        agg = deps.get_stats_aggregator("perf-tenant")
+        assert calls == [], "装配聚合器时就建了语义缓存（大屏 nl2sql 块白付 600ms）"
+
+        assert agg.cache_stats() == {"enabled": True, "hits": 7}
+        assert calls == ["built"], "cache_stats() 没有按需建缓存"
+        assert agg.cache_stats() == {"enabled": True, "hits": 7}
+        assert calls == ["built"], "缓存统计每调一次就重建一次（应该只解析一次）"
+    finally:
+        deps._get_stats_aggregator_cached.cache_clear()
+
+
 MUTATIONS = [
     ("M5 页面壳没登记进 _PUBLIC_EXACT（匿名访问 401 白屏）",
      "src/octoever/middleware/tenant.py",
@@ -860,4 +918,22 @@ MUTATIONS = [
      "            return [dict(w) for w in hit[1]]",
      "            return hit[1]",
      "tests/test_bigscreen_stats.py::test_布局缓存_保存即失效且返回的是副本"),
+
+    ("M24 缓存 TTL 缩回 15s（页面 30s 轮询的一次都吃不到 ⇒ 短缓存形同不存在）",
+     "src/octoever/api/routes_crud_stats.py",
+     "_BIGSCREEN_TTL = 60.0",
+     "_BIGSCREEN_TTL = 15.0",
+     "tests/test_bigscreen_stats.py::test_服务端缓存寿命不短于页面轮询间隔"),
+
+    ("M25 聚合器装配时就建语义缓存（大屏 nl2sql 块白付 chroma 首次 600ms）",
+     "src/octoever/api/deps.py",
+     "        cache_factory=functools.partial(get_cache, tid),",
+     "        cache=get_cache(tid),",
+     "tests/test_bigscreen_stats.py::test_装配统计聚合器不建语义缓存"),
+
+    ("M26 缓存统计每调一次就重建（延迟解析丢掉 memo）",
+     "src/octoever/stats/aggregator.py",
+     "        if not self._cache_resolved:",
+     "        if True:",
+     "tests/test_bigscreen_stats.py::test_装配统计聚合器不建语义缓存"),
 ]

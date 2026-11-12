@@ -418,9 +418,12 @@ def get_aux_prompt(tenant_id: str, key: str, fallback: str) -> str:
 
 @functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
 def _get_stats_aggregator_cached(tid: str) -> StatsAggregator:
+    # 🔴 缓存走**工厂**不是现值：`get_cache()` 会建 chroma 集合（进程内首次 ~600ms），
+    # 而聚合器上只有 `cache_stats()` 用它 —— 各 stats 端点与大屏的 nl2sql 块都不该替它
+    # 付这笔钱。见 `stats/aggregator.py::StatsAggregator.__init__` 的说明。
     return StatsAggregator(
         history_store=get_history_store(tid),
-        cache=get_cache(tid),
+        cache_factory=functools.partial(get_cache, tid),
         annotation_store=get_annotation_store(tid),
     )
 

@@ -15,10 +15,29 @@ logger = logging.getLogger(__name__)
 class StatsAggregator:
     """无状态统计聚合器，接收各 store 引用进行实时计算。"""
 
-    def __init__(self, history_store, cache=None, annotation_store=None):
+    def __init__(self, history_store, cache=None, annotation_store=None, cache_factory=None):
+        """`cache` = 现成的 SemanticCache（或 None）；`cache_factory` = 无参工厂。
+
+        🔴 **为什么要有工厂**：唯一消费 `cache` 的是 `cache_stats()`（只有 `/stats/dashboard`
+        会走到），而构造 `SemanticCache` 要 `get_cache()` → `get_schema_retriever()`
+        → 开 chroma 集合，进程内**首次 ~600ms**。大屏 `/stats/bigscreen` 的 12 个块里
+        `nl2sql` 块只调 `overview()` / `daily_trend()`，**一次都不碰缓存**，
+        却要为它付这 600ms（且和另外 11 个块抢同一个线程池）。⇒ 装配时**不建**，
+        真要看缓存统计时再建（见 `cache` 属性）。
+        """
         self._history = history_store
         self._cache = cache
+        self._cache_factory = cache_factory
+        self._cache_resolved = cache is not None
         self._annotation = annotation_store
+
+    @property
+    def cache(self):
+        """缓存实例；`cache_factory` 延迟到第一次真用到时才调用，且只调一次。"""
+        if not self._cache_resolved:
+            self._cache = self._cache_factory() if self._cache_factory is not None else None
+            self._cache_resolved = True
+        return self._cache
 
     # ---- Overview ----
 
@@ -122,10 +141,11 @@ class StatsAggregator:
     # ---- Cache Stats ----
 
     def cache_stats(self) -> dict[str, Any]:
-        """缓存详细统计。"""
-        if self._cache is None:
+        """缓存详细统计。**这里是 `cache_factory` 唯一的解析点。**"""
+        cache = self.cache
+        if cache is None:
             return {"enabled": False}
-        base = self._cache.stats()
+        base = cache.stats()
         return {"enabled": True, **base}
 
     # ---- Annotation Stats ----

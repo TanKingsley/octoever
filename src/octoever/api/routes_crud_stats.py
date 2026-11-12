@@ -91,7 +91,11 @@ async def stats_top_tables(request: Request, limit: int = 10):
 #   `ok` / `disabled` / `denied` / `error`。数字 0 只能由 `status=ok` 的块给出。
 #   `denied` 与 `disabled` 的处置方向**不同**：前者是权限（找管理员），后者是没开通（找运维）。
 
-_BIGSCREEN_TTL = 15.0
+#: 服务端短缓存寿命。🔴 **必须 ≥ 页面轮询间隔**（`bigscreen.html` 的 `REFRESH_SECONDS
+#: = 30`）：15s 时每个自动刷新都**必然**打穿缓存 ⇒ 大屏页开着就等于每 30 秒把 12 个块
+#: 全算一遍。60s 让两次轮询里至少一次吃到缓存（代价是数字最多迟 60s；「手动刷新」
+#: 走 `fresh=true` 照样实时）。
+_BIGSCREEN_TTL = 60.0
 #: 取数块的**并发上界**。12 个块一次性全放出去，每个块各自开一条元库连接
 #: （池子 5+10=15）—— 两个观众同时刷新就能把池子占满，把同页面的
 #: `/layout`、`/geo` 乃至**别的页面**的请求挤在队列里。
@@ -634,7 +638,7 @@ async def stats_bigscreen(request: Request, fresh: bool = False):
     `status=denied` + 原因，⛔ 不是 `ok` + 空数据（那会在页面上被画成 0）。
     页面壳匿名可达（只有壳、没有数），数据面由中间件统一要求登录（401）。
 
-    `fresh=true` 跳过服务端 15s 缓存（页面上的「手动刷新」用）。
+    `fresh=true` 跳过服务端缓存（页面上的「手动刷新」用；TTL 见 `_BIGSCREEN_TTL`）。
     """
     tenant_id = get_tenant(request)
     is_admin = request.scope.get("role", "") in ("admin", "super_admin")
@@ -897,7 +901,7 @@ async def stats_assetscreen(request: Request, fresh: bool = False):
     再登记一次 —— 那两个登记点属于页面壳，不随视图增加。
 
     🔴 块级四态与全局大屏同纪律：`disabled` / `error` **绝不画成 0**。
-    `fresh=true` 跳过服务端 15s 缓存（页面「手动刷新」用）。
+    `fresh=true` 跳过服务端缓存（页面「手动刷新」用；TTL 见 `_BIGSCREEN_TTL`）。
     """
     tenant_id = get_tenant(request)
     is_admin = request.scope.get("role", "") in ("admin", "super_admin")

@@ -912,6 +912,16 @@ docker compose logs --since 10m octoever | grep -E "全局大屏取数|大屏块
 ⚠️ `块耗时合计` 是**各块之和**，不是墙钟 —— 块是并发跑的（并发上界
 `_BLOCK_CONCURRENCY = 6`），两者差得很远。判「这一屏为什么慢」看**最慢**那几块。
 
+另两条已落地的取舍（2026-11-12）：
+
+- **服务端缓存 60s**（`_BIGSCREEN_TTL`），**必须 ≥ 页面轮询 30s**（`bigscreen.html`
+  的 `REFRESH_SECONDS`）—— 15s 时每一次自动刷新都打穿缓存，等于没有缓存。
+  代价：屏上的数字最多迟 60s；「手动刷新」走 `fresh=true`，仍然实时。
+- **`nl2sql` 块不再构建 `SemanticCache`**：它只调 `overview()`/`daily_trend()`，
+  而建缓存要开 chroma 集合（进程内首次 ~600ms）。`StatsAggregator` 现在收的是
+  **工厂**，只有 `/stats/dashboard` 的缓存统计才会真去建。排查时如果看到
+  `nl2sql` 块仍然慢，那是历史表/元库的问题，不是缓存初始化。
+
 ---
 
 ## 附：速查命令
