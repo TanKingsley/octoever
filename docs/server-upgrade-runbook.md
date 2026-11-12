@@ -917,6 +917,11 @@ docker compose logs --since 10m octoever | grep -E "全局大屏取数|大屏块
 - **服务端缓存 60s**（`_BIGSCREEN_TTL`），**必须 ≥ 页面轮询 30s**（`bigscreen.html`
   的 `REFRESH_SECONDS`）—— 15s 时每一次自动刷新都打穿缓存，等于没有缓存。
   代价：屏上的数字最多迟 60s；「手动刷新」走 `fresh=true`，仍然实时。
+- **概览与日趋势改走一条聚合 SQL**（`QueryHistoryStore.aggregate_overview` /
+  `aggregate_daily`），分母统一为**全表**。默认 `HISTORY_MAX_ENTRIES=500` 时数字与
+  之前**完全一致**；把它调到 1000/2000 以上时，以前会出现「命中率按最近 1000 条样本算、
+  总问答数按全表算」两个分母、日趋势还会把记录多的那天补成 0（假 0），现在不会了。
+  ⚠️ 对照口径：`top_tables` / `dialect_distribution` 仍是采样，未改。
 - **`nl2sql` 块不再构建 `SemanticCache`**：它只调 `overview()`/`daily_trend()`，
   而建缓存要开 chroma 集合（进程内首次 ~600ms）。`StatsAggregator` 现在收的是
   **工厂**，只有 `/stats/dashboard` 的缓存统计才会真去建。排查时如果看到

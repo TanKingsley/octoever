@@ -244,6 +244,98 @@ class QueryHistoryStore:
         finally:
             session.close()
 
+    # ---- 聚合（一条 SQL，⛔ 不物化行、⛔ 不采样） ----
+
+    def aggregate_overview(self) -> dict[str, int]:
+        """概览计数，**分母 = 本租户全表**。
+
+        🔴 为什么不复用 `list_all(limit=1000)`：那是**采样**。`total_queries` 是全表
+        COUNT，而命中率/错误率原本按采样算 ⇒ 两个分母不同。`settings.history_max_entries`
+        默认 500 时看不出来，一旦管理员把它调到 1000 以上，面板上的比率会**静默**换成
+        样本口径、与「总问答数」对不上，没有任何提示。这里一条 SQL 把六个计数一起取回，
+        行数不影响代价。
+        """
+        from datetime import datetime as _dt
+
+        from sqlalchemy import case, func, or_
+
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import HistoryEntry as HistoryModel
+
+        today_start = _dt.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        no_sql = or_(HistoryModel.sql.is_(None), HistoryModel.sql == "")
+        session = get_meta_session()
+        try:
+            total, today, hits, errors, executed, total_rows = session.query(
+                func.count(HistoryModel.id),
+                func.coalesce(func.sum(case((HistoryModel.created_at >= today_start, 1),
+                                            else_=0)), 0),
+                func.coalesce(func.sum(case((HistoryModel.from_cache.is_(True), 1),
+                                            else_=0)), 0),
+                func.coalesce(func.sum(case((no_sql, 1), else_=0)), 0),
+                # 口径与 `HistoryEntry` 的 `executed` 一致：出过行 **或** 有 SQL 文本。
+                func.coalesce(func.sum(case(
+                    (or_(HistoryModel.row_count > 0, ~no_sql), 1), else_=0)), 0),
+                func.coalesce(func.sum(func.coalesce(HistoryModel.row_count, 0)), 0),
+            ).filter(HistoryModel.tenant_id == self._tenant_id).one()
+            return {
+                "total": int(total or 0),
+                "today": int(today or 0),
+                "cache_hits": int(hits or 0),
+                "errors": int(errors or 0),
+                "executed": int(executed or 0),
+                "total_rows": int(total_rows or 0),
+            }
+        finally:
+            session.close()
+
+    def aggregate_daily(self, days: int = 30) -> list[dict]:
+        """最近 N 天每日计数（`GROUP BY date(created_at)`，**全量**，⛔ 不采样）。
+
+        只返回**真有记录**的那些天（升序）；缺日补 0 由调用方做（那是展示口径，
+        不是存储口径）。`func.date()` 在 MySQL 与 SQLite 都是同一个函数名，
+        返回的日期统一按前 10 个字符取（SQLite 给字符串、MySQL 给 date）。
+        """
+        from datetime import datetime as _dt
+        from datetime import timedelta as _td
+
+        from sqlalchemy import case, func, or_
+
+        from ..models.base import get_meta_session
+        from ..models.nl2sql import HistoryEntry as HistoryModel
+
+        days = max(1, int(days or 1))
+        start = (_dt.now() - _td(days=days - 1)).replace(
+            hour=0, minute=0, second=0, microsecond=0)
+        day_col = func.date(HistoryModel.created_at)
+        no_sql = or_(HistoryModel.sql.is_(None), HistoryModel.sql == "")
+        session = get_meta_session()
+        try:
+            rows = (session.query(
+                        day_col,
+                        func.count(HistoryModel.id),
+                        func.coalesce(func.sum(case((HistoryModel.from_cache.is_(True), 1),
+                                                    else_=0)), 0),
+                        func.coalesce(func.sum(case((no_sql, 1), else_=0)), 0),
+                    )
+                    .filter(HistoryModel.tenant_id == self._tenant_id,
+                            HistoryModel.created_at >= start)
+                    .group_by(day_col)
+                    .all())
+        finally:
+            session.close()
+        out: list[dict] = []
+        for day, total, hits, errors in rows:
+            if day is None:
+                continue   # `created_at` 缺失的行：判不了是哪天，⛔ 不塞进某一天
+            out.append({
+                "date": str(day)[:10],
+                "total": int(total or 0),
+                "cache_hits": int(hits or 0),
+                "errors": int(errors or 0),
+            })
+        return out
+
     def _ensure_loaded(self) -> None:
         """兼容 JSON 后端的公开方法（MySQL 无需预加载）。"""
         pass

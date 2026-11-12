@@ -42,32 +42,24 @@ class StatsAggregator:
     # ---- Overview ----
 
     def overview(self) -> dict[str, Any]:
-        """总览面板核心指标（采样最近 1000 条记录计算）。"""
+        """总览面板核心指标。**分母 = 全表**（⛔ 不是最近 N 条采样）。
+
+        🔴 原先用 `list_all(limit=1000)` 采样，而 `total_queries` 是全表 COUNT ——
+        两个分母不同；`history_max_entries` 一调大，比率就静默变成样本口径。
+        计数现在一条 SQL 全取（见 `QueryHistoryStore.aggregate_overview`）。
+        """
         import time
         t0 = time.perf_counter()
-        history = self._history
-        total = history.count()
-        entries = history.list_all(limit=1000)  # 采样而非全量加载
-
-        today = datetime.now().strftime("%Y-%m-%d")
-        today_count = sum(1 for e in entries if e.created_at.startswith(today))
-
-        cache_hits = sum(1 for e in entries if e.from_cache)
-        hit_rate = round(cache_hits / len(entries) * 100, 1) if entries else 0
-
-        errors = sum(1 for e in entries if not e.sql)
-        error_rate = round(errors / len(entries) * 100, 1) if entries else 0
-
-        executed = sum(1 for e in entries if e.row_count > 0 or e.sql)
-        total_rows = sum(e.row_count for e in entries)
+        c = self._history.aggregate_overview()
+        total = c["total"]
 
         result = {
             "total_queries": total,
-            "today_queries": today_count,
-            "cache_hit_rate": hit_rate,
-            "error_rate": error_rate,
-            "executed_queries": executed,
-            "total_rows_returned": total_rows,
+            "today_queries": c["today"],
+            "cache_hit_rate": round(c["cache_hits"] / total * 100, 1) if total else 0,
+            "error_rate": round(c["errors"] / total * 100, 1) if total else 0,
+            "executed_queries": c["executed"],
+            "total_rows_returned": c["total_rows"],
         }
         logger.debug(f"📊 统计概览完成, 耗时 {time.perf_counter()-t0:.3f}s")
         return result
@@ -75,24 +67,27 @@ class StatsAggregator:
     # ---- Daily Trend ----
 
     def daily_trend(self, days: int = 30) -> list[dict[str, Any]]:
-        """最近 N 天每日查询量趋势。"""
-        entries = self._history.list_all(limit=2000)
+        """最近 N 天每日查询量趋势。**全量 GROUP BY**（⛔ 不是最近 2000 条采样）。
+
+        🔴 采样会把**记录多的那些天**挤出窗口，而缺日按 0 补齐 ⇒ 大屏上会出现
+        「那天 0 次问答」的假 0（数据其实在库里）。口径见
+        `QueryHistoryStore.aggregate_daily`。
+        """
         today = datetime.now().date()
 
-        # 按日期聚合
+        # 按日期聚合（缺日补 0 是**展示**口径，不是存储口径）
         day_map: dict[str, dict] = {}
         for i in range(days):
             d = (today - timedelta(days=i)).strftime("%Y-%m-%d")
             day_map[d] = {"date": d, "total": 0, "cache_hits": 0, "errors": 0}
 
-        for e in entries:
-            day = e.created_at[:10]
-            if day in day_map:
-                day_map[day]["total"] += 1
-                if e.from_cache:
-                    day_map[day]["cache_hits"] += 1
-                if not e.sql:
-                    day_map[day]["errors"] += 1
+        for row in self._history.aggregate_daily(days):
+            slot = day_map.get(row["date"])
+            if slot is None:      # 窗口外（时区/边界）⇒ 不塞进别的天
+                continue
+            slot["total"] = row["total"]
+            slot["cache_hits"] = row["cache_hits"]
+            slot["errors"] = row["errors"]
 
         return sorted(day_map.values(), key=lambda x: x["date"])
 
