@@ -26,6 +26,7 @@ from .config import settings
 from .middleware import KeyRateLimitMiddleware, RateLimitMiddleware
 from .middleware.security import SecurityHeadersMiddleware
 from .middleware.tenant import TenantMiddleware
+from .middleware.timing import RequestTimingMiddleware
 
 # ---- Logging ----
 from .utils.log_setup import setup_logging
@@ -579,6 +580,12 @@ if settings.rate_limit_per_minute > 0 and settings.rate_limit_per_key_per_minute
 # Tenant 鉴权（JWT 验证 + 多租户上下文注入）
 app.add_middleware(TenantMiddleware)
 logger.info("   Auth:   JWT 多租户鉴权已启用")
+
+# 请求耗时：`Server-Timing` 响应头 + 慢请求 warning（`middleware/timing.py`）。
+# 🔴 必须注册在 TenantMiddleware **之后**（Starlette 后注册的在外层）——
+#    要量的是「含鉴权在内的整段服务端时间」，放里面就把 Tenant 那段漏掉了。
+# ⚠️ 它**不**在内层包响应体（纯 ASGI），所以 SSE 四条流不受影响。
+app.add_middleware(RequestTimingMiddleware)
 
 if settings.rate_limit_per_minute > 0:
     app.add_middleware(RateLimitMiddleware, max_per_minute=settings.rate_limit_per_minute)

@@ -862,6 +862,42 @@ python3 scripts/ops_check.py --host huggingbe.cn --json   # 给告警系统
 
 ---
 
+## 9. 页面「刷新特别慢」怎么定位（`Server-Timing`）
+
+服务端每个 HTTP 响应都带一条头（`middleware/timing.py`，纯 ASGI，不影响 SSE）：
+
+```
+Server-Timing: app;dur=1832.4
+```
+
+① **先分「慢在服务端还是慢在传」** —— 浏览器 DevTools → Network → 点开某个请求 →
+**Timing** 面板底部直接显示 `app` 段。浏览器里也能读：
+
+```js
+performance.getEntriesByType('resource')
+  .filter(e => e.name.includes('/api/'))
+  .map(e => [e.name.split('/api/')[1], Math.round(e.serverTiming?.[0]?.duration)])
+  .sort((a, b) => b[1] - a[1]).slice(0, 10)   // 本次会话最慢的 10 个接口
+```
+
+② **看服务端日志里有没有它自己承认慢**：
+
+```bash
+docker compose logs --since 10m octoever | grep 慢请求
+# 慢请求 GET /api/v1/stats/bigscreen 1832ms → 200
+```
+
+阈值 `SLOW_REQUEST_MS = 1000`（`middleware/timing.py` 模块常量，**不是配置项**）。
+只记 `/api/` —— 静态资源与 `/healthz` 不刷屏。
+
+⚠️ 量的是 **TTFB**（到响应开始的时间），**不是流的总时长**：SSE 活几分钟是正常，
+按总时长记会把每条流都算成慢请求。
+
+🔴 若「服务端耗时很小、但页面还是很慢」⇒ 瓶颈在前端或请求数（例如启动时串行的
+`/auth/me` → 文件未读 → 工具清单三轮，或大屏一次并发 12 个块），不在后端接口本身。
+
+---
+
 ## 附：速查命令
 
 ```bash
