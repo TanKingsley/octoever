@@ -819,6 +819,49 @@ curl -s localhost:8000/metrics | head -5                     # prometheus 文本
 
 ---
 
+## 8. 日常运维体检（`scripts/ops_check.py`）
+
+六个检查项，每项独立判定，**有 ❌ 才退出码 1**（可直接接 cron / systemd）：
+
+| 项 | 判据 | 阈值 |
+|---|---|---|
+| 证书 | 到期时间距今**剩余天数**（不是「握得上」） | `--cert-warn-days` 默认 15 |
+| HTTPS | 真证书校验访问 `https://<host>/healthz` | 2xx/3xx = ✅ |
+| 本机存活 | `--base-url`（默认 `http://127.0.0.1:8000`）`/healthz` | 无响应 ❌ / 5xx ⚠️ |
+| 磁盘 | 项目根所在分区使用率 | `--disk-max-pct` 默认 85 |
+| 备份新鲜度 | `backup_dir` 里最新 `meta_*` / `business_*` / `octoever-data_*` 的 mtime | `--backup-max-age-hours` 默认 36 |
+| `.env` 键漂移 | `.env.example` 有、`.env` 没有的键（**只比键名，值一个字符都不读**） | 有缺失 = ⚠️ |
+
+```bash
+cd /opt/octoever
+python3 scripts/ops_check.py --host huggingbe.cn
+python3 scripts/ops_check.py --host huggingbe.cn --json   # 给告警系统
+
+# cron：每天 8:00，只在失败时发信
+0 8 * * * cd /opt/octoever && python3 scripts/ops_check.py --host huggingbe.cn >/tmp/ops_check.log 2>&1 || mail -s "OctoEver 体检失败" ops@example.com </tmp/ops_check.log
+```
+
+🔴 **在宿主机跑，⛔ 不要进容器跑**。脚本**纯标准库**（`import octoever` 一条都没有，
+有用例钉着），宿主机不需要 venv。进容器会坏两项：
+
+| 项 | 宿主机（推荐） | `docker compose exec` 进容器 |
+|---|---|---|
+| `.env` 键漂移 | 真比（文件在这儿） | ⏭️ **静默跳过** —— compose 用 `env_file` 注入环境变量，容器里**没有 `.env` 文件** |
+| 备份新鲜度 | 看 `./backup` 卷 | 看 `/app/backup`（同一个卷，等价） |
+| 磁盘 | 宿主机分区（真实） | 容器根文件系统 |
+
+⚠️ `BACKUP_DIR` 在 compose 里钉成 `/app/backup`。宿主机上那个路径**不存在** ⇒ 脚本会
+**自动回落到 `<仓库根>/backup`**（那正是卷的宿主机落点）；真要指别处用 `--backup-dir`。
+
+🔴 **`urllib` 会读 macOS 的「系统代理」**（而 `curl` 不读），把 `127.0.0.1:8000` 也代理出去
+⇒ 代理对回环地址返 **502** ⇒ 体检报「进程在但不健康」。脚本**默认直连**（`ProxyHandler({})`），
+真在必须走代理的网络里才加 `--use-proxy`。⚠️ 遇到「curl 200 但体检 502」先怀疑这条。
+
+📌 「本机存活」探的是 `/healthz`（**存活**），不是 `/api/v1/health`（深度健康，含 DB/chroma，
+抖动多不适合当闹钟）。
+
+---
+
 ## 附：速查命令
 
 ```bash
