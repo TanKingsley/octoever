@@ -33,6 +33,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 
 from ..models.base import get_meta_session
 from ..models.core import Tenant as TenantModel
@@ -152,10 +154,14 @@ class BigscreenLayoutStore(TenantConfigStoreMixin):
     _config_key = _CONFIG_KEY
 
     def layout(self, tenant_id: str) -> list[dict]:
-        """当前空间的布局。**没配过 / 读不出 / 空表 ⇒ 默认布局**（fail-open）。"""
+        """当前空间的布局。**没配过 / 读不出 / 空表 ⇒ 默认布局**（fail-open）。
+
+        🔴 用 `_read_config`（⛔ 不是 `_get_config`）：布局是**纯读**，拿 `FOR UPDATE`
+        的行锁会让并发打开大屏的人互相排队，也会挡住正在改配置的写路径。
+        """
         session = get_meta_session()
         try:
-            cfg = self._get_config(session, tenant_id) or {}
+            cfg = self._read_config(session, tenant_id) or {}
         finally:
             session.close()
         return normalize_layout(cfg.get(_CONFIG_KEY)) or default_layout()
@@ -176,6 +182,7 @@ class BigscreenLayoutStore(TenantConfigStoreMixin):
             # `_get_config` 已深拷贝，别的顶层键原样保留。
             cfg[_CONFIG_KEY] = {"widgets": clean}
             self._save_config(session, row, cfg)
+            invalidate_layout_cache(tenant_id)
             return clean
         except Exception:
             session.rollback()
@@ -186,14 +193,43 @@ class BigscreenLayoutStore(TenantConfigStoreMixin):
 
 _STORE = BigscreenLayoutStore()
 
+#: 进程内读缓存。布局只在打开大屏时读一次、**保存时才变**，却要开一次元库连接
+#: （在大屏页每次刷新都要和 12 个取数块抢连接池）。
+#: ⚠️ 带 TTL 而不是纯长期缓存：多进程 / 直接改库的情况本进程收不到失效信号，
+#: 60s 让这类改动自愈 —— 与 `_bigscreen_cache` 是同一个思路。
+_LAYOUT_TTL_S = 60.0
+_layout_cache: dict[str, tuple[float, list[dict]]] = {}
+_layout_cache_lock = threading.Lock()
+
+
+def invalidate_layout_cache(tenant_id: str) -> None:
+    """写侧调用：保存后立刻清，免得同一进程的下一次读拿到旧布局。"""
+    with _layout_cache_lock:
+        _layout_cache.pop(tenant_id, None)
+
+
+def _cached_layout(tenant_id: str) -> list[dict] | None:
+    with _layout_cache_lock:
+        hit = _layout_cache.get(tenant_id)
+        if hit and hit[0] > time.monotonic():
+            # 🔴 拷贝：调用方（路由/前端）拿到的是副本，改它不会污染缓存。
+            return [dict(w) for w in hit[1]]
+    return None
+
 
 def load_layout(tenant_id: str) -> list[dict]:
     """读布局；**库出问题也回落默认**（布局不该让整屏取数失败）。"""
+    cached = _cached_layout(tenant_id)
+    if cached is not None:
+        return cached
     try:
-        return _STORE.layout(tenant_id)
+        widgets = _STORE.layout(tenant_id)
     except Exception as e:  # noqa: BLE001
         logger.warning("大屏布局读取失败（回落默认布局）: %s", e)
         return default_layout()
+    with _layout_cache_lock:
+        _layout_cache[tenant_id] = (time.monotonic() + _LAYOUT_TTL_S, widgets)
+    return [dict(w) for w in widgets]
 
 
 def save_layout(tenant_id: str, raw) -> list[dict] | None:

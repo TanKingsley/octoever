@@ -896,6 +896,22 @@ docker compose logs --since 10m octoever | grep 慢请求
 🔴 若「服务端耗时很小、但页面还是很慢」⇒ 瓶颈在前端或请求数（例如启动时串行的
 `/auth/me` → 文件未读 → 工具清单三轮，或大屏一次并发 12 个块），不在后端接口本身。
 
+### 9.1 大屏的「是哪一块慢」
+
+`/api/v1/stats/bigscreen` 的每个**真跑过**的块带一个 `ms` 字段（`denied` / 没开通的块
+没有 —— 没取数就不该显示成 0ms）。浏览器 Network 里点开这条请求就能看到。
+
+服务端日志另有一条汇总 + 单块超 1s 的告警：
+
+```bash
+docker compose logs --since 10m octoever | grep -E "全局大屏取数|大屏块慢"
+# 全局大屏取数 tenant=default 块=9 块耗时合计=1420ms 最慢=nl2sql:902ms、crawl:174ms、extraction:49ms
+# 大屏块慢 tenant=default 块=nl2sql 902ms
+```
+
+⚠️ `块耗时合计` 是**各块之和**，不是墙钟 —— 块是并发跑的（并发上界
+`_BLOCK_CONCURRENCY = 6`），两者差得很远。判「这一屏为什么慢」看**最慢**那几块。
+
 ---
 
 ## 附：速查命令

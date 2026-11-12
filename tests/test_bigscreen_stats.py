@@ -23,6 +23,10 @@
 
 from __future__ import annotations
 
+import logging
+import threading
+import time
+
 import pytest
 
 JWT_SECRET = "test-secret-for-bigscreen-0123456789"
@@ -546,6 +550,151 @@ def test_大屏布局_写面严格校验_畸形一律400且不落库():
     assert c.get("/api/v1/stats/bigscreen/layout").json()["widgets"] == default_layout()
 
 
+# ══ 取数块：耗时可见 + 并发上界（2026-11-12）══════════════════════════════════
+# 起因：用户问「大屏为啥刷新特别慢」。拆出来是两件事 ——
+#   ① 12 个块一次性全放出去，每个块各自开一条元库连接，把同页面的小接口挤在队列里；
+#   ② 慢的是哪个块**没有任何观测**，只能靠人手工计时。
+# 判据分别钉这两条。
+
+def test_每块耗时挂进_payload_没取数的块不写_0(monkeypatch):
+    """`ok` 的块带 `ms`；`denied`（没取数）的块⛔ 不带。
+
+    🔴 为什么不能给 denied 写 0：0 读起来是「很快」，而它们**根本没跑**。
+    与「把没有数画成 0」是同一条纪律。
+
+    变异：`timings` 无条件写进 blocks（M18）⇒ 最后一段红。
+    """
+    _stub_blocks(monkeypatch)
+    body = _client("user", "bs_ms").get(URL).json()
+    blocks = body["blocks"]
+    ok_keys = [k for k in BLOCKS if blocks[k]["status"] == "ok"]
+    assert ok_keys, "一个 ok 块都没有，这条用例什么都没测到"
+    for k in ok_keys:
+        assert isinstance(blocks[k].get("ms"), int), (k, blocks[k])
+    for k in ("cost", "alerts", "audit"):
+        assert blocks[k]["status"] == "denied"
+        assert "ms" not in blocks[k], "没取数的块写了耗时 ⇒ 页面上会被读成「很快」"
+
+
+def test_取数块并发有上界且确实在并发(monkeypatch):
+    """12 个块不能一次性全放出去；但也不能被我改成串行。
+
+    ① 观测峰值 ≤ `_BLOCK_CONCURRENCY`（上界生效）；
+    ② 峰值 > 1（**仍然并发** —— 串行会让冷加载慢一个数量级，是比慢更糟的"修法"）。
+
+    变异：`async with sem:` 去掉（M19）⇒ ① 红。
+    """
+    from octoever.api import routes_crud_stats as mod
+
+    live = 0
+    peak = 0
+    lock = threading.Lock()
+
+    def _slow(key):
+        def _fn(tenant_id):
+            nonlocal live, peak
+            with lock:
+                live += 1
+                peak = max(peak, live)
+            try:
+                time.sleep(0.05)
+                return {"block": key}
+            finally:
+                with lock:
+                    live -= 1
+        return _fn
+
+    for key in BLOCKS:
+        monkeypatch.setattr(mod, f"_bs_{key}", _slow(key))
+    monkeypatch.setattr(mod, "_BLOCK_CONCURRENCY", 3)
+    r = _client("admin", "bs_conc").get(URL)
+    assert r.status_code == 200, r.text
+    assert peak <= 3, f"并发上界没生效：峰值 {peak}"
+    assert peak > 1, "块被串行化了 —— 大屏会比原来慢一个数量级"
+
+
+def test_慢块记一条_warning(monkeypatch, caplog):
+    """块超过 `_BLOCK_SLOW_MS` 要自己喊 —— 否则「谁慢」还是只能靠人拆。
+
+    变异：warning 那行删掉（M22）⇒ 本用例红。
+    """
+    from octoever.api import routes_crud_stats as mod
+
+    monkeypatch.setattr(mod, "_BLOCK_SLOW_MS", 0.0)
+    _stub_blocks(monkeypatch)
+    with caplog.at_level(logging.WARNING, logger=mod.__name__):
+        _client("admin", "bs_slowlog").get(URL)
+    assert [r for r in caplog.records if "大屏块慢" in r.getMessage()], \
+        "块慢却没有任何日志 —— 下次还是只能靠人手工计时"
+
+
+# ══ 布局读路径：⛔ 不在读上拿行锁（2026-11-12）══════════════════════════════
+
+def test_布局读路径走只读入口_不拿行锁(monkeypatch):
+    """布局是**纯读**：⛔ 不能借 `_get_config`（它对租户行加 `FOR UPDATE` 写锁）。
+
+    🔴 判据用「把写入口换成会炸的桩」，**不是看 SQL**：SQLite 会忽略 `FOR UPDATE`，
+    编译出来的语句里根本没这四个字 ⇒ 看 SQL 的用例在默认测试库上是**恒绿**的。
+
+    变异：`_read_config` 改回 `_get_config`（M20）⇒ 本用例红。
+
+    ⚠️ 桩**只能记账、不能抛异常**：`load_layout` 是 fail-open 的，异常会被吞成
+    默认布局，用例就恒绿了（第一版就是这么假绿的）。
+    """
+    from octoever.utils import bigscreen_layout_store as mod
+
+    writes: list[str] = []
+
+    def _record(self, session, tenant_id):
+        writes.append(tenant_id)
+        return {}
+
+    monkeypatch.setattr(mod.BigscreenLayoutStore, "_get_config", _record)
+    assert mod.load_layout("bs_layout_readonly") == mod.default_layout()
+    assert writes == [], "读布局走了写入口（会给租户行加行锁）"
+
+
+def test_布局缓存_保存即失效且返回的是副本(monkeypatch):
+    """缓存的三条纪律：读到的改了不污染、保存立刻生效、按租户分开。
+
+    变异：保存后不失效（M21）、直接返回缓存对象（M23）⇒ 本用例红。
+    """
+    from octoever.utils import bigscreen_layout_store as mod
+
+    tid = "bs_layout_cache"
+    _ensure_tenant(tid)
+    assert mod.load_layout(tid) == mod.default_layout()   # 冷：读库并填缓存
+    second = mod.load_layout(tid)                          # 热：**从缓存返回**
+    assert second == mod.default_layout()
+    second.append({"key": "numbers", "size": "sm"})        # 调用方改返回值
+    assert mod.load_layout(tid) == mod.default_layout(), "缓存把调用方改过的那份给出去了"
+
+    mod.save_layout(tid, [{"key": "numbers", "size": "md"}])
+    assert mod.load_layout(tid) == [{"key": "numbers", "size": "md"}], \
+        "保存后还读到旧布局 —— 用户会以为没存上"
+
+    # 另一个租户不受影响（缓存按租户分开）。
+    assert mod.load_layout("bs_layout_cache_other") == mod.default_layout()
+
+
+def test_布局读失败不缓存_库恢复后立刻能看到(monkeypatch):
+    """库抖一下回落默认没错，但⛔ 不能把「失败」缓存 60 秒。"""
+    from octoever.utils import bigscreen_layout_store as mod
+
+    calls: list[str] = []
+
+    def _flaky(self, tenant_id):
+        calls.append(tenant_id)
+        if len(calls) == 1:
+            raise RuntimeError("db down")
+        return [{"key": "geo", "size": "xl"}]
+
+    monkeypatch.setattr(mod.BigscreenLayoutStore, "layout", _flaky)
+    assert mod.load_layout("bs_layout_flaky") == mod.default_layout()
+    assert mod.load_layout("bs_layout_flaky") == [{"key": "geo", "size": "xl"}], \
+        "失败被缓存了 —— 库恢复后用户还得等满 TTL"
+
+
 def test_大屏布局_读面逐元素归一_畸形元素不拖垮整屏():
     from octoever.utils.bigscreen_layout_store import normalize_layout
 
@@ -675,4 +824,40 @@ MUTATIONS = [
      "        if size not in SIZE_ORDER:\n            raise ValueError",
      "        if size not in SIZE_ORDER:\n            pass  # ",
      "tests/test_bigscreen_stats.py::test_大屏布局_写面严格校验_畸形一律400且不落库"),
+
+    ("M18 块耗时不再挂进 payload（「哪一块在拖」又变回只能靠人拆）",
+     "src/octoever/api/routes_crud_stats.py",
+     '        blocks[key]["ms"] = round(ms)',
+     "        pass",
+     "tests/test_bigscreen_stats.py::test_每块耗时挂进_payload_没取数的块不写_0"),
+
+    ("M19 去掉取数块并发上界（12 块一起抢连接池，小接口被挤在队列里）",
+     "src/octoever/api/routes_crud_stats.py",
+     "        async with sem:",
+     "        if True:",
+     "tests/test_bigscreen_stats.py::test_取数块并发有上界且确实在并发"),
+
+    ("M20 布局读路径改回写入口（读一次就占着租户行锁）",
+     "src/octoever/utils/bigscreen_layout_store.py",
+     "            cfg = self._read_config(session, tenant_id) or {}",
+     "            cfg = self._get_config(session, tenant_id) or {}",
+     "tests/test_bigscreen_stats.py::test_布局读路径走只读入口_不拿行锁"),
+
+    ("M21 保存布局后不失效缓存（改完还是看到旧屏，像没存上）",
+     "src/octoever/utils/bigscreen_layout_store.py",
+     "            invalidate_layout_cache(tenant_id)\n",
+     "",
+     "tests/test_bigscreen_stats.py::test_布局缓存_保存即失效且返回的是副本"),
+
+    ("M22 块慢不记日志（「谁慢」又变回只能靠人手工拆）",
+     "src/octoever/api/routes_crud_stats.py",
+     '                logger.warning("大屏块慢 tenant=%s 块=%s %.0fms", tenant_id, key, ms)',
+     "                pass",
+     "tests/test_bigscreen_stats.py::test_慢块记一条_warning"),
+
+    ("M23 缓存直接返回内部对象（调用方一改就把缓存污染了）",
+     "src/octoever/utils/bigscreen_layout_store.py",
+     "            return [dict(w) for w in hit[1]]",
+     "            return hit[1]",
+     "tests/test_bigscreen_stats.py::test_布局缓存_保存即失效且返回的是副本"),
 ]

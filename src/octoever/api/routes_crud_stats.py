@@ -92,6 +92,14 @@ async def stats_top_tables(request: Request, limit: int = 10):
 #   `denied` 与 `disabled` 的处置方向**不同**：前者是权限（找管理员），后者是没开通（找运维）。
 
 _BIGSCREEN_TTL = 15.0
+#: 取数块的**并发上界**。12 个块一次性全放出去，每个块各自开一条元库连接
+#: （池子 5+10=15）—— 两个观众同时刷新就能把池子占满，把同页面的
+#: `/layout`、`/geo` 乃至**别的页面**的请求挤在队列里。
+#: 6 = 2 核机器上 `to_thread` 的默认工作线程数（min(32, CPU+4)），
+#: 定得再高在那台机器上也是分波跑，只是多占连接。
+_BLOCK_CONCURRENCY = 6
+#: 单个块超过这个毫秒数就记一条 warning（与请求耗时同一条判据：1000ms 人已经能感觉到）。
+_BLOCK_SLOW_MS = 1000.0
 #: 非管理员**看不到**的三块：成本（花销）/ 操作审计（谁做了什么）/ 通知（规则与渠道）。
 #: 其余 9 块是运营态势，空间内登录用户都可见 —— 大屏本来就是给投屏看的。
 _BIGSCREEN_ADMIN_ONLY = frozenset({"cost", "alerts", "audit"})
@@ -643,6 +651,17 @@ async def stats_bigscreen(request: Request, fresh: bool = False):
 
     blocks: dict[str, dict] = {}
     pending: dict[str, object] = {}
+    #: 块 → 实际耗时（ms，**不含**排队等信号量的时间）。成功/失败都记。
+    timings: dict[str, float] = {}
+    sem = asyncio.Semaphore(_BLOCK_CONCURRENCY)
+
+    async def _run_block(key: str, fn) -> object:
+        async with sem:
+            t0 = time.perf_counter()
+            try:
+                return await asyncio.to_thread(fn, tenant_id)
+            finally:
+                timings[key] = (time.perf_counter() - t0) * 1000.0
 
     for key, module, fn in (
         ("nl2sql", "nl2sql", _bs_nl2sql),
@@ -659,7 +678,7 @@ async def stats_bigscreen(request: Request, fresh: bool = False):
                 "detail": f"模块未开通：{MODULE_LABELS.get(module, module)}",
             }
         else:
-            pending[key] = asyncio.to_thread(fn, tenant_id)
+            pending[key] = asyncio.create_task(_run_block(key, fn))
 
     # 成本/告警/资产/审计/数据源不是「模块开关」维度：
     # 成本=计费视角、告警=平台能力、资产与审计=治理面、数据源=连接健康。
@@ -679,7 +698,7 @@ async def stats_bigscreen(request: Request, fresh: bool = False):
                 "detail": f"仅管理员可查看：{_BIGSCREEN_BLOCK_LABELS[key]}",
             }
         else:
-            pending[key] = asyncio.to_thread(fn, tenant_id)
+            pending[key] = asyncio.create_task(_run_block(key, fn))
 
     results = await asyncio.gather(*pending.values(), return_exceptions=True)
     for key, result in zip(pending.keys(), results):
@@ -694,6 +713,23 @@ async def stats_bigscreen(request: Request, fresh: bool = False):
             }
         else:
             blocks[key] = {"status": "ok", "data": result}
+
+    # 每块的耗时挂进 payload：页面/浏览器里能直接看到「哪一块在拖」，
+    # 不必再靠人拿计时器拆一遍。⛔ 只加在**真跑过**的块上 —— 没取数的块
+    # （disabled / denied）**根本不在 `timings` 里**，所以不会出现「0ms = 很快」。
+    for key, ms in timings.items():
+        blocks[key]["ms"] = round(ms)
+    if timings:
+        slowest = sorted(timings.items(), key=lambda kv: kv[1], reverse=True)[:3]
+        # ⚠️ `合计` 是**各块之和**不是墙钟：块是并发跑的，两者差得很远。
+        logger.info(
+            "全局大屏取数 tenant=%s 块=%d 块耗时合计=%.0fms 最慢=%s",
+            tenant_id, len(timings), sum(timings.values()),
+            "、".join(f"{k}:{v:.0f}ms" for k, v in slowest),
+        )
+        for key, ms in timings.items():
+            if ms >= _BLOCK_SLOW_MS:
+                logger.warning("大屏块慢 tenant=%s 块=%s %.0fms", tenant_id, key, ms)
 
     payload = {
         "as_of": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),

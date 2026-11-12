@@ -57,11 +57,30 @@ class TenantConfigStoreMixin:
 
     # ---- 私有 ----
 
+    def _read_config(self, session, tenant_id: str) -> dict:
+        """**纯读**取 config：⛔ 不加 `with_for_update()`。
+
+        为什么必须有这一条：`_get_config` 的行锁是「读→改→写」跨进程串行化的手段，
+        它只在**写路径**有意义。读路径借它取数等于「看一眼就占着这一行」——
+        并发读互相排队，还会把真正要改配置的写路径挡在后面。
+        🔴 读路径⛔ 不要图省事复用 `_get_config`；写路径⛔ 也不要改成这一条
+        （那会丢掉「读到的 cfg 在我写回之前没被别人改过」的保证）。
+        """
+        row = (session.query(TenantModel)
+               .filter(TenantModel.tenant_id == tenant_id)
+               .first())
+        return self._config_of(row)
+
     def _get_config(self, session, tenant_id: str) -> dict:
         row = (session.query(TenantModel)
                .filter(TenantModel.tenant_id == tenant_id)
                .with_for_update()  # MySQL 行锁：跨进程串行化读改写（SQLite 无 op）
                .first())
+        return self._config_of(row)
+
+    @staticmethod
+    def _config_of(row) -> dict:
+        """把库里那行归一成 dict（深拷贝，⛔ 不把 ORM 里的对象交给调用方改）。"""
         if row is None:
             return {}
         cfg = row.config or {}
