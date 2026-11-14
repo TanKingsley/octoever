@@ -226,6 +226,7 @@ async def _repair_and_fix(
     db_names: list[str] | None = None,
     unknown_tables: list[str] | None = None,
     column_roles: dict[str, dict[str, str]] | None = None,
+    relations: list | None = None,
 ):
     """SQL 校验失败的统一兜底：确定性表名修复 → 仍非法则 LLM 修复。
 
@@ -252,7 +253,8 @@ async def _repair_and_fix(
         _bm_repair(tenant_id, "rule")  # 确定性表名修复（无论是否最终放行都计数）
         repaired_validation = validator.validate(repaired, schema_table_names, schema_columns,
                                                  unknown_tables=unknown_tables,
-                                                 column_roles=column_roles)
+                                                 column_roles=column_roles,
+                                                 relations=relations)
         if repaired_validation.is_valid:
             gen_result = GenerationResult(sql=repaired, tokens_used=0, model="rule-repair")
             validation = repaired_validation
@@ -277,7 +279,8 @@ async def _repair_and_fix(
             gen_result = fix_result
             validation = validator.validate(gen_result.sql, schema_table_names, schema_columns,
                                             unknown_tables=unknown_tables,
-                                            column_roles=column_roles)
+                                            column_roles=column_roles,
+                                            relations=relations)
             if validation.is_valid:
                 break
     return gen_result, validation, retry_count
@@ -537,6 +540,10 @@ async def run_pipeline(
     from ..db.tenant_connector import resolve_db_scope
     db_name, db_names = resolve_db_scope(db_name, db_names)
 
+    # 本体增强（实验）：由「查询设置」逐次决定。关闭 ⇒ 提示词与缓存都走原路径，
+    # 与原先逐字节一致；开启 ⇒ 提示词只给本次相关子图，且用独立缓存集合。
+    use_ontology = bool(getattr(req, "use_ontology", False))
+
     # ---- 实时"思考过程"展示辅助 ----
     # _think: 每个步骤发一条人类可读话术（程序化），前端按 step 分组滚动展示为步骤日志
     def _think(text: str, step: str = "") -> None:
@@ -674,11 +681,16 @@ async def run_pipeline(
     t0 = time.perf_counter()
     _think("解析问题语义，匹配领域术语与指标…", "0")
     semantic_context = ""
+    # 本体增强（实验）：语义命中表，Step 1 用来提前/补齐召回。关闭 ⇒ 恒空（⛔ 别传）。
+    ontology_hints: list[str] = []
+    # 本体增强（实验）：本次命中表的**一跳已知关联**，Step 6 只用于产出提醒（warn-only）。
+    ontology_relations: list = []
     matched_metrics: list = []  # Step 4.6 指标优先要用命中清单（解析失败 ⇒ 空）
     # O-10#4「无匹配术语」的判据：**三态**。0 = 解析成功但一个术语都没匹配上
     # （该去看语义层配置）；None = 语义解析失败 ⇒ 未知，⛔ 别当成「没配」。
     semantic_terms: int | None = None
     try:
+        from ..semantic.ontology import render_prompt
         from ..semantic.resolver import SemanticResolver
         # 🔴 必须带 datasource_id：具名数据源的列规则缺了上下文就匹配不上
         resolver = SemanticResolver(tenant_id=tenant_id, role=role,
@@ -686,10 +698,23 @@ async def run_pipeline(
         resolve_result = resolver.resolve(effective_question)
         matched_metrics = list(resolve_result.matched_metrics)
         semantic_terms = len(resolve_result.matched_terms)
-        if resolve_result.prompt_snippet:
-            semantic_context = resolve_result.prompt_snippet
+        # 🔴 门在开关上：关闭时一个 hint 都不进 Step 1（选表与原先完全一致）。
+        if use_ontology and resolve_result.context is not None:
+            ontology_hints = list(resolve_result.context.table_hints)
+            ontology_relations = list(resolve_result.context.join_paths)
+        # 本体增强：关联列表只给本次相关子图（开关关闭时逐字使用历史上的全量文本）。
+        _semantic_prompt = (
+            render_prompt(resolve_result.context, join_paths_only=True)
+            if use_ontology else resolve_result.prompt_snippet)
+        if _semantic_prompt:
+            semantic_context = _semantic_prompt
             _think(f"语义解析：命中 {len(resolve_result.matched_terms)} 个术语、{len(resolve_result.matched_metrics)} 个指标", "0")
-            logger.info(f"[{request_id}] Step 0/8 — 语义匹配: {len(resolve_result.matched_terms)} terms, {len(resolve_result.matched_metrics)} metrics")
+            _ctx = resolve_result.context
+            logger.info(
+                f"[{request_id}] Step 0/8 — 语义匹配: {len(resolve_result.matched_terms)} terms, "
+                f"{len(resolve_result.matched_metrics)} metrics, "
+                f"tables={','.join(_ctx.table_hints) or '-'} join_paths={len(_ctx.join_paths)} "
+                f"ontology={'on' if use_ontology else 'off'}")
         else:
             _think("语义解析：未匹配到领域术语，按字面理解", "0")
             logger.info(f"[{request_id}] Step 0/8 — 无语义词匹配")
@@ -712,7 +737,9 @@ async def run_pipeline(
         # 方案 b：检索用紧凑关键词（retrieval_query），更贴近表/列 DDL 的 embedding
         # 🔴 必须带 role：列级权限裁在提示词之前（模型看不见的列它就不该能写）
         _retr = await schema_retriever.retrieve_prompt(
-            retrieval_query, top_k=req.top_k_schema, role=role, with_sources=True)
+            retrieval_query, top_k=req.top_k_schema, role=role, with_sources=True,
+            # 关闭时**不带这个 kwarg**（老替身/旧实现不必改，调用形状逐字节不变）
+            **({"prefer_tables": ontology_hints} if ontology_hints else {}))
         # 替身/旧实现可能只回字符串 ⇒ 两种形状都接住（别让观测改动把主链路打断）
         schema_prompt, _schema_sources = _retr if isinstance(_retr, tuple) else (_retr, {})
     except ColumnAclError:
@@ -899,7 +926,13 @@ async def run_pipeline(
     _dml_keywords = ["修改", "删除", "插入", "更新", "添加", "新增", "改成", "改为", "改成", "删除掉",
                      "update", "delete", "insert", "drop", "alter", "replace"]
     _is_dml_question = any(kw in effective_question.lower() for kw in _dml_keywords)
-    cache = get_cache(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
+    # 🔴 本体增强用**独立缓存集合**：同一问题在两种提示词下可能生成不同 SQL。
+    # 关闭时保持原调用形状（既有测试/替身按 3 参 mock）。
+    if use_ontology:
+        cache = get_cache(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names),
+                          ontology=True)
+    else:
+        cache = get_cache(*_scope_dep_args(tenant_id, datasource_id, db_name, db_names))
     # 评测模式不读缓存：同一批问题第二次跑会命中第一次的答案，指标就测不出生成能力。
     if cache is not None and not _is_dml_question and not eval_mode:
         t_cache = time.perf_counter()
@@ -1139,7 +1172,9 @@ async def run_pipeline(
             _bm_stage_duration(tenant_id, "llm", (time.perf_counter() - t5) * 1000)
             _bm_llm_tokens(tenant_id, total_tokens)
         else:
-            temps = [0.0, 0.5, 0.8][:max(1, min(settings.sql_gen_candidates, 5))]
+            # 候选数是**随机源**：评测/回放要可复现时按请求收窄（为空则用全局配置）。
+            _cand = req.sql_candidates or settings.sql_gen_candidates
+            temps = [0.0, 0.5, 0.8][:max(1, min(_cand, 5))]
             _think(f"生成 SQL（{len(temps)} 路并行不同温度，取最优）…", "5")
             logger.info(f"[{request_id}] Step 5/8 — 多候选 SQL 生成开始 ({len(temps)}-way parallel，实际模型见后续 [model_pool]/[cost] 命中日志)")
             candidate_results = await _llm_call(tenant_id, asyncio.gather(*[
@@ -1278,7 +1313,8 @@ async def run_pipeline(
         # 并行校验所有候选（语法 + 表存在性 + 字段存在性），选第一条通过的
         validations = [validator.validate(r.sql, schema_table_names, schema_columns,
                                          unknown_tables=schema_unknown_tables,
-                                         column_roles=schema_column_roles)
+                                         column_roles=schema_column_roles,
+                                         relations=ontology_relations or None)
                        for r in candidate_results]
         best_idx = -1
         best_error_count = 999
@@ -1317,13 +1353,15 @@ async def run_pipeline(
                 db_names=db_names,
                 unknown_tables=schema_unknown_tables,
                 column_roles=schema_column_roles,
+                relations=ontology_relations or None,
             )
         validation_errors = validation.errors if not validation.is_valid else []
     else:
         # 缓存命中：直接校验（语法 + 表存在性 + 字段存在性，防缓存残留错误表名/字段）
         validation = validator.validate(gen_result.sql, schema_table_names, schema_columns,
                                         unknown_tables=schema_unknown_tables,
-                                        column_roles=schema_column_roles)
+                                        column_roles=schema_column_roles,
+                                        relations=ontology_relations or None)
         if not validation.is_valid:
             # 命中脏缓存 → 顺手删掉，避免下次再命中同样失败的旧 SQL（自愈）。
             # 非致命：删除失败也不影响走重生成路径。
@@ -1344,7 +1382,8 @@ async def run_pipeline(
             from_cache = False
             validation = validator.validate(gen_result.sql, schema_table_names, schema_columns,
                                             unknown_tables=schema_unknown_tables,
-                                            column_roles=schema_column_roles)
+                                            column_roles=schema_column_roles,
+                                            relations=ontology_relations or None)
             if not validation.is_valid:
                 # 与正常路径同款兜底：确定性表名修复 → LLM 修复。
                 # 此前这里重生成失败直接 retries=0 放弃，幻觉字段再无修复机会，
@@ -1360,8 +1399,15 @@ async def run_pipeline(
                     db_names=db_names,
                     unknown_tables=schema_unknown_tables,
                     column_roles=schema_column_roles,
+                    relations=ontology_relations or None,
                 )
         validation_errors = validation.errors if not validation.is_valid else []
+    # 本体增强（实验）：已知关联键提醒。🔴 **只提醒**，⛔ 不进 `validation_errors`：
+    # 本体是建议，拒绝会误杀刻意用其它键的合法 SQL。关闭开关 ⇒ `ontology_relations`
+    # 恒空 ⇒ 这里恒空，响应/事件/日志与历史逐字节一致。
+    validation_warnings = list(getattr(validation, "warnings", []) or [])
+    if validation_warnings:
+        logger.info(f"[{request_id}] Step 6/8 — 关联提醒: {'; '.join(validation_warnings)}")
     if validation_errors:
         from ..utils.error_i18n import translate_validation_errors
         validation_errors = translate_validation_errors(validation_errors)
@@ -1376,6 +1422,9 @@ async def run_pipeline(
     _val_evt = {"stage": "validation", "status": "pass" if not validation_errors else "fail",
                 "errors": validation_errors, "retries": retry_count,
                 "elapsed_ms": round((time.perf_counter()-t6)*1000)}
+    # 关联提醒只在**真有**时出现 ⇒ 关闭本体时的事件载荷零变化。
+    if validation_warnings:
+        _val_evt["warnings"] = validation_warnings
     # 🆕 修复前/后 SQL —— **只在真被替换时**出现（同上：正常路径零变化）。
     # 面板第 3 组靠这两个字段画「修复前 → 修复后」；没有再配上 `errors` 就是完整证据链。
     if _sql_before_fix.strip() and _sql_before_fix.strip() != (gen_result.sql or "").strip():
@@ -1881,6 +1930,8 @@ async def run_pipeline(
         execution_error=exec_err, validation_errors=validation_errors,
         # O-6：只有真降级时才带这个键（正常路径的响应/`done` 事件逐字节不变）
         **({"schema_degraded": schema_degraded} if schema_degraded else {}),
+        # 本体关联提醒（warn-only）：同上，只在真有时出现。
+        **({"validation_warnings": validation_warnings} if validation_warnings else {}),
         retry_count=retry_count, from_cache=from_cache, conversation_id=conv_id_out,
         insight=insight, followup_questions=followup_questions, analysis_type=analysis_type,
         total_elapsed_ms=total_ms, history_id=history_id, is_dml=is_dml,

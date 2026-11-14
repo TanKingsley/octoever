@@ -29,6 +29,76 @@ if TYPE_CHECKING:
     pass
 
 
+#: 本体补齐最多新增几张表（召回结果本身不收窄，只补不被向量检索看见的表）。
+#: 不设上限时，一条带多个 JOIN 的术语片段可能把整库表都拖进提示词。
+_PREFERENCE_MAX_EXTRA = 5
+
+
+def _bare_table_name(name: str) -> str:
+    """`db.orders` / `` `orders` `` ⇒ `orders`（小写）。"""
+    return (name or "").strip().strip("`\"[]").rsplit(".", 1)[-1].strip("`\"[]").lower()
+
+
+def apply_table_preferences(
+    tables: list[TableInfo],
+    preferred: list[str] | None,
+    lookup=None,
+    *,
+    max_extra: int = _PREFERENCE_MAX_EXTRA,
+) -> tuple[list[TableInfo], list[TableInfo]]:
+    """本体增强（实验）：语义命中的表**提前**，没被召回的表**补齐**。
+
+    - `preferred` 为空 / `None` ⇒ 原样返回（关闭模式逐字节不变，⛔ 连顺序都不动）。
+    - 只重排 + 补充，⛔ **不删除**任何已召回的表：召回面仍由向量检索决定。
+    - `lookup(bare_name) -> list[TableInfo]` 返回**同名候选**：0 个 = 库里没有；
+      >1 个 = 跨库同名、无法确定是哪张 ⇒ 放弃补齐（⛔ 别赌第一个，补错表比不补更糟）。
+
+    Returns: `(ordered, extra)`，`extra` 是本次**补齐**的表（调用方据此标注来源）。
+    """
+    if not preferred:
+        return list(tables), []
+
+    wanted: list[str] = []
+    for p in preferred:
+        b = _bare_table_name(p)
+        if b and b not in wanted:
+            wanted.append(b)
+
+    by_name: dict[str, list[TableInfo]] = {}
+    for t in tables:
+        by_name.setdefault(_bare_table_name(t.name), []).append(t)
+
+    head: list[TableInfo] = []
+    used: set[int] = set()
+    for b in wanted:
+        for t in by_name.get(b, []):
+            if id(t) not in used:
+                head.append(t)
+                used.add(id(t))
+    ordered = head + [t for t in tables if id(t) not in used]
+
+    extra: list[TableInfo] = []
+    if lookup is not None:
+        existing = {_bare_table_name(t.name) for t in ordered}
+        for b in wanted:
+            if len(extra) >= max_extra:
+                break
+            if b in existing:
+                continue
+            try:
+                found = list(lookup(b) or [])
+            except Exception:  # noqa: BLE001  补表失败不拖垮检索
+                found = []
+            if len(found) != 1:
+                continue
+            t = found[0]
+            if _bare_table_name(t.name) in existing:
+                continue
+            extra.append(t)
+            existing.add(_bare_table_name(t.name))
+    return ordered + extra, extra
+
+
 # ---------------------------------------------------------------------------
 # Reranker HTTP 客户端
 # ---------------------------------------------------------------------------
@@ -301,9 +371,43 @@ class SchemaRetriever:
                 out.append(visible)
         return out
 
+    def _preference_lookup(self, role: str | None):
+        """本体补齐的查表器：小写裸表名 → 候选 `TableInfo`（已过表范围 + 列级 ACL）。
+
+        🔴 **范围与 ACL 必须在这里裁**：补齐路径和向量召回一样会进提示词，
+        漏裁等于给本体开一条绕过表白名单/列权限的后门。
+        """
+        from ..db.tenant_connector import get_connector
+        from ..utils.datasource_store import get_datasource_store
+
+        if self._db_names:
+            connector = get_connector(self._tenant_id, self._datasource_id, None, self._db_names)
+            pool = connector.get_multi_db_tables_info(self._db_names)
+        else:
+            connector = get_connector(self._tenant_id, self._datasource_id, self._db_name)
+            pool = connector.get_all_tables_info()
+        if role is not None:
+            pool = self._visible_tables(pool, role)
+
+        scope_store = get_datasource_store() if self._datasource_id else None
+        scopes: dict[str, set[str] | None] = {}
+        by_name: dict[str, list[TableInfo]] = {}
+        for t in pool:
+            dbn = getattr(t, "db_name", "") or self._db_name or ""
+            if scope_store is not None:
+                if dbn not in scopes:
+                    scopes[dbn] = scope_store.get_table_scope(
+                        self._tenant_id, self._datasource_id, dbn)
+                scope = scopes[dbn]
+                if scope is not None and t.name not in scope:
+                    continue
+            by_name.setdefault(_bare_table_name(t.name), []).append(t)
+        return lambda b: by_name.get(b, [])
+
     async def retrieve(self, question: str, top_k: int = 5,
                        expand_fk: bool = True, role: str | None = None, *,
-                       trace: dict | None = None) -> list[TableInfo]:
+                       trace: dict | None = None,
+                       prefer_tables: list[str] | None = None) -> list[TableInfo]:
         """根据用户问题检索最相关的表（含外键扩展）。
 
         Args:
@@ -313,8 +417,11 @@ class SchemaRetriever:
             role: 列级权限角色。`None` = **不裁**（无身份上下文，行为与旧版一致）；
                   传 `""` = 最严（没传角色的调用点宁可少给一列）。
             trace: 传一个 dict 进来 ⇒ 本函数把本次召回**选了什么**填进 `trace["tables"]`
-                   （表名 / 得分 / 来源 vector|fk）。⛔ **列名一律不进** —— 列级 ACL 的
-                   「模型看不见」是同一条纪律，日志面同样适用。
+                   （表名 / 得分 / 来源 vector|fk|ontology）。⛔ **列名一律不进** ——
+                   列级 ACL 的「模型看不见」是同一条纪律，日志面同样适用。
+            prefer_tables: 本体增强（实验）。本次语义命中的表（小写裸名）：命中的
+                   **提前**，未被召回的**补齐**（经表范围 + 列级 ACL）。`None` = 关闭，
+                   行为与历史逐字节一致。
 
         ⚠️ 残余边界（v1 有意接受）：Chroma 里的向量是**全量列**建的，档位无法按角色
         重建 ⇒ 隐藏列仍可能把一张表**召回**进 top_k；本函数保证的是「精排与后续提示词
@@ -427,6 +534,24 @@ class SchemaRetriever:
                 tables.extend(fk_tables)
                 logger.info(f"Retrieve: FK 扩展 +{len(fk_tables)} 表 → 共 {len(tables)} 表")
 
+        # 本体增强（实验）：语义命中表优先 + 补齐没被召回的表。
+        # 关闭时（prefer_tables=None）整块不执行 ⇒ 顺序与内容逐字节不变。
+        _ontology_names: set[str] = set()
+        if prefer_tables:
+            _hints = list(dict.fromkeys(
+                _bare_table_name(p) for p in prefer_tables if _bare_table_name(p)))
+            _present = {_bare_table_name(t.name) for t in tables}
+            _hit = [h for h in _hints if h in _present]
+            _missing = [h for h in _hints if h not in _present]
+            tables, _extra = apply_table_preferences(
+                tables, prefer_tables,
+                self._preference_lookup(role) if _missing else None)
+            _ontology_names = {t.qualified_name for t in _extra}
+            # 重排本身不改表集合，只能靠顺序看出来 ⇒ 必须留一行（否则「开关没生效」不可判）
+            logger.info(f"Retrieve: 本体优先 {len(_hit)} 表（未召回 {len(_missing)} 张）")
+            if _extra:
+                logger.info(f"Retrieve: 本体补齐 +{len(_extra)} 表 → 共 {len(tables)} 表")
+
         # P2 诊断：完整召回表名落日志——排查「字段幻觉」是召回未命中还是模型没忠实用 schema
         logger.info(f"Retrieve: 最终召回表 ({len(tables)}): {', '.join(t.name for t in tables)}")
         if trace is not None:
@@ -435,15 +560,17 @@ class SchemaRetriever:
                 s = _sim_by_name.get(t.qualified_name, _sim_by_name.get(t.name))
                 out.append({
                     "table": t.qualified_name,
-                    # 精排没跑（候选少）时得分来自余弦相似度；FK 表两者都没有 ⇒ None（未知≠0）
+                    # 精排没跑（候选少）时得分来自余弦相似度；FK/本体补的表都没有 ⇒ None（未知≠0）
                     "score": round(s, 4) if s is not None else None,
-                    "via": "vector" if t.qualified_name in _vector_names else "fk",
+                    "via": ("ontology" if t.qualified_name in _ontology_names
+                            else "vector" if t.qualified_name in _vector_names else "fk"),
                 })
             trace["tables"] = out
         return tables
 
     async def retrieve_prompt(self, question: str, top_k: int = 8, role: str = "",
-                              *, with_sources: bool = False) -> str | tuple[str, dict]:
+                              *, with_sources: bool = False,
+                              prefer_tables: list[str] | None = None) -> str | tuple[str, dict]:
         """检索相关表并直接生成 prompt 文本（含样例数据）。
 
         `with_sources=True` ⇒ 返回 `(prompt, sources)`，`sources` 是
@@ -462,7 +589,8 @@ class SchemaRetriever:
         """
         # 🔴 检索面就把列裁掉（不是等生成提示词时才裁）：精排与 FK 扩展也看不到隐藏列
         _trace: dict = {}
-        tables = await self.retrieve(question, top_k=top_k, role=role, trace=_trace)
+        tables = await self.retrieve(question, top_k=top_k, role=role, trace=_trace,
+                                     prefer_tables=prefer_tables)
         from ..db.tenant_connector import get_connector
         from ..utils.column_acl import filter_table_info, trim_samples
         from ..utils.sample_rows import rls_restricts_samples

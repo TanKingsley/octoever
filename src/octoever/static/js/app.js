@@ -2540,6 +2540,13 @@ app.component('query-controls', {
       <span class="ctrl-item" title="时间回溯：选择 crawl 版本快照，本次查询按该时刻数据执行（不动现网表）；留空=实时库"><svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.6"/><path d="M8 4.6V8l2.4 1.6"/></svg><span class="ctrl-label" :style="Q.opts.asOf ? 'color:var(--primary);font-weight:600' : ''">回溯</span><select class="ctrl-narrow" :style="Q.opts.asOf ? 'border-color:var(--primary)' : ''" v-model="Q.opts.asOf" @click="Q.loadVersions()" @change="Q.asofOpen=false"><option value="">{{ Q.versions.length ? '实时库（默认）' : (Q._versionsLoaded ? '无版本快照' : '实时库') }}</option><option v-for="v in Q.versions" :key="v.id" :value="v.id">{{ v.label }}</option></select><button v-if="Q.opts.asOf" class="ctrl-edit" @click="Q.clearAsof()" title="清除回溯，回到实时库">✕</button></span>
     </div>
     <span class="ctrl-sep"></span>
+    <div class="ctrl-group" title="本体增强（实验）：提示词里的关联列表只给本次问题相关的连表子图；开启后使用独立语义缓存。关闭 = 与原先完全一致">
+      <span class="ctrl-item">
+        <svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="3.4" r="1.9"/><circle cx="3.6" cy="11.4" r="1.9"/><circle cx="12.4" cy="11.4" r="1.9"/><path d="M7 5.1 4.5 9.7"/><path d="M9 5.1l2.5 4.6"/><path d="M5.5 11.4h5"/></svg>
+        <label class="ctrl-toggle" title="本体增强（实验）：只改提示词与语义缓存，不改问题本身"><input type="checkbox" :checked="Q.opts.ontology" @change="Q.setOntology($event.target.checked)"><span class="toggle-label">本体增强</span><span class="mini-switch"></span></label>
+      </span>
+    </div>
+    <span class="ctrl-sep"></span>
     <div class="ctrl-group" title="洞察输出风格：选择结果以文字段落还是结构化卡片展示">
       <svg class="ctrl-icon" viewBox="0 0 16 16" fill="none" stroke="url(#ctrl-rainbow)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.3" y="2" width="4.7" height="12" rx="0.8"/><rect x="8" y="4" width="6.7" height="4.6" rx="0.8"/><rect x="8" y="10.7" width="2.7" height="3.3" rx="0.8"/><rect x="12" y="10.7" width="2.7" height="3.3" rx="0.8"/></svg><span class="ctrl-label">输出格式</span>
       <div class="seg" title="洞察输出风格：选择结果以文字段落还是结构化卡片展示">

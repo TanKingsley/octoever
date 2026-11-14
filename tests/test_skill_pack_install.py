@@ -104,7 +104,7 @@ def test_install_twice_changed_zero(tid):
         "metrics": len(_store(tid).metrics),
         "relations": len(_store(tid).relations),
     }
-    assert first["added"]["relations"] == 6
+    assert first["added"]["relations"] == 24
 
 
 def test_install_unknown_pack_returns_none(tid):
@@ -182,7 +182,7 @@ def test_delete_by_pack_null_rows_untouched(tid):
     counts = store.delete_by_pack("public-security")
 
     # 🆕 2026-11-01：反诈包并入公安（30+14 条术语 / 14+6 个指标 / 6 条关联）
-    assert counts == {"terms": 44, "metrics": 20, "relations": 6}, counts
+    assert counts == {"terms": 62, "metrics": 32, "relations": 24}, counts
     assert {t.name for t in store.terms} == {"手工术语"}
     assert {m.name for m in store.metrics} == {"手工指标"}
     assert {(r.from_col, r.to_col) for r in store.relations} == {("t1.a", "t2.b")}

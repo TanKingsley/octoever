@@ -95,11 +95,11 @@ def test_list_reports_installed_version_and_counts(client):
     packs = {p["pack_id"]: p for p in c.get("/api/v1/skill-packs").json()["packs"]}
     ps = packs["public-security"]
     assert ps["installed"] is True
-    assert ps["installed_version"] == "1.1.0"   # 🆕 2026-11-01 并包批次
+    assert ps["installed_version"] == "1.2.0"   # 🆕 2026-11-14 新增 10 张案件域表
     assert ps["updatable"] is False
-    # 🆕 2026-11-01：公安 30 条通用 + 反诈 14 条并入；指标 14 + 战果 6
-    assert ps["counts"] == {"terms": 44, "metrics": 20, "relations": 6}
-    assert ps["installed_counts"] == {"terms": 44, "metrics": 20, "relations": 6}
+    # 🆕 2026-11-14：公安 44 + 新表 18 术语；指标 20 + 新表 12；表关联 6 + 新表 18
+    assert ps["counts"] == {"terms": 62, "metrics": 32, "relations": 24}
+    assert ps["installed_counts"] == {"terms": 62, "metrics": 32, "relations": 24}
     # 未装的包不能报实有行数
     assert packs["finance"]["installed_counts"] is None
 
@@ -201,18 +201,18 @@ def test_presets_list_keeps_old_shape_and_adds_installed(client):
 def test_import_preset_twice_second_changed_zero(client):
     """🔴 旧入口的诚实计数：第二次导入必须报 `changed == 0`。
 
-    沿用旧实现的「循环计数」⇒ 第二次仍报 `imported.terms == 44` ⇒ 红。
+    沿用旧实现的「循环计数」⇒ 第二次仍报 `imported.terms == 62` ⇒ 红。
     """
     c = client("pk_analyst")
     first = c.post("/api/v1/semantic/presets/公安")
     assert first.status_code == 200, first.text
-    assert first.json()["imported"]["terms"] == 44   # 2026-11-01 反诈并入
+    assert first.json()["imported"]["terms"] == 62   # 2026-11-14 新增 10 张案件域表
 
     second = c.post("/api/v1/semantic/presets/公安")
     assert second.status_code == 200, second.text
     assert second.json()["changed"] == 0
     assert second.json()["imported"] == {"terms": 0, "metrics": 0, "relations": 0}
-    assert second.json()["skipped"]["terms"] == 44
+    assert second.json()["skipped"]["terms"] == 62
 
 
 def test_import_preset_unknown_is_404(client):

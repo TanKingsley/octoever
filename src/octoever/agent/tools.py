@@ -148,6 +148,7 @@ async def _sql_query(args: dict, ctx) -> str:
 
     from ..api.pipeline import run_pipeline
     from ..api.schemas import NLQueryRequest
+    from ..config import settings
 
     question = str(args.get("question") or "").strip()
     if not question:
@@ -165,6 +166,9 @@ async def _sql_query(args: dict, ctx) -> str:
         enable_masking=ctx.enable_masking,
         max_rows=ctx.max_rows,
         as_of=ctx.as_of,
+        # 本体增强（实验）：平台配置参数（默认开），每次调用现读 ⇒ 改完即生效。
+        # 🔴 不是模型入参 —— 模型改不了它。
+        use_ontology=bool(getattr(settings, "agent_use_ontology", True)),
     )
 
     try:

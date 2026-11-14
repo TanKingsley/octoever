@@ -16,10 +16,14 @@ logger = logging.getLogger(__name__)
 
 
 class ValidationResult:
-    def __init__(self, is_valid: bool, sql: str, errors: list[str] | None = None):
+    def __init__(self, is_valid: bool, sql: str, errors: list[str] | None = None,
+                 warnings: list[str] | None = None):
         self.is_valid = is_valid
         self.sql = sql
         self.errors = errors or []
+        #: 🔴 提醒（**不参与** `is_valid`）：本体增强的已知关联键未按建议使用时在此回报。
+        #: 默认空 ⇒ 关闭本体时结果对象与历史逐字节一致。
+        self.warnings = warnings or []
 
     def __bool__(self) -> bool:
         return self.is_valid
@@ -260,6 +264,7 @@ class SQLValidator:
         schema_columns: dict[str, set[str]] | None = None,
         unknown_tables: list[str] | set[str] | None = None,
         column_roles: dict[str, dict[str, str]] | None = None,
+        relations: list | None = None,
     ) -> ValidationResult:
         """语法校验 + 可选表存在性校验 + 可选字段存在性校验（管线 Step 6 的主入口）。
 
@@ -270,6 +275,8 @@ class SQLValidator:
         拦下字段幻觉的一层——否则字段错误只能等数据库抛 Unknown column 才暴露。
         `unknown_tables`（本次内省失败的表）只放宽「与它们相关」的判断：
         它们不算「不存在」，其上的字段也不判幻觉——**未知 ≠ 不存在**（账本 O-6）。
+        `relations`（本体已知关联）只产出 **warnings**，⛔ 永不参与 `is_valid`：
+        关掉本体时不传 ⇒ warnings 恒空、结果与历史逐字节一致。
         """
         result = self.validate_syntax(sql)
         if not result.is_valid:
@@ -283,7 +290,86 @@ class SQLValidator:
         if column_roles:
             # O-9：列存在但语义非法（SUM 主键 / 维度 / 时间列）。不传就是零变化。
             errors.extend(self.validate_aggregates(sql, column_roles))
-        return ValidationResult(is_valid=len(errors) == 0, sql=sql, errors=errors)
+        warnings = self.validate_joins(sql, relations) if relations else []
+        return ValidationResult(is_valid=len(errors) == 0, sql=sql, errors=errors,
+                                warnings=warnings)
+
+    # ---- 已知关联键提醒（本体增强，warn-only） ----
+
+    @staticmethod
+    def _bare_name(name: str) -> str:
+        return (name or "").strip().strip("`\"[]").rsplit(".", 1)[-1].strip("`\"[]").lower()
+
+    def validate_joins(self, sql: str, relations: list | None = None) -> list[str]:
+        """SQL 直接 JOIN 了两张**本体已知有关联键**的表，但 ON 没用该键 ⇒ 提醒。
+
+        🔴 **只提醒，不判错**（`is_valid` 不受影响）：本体是「建议」，SQL 可能刻意用
+        其它键（比如用时间列做区间连接），拒绝会误杀合法查询。只有**两端表都在同一
+        个 SELECT 的直接 FROM/JOIN 源里**、且 ON 里**一个端点键都没出现**时才提醒——
+        间接关联（经中间表）不提示，避免把正常的 N 跳查询说成错。
+
+        例：本体记 `case_fund_flow.case_id = case_info.case_id`，SQL 写成
+        `JOIN case_info ci ON f.id = ci.id` ⇒ 提醒一句「建议用 case_id 关联」。
+        """
+        if not relations:
+            return []
+        try:
+            tree = sqlglot.parse_one(sql, dialect=self.dialect or None)
+        except Exception:  # noqa: BLE001 语法问题交给 validate_syntax，这里不重复报
+            return []
+        if tree is None:
+            return []
+
+        def _endpoint(col: str) -> tuple[str, str] | None:
+            if not col or "." not in col:
+                return None
+            qual, name = col.rsplit(".", 1)
+            return self._bare_name(qual), name.strip().strip("`\"[]").lower()
+
+        msgs: list[str] = []
+        seen: set[tuple[str, str]] = set()
+        for sel in tree.find_all(exp.Select):
+            alias_map: dict[str, str] = {}
+            self._collect_select_sources(sel, alias_map, {})
+            tables = {self._bare_name(real) for real in alias_map.values()}
+            if len(tables) < 2:
+                continue
+            # ON 里真实用到的 (表, 列)：qualifier 经 alias_map 还原到真实表名。
+            on_pairs: set[tuple[str, str]] = set()
+            for join in (sel.args.get("joins") or []):
+                on = join.args.get("on")
+                if on is None:
+                    continue
+                for col in on.find_all(exp.Column):
+                    qual = (col.table or "").strip("`\"[]").lower()
+                    if not qual:
+                        continue
+                    real = alias_map.get(qual, qual)
+                    on_pairs.add((self._bare_name(real),
+                                  (col.name or "").strip("`\"[]").lower()))
+            if not on_pairs:
+                # ON 里没有限定列（无法判断到底用了哪张表的哪一列）⇒ 不提醒。
+                # 宁可不提示，也不要把正常的连接说成错。
+                continue
+            for rel in relations:
+                a = _endpoint(getattr(rel, "from_col", ""))
+                b = _endpoint(getattr(rel, "to_col", ""))
+                if not a or not b or a == b:
+                    continue
+                at, ac = a
+                bt, bc = b
+                if at == bt or at not in tables or bt not in tables:
+                    continue
+                pair = tuple(sorted((at, bt)))
+                if pair in seen:
+                    continue
+                if (at, ac) in on_pairs or (bt, bc) in on_pairs:
+                    continue
+                seen.add(pair)
+                msgs.append(
+                    f"关联提醒: '{at}' 与 '{bt}' 的本体已知关联键为 "
+                    f"{at}.{ac} = {bt}.{bc}，当前 JOIN 未使用该键（仅提醒）")
+        return msgs
 
     # ---- 聚合合法性（O-9）----
 

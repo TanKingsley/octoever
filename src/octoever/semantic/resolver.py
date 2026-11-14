@@ -5,11 +5,30 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 
+from .ontology import (
+    OntologyContext, rank_hint_tables, render_prompt, select_join_paths, tables_for,
+)
 from .store import Metric, Relation, SemanticStore, Term, get_semantic_store
 
 logger = logging.getLogger(__name__)
+
+
+def _env_limit(name: str) -> int:
+    """实验闸门的数量上限；未设 / 非整数 / 负数 ⇒ 0（不限）。
+
+    🔴 **刻意走环境变量而不是 `Settings`**：这是 A/B 评测的临时旋钮，不是给租户配的
+    平台能力 —— 进 `Settings` 就要连带登记板块、人话说明、热改读点（见
+    `tests/test_settings_registry.py`），等于给一个实验加三个面的维护成本。
+    ⚠️ 每次调用现读 ⇒ 同进程内也能改；未设时**逐字节等于历史行为**。
+    """
+    raw = (os.environ.get(name) or "").strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
 
 
 @dataclass
@@ -22,7 +41,11 @@ class ResolveResult:
     #: 🔴 只提示、**不拒答**：命中互斥不代表问错了，往往是「两个都要看」——
     #: 硬拒会把一个能用的问题变成错误弹窗（同 O-10 冲突只在保存时拦的口径）。
     conflicts: list[dict] = field(default_factory=list)
-    prompt_snippet: str = ""    # 可直接注入 LLM Prompt 的文本
+    #: 结构化本体上下文（与 `prompt_snippet` **同一次计算**的产物）。
+    #: 🔴 程序侧（选表/连表/校验/审计）应当消费它，⛔ 不要回头解析提示词文本。
+    #: `None` = 外部直接构造的 ResolveResult（老用例），`_build_prompt` 会按字段补建。
+    context: OntologyContext | None = None
+    prompt_snippet: str = ""    # 由 `context` 渲染而来（⛔ 不单独算）
 
 
 class SemanticResolver:
@@ -99,8 +122,42 @@ class SemanticResolver:
         if result.matched_terms or result.matched_metrics:
             self._record_hits(result)
 
-        result.prompt_snippet = self._build_prompt(result)
+        # 一次计算，两份输出：结构化对象先行，文本由它渲染。
+        result.context = self._to_context(result)
+        result.prompt_snippet = render_prompt(result.context)
         return result
+
+    def _to_context(self, result: ResolveResult) -> OntologyContext:
+        """把命中结果收敛成结构化本体上下文（父链在这里算，文本渲染不再碰 store）。"""
+        by_id = {t.id: t for t in self._store.terms}
+        matched_ids = {t.id for t in result.matched_terms}
+        hierarchy = {}
+        for t in result.matched_terms:
+            chain = self._parent_chain(t, by_id, matched_ids)
+            if chain:
+                hierarchy[t.id] = chain
+        # 本体检索的起点：本次命中**明确指向**的表 ⇒ 只保留沾这些表的一跳关联。
+        # ⚠️ 本步只产出结构化数据（观测/后续选表用），提示词文本暂时仍用全量 relations。
+        table_hints = tables_for(result.matched_terms, result.matched_metrics)
+        # 实验闸门（A/B 用，默认关 = 逐字节等于历史行为）：收窄「干预剂量」。
+        # 2 字前缀自动匹配会让「涉案*」这类泛词把 5~7 张不相干的表拖进提示词，
+        # 先用环境变量验证「补表污染」是不是本体不涨点的原因，再决定要不要治本。
+        _limit = _env_limit("OCTOEVER_ONTOLOGY_MAX_HINT_TABLES")
+        if _limit and len(table_hints) > _limit:
+            table_hints = rank_hint_tables(result.matched_terms, result.matched_metrics)[:_limit]
+        join_paths = select_join_paths(result.matched_relations, table_hints)
+        _jlimit = _env_limit("OCTOEVER_ONTOLOGY_MAX_JOIN_PATHS")
+        if _jlimit and len(join_paths) > _jlimit:
+            join_paths = join_paths[:_jlimit]
+        return OntologyContext(
+            terms=list(result.matched_terms),
+            metrics=list(result.matched_metrics),
+            relations=list(result.matched_relations),
+            conflicts=list(result.conflicts),
+            hierarchy=hierarchy,
+            join_paths=join_paths,
+            table_hints=table_hints,
+        )
 
     def _record_hits(self, result: ResolveResult) -> None:
         """记录术语/指标被命中的次数。"""
@@ -223,58 +280,9 @@ class SemanticResolver:
         return out
 
     def _build_prompt(self, result: ResolveResult) -> str:
-        """构建可注入 LLM system prompt 的语义上下文。"""
-        if not result.matched_terms and not result.matched_metrics:
-            return ""
+        """兼容入口：文本一律由结构化上下文渲染（⛔ 不另算一遍）。
 
-        lines = ["## 语义上下文（已匹配的业务定义，优先使用）", ""]
-
-        if result.matched_terms:
-            lines.append("### 匹配的业务术语")
-            _by_id = {t.id: t for t in self._store.terms}
-            _matched_ids = {t.id for t in result.matched_terms}
-            for term in result.matched_terms:
-                lines.append(f"- **{term.name}**：{term.definition or term.sql_fragment[:80]}")
-                if term.sql_fragment:
-                    lines.append(f"  SQL 片段: `{term.sql_fragment}`")
-                # 层级（③）：命中子术语时把父链带上——父通常是「大类」，缺了它模型只知道
-                # 「这是什么」不知道「它属于哪一类」。⛔ 没设上级 ⇒ 一个字都不多（逐字节不变）。
-                chain = self._parent_chain(term, _by_id, _matched_ids)
-                if chain:
-                    lines.append("  上级：" + " / ".join(chain))
-            lines.append("")
-
-        if result.matched_metrics:
-            lines.append("### 匹配的业务指标")
-            for metric in result.matched_metrics:
-                lines.append(f"- **{metric.name}**：表达式 `{metric.expr}`")
-                if metric.default_table:
-                    lines.append(f"  默认表: `{metric.default_table}`")
-                if metric.default_filter:
-                    lines.append(f"  默认过滤: `{metric.default_filter}`")
-                # A3：声明过才写这两行 —— 没声明的指标提示词**逐字节不变**
-                # （⛔ 别输出"时间列: 未声明"，那会让每个指标都多一行、白白重算前缀）。
-                if getattr(metric, "time_column", ""):
-                    lines.append(f"  时间列: `{metric.time_column}`")
-                if getattr(metric, "group_columns", None):
-                    lines.append(f"  可分组列: `{'`, `'.join(metric.group_columns)}`")
-            lines.append("")
-
-        if result.matched_relations:
-            lines.append("### 已知表关联关系")
-            for rel in result.matched_relations:
-                lines.append(f"- `{rel.from_col}` → `{rel.to_col}` ({rel.join_type})")
-            lines.append("")
-
-        # 互斥约束：**没有就算**（空 ⇒ 提示词逐字节不变，不需要开关）
-        if result.conflicts:
-            lines.append("### ⚠️ 互斥约束（同一对象不能同时属于两者）")
-            for c in result.conflicts:
-                line = f"- **{c['a']}** × **{c['b']}**"
-                if c.get("reason"):
-                    line += f"：{c['reason']}"
-                lines.append(line)
-            lines.append("")
-
-        lines.append("**注意**：如果上述定义中的列名不存在于 Schema，请忽略该条定义。")
-        return "\n".join(lines)
+        外部直接构造的 `ResolveResult`（老用例）没有 `context` ⇒ 按现有字段补建。
+        """
+        ctx = result.context if result.context is not None else self._to_context(result)
+        return render_prompt(ctx)

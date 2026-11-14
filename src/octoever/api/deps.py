@@ -254,22 +254,26 @@ def get_fewshot_retriever(tid: str = "default") -> FewShotRetriever:
 
 
 @functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)
-def _get_cache_cached(tid: str, ds: str, db: str, dbsig: str, dbnames: tuple = ()) -> SemanticCache:
+def _get_cache_cached(tid: str, ds: str, db: str, dbsig: str, dbnames: tuple = (),
+                      ontology: bool = False) -> SemanticCache:
     if dbsig:
         ret = get_schema_retriever(tid, ds, None, list(dbnames))
-        return SemanticCache(provider=ret.provider, tenant_id=tid, datasource_id=ds, db_names=list(dbnames))
+        return SemanticCache(provider=ret.provider, tenant_id=tid, datasource_id=ds,
+                             db_names=list(dbnames), ontology=ontology)
     ret = get_schema_retriever(tid, ds, db)
-    return SemanticCache(provider=ret.provider, tenant_id=tid, datasource_id=ds, db_name=db)
+    return SemanticCache(provider=ret.provider, tenant_id=tid, datasource_id=ds,
+                         db_name=db, ontology=ontology)
 
 
 def get_cache(tid: str = "default", datasource_id: str | None = None, db_name: str | None = None,
-              db_names: list[str] | None = None) -> SemanticCache | None:
+              db_names: list[str] | None = None, ontology: bool = False) -> SemanticCache | None:
     if not settings.cache_enabled:
         return None
     _db, _names = _tenant_connector.resolve_db_scope(db_name, db_names)
     if _names:
-        return _get_cache_cached(tid, datasource_id or "", "", _tenant_connector._multi_db_key(_names), tuple(_names))
-    return _get_cache_cached(tid, datasource_id or "", _db or "", "", ())
+        return _get_cache_cached(tid, datasource_id or "", "", _tenant_connector._multi_db_key(_names),
+                                 tuple(_names), ontology)
+    return _get_cache_cached(tid, datasource_id or "", _db or "", "", (), ontology)
 
 
 @functools.lru_cache(maxsize=_TENANT_CACHE_MAXSIZE)

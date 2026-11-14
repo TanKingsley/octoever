@@ -232,6 +232,10 @@ class Settings(BaseSettings):
     # ⚠️ 那条判据（`test_轮次颜色档数_不少于轮次上限`）当天跟着改了口径，
     # 见它自己的 docstring —— ⛔ 别再把它当成"档数必须 ≥ 上限"。
     agent_max_iters: int = 15
+    # 🆕 🔴 **agent 侧默认启用本体增强**（平台级参数，可在「平台配置 › 智能调度」热改）。
+    # 只作用于 agent 的 `sql_query` 工具；手动问答仍由查询设置里的开关按次决定。
+    # 读点：`agent/tools.py::_sql_query` **每次调用现读** ⇒ 平台配置改完即生效。
+    agent_use_ontology: bool = True
     agent_tool_sql_timeout: float = 90.0  # sql_query：内含 sql_timeout(30) + sql_fix_timeout(45) 最坏叠加
     agent_tool_kb_timeout: float = 30.0   # kb_search：对齐 mcp/client.py 的 30s
     # 🆕 `schema_describe` / `schema_preview` 的读超时。🔴 **必须与 sql / kb 都分开**：

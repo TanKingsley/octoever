@@ -159,6 +159,8 @@ _HOT = {
     "agent_tool_output_max", "agent_tool_retry_max", "agent_tool_trip_after",
     "agent_tool_mcp_timeout", "agent_tool_sql_timeout", "agent_tool_kb_timeout",
     "agent_tool_schema_timeout", "agent_paused_max_days",
+    # 🆕 agent 侧本体增强：`agent/tools.py::_sql_query` 每次调用现读 ⇒ hot + 可写
+    "agent_use_ontology",
     # 🆕 叙述阶段动态检索：读点在 `report/enrich.py::tools_enabled`（每次叙述调用）
     "agent_report_narrative_tools",
     # 🆕 2026-11-06 报告链预算：读点逐个核过，全部在**调用时**
@@ -268,6 +270,8 @@ _WRITABLE = {
     "agent_tool_output_max", "agent_tool_retry_max", "agent_tool_trip_after",
     "agent_tool_mcp_timeout", "agent_tool_sql_timeout", "agent_tool_kb_timeout",
     "agent_tool_schema_timeout", "agent_paused_max_days",
+    # 🆕 agent 侧本体增强：读点在 `agent/tools.py::_sql_query` 每次调用 ⇒ 可写
+    "agent_use_ontology",
     # 🆕 2026-11-08 子智能体：四个读点都在**每次派发时** —— 配额 / 轮次 / 时长在
     # `_run_subagent` 的 `_subagent_budget()` 现读；外层超时走 `TOOL_TIMEOUT_SETTING`
     # → `getattr(settings, ...)`（`loop.py::_tool_timeout`，每次调用现取）
@@ -524,6 +528,7 @@ _DESC: dict[str, str] = {
     # ── 智能调度 › 运行预算 ──
     "agent_model": "智能调度编排模型；空 = 回落 sql_gen_model",
     "agent_max_iters": "单次任务最大轮次（跨恢复累计，平台默认值）",
+    "agent_use_ontology": "智能调度查数时启用本体增强（表加权/补表 + 关联键提醒；默认开）",
     "agent_catalog_brief": "工具目录只列名字、不抄描述（省前缀 token）",
     "agent_total_timeout": "单次执行体墙钟预算（秒，每次恢复重开）",
     "agent_context_turns": "带最近几轮「问句 + 答案」进上下文",
@@ -800,7 +805,7 @@ def _subgroup_of(group: str, name: str) -> str:
             return "指标与历史"
         return "执行与防护"
     if group == "agent":
-        if name.startswith("agent_tool_"):
+        if name == "agent_use_ontology" or name.startswith("agent_tool_"):
             return "工具与超时"
         if name.startswith(("agent_report_", "agent_chart_")):
             return "报告链"

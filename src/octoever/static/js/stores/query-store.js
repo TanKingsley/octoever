@@ -209,7 +209,7 @@ var QueryStore = reactive({
   _dsSelMenuMaxH: 320,
 
   /* Options */
-  opts: { execute:true, dialect:'SQL', maxRows:100, explain:false, masking: localStorage.getItem('nl2sql_mask')==='1', qaMode: localStorage.getItem('nl2sql_qamode')==='rag' ? 'rag' : 'sql', kbId: '', kbTarget: '' /* ''默认 | kb单库 | folder文件夹 */, datasourceId: '', dbName: '', dbNames: [], asOf: '' },
+  opts: { execute:true, dialect:'SQL', maxRows:100, explain:false, masking: localStorage.getItem('nl2sql_mask')==='1', ontology: localStorage.getItem('nl2sql_ontology')==='1', qaMode: localStorage.getItem('nl2sql_qamode')==='rag' ? 'rag' : 'sql', kbId: '', kbTarget: '' /* ''默认 | kb单库 | folder文件夹 */, datasourceId: '', dbName: '', dbNames: [], asOf: '' },
 
   /* as-of 时间回溯（crawl 版本快照） */
   versions: [],          // 回溯候选版本列表 [{id, label}]
@@ -233,6 +233,12 @@ var QueryStore = reactive({
     this.opts.masking = !this.opts.masking;
     localStorage.setItem('nl2sql_mask', this.opts.masking ? '1' : '0');
     this._refreshMasking();
+  },
+
+  // 本体增强（实验）：逐次查询生效；开关只改提示词与缓存集合，不影响问题本身。
+  setOntology(v) {
+    this.opts.ontology = !!v;
+    localStorage.setItem('nl2sql_ontology', this.opts.ontology ? '1' : '0');
   },
 
   setQAMode(mode) {
@@ -713,6 +719,7 @@ var QueryStore = reactive({
         ...(this.opts.datasourceId ? { datasource_id: this.opts.datasourceId } : {}),
         ...this._dbBody(),
         ...(this.opts.asOf ? { as_of: this.opts.asOf } : {}),
+        ...(this.opts.ontology ? { use_ontology: true } : {}),
         top_k_schema: 8, top_k_fewshot: 5,
         conversation_id: this.currentConvId,
         prompt_template_id: this.selectedTplId || undefined,

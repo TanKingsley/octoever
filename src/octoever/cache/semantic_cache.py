@@ -58,6 +58,7 @@ class SemanticCache:
         datasource_id: str = "",
         db_name: str = "",
         db_names: list[str] | None = None,
+        ontology: bool = False,
     ):
         self._provider = provider
         self._threshold = threshold if threshold is not None else settings.cache_similarity_threshold
@@ -68,7 +69,11 @@ class SemanticCache:
             scope = f"_m{_multi_db_key(db_names)}"
         else:
             scope = f"_{db_name or 'default'}"
+        # 本体增强（实验）用**独立集合**：提示词里的关联子图不同 ⇒ 生成的 SQL 可能不同。
+        # 🔴 关闭模式保持原集合名逐字节不变（⛔ 不能一改就清空全员既有缓存）。
         self._collection_name = f"{tenant_id}_{datasource_id or 'default'}{scope}_{self.COLLECTION_NAME}"
+        if ontology:
+            self._collection_name += "_onto"
         self._collection = None
         self._open_collection()  # 打开（换模型时自动清空重建）并打 embed_model 标记
 
