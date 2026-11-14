@@ -142,7 +142,8 @@ const app = createApp({
         if (App.auditLogOpen) { App.auditLogOpen = false; return; }
         if (App.profileOpen) { App.profileOpen = false; return; }
         if (Q.pinBoardOpen) { Q.closePinPicker(); return; }
-        if (ERModal.open) { ERModal.open = false; return; }
+        // ⚠️ 走 ERModal.close() 而不是直接置 open：ESC 关窗同样要摘 resize 监听、dispose 画布
+        if (ERModal.open) { ERModal.close(); return; }
         // 产品文档抽屉：位置有讲究 —— 必须**晚于**上面所有 modal（modal 开着时 ESC 先关 modal），
         // **早于**下面的侧边面板（抽屉是覆盖层，压在右栏/左栏之上，先关它才符合层级直觉）。
         if (App.helpOpen) { App.helpOpen = false; return; }
@@ -2561,29 +2562,234 @@ app.component('query-controls', {
 });
 
 /* ER Modal */
-const ERModal = Vue.reactive({ open:false, schema:[], chart:null });
+// 边的两个来源：① 数据库**真实外键**（实线，旧行为）② 语义层**表关联**（虚线，`GET /semantic`），
+// 后者才是本体 `join_paths` 用的那份 —— 很多生产库没有外键（或跨库外键不可用），只画 ① 会让
+// 「加了表却一根线都没有」。两条并存，线型/图例区分来源，⛔ 不静默合成一种线。
+//
+// 交互：滚轮/双指缩放、拖节点改布局、空白处拖动平移（`roam` + `draggable`），
+// 工具条只留 复位 / 连接字段开关（曾放过 ± 按钮，用户反馈"没啥用" ⇒ 滚轮够了，别加回来）。
+// 隐藏连接字段标签是刻意的：30+ 条边的标签会糊成一团，字段默认只进 tooltip（悬停看），
+// 要看全貌时再点工具条打开。
+// 分组**不写死表名正则**（那只有演示库好看，换行业全落「其他」）：优先用语义层的分类
+// （`GET /semantic/table-groups`，从指标/术语的 category 反推「表→业务分类」），
+// 语义里没提到的表再按**表名前缀**分组（`case_account` → `case_*`），最后才是「其他」。
+const ER_PALETTE = ['#6366f1','#10b981','#f59e0b','#0ea5e9','#ec4899','#8b5cf6','#14b8a6','#ef4444','#84cc16','#f97316'];
+const ERModal = Vue.reactive({ open:false, schema:[], chart:null,
+                                rels:[], relLoaded:false, relDenied:false,
+                                groups:{}, grpLoaded:false,
+                                relShown:0, relAvail:0, showFields:false,
+                                selName:'', selCols:[] });
+ERModal.loadRels = () => {
+  // 缺省可用：没有 semantic 权限 ⇒ 403 ⇒ 回落纯外键图（比整图不画好）。
+  // 403 记进 relDenied，同一次会话不再反复打接口；正常取到后每次重开都重取（语义关联会改）。
+  if (ERModal.relLoaded || ERModal.relDenied) return Promise.resolve();
+  ERModal.relLoaded = true;
+  return fetch('/api/v1/semantic')
+    .then(r => { if(!r.ok){ ERModal.relDenied = (r.status === 403); return null; } return r.json(); })
+    .then(d => { ERModal.rels = (d && d.relations) || []; })
+    .catch(() => { ERModal.rels = []; });
+};
+// 表→业务分组：同样 fail-soft（没权限/没配语义 ⇒ 空表 ⇒ 前端按表名前缀回落）
+ERModal.loadGroups = () => {
+  if (ERModal.grpLoaded) return Promise.resolve();
+  ERModal.grpLoaded = true;
+  return fetch('/api/v1/semantic/table-groups')
+    .then(r => (r.ok ? r.json() : null))
+    .then(d => { ERModal.groups = (d && d.table_categories) || {}; })
+    .catch(() => { ERModal.groups = {}; });
+};
+// 纯函数：把 schema + 关联算成 ECharts 的节点/边。⛔ 不碰 DOM，方便开关「连接字段」时只重算边。
+ERModal.build = () => {
+  const dark = App.theme === 'dark';
+  const baseName = n => String(n || '').split('.').pop();
+  // 分类三档：① 语义层给的业务分类（后端 `semantic/groups.py`）② 表名前缀 ③ 「其他」。
+  const catOf = (n) => {
+    const b = baseName(n).toLowerCase();
+    const hit = ERModal.groups[b];
+    if (hit) return hit;
+    const i = b.indexOf('_');
+    return i > 0 ? b.slice(0, i) + '_*' : '其他';   // 前缀组名带 `_*`，别让人误认成业务分类
+  };
+  // 顺序 = 表在 schema 里的出现顺序（稳定）；「其他」永远排最后（图例观感）
+  const catNames = [];
+  ERModal.schema.forEach(t => { const c = catOf(t.name); if (!catNames.includes(c)) catNames.push(c); });
+  const othersAt = catNames.indexOf('其他');
+  if (othersAt >= 0) { catNames.splice(othersAt, 1); catNames.push('其他'); }
+  const cats = catNames.map((c, i) => ({
+    name: c,
+    color: c === '其他' ? (dark ? '#64748b' : '#94a3b8') : ER_PALETTE[i % ER_PALETTE.length],
+  }));
+  const catIdx = new Map(cats.map((c, i) => [c.name, i]));
+  const nodes = ERModal.schema.map(t => ({
+    name: t.name, category: catIdx.get(catOf(t.name)),
+    value: (t.columns || []).length,
+    symbolSize: 30 + Math.min(26, (t.columns || []).length * 2),
+  }));
+  // 表名大小写不敏感地解析两端。⚠️ `/schema` 可能给**限定名**（`库.表`），而语义关联里是
+  // `表.列` ⇒ 两套键都登记；跨库同名表会串到最后一个，与 [⑭] 那条已知边界是同一件事。
+  const byLower = new Map();
+  nodes.forEach(n => {
+    byLower.set(n.name.toLowerCase(), n.name);
+    const b = baseName(n.name);
+    if (b) byLower.set(b.toLowerCase(), n.name);
+  });
+  const links = [], seen = new Set();
+  // 返回**是否真的画了**：图例里那个数字必须=画出的线，⛔ 不是"取到几条关联"
+  // （外键与语义关联常常描述同一对列 ⇒ 去重后语义那条不再画，仍数它就是在谎报）。
+  const addLink = (s, t, fromCol, toCol, kind) => {
+    if (!s || !t || s === t) return false;
+    const key = [s, t].sort().join('|') + '|' + [fromCol, toCol].sort().join('|');  // 无向去重：同一对列只画一条
+    if (seen.has(key)) return false; seen.add(key);
+    links.push({
+      source: s, target: t, fromCol, toCol, kind,
+      label: { show: ERModal.showFields, formatter: fromCol + '→' + toCol,
+               fontSize: 9, color: dark ? '#94a3b8' : '#64748b' },
+      lineStyle: kind === 'fk'
+        ? { color: dark ? '#64748b' : '#94a3b8', width: 1.1 }
+        : { color: '#d97706', width: 1.2, type: 'dashed' },
+    });
+    return true;
+  };
+  const splitCol = v => { const p = String(v || '').split('.'); return p.length >= 2 ? [p[p.length-2], p[p.length-1]] : null; };
+  ERModal.schema.forEach(t => (t.foreign_keys || []).forEach(fk => {
+    addLink(t.name, byLower.get(String(fk.referred_table || '').toLowerCase()),
+            fk.column, fk.referred_column, 'fk');
+  }));
+  let sem = 0, avail = 0;
+  const MAX_SEM = 400;   // 关联上千条时力导向图会变毛球：先设上界，超出请用聚焦
+  ERModal.rels.forEach(rel => {
+    const fp = splitCol(rel.from_col), tp = splitCol(rel.to_col); if (!fp || !tp) return;
+    const s = byLower.get(fp[0].toLowerCase()), t = byLower.get(tp[0].toLowerCase()); if (!s || !t) return;
+    avail++;                                  // 两端都是本屏可见的表（解析不到的不计入）
+    if (sem >= MAX_SEM) return;
+    if (addLink(s, t, fp[1], tp[1], 'sem')) sem++;
+  });
+  return { dark, cats, nodes, links, sem, avail };
+};
+ERModal.option = (b) => {
+  const { dark, cats, nodes, links } = b;
+  const esc = s => String(s == null ? '' : s)
+    .replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+  return {
+    backgroundColor: 'transparent',
+    textStyle: { fontFamily: 'inherit' },
+    tooltip: {
+      confine: true,
+      backgroundColor: dark ? '#1e293b' : '#fff',
+      borderColor: dark ? '#334155' : '#e2e8f0',
+      textStyle: { color: dark ? '#e2e8f0' : '#1e293b', fontSize: 12 },
+      formatter: (p) => {
+        if (p.dataType === 'edge') {
+          const d = p.data || {};
+          return `<b>${esc(d.source)}</b> → <b>${esc(d.target)}</b><br/>`
+               + `<span style="opacity:.75">${esc(d.fromCol)} → ${esc(d.toCol)}</span><br/>`
+               + `<span style="opacity:.55">${d.kind === 'fk' ? '数据库外键' : '语义关联'}</span>`;
+        }
+        return `<b>${esc(p.name)}</b><br/><span style="opacity:.7">`
+             + (p.value == null ? '—' : `${p.value} 列`) + '</span>';
+      },
+    },
+    legend: [{
+      data: cats.map(c => c.name), top: 6, left: 10, itemWidth: 9, itemHeight: 9, itemGap: 14,
+      textStyle: { color: dark ? '#94a3b8' : '#64748b', fontSize: 11 },
+      inactiveColor: dark ? '#475569' : '#cbd5e1',
+    }],
+    series: [{
+      type: 'graph', layout: 'force', roam: true, draggable: true,
+      scaleLimit: { min: 0.25, max: 4 },
+      force: { repulsion: 340, edgeLength: [120, 260], gravity: 0.08, friction: 0.2 },
+      layoutAnimation: true,
+      categories: cats.map(c => ({ name: c.name, itemStyle: { color: c.color } })),
+      data: nodes, links,
+      lineStyle: { color: dark ? '#475569' : '#cbd5e1', opacity: 0.9, curveness: 0.08 },
+      itemStyle: { borderColor: dark ? '#0b1220' : '#fff', borderWidth: 2,
+                   shadowBlur: 10, shadowColor: 'rgba(15,23,42,.18)' },
+      label: { show: true, position: 'bottom', distance: 5, fontSize: 11,
+               color: dark ? '#cbd5e1' : '#334155', fontWeight: 500 },
+      emphasis: { focus: 'adjacency', scale: 1.08,
+                  itemStyle: { borderWidth: 3 }, lineStyle: { width: 2.2, opacity: 1 } },
+      // 悬停某张表时把不相干的节点/线压暗 —— 30 条边全亮着时根本看不出这张表连去哪
+      blur: { itemStyle: { opacity: 0.15 }, label: { opacity: 0.15 }, lineStyle: { opacity: 0.05 } },
+    }],
+  };
+};
+// 点节点 ⇒ 右下角列出该表的列结构（数据就在 `ERModal.schema` 里，不再打接口）。
+// `columns` 形状：`[{name, type, nullable, primary_key, comment}]`（db/connector.py:49）。
+ERModal.select = (name) => {
+  const t = ERModal.schema.find(x => x.name === name);
+  if (!t) return;
+  ERModal.selName = t.name;
+  ERModal.selCols = (t.columns || []).slice();   // 复制：模板只读，别把 schema 里的数组交出去
+};
+ERModal.clearSel = () => {
+  ERModal.selName = ''; ERModal.selCols = [];
+  if (ERModal.chart) ERModal.chart.dispatchAction({ type:'unfocusNodeAdjacency', seriesIndex:0 });
+};
+ERModal.bindEvents = () => {
+  const ch = ERModal.chart; if (!ch) return;
+  ch.off('click');
+  ch.on('click', (p) => {
+    if (p.dataType === 'node') {
+      ERModal.select(p.name);
+      // 点中后保持"邻接高亮"（悬停时由 emphasis.focus 做，点中要靠 action 钉住）
+      ch.dispatchAction({ type:'focusNodeAdjacency', seriesIndex:0, dataIndex: p.dataIndex });
+      return;
+    }
+    if (p.dataType === 'edge' || p.componentType === 'legend') return;  // 边/图例不改变选择
+    ERModal.clearSel();                                                  // 点空白 → 收起面板
+  });
+  // `chart.on('click')` 只在命中图元时触发；点画布空白要靠 zrender 的 click（`ev.target` 为空）。
+  // ⚠️ 别写 `getZr().off('click')` —— 那会把 ECharts 自己的图元分发一并摘掉，节点点不动。
+  ch.getZr().on('click', (ev) => { if (!ev.target) ERModal.clearSel(); });
+};
+ERModal.draw = () => {
+  const el = document.getElementById('er-chart');
+  if (!el || !ERModal.open || !document.contains(el)) return;   // 弹层已关 → 放弃，下次 open 会重绘
+  if (ERModal.chart) ERModal.chart.dispose();
+  ERModal.chart = echarts.init(el);
+  // 弹层开着时改窗口大小/转屏 ⇒ 画布不跟着变就会被裁。⚠️ 监听只挂一次，close 时摘掉
+  // （dispose 之后还留着的监听会对着死实例调 resize ⇒ 控制台报错）。
+  if (!ERModal._onResize) {
+    ERModal._onResize = () => { if (ERModal.chart) ERModal.chart.resize(); };
+    window.addEventListener('resize', ERModal._onResize);
+  }
+  const b = ERModal.build();
+  ERModal.relShown = b.sem; ERModal.relAvail = b.avail;
+  ERModal.chart.setOption(ERModal.option(b));
+  ERModal.bindEvents();   // setOption 不会清监听，但 resetView 会 dispose 重建 ⇒ 每次 init 都绑一遍
+};
 ERModal.render = () => {
   const el = document.getElementById('er-chart'); if(!el)return;
   ensureECharts(false)
-    .then(() => {
-      if (!document.contains(el) || !ERModal.open) return;   // 下载期间弹层已关闭 → 放弃，下次 open 会重绘
-      if(ERModal.chart)ERModal.chart.dispose();
-      ERModal.chart = echarts.init(el);
-      const nodes=ERModal.schema.map(t=>({name:t.name,symbolSize:Math.max(40,Math.min(70,(t.columns?.length||0)*6+30)),label:{show:true,fontSize:12,fontWeight:'bold'}}));
-      const nameSet=new Set(nodes.map(n=>n.name));
-      const links=[];
-      ERModal.schema.forEach(t=>{(t.foreign_keys||[]).forEach(fk=>{if(nameSet.has(fk.referred_table))links.push({source:t.name,target:fk.referred_table,label:{show:true,formatter:fk.column+'->'+fk.referred_column,fontSize:9}});})});
-      ERModal.chart.setOption({tooltip:{},series:[{type:'graph',layout:'force',roam:true,force:{repulsion:300,edgeLength:[150,300]},data:nodes,links,lineStyle:{color:'#94a3b8'},itemStyle:{color:'#4f46e5',borderColor:'#312e81',borderWidth:2},label:{color:App.theme==='dark'?'#e2e8f0':'#1a202c'},emphasis:{focus:'adjacency',lineStyle:{width:3}}}]});
-    })
+    .then(() => ERModal.loadRels())
+    .then(() => ERModal.loadGroups())
+    .then(() => ERModal.draw())
     .catch(() => {
       if (document.contains(el) && ERModal.open) el.innerHTML = window.CHART_LOAD_ERR_HTML;
       Q.toast('关系图谱加载失败', 'error');
     });
 };
+ERModal.refreshLinks = () => {
+  // 只换边（不动节点坐标/缩放）：merge 模式下 force 布局会沿用既有位置
+  if (ERModal.chart) ERModal.chart.setOption({ series: [{ links: ERModal.build().links }] });
+};
+// 唯一收口：✕ 与 ESC 都走这里（手写两套关窗路径必有一处漏摘监听/dispose）
+ERModal.close = () => {
+  ERModal.open = false; ERModal.relLoaded = false;   // 下次打开重取关联（语义关联会改）
+  ERModal.grpLoaded = false;                         // 分类同理：语义编辑后重开会重取
+  ERModal.selName = ''; ERModal.selCols = [];        // 列结构面板不跨次保留
+  if (ERModal._onResize) { window.removeEventListener('resize', ERModal._onResize); ERModal._onResize = null; }
+  if (ERModal.chart) { ERModal.chart.dispose(); ERModal.chart = null; }
+};
 app.component('er-modal', {
   setup() { return { ER: ERModal }; },
-  methods: { close() { ERModal.open=false; if(ERModal.chart){ERModal.chart.dispose();ERModal.chart=null;} } },
-  template: `<div class="modal-overlay" :class="{open:ER.open}" id="er-modal"><div class="modal-box" style="max-width:850px;height:75vh"><h2><span class="h2-ico" v-html="Icons.nodes"></span> 表关系图谱 <button class="modal-close" @click="close">✕</button></h2><div id="er-chart" style="flex:1"></div></div></div>`,
+  methods: {
+    close() { ERModal.close(); },
+    resetView() { ERModal.draw(); },
+    toggleFields() { ERModal.showFields=!ERModal.showFields; ERModal.refreshLinks(); },
+    clearSel() { ERModal.clearSel(); },
+  },
+  template: `<div class="modal-overlay" :class="{open:ER.open}" id="er-modal"><div class="modal-box er-box"><h2><span class="h2-ico" v-html="Icons.nodes"></span> 表关系图谱 <span class="er-count">{{ ER.schema.length }} 张表</span><button class="modal-close" @click="close">✕</button></h2><div class="er-bar"><div class="er-legend"><span><i class="er-line"></i>数据库外键</span><span v-if="ER.relAvail"><i class="er-line sem"></i>语义关联 {{ ER.relShown }}<template v-if="ER.relAvail > ER.relShown"> / 可见 {{ ER.relAvail }}</template></span><span class="er-tip">滚轮缩放 · 拖动节点 · 点表看列</span></div><div class="er-acts"><button :class="{on:ER.showFields}" @click="toggleFields">连接字段</button><button @click="resetView">复位</button></div></div><div class="er-stage"><div id="er-chart" class="er-canvas"></div><div class="er-cols" v-if="ER.selName"><div class="er-cols-head"><span class="er-cols-title" :title="ER.selName">{{ ER.selName }}</span><span class="er-cols-count">{{ ER.selCols.length }} 列</span><button class="er-cols-x" title="收起" @click.stop="clearSel">✕</button></div><div class="er-cols-list" v-if="ER.selCols.length"><div class="er-col" v-for="c in ER.selCols" :key="c.name" :title="c.comment || ''"><span class="er-col-name">{{ c.name }}</span><span v-if="c.primary_key" class="er-col-pk">PK</span><span class="er-col-type">{{ c.type }}</span></div></div><div class="er-cols-empty" v-else>（这张表没有列信息）</div></div></div></div></div>`,
 });
 
 /* Toast —— 外观全在 css/toast.css（`.toast-host` 管定位、`.toast-item` 管样子）。
@@ -2792,8 +2998,42 @@ app.component('semantic-item-form', {
     preview: { type: Object, default: () => null },
     previewBusy: Boolean,
     previewError: { type: String, default: '' },
+    /* AI 生成口径：忙态与结果都由**父组件**持有 —— 同试跑的理由（`resetForm` 要一起清，
+       否则上一次的警告会挂在下一条新表单上）。`aiInfo` = `{error, warnings[], tables[]}`。 */
+    aiBusy: Boolean,
+    aiInfo: { type: Object, default: () => null },
+    /* 正在润色的字段名。只点亮**被点的那个** sparkle（见父组件 `polishField` 注释）。 */
+    polishField: { type: String, default: '' },
     reviewOn: Boolean, revision: { type: Object, default: () => ({ version: 0, pending: false }) } },
-  emits: ['save', 'remove', 'polish', 'toggle-role', 'close', 'history', 'preview'],
+  emits: ['save', 'remove', 'polish', 'toggle-role', 'close', 'history', 'preview', 'ai-draft', 'ai-draft-sql'],
+  data() {
+    /* 上级术语的「分组」筛选：`null` = 自动（跟随当前上级/本条目的分组），
+       字符串 = 用户**显式**选过的分组（'' 表示「未分组」，'__all__' 表示全部分组）。
+       ⛔ 别把 `null` 和 `''` 混成一个值 —— 那样「未分组」和「还没选」分不开。 */
+    return {
+      parentFolder: null,
+      /* 哪一级菜单开着：'' | 'folder' | 'term'。两级都自绘（见 .sem-pick 的注释）。 */
+      parentOpen: '',
+      /* 菜单的 fixed 定位（相对视口）。`width` 跟触发器等宽（最小 180px）。 */
+      parentPos: { top: 0, left: 0, width: 0 },
+    };
+  },
+  watch: {
+    /* 换了一条记录（父组件 resetForm 会**换一个新对象**）⇒ 分组筛选回到自动，
+       否则上一条记录选的分组会静默套用到新表单上，选项看起来像是少了。 */
+    form(v, o) { if (v !== o) { this.parentFolder = null; this.parentOpen = ''; } },
+  },
+  mounted() {
+    /* 菜单挂在 body（teleport），不在本组件 DOM 里 ⇒ 点外面/按 Esc/页面滚动都要显式关。 */
+    document.addEventListener('mousedown', this._onParentDocDown, true);
+    document.addEventListener('keydown', this._onParentKey);
+    document.addEventListener('scroll', this._onParentScroll, true);
+  },
+  unmounted() {
+    document.removeEventListener('mousedown', this._onParentDocDown, true);
+    document.removeEventListener('keydown', this._onParentKey);
+    document.removeEventListener('scroll', this._onParentScroll, true);
+  },
   computed: {
     /* 🔴 缺键 = 表型（存量指标没有 `source_kind`）。⛔ 别写成 `!== 'table'`：
        那样所有老指标打开表单都会跳到 SQL 分支，表达式字段消失、一保存就把口径丢了。 */
@@ -2820,8 +3060,102 @@ app.component('semantic-item-form', {
       return all.filter(t => !banned.has(t.id))
                 .slice().sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     },
+    /* 当前选中的上级（可能不在候选里：脏数据里存了个成了自己下级的上级 —— 只用于显示，
+       ⛔ 不在这里偷偷清空 `form.parent_id`，那等于静默改用户的数据）。 */
+    parentSelected() {
+      const id = this.form && this.form.parent_id;
+      return id ? ((this.terms || []).find(t => t.id === id) || null) : null;
+    },
+    /* 分组候选：只取**候选术语里出现过的分组**（空分组选进去只会得到一个空列表）。
+       「未分组」= `''`，排在最后。 */
+    parentFolders() {
+      const seen = [];
+      this.parentOptions.forEach(t => {
+        const c = t.category || '';
+        if (!seen.includes(c)) seen.push(c);
+      });
+      return seen.sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
+    },
+    /* 分组筛选的生效值。自动档 = 当前上级所在分组；没有上级就看本条目自己的分组；
+       该分组里一条候选都没有（或本身就是空串且没有未分组候选）⇒ 放宽到全部分组，
+       否则用户会看到一个只剩「（无 · 顶层）」的下拉，以为术语都丢了。 */
+    parentFolderValue() {
+      if (this.parentFolder !== null) return this.parentFolder;
+      const cur = this.parentSelected;
+      const f = cur ? (cur.category || '') : ((this.form && this.form.category) || '');
+      return this.parentFolders.includes(f) ? f : '__all__';
+    },
+    /* 两级下拉的第二级：只列当前分组里的术语。
+       🔴 已选的上级**必须**始终在选项里（它可能被分到别的组）。选中的 `form.parent_id`
+       在 `<select>` 里找不到对应 `<option>` 时浏览器会显示成空白 —— 表现为「上级莫名其妙没了」，
+       而后端其实还存着。 */
+    parentTermOptions() {
+      const f = this.parentFolderValue;
+      const all = this.parentOptions;
+      const list = f === '__all__' ? all : all.filter(t => (t.category || '') === f);
+      const cur = this.parentSelected;
+      if (cur && !list.some(t => t.id === cur.id)) return [cur].concat(list);
+      return list;
+    },
+    /* 两个触发器上显示的文字（自绘控件不会自动取 option 文本）。 */
+    parentFolderLabel() {
+      const v = this.parentFolderValue;
+      return v === '__all__' ? '全部分组' : (v || '未分组');
+    },
+    parentTermLabel() {
+      const cur = this.parentSelected;
+      return cur ? (cur.name || '（未命名）') : '（无 · 顶层）';
+    },
   },
   methods: {
+    /* 自绘两级菜单的开合。`which` = 'folder' | 'term'；再点同一格 = 收起。 */
+    toggleParentPicker(which) {
+      if (this.parentOpen === which) { this.parentOpen = ''; return; }
+      this.openParentPicker(which);
+    },
+    openParentPicker(which) {
+      const el = this.$refs[which + 'Trigger'];
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      this.parentPos = { top: r.bottom + 4, left: r.left, width: Math.max(r.width, 180) };
+      this.parentOpen = which;
+      /* 菜单高度要等它渲染出来才知道 ⇒ 下一帧再按视口决定往上还是往下开 */
+      this.$nextTick(() => this._placeParentMenu());
+    },
+    /* 🔴 空间不够时**往上开**（否则菜单底部被视口切掉，用户得先滚页面）；
+       右侧溢出时左移贴边。 */
+    _placeParentMenu() {
+      const pop = this.$refs.parentPop;
+      const el = this.$refs[this.parentOpen + 'Trigger'];
+      if (!pop || !el) return;
+      const r = el.getBoundingClientRect();
+      const h = pop.offsetHeight;
+      let top = r.bottom + 4;
+      if (top + h > window.innerHeight - 8 && r.top - h - 4 >= 8) top = r.top - h - 4;
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - this.parentPos.width - 8));
+      this.parentPos = { top, left, width: this.parentPos.width };
+    },
+    /* 选完分组顺手把术语列表摊开 —— 两级选择不该让人再点一次「术语」那格。 */
+    pickParentFolder(v) {
+      this.parentFolder = v;
+      this.parentOpen = '';
+      this.$nextTick(() => this.openParentPicker('term'));
+    },
+    pickParentTerm(id) { if (this.form) this.form.parent_id = id; this.parentOpen = ''; },
+    _onParentDocDown(e) {
+      if (!this.parentOpen) return;
+      const t = e.target;
+      if (t && t.closest && t.closest('.sem-pick')) return;   // 触发器自己 toggle
+      const pop = this.$refs.parentPop;
+      if (pop && pop.contains(t)) return;
+      this.parentOpen = '';
+    },
+    _onParentKey(e) { if (e.key === 'Escape' && this.parentOpen) this.parentOpen = ''; },
+    _onParentScroll(e) {
+      const pop = this.$refs.parentPop;
+      if (pop && pop.contains(e.target)) return;             // 菜单自己滚动不算
+      if (this.parentOpen) this.parentOpen = '';
+    },
     // 删除要两击：第一击只武装（.arm-on 红底 + 「确认删除」），第二击才真删。
     // 用独立键 'semform'，与卡片右侧那个键互不串（切换键本来就会撤防）。
     askRemove() { if (this.armDelete('semform')) this.$emit('remove'); },
@@ -2843,6 +3177,24 @@ app.component('semantic-item-form', {
                 <span @click.stop="$emit('close')" style="cursor:pointer;font-size:14px;line-height:1;color:var(--text-dim);padding:2px 5px;user-select:none" title="收起">✕</span>
               </span>
             </div>
+            <!-- AI 生成口径：整份草稿**只给指标**（定义是自然语言、机器验不了）。
+                 术语页签只有一个字段级入口「✨ 生成 SQL」（见下方 SQL 片段），它走同一个
+                 端点但 target=sql_fragment，并**严格**校验表/列都在当前 schema 里。
+                 结果**不落库**，仍走下面的保存（审核流）；内联显示（⛔ 不用 toast）。 -->
+            <template v-if="tab === 'metrics'">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                <!-- 忙态必须**看得出来**：主色 + 呼吸动画（只靠禁用态在 ghost 按钮上几乎不可见）。 -->
+                <button class="btn btn-sm btn-ghost" :class="{'sem-ai-busy': aiBusy}" :style="aiBusy ? {color:'var(--primary)',borderColor:'var(--primary)',cursor:'progress'} : {}" :disabled="aiBusy" @click="$emit('ai-draft')" :title="aiBusy ? '模型生成中，请稍候…' : '按名称 + 当前数据源的表结构生成定义与口径；生成后仍需你核对再保存'"><span class="icon-12" v-html="Icons.sparkle"></span> {{ aiBusy ? '生成中…' : 'AI 生成口径' }}</button>
+                <span style="font-size:10px;color:var(--text-dim)">只看当前数据源可见的表/列；不会绕过审核，保存前请核对定义</span>
+              </div>
+            </template>
+            <!-- 结果提示：两个页签共用（术语的 SQL 生成也要把「去掉了什么/依据哪些表」摆出来）。 -->
+            <div v-if="aiInfo && aiInfo.error" style="margin-bottom:8px;padding:6px 8px;border-radius:6px;background:var(--danger-bg,#fee2e2);color:var(--danger-text,#991b1b);font-size:11px;line-height:1.5">{{ aiInfo.error }}</div>
+            <div v-else-if="aiInfo && (aiInfo.warnings||[]).length" style="margin-bottom:8px;padding:6px 8px;border-radius:6px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e);font-size:11px;line-height:1.5">
+              <div v-for="(w,i) in aiInfo.warnings" :key="i">⚠️ {{ w }}</div>
+              <div v-if="(aiInfo.tables||[]).length" style="margin-top:2px;opacity:.8">依据 {{ aiInfo.tables.length }} 张可见表：{{ aiInfo.tables.slice(0,8).join('、') }}{{ aiInfo.tables.length>8 ? ' 等' : '' }}</div>
+            </div>
+            <div v-else-if="aiInfo" style="margin-bottom:8px;font-size:10px;color:var(--text-dim)">已按 {{ (aiInfo.tables||[]).length }} 张可见表生成，请核对后保存</div>
             <template v-if="tab==='terms'">
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
                 <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">名称 *</label><input v-model="form.name" placeholder="如: 高价值客户" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
@@ -2851,21 +3203,41 @@ app.component('semantic-item-form', {
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">一句话定义</label>
               <div style="position:relative">
                 <input v-model="form.definition" placeholder="累计消费金额超过 10,000 的用户" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
-                <button @click="$emit('polish','definition')" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
+                <button @click="$emit('polish','definition')" :style="polishField==='definition'?{color:'var(--primary)',cursor:'progress'}:{}" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;font-size:14px;padding:2px" :title="polishField==='definition'?'AI 润色中…':'AI 润色'"><span :class="{'sem-ai-busy':polishField==='definition'}" class="icon-12" v-html="Icons.sparkle"></span></button>
               </div>
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">SQL 片段</label>
               <div style="position:relative">
+                <!-- ⛔ 这个 sparkle **不是**润色（/polish-text 会把 SQL 改写成中文句子），
+                     它走 /semantic/ai-draft 的 target=sql_fragment：喂当前 schema，
+                     只回一段 SQL，并严格校验表/列都存在。 -->
                 <textarea v-model="form.sql_fragment" rows="3" placeholder="user_id IN (SELECT user_id FROM orders GROUP BY user_id HAVING SUM(amount) > 10000)" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;font-family:var(--mono);resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
-                <button @click="$emit('polish','sql_fragment')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
+                <button @click="$emit('ai-draft-sql')" :class="{'sem-ai-busy': aiBusy}" :style="aiBusy ? {color:'var(--primary)',cursor:'progress'} : {}" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" :title="aiBusy ? '生成中…' : '按当前数据源的表/列生成 SQL 片段（会校验字段是否存在）'"><span class="icon-12" v-html="Icons.sparkle"></span></button>
               </div>
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">标签</label>
               <input v-model="form.tags" placeholder="用户, 分层" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">上级术语</label>
-              <select v-model="form.parent_id" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
-                <option value="">（无 · 顶层）</option>
-                <option v-for="t in parentOptions" :key="t.id" :value="t.id">{{ t.name }}</option>
-              </select>
-              <div style="font-size:9px;color:var(--text-dim);margin-top:2px">命中这条术语时，会把上级的定义一并带进提示词（「它属于哪一类」）。</div>
+              <!-- 两级选：先分组、再术语（用户反馈：一个扁平长下拉，越往下滚整个表单越往上跑）。
+                   🔴 触发器是**自绘按钮**、菜单 teleport 到 body + position:fixed：
+                   原生 select 的系统控件样式（灰底/系统箭头/系统弹层）和旁边 input 永远不像，
+                   而 position:absolute 的浮层会被滚动容器的 overflow 裁掉。 -->
+              <div style="display:flex;gap:6px">
+                <button type="button" ref="folderTrigger" class="sem-pick" :class="{'is-open': parentOpen==='folder'}" style="flex:0 0 38%;min-width:0" title="先选分组（只影响下一格列哪些术语）" @click="toggleParentPicker('folder')">{{ parentFolderLabel }}</button>
+                <button type="button" ref="termTrigger" class="sem-pick" :class="{'is-open': parentOpen==='term'}" style="flex:1 1 auto;min-width:0" title="只列当前分组里的术语（不含自己与自己的下级）" @click="toggleParentPicker('term')">{{ parentTermLabel }}</button>
+              </div>
+              <teleport to="body">
+                <div v-if="parentOpen" ref="parentPop" class="sem-menu" :style="{left:parentPos.left+'px',top:parentPos.top+'px',width:parentPos.width+'px'}" @mousedown.stop>
+                  <template v-if="parentOpen==='folder'">
+                    <div class="sem-menu-item" :class="{'is-on': parentFolderValue==='__all__'}" @click="pickParentFolder('__all__')"><span class="sem-menu-tick">✓</span>全部分组</div>
+                    <div v-for="f in parentFolders" :key="f || '__none__'" class="sem-menu-item" :class="{'is-on': parentFolderValue===f}" @click="pickParentFolder(f)"><span class="sem-menu-tick">✓</span>{{ f || '未分组' }}</div>
+                  </template>
+                  <template v-else>
+                    <div class="sem-menu-item" :class="{'is-on': !form.parent_id}" @click="pickParentTerm('')"><span class="sem-menu-tick">✓</span>（无 · 顶层）</div>
+                    <div v-for="t in parentTermOptions" :key="t.id" class="sem-menu-item" :class="{'is-on': form.parent_id===t.id}" @click="pickParentTerm(t.id)"><span class="sem-menu-tick">✓</span>{{ t.name }}</div>
+                    <div v-if="!parentTermOptions.length" class="sem-menu-empty">这个分组里没有可选的术语</div>
+                  </template>
+                </div>
+              </teleport>
+              <div style="font-size:9px;color:var(--text-dim);margin-top:2px">先选分组再选术语；命中这条术语时，会把上级的定义一并带进提示词（「它属于哪一类」）。</div>
             </template>
             <template v-if="tab==='metrics'">
               <!-- 口径类型：表型（单表 + 表达式）/ SQL 型（整条只读 SELECT，可 JOIN）。
@@ -2884,8 +3256,8 @@ app.component('semantic-item-form', {
               <template v-if="!isSqlKind">
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">SQL 表达式 *</label>
               <div style="position:relative">
-                <textarea v-model="form.expr" rows="3" placeholder="(SUM(amount)-SUM(cost))/SUM(amount)*100" style="width:100%;padding:7px 30px 7px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;font-family:var(--mono);resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
-                <button @click="$emit('polish','expr')" style="position:absolute;right:8px;top:8px;background:none;border:none;cursor:pointer;font-size:14px;padding:2px" title="AI 润色"><span class="icon-12" v-html="Icons.sparkle"></span></button>
+                <!-- ⛔ 同上：表达式也不走自然语言润色；要生成整个表达式用上面「AI 生成口径」。 -->
+                <textarea v-model="form.expr" rows="3" placeholder="(SUM(amount)-SUM(cost))/SUM(amount)*100" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;font-family:var(--mono);resize:vertical;background:var(--surface);color:var(--text);outline:none"></textarea>
               </div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
                 <div><label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block">默认表</label><input v-model="form.default_table" placeholder="orders o" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none"></div>
@@ -2953,13 +3325,26 @@ app.component('semantic-item-form', {
 app.component('semantic-modal', {
   props: ['open'], emits: ['close'],
   data() { return { tab:'terms', sdata:{terms:[],metrics:[],relations:[],exclusions:[]}, loading:false, aiBusy:false,
+    /* 正在润色哪个字段（'' = 空闲）。🔴 只给**被点的那个** sparkle 上色，⛔ 不要把全部
+       图标一起变色 —— 那会让人以为别的字段也在生成。 */
+    polishField:'',
+    /* AI 生成口径（`/semantic/ai-draft`）：忙态 + 上一次结果。`aiInfo` 为 null 表示还没生成过。
+       随 `resetForm` 一起清 —— 别让上一条的「依据了哪些表」挂在新表单上。 */
+    aiDraftBusy:false, aiDraftInfo:null,
+    /* 上一次 AI **自己写入**的字段值（`{字段: 值}`）。重新生成时只允许覆盖这些字段；
+       用户手改过的、编辑已有条目带出来的值一律保留（见 `aiDraft()` 的 `put`）。 */
+    aiFilled:{},
     /* 互斥约束（语义层 ②）：`exc` 是新增草稿（两端术语 id + 一句原因）。
        🔴 原因会**逐字进提示词**，所以占位文案要写「什么时候会混」而不是「打个备注」。 */
     exc:{a:'',b:'',reason:''}, excBusy:false, excErr:'',
-    /* 术语图谱（语义层 ③）：数据只从 `GET /semantic/graph` 取（⛔ 不在前端拿 terms 自己拼边 ——
+    /* 术语关系图（语义层 ③）：数据只从 `GET /semantic/graph` 取（⛔ 不在前端拿 terms 自己拼边 ——
        悬挂父/悬挂互斥的归一规则在服务端，前端再拼一份就是第二套口径）。
-       ECharts 实例放 `this._graphChart`（非响应式），⛔ 别放进 data：代理对象会让 setOption 变慢。 */
-    graph:{loading:false,error:'',data:null},
+       ECharts 实例放 `this._graphChart`（非响应式），⛔ 别放进 data：代理对象会让 setOption 变慢。
+       - `includeIsolated=false` 是**默认**：几十个一条边都没有的术语铺满画布，看起来像图坏了；
+         打开开关才画全部（后端 `include_isolated=1`）。
+       - `focus={id,name}` 走服务端 `?focus=&depth=` 子图（画边逻辑只有一份，⛔ 前端别自己求邻接）；
+         `q` 是搜索框原文，回车按名字/别名找**一条**术语聚焦。 */
+    graph:{loading:false,error:'',data:null,focus:null,depth:1,q:'',note:'',includeIsolated:false},
     // 「试跑一次」（SQL 型指标）：结果 / 忙态 / 错误都由这一层持有，随 resetForm 一起清。
     sqlPreview:null, sqlPreviewBusy:false, sqlPreviewError:'',
     selectedFolder:'', showNewFolder:false, newFolderName:'', showForm:false, search:'',
@@ -3078,7 +3463,7 @@ app.component('semantic-modal', {
       finally { this.loading=false; this.loadPacks(); this.loadOwners(); }
     },
     heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
-    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this._folderToCat(this.selectedFolder),parent_id:'',expr:'',default_table:'',default_filter:'',source_kind:'table',sql_text:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.sqlPreview=null; this.sqlPreviewError=''; this.editing=null; this.showForm=false; this.saveError=''; this.revInfo={version:0,pending:false}; this.rev={open:false,name:'',items:[],loading:false,error:'',busy:0}; },
+    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this._folderToCat(this.selectedFolder),parent_id:'',expr:'',default_table:'',default_filter:'',source_kind:'table',sql_text:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.sqlPreview=null; this.sqlPreviewError=''; this.editing=null; this.showForm=false; this.saveError=''; this.revInfo={version:0,pending:false}; this.rev={open:false,name:'',items:[],loading:false,error:'',busy:0}; this.aiDraftInfo=null; this.aiFilled={}; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
     /* 「未分组」伪分组 ↔ 真实 `category` 的唯一换算处。⛔ 别把哨兵值发给后端
        （否则库里会多出一个叫 `__ungrouped__` 的分组，而且它会出现在每个空间里）。 */
@@ -3371,13 +3756,127 @@ app.component('semantic-modal', {
     async aiPolish(field) {
       const text = this.form[field];
       if (!text || this.aiBusy) return;
-      this.aiBusy = true;
+      this.aiBusy = true; this.polishField = field;
       try {
         const r = await fetch('/api/v1/polish-text', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ text }) });
         const d = await r.json();
         if (d.polished && d.polished.length > 3 && d.polished !== text) this.form[field] = d.polished.trim();
       } catch(e) {}
-      this.aiBusy = false;
+      this.aiBusy = false; this.polishField = '';
+    },
+    /* AI 生成口径（`POST /semantic/ai-draft`）：把**当前数据源可见的**表/列交给后端，
+       拿回 definition + （default_table+expr | sql_text）。服务端已校验表、列与 SQL 只读性，
+       不合格整份拒收（这里只显示 `detail`）。
+       🔴 只填**还空着**的字段：用户已经写了的字段一律保留并如实列出 —— ⛔ 不静默覆盖口径。
+       生成结果**不落库**，仍走表单下方的保存（审核流）。 */
+    async aiDraft() {
+      if (this.aiDraftBusy) return;
+      const name = (this.form.name || '').trim();
+      if (!name) { this.aiDraftInfo = { error:'先填名称，AI 按名称生成口径', warnings:[], tables:[] }; return; }
+      const kind = this.tab === 'terms' ? 'term' : 'metric';
+      this.aiDraftBusy = true; this.aiDraftInfo = null;
+      try {
+        const r = await fetch('/api/v1/semantic/ai-draft', { method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({
+            kind, name,
+            category: this._folderToCat(this.selectedFolder) || this.form.category || '',
+            // 指标：把已写的定义当补充要求（模型按它对齐口径）；术语本身就是要生成定义，不传
+            hint: kind === 'metric' ? (this.form.definition || '') : '',
+            datasource_id: Q.opts.datasourceId || '',
+            db_name: Q.opts.dbName || '',
+          }) });
+        const d = await r.json();
+        if (!r.ok) { this.aiDraftInfo = { error: d.detail || ('HTTP '+r.status), warnings:[], tables:[] }; return; }
+        const draft = d.draft || {};
+        const kept = [];
+        /* 🔴 覆盖判据：字段为空，或当前值**就是上一次 AI 写的**（与 `aiFilled` 快照相同）。
+           用户手改过的、编辑已有条目时带出来的值 ⇒ 保留并列出。
+           ⛔ 不能只用「非空就保留」：那样第二次点生成时，AI 自己的上次结果会被当成用户内容，
+           界面就变成"永远不覆盖"，用户只能手动清空重来。 */
+        const put = (key, val) => {
+          if (val === undefined || val === null || val === '') return;
+          const cur = this.form[key];
+          const empty = Array.isArray(cur) ? !cur.length : !String(cur == null ? '' : cur).trim();
+          const fromAI = Object.prototype.hasOwnProperty.call(this.aiFilled, key)
+            && String(cur == null ? '' : cur) === String(this.aiFilled[key]);
+          if (!empty && !fromAI && String(cur) !== String(val)) { kept.push(key); return; }
+          this.form[key] = val;
+          this.aiFilled[key] = val;
+        };
+        put('definition', draft.definition);
+        if (Array.isArray(draft.aliases)) put('aliases', draft.aliases.filter(Boolean).join('，'));
+        else put('aliases', draft.aliases);
+        if (kind === 'term') {
+          put('sql_fragment', draft.sql_fragment);
+        } else if ((draft.source_kind || 'table') === 'sql') {
+          // SQL 型：当前没写 SQL，或那段 SQL 是上次 AI 写的 ⇒ 覆盖并切到 SQL 口径
+          const curSql = String(this.form.sql_text || '');
+          const sqlFromAI = this.aiFilled.sql_text !== undefined && curSql === this.aiFilled.sql_text;
+          if (!curSql.trim() || sqlFromAI) {
+            this.form.sql_text = draft.sql_text || '';
+            this.form.source_kind = 'sql';
+            this.aiFilled.sql_text = this.form.sql_text;
+            this.aiFilled.source_kind = 'sql';
+          } else if (curSql !== draft.sql_text) kept.push('sql_text');
+        } else {
+          /* 表型：如果当前停在 SQL 口径、而那段 SQL 是 AI 上次写的 ⇒ 切回表型，
+             否则新填的 default_table/expr 在界面上根本看不见（藏在另一个分支里）。 */
+          const curSql = String(this.form.sql_text || '').trim();
+          const sqlFromAI = this.aiFilled.sql_text !== undefined
+            && String(this.form.sql_text || '') === this.aiFilled.sql_text;
+          if (!curSql || sqlFromAI) {
+            this.form.source_kind = 'table';
+            this.aiFilled.source_kind = 'table';
+          }
+          put('default_table', draft.default_table);
+          put('expr', draft.expr);
+          put('time_column', draft.time_column);
+        }
+        const warnings = [...(d.warnings || [])];
+        if (kept.length) warnings.push('这些字段已有你手动填写的内容，AI 没有覆盖：' + kept.join('、'));
+        this.aiDraftInfo = { error:'', warnings, tables: (d.basis && d.basis.tables) || [] };
+      } catch(e) {
+        this.aiDraftInfo = { error: e.message || '生成失败', warnings:[], tables:[] };
+      }
+      this.aiDraftBusy = false;
+    },
+    /* 术语的「✨ 生成 SQL」：只产 `sql_fragment`（`target=sql_fragment`）。
+       后端拿**当前数据源可见的表/列**做严格校验 —— 编造的表或列直接 400，不会落进输入框。
+       这是显式要求生成该字段 ⇒ 直接覆盖它；现有内容会作为「现有片段」提示给模型参考。 */
+    async aiDraftSql() {
+      if (this.aiDraftBusy) return;
+      const name = (this.form.name || '').trim();
+      if (!name) {
+        this.aiDraftInfo = { error:'先填名称，AI 按名称生成 SQL 片段', warnings:[], tables:[] };
+        return;
+      }
+      this.aiDraftBusy = true; this.aiDraftInfo = null;
+      try {
+        const r = await fetch('/api/v1/semantic/ai-draft', { method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({
+            kind:'term', target:'sql_fragment', name,
+            definition: this.form.definition || '',
+            current: this.form.sql_fragment || '',
+            hint: '',
+            datasource_id: Q.opts.datasourceId || '',
+            db_name: Q.opts.dbName || '',
+          }) });
+        const d = await r.json();
+        if (!r.ok) {
+          this.aiDraftInfo = { error: d.detail || ('HTTP '+r.status), warnings:[], tables:[] };
+          return;
+        }
+        const frag = (d.draft && d.draft.sql_fragment) || '';
+        this.form.sql_fragment = frag;
+        this.aiFilled.sql_fragment = frag;
+        this.aiDraftInfo = {
+          error:'', warnings: d.warnings || [],
+          tables: (d.basis && d.basis.tables) || [],
+        };
+      } catch(e) {
+        this.aiDraftInfo = { error: e.message || '生成失败', warnings:[], tables:[] };
+      }
+      this.aiDraftBusy = false;
     },
     async importPreset(name) {
       // 旧入口（未装/升级之前的老路径）。保留是因为 chips 之外的调用点可能还在用，
@@ -3564,21 +4063,54 @@ app.component('semantic-modal', {
     },
     // ── 术语图谱（语义层 ③）────────────────────────────────────────────────
     disposeGraph() {
+      if (this._graphRO) { this._graphRO.disconnect(); this._graphRO = null; }
       if (this._graphChart) { this._graphChart.dispose(); this._graphChart = null; }
     },
     async loadGraph() {
       this.graph.loading = true; this.graph.error = '';
       try {
-        const r = await fetch('/api/v1/semantic/graph');
+        let url = '/api/v1/semantic/graph';
+        if (this.graph.focus) {
+          url += '?focus=' + encodeURIComponent(this.graph.focus.id)
+               + '&depth=' + (Math.max(0, Math.min(3, this.graph.depth | 0)));
+        } else if (!this.graph.includeIsolated) {
+          url += '?include_isolated=0';
+        }
+        const r = await fetch(url);
         if (!r.ok) throw new Error('HTTP ' + r.status);
         this.graph.data = await r.json();
       } catch(e) {
         this.graph.data = null;
-        this.graph.error = '图谱加载失败：' + ((e && e.message) || e);
+        this.graph.error = '关系图加载失败：' + ((e && e.message) || e);
       } finally { this.graph.loading = false; }
       await this.$nextTick();
       this.renderGraph();
     },
+    /* 搜索 → 聚焦：按「名字精确 → 名字包含 → 别名包含」找**第一条**术语。
+       ⚠️ 找不到只写 `graph.note`（工具条上的灰字），⛔ 不塞 `graph.error` —— 那是整块画布的
+       错误态，会把还在的图换成错误面板。 */
+    focusTerm() {
+      this.graph.note = '';
+      const q = String(this.graph.q || '').trim();
+      if (!q) return;
+      const low = q.toLowerCase();
+      const terms = this.sdata.terms || [];
+      const hit = terms.find(t => String(t.name || '').toLowerCase() === low)
+        || terms.find(t => String(t.name || '').toLowerCase().indexOf(low) >= 0)
+        || terms.find(t => String(t.aliases || '').toLowerCase().indexOf(low) >= 0);
+      if (!hit) { this.graph.note = '没找到包含「' + q + '」的术语'; return; }
+      this.setFocus(hit);
+    },
+    setFocus(t) {
+      this.graph.focus = { id: t.id, name: t.name };
+      this.graph.q = '';
+      this.graph.note = '';
+      this.loadGraph();
+    },
+    clearFocus() { this.graph.focus = null; this.graph.note = ''; this.loadGraph(); },
+    setDepth(d) { this.graph.depth = d; if (this.graph.focus) this.loadGraph(); },
+    /* 「显示孤立术语」开关：孤立术语只有在**全量图**里才有意义 ⇒ 勾选/取消时自动取消聚焦。 */
+    toggleIsolated() { this.graph.focus = null; this.loadGraph(); },
     renderGraph() {
       const el = this.$refs.graphEl;
       const d = this.graph.data;
@@ -3591,35 +4123,51 @@ app.component('semantic-modal', {
           (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         const dark = App.theme === 'dark';
         const byId = {}; d.nodes.forEach(n => { byId[n.id] = n.name; });
-        const cats = [];
-        d.nodes.forEach(n => { const c = n.category || '未分组'; if (cats.indexOf(c) < 0) cats.push(c); });
         const degree = {};
         (d.edges || []).forEach(e => {
           degree[e.source] = (degree[e.source] || 0) + 1;
           degree[e.target] = (degree[e.target] || 0) + 1;
         });
-        const palette = dark
-          ? ['#818cf8','#38bdf8','#34d399','#fbbf24','#f87171','#c084fc']
-          : ['#4f46e5','#0284c7','#059669','#d97706','#dc2626','#7c3aed'];
-        const data = d.nodes.map(n => ({
-          id: n.id, name: n.name,
-          category: Math.max(0, cats.indexOf(n.category || '未分组')),
-          symbolSize: 24 + Math.min(26, (degree[n.id] || 0) * 7),
-          // 随包术语描黄边（与列表页「随包 v…」同一语义）；手工行不描
-          itemStyle: n.pack_id ? { borderColor: '#f59e0b', borderWidth: 3 } : undefined,
-        }));
+        /* 🔴 配色口径（用户 2026-11-15 两次拍板）：**同一簇（category）一个颜色**，而且**要浅**。
+           ⛔ 别再统一成一个深色（分不清簇），也⛔ 别上高饱和六色（看着乱）。
+           每组给一对色：浅填充 + 同色相描边；随包术语只是把描边变虚线，**不另占一个颜色**。
+           颜色按 cats 的下标取，超出调色板就循环 —— 加分组不会让某个簇没颜色。 */
+        const cats = [];
+        d.nodes.forEach(n => { const c = n.category || '未分组'; if (cats.indexOf(c) < 0) cats.push(c); });
+        const PAIRS = dark
+          ? [['#6366f1','#c7d2fe'], ['#0ea5e9','#bae6fd'], ['#14b8a6','#99f6e4'], ['#22c55e','#bbf7d0'],
+             ['#eab308','#fef08a'], ['#f97316','#fed7aa'], ['#ef4444','#fecaca'], ['#a855f7','#e9d5ff']]
+          : [['#c7d2fe','#6366f1'], ['#bfdbfe','#2563eb'], ['#bae6fd','#0284c7'], ['#bbf7d0','#16a34a'],
+             ['#fde68a','#b45309'], ['#fed7aa','#c2410c'], ['#fecaca','#dc2626'], ['#e9d5ff','#9333ea']];
+        const pairAt = (i) => PAIRS[((i % PAIRS.length) + PAIRS.length) % PAIRS.length];
+        const data = d.nodes.map(n => {
+          const [fill, stroke] = pairAt(Math.max(0, cats.indexOf(n.category || '未分组')));
+          return {
+            id: n.id, name: n.name,
+            category: Math.max(0, cats.indexOf(n.category || '未分组')),
+            symbolSize: 24 + Math.min(26, (degree[n.id] || 0) * 7),
+            itemStyle: Object.assign({ color: fill, borderColor: stroke, borderWidth: 1.5 },
+              n.pack_id ? { borderType: 'dashed', borderWidth: 2 } : {}),
+          };
+        });
+        /* 🔴🔴 `source/target` 必须填**节点 id**，⛔ 不能按名字连边。
+           ECharts 5.5.1 实测（无头 SSR 复现，2026-11-15）：节点同时给了 `id` 和 `name` 时，
+           links 里写 `source:'术语名'` 会被**整条静默丢掉** —— 不报错、计数照旧，画面上只剩
+           带描边的圆，看起来「根本不是关系图」。
+           名字另存 `sName/tName` 只给 tooltip 用（tooltip 里出现 id 对用户没有意义）。 */
         const links = (d.edges || []).map(e => ({
-          source: byId[e.source], target: byId[e.target], kind: e.kind, reason: e.reason || '',
+          source: e.source, target: e.target,
+          sName: byId[e.source] || e.source, tName: byId[e.target] || e.target,
+          kind: e.kind, reason: e.reason || '',
           symbol: ['none', e.kind === 'parent' ? 'arrow' : 'none'],
-          symbolSize: [0, 6],
+          symbolSize: [0, 7],
           lineStyle: e.kind === 'exclusion'
-            ? { color: '#ef4444', type: 'dashed', width: 1.6, curveness: 0.12 }
-            : { color: dark ? '#475569' : '#94a3b8', width: 1.4, type: 'solid' },
+            ? { color: '#ef4444', type: 'dashed', width: 2.2, curveness: 0.08 }
+            : { color: '#94a3b8', width: 1.8, type: 'solid' },
         }));
         const chart = echarts.init(this.$refs.graphEl);
         this._graphChart = chart;
         chart.setOption({
-          color: palette,
           tooltip: {
             confine: true,
             // ⚠️ 名字/别名/分组是**用户写的**，而 ECharts tooltip 按 HTML 渲染 ⇒ 必须转义
@@ -3628,7 +4176,7 @@ app.component('semantic-modal', {
                 const L = p.data;
                 const head = L.kind === 'exclusion' ? '互斥' : '上级';
                 const arrow = L.kind === 'exclusion' ? ' × ' : ' → ';
-                return '<b>' + head + '</b>：' + esc(L.source) + arrow + esc(L.target)
+                return '<b>' + head + '</b>：' + esc(L.sName) + arrow + esc(L.tName)
                   + (L.reason ? '<br/>' + esc(L.reason) : '');
               }
               const n = d.nodes.find(x => x.name === p.name) || {};
@@ -3638,17 +4186,38 @@ app.component('semantic-modal', {
                 + (n.pack_id ? '<br/>随包：' + esc(n.pack_id) : '');
             },
           },
-          legend: [{ data: cats, bottom: 0, itemWidth: 10, itemHeight: 10,
-                     textStyle: { color: dark ? '#e2e8f0' : '#1a202c', fontSize: 10 } }],
+          /* 分组图例：唯一作用是「这个颜色是哪个簇」。线型/随包描边的说明仍只在模板那一行，
+             两处不要重复（重复就会漂）。 */
+          legend: [{ type: 'scroll', data: cats, bottom: 0, itemWidth: 9, itemHeight: 9,
+                     itemGap: 12, textStyle: { color: dark ? '#cbd5e1' : '#475569', fontSize: 10 } }],
           series: [{
             type: 'graph', layout: 'force', roam: true, draggable: true,
-            force: { repulsion: 260, edgeLength: [90, 170], gravity: 0.08 },
-            categories: cats.map(c => ({ name: c })),
+            force: { repulsion: 320, edgeLength: [110, 190], gravity: 0.06 },
+            categories: cats.map((c, i) => {
+              const [fill] = pairAt(i);
+              return { name: c, itemStyle: { color: fill } };
+            }),
             data, links,
             label: { show: true, fontSize: 10, color: dark ? '#e2e8f0' : '#1a202c' },
             emphasis: { focus: 'adjacency', lineStyle: { width: 3 } },
           }],
         });
+        /* 点节点 = 聚焦到它（走服务端 `?focus=&depth=` 子图）。
+           ⛔ 不在这里自己求邻居：画边/子图口径只有 `semantic/graph.py` 一份。 */
+        chart.on('click', (p) => {
+          if (!p || p.dataType !== 'node') return;
+          const n = d.nodes.find(x => x.name === p.name);
+          if (n) this.setFocus({ id: n.id, name: n.name });
+        });
+        /* ECharts 只在 init 那一刻量一次尺寸（它**不**自己监听容器）。面板从 v-if 里新建、
+           或用户拉窗口/侧栏时，画布会停在旧尺寸（典型表现：图只占一半、右下一大片空白）。
+           这里挂 ResizeObserver，与 `.er-stage` 那边用手动 resize 同一个目的。 */
+        if (window.ResizeObserver) {
+          this._graphRO = new ResizeObserver(() => {
+            if (this._graphChart) this._graphChart.resize();
+          });
+          this._graphRO.observe(this.$refs.graphEl);
+        }
       }).catch(() => { this.graph.error = '图表库加载失败（echarts.min.js）'; });
     },
   },
@@ -3676,10 +4245,12 @@ app.component('semantic-modal', {
       <!-- 互斥 tab（语义层 ②）：只在提示词里提醒模型，不拒答。计数读 sdata.exclusions，
            老后端缺这个键时已在上面的 load() 里兜成 []。⚠️ 本段是模板字符串里的 HTML 注释，不能出现反引号。 -->
       <button @click="tab='exclusions'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='exclusions'?'var(--primary)':'transparent'),color:tab==='exclusions'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='exclusions'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.shield"></span> 互斥 <span style="font-size:10px;opacity:.6">({{ sdata.exclusions.length }})</span></button>
-      <!-- 图谱 tab（语义层 ③）：2026-09-27 曾因**只有按钮、没有内容块**被删；本版是**真接线** ——
+      <!-- 术语关系 tab（语义层 ③）：2026-09-27 曾因**只有按钮、没有内容块**被删；本版是**真接线** ——
            数据来自 GET /semantic/graph，内容块在下方 v-if="tab==='graph'"，实例挂在 _graphChart。
-           ⛔ 任何一条断了都等于把「全白 tab」放回来：删按钮要连内容块与 loadGraph 一起删。 -->
-      <button @click="tab='graph'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='graph'?'var(--primary)':'transparent'),color:tab==='graph'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='graph'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.nodes"></span> 图谱 <span style="font-size:10px;opacity:.6">({{ sdata.terms.length }})</span></button>
+           ⛔ 任何一条断了都等于把「全白 tab」放回来：删按钮要连内容块与 loadGraph 一起删。
+           🔴 2026-11-15 从「图谱」改名：用户看到「图谱」以为能搜手机号/身份证展开实体关系。
+           这屏画的是**术语之间的上级/互斥**，不是数据实体图（后者属 roadmap §4.3 C1，未落地）。 -->
+      <button @click="tab='graph'" title="术语之间的上级 / 互斥关系；不是案件实体关系图" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='graph'?'var(--primary)':'transparent'),color:tab==='graph'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='graph'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.nodes"></span> 术语关系 <span style="font-size:10px;opacity:.6">({{ sdata.terms.length }})</span></button>
       <!-- 语料 tab：把原来左栏那枚独立入口搬进来（2026-09-27 用户拍板）。🔴 门用 can('template')（后端 GET /examples 同档），⛔ 它**不能比弹窗自己的门（can('semantic')）更高** —— 否则这一屏对某些角色永久不可达；今天两者都是 60。⚠️ 本段是模板字符串里的 HTML 注释，**不能出现反引号**。 -->
       <button v-if="App.can('template')" @click="tab='corpus'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='corpus'?'var(--primary)':'transparent'),color:tab==='corpus'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='corpus'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.cube"></span> 语料</button>
     </div>
@@ -3798,7 +4369,10 @@ app.component('semantic-modal', {
       </div>
     </div>
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span> 加载中...</div>
-    <div v-else style="flex:1;overflow-y:auto;margin-top:10px">
+    <!-- 🔴 这层是**普通块级**容器（不是 flex）⇒ 里面的面板写 flex:1 一点用都没有。
+         术语关系图靠自己的 height:100% 撑满（见下方 graph 面板），这里只要别再给它滚动条
+         （图自己会 roam，双滚动条会让人以为图被裁掉）。 -->
+    <div v-else style="flex:1;overflow-y:auto;margin-top:10px" :style="tab==='graph' ? {overflowY:'hidden'} : null">
       <!-- 术语/指标：左右布局 -->
       <div v-if="['terms','metrics'].includes(tab)" style="display:flex;gap:0;height:100%">
         <!-- 左栏宽度可拖（双击复位）。⛔ 别写死 175px —— 「新建分组」那行的「创建」按钮会被挤没 -->
@@ -3831,7 +4405,7 @@ app.component('semantic-modal', {
             <button @click="newItem()" style="margin-left:auto;padding:5px 12px;border:none;border-radius:5px;background:var(--primary);color:#fff;cursor:pointer;font-size:11px;font-weight:500">+ 新增</button>
           </div>
           <!-- 新增表单贴在分组标题下（编辑表单则贴在对应卡片下方，见列表内 semantic-item-form） -->
-          <semantic-item-form v-if="showForm && !editing" :tab="tab" :form="form" :editing="editing" :terms="sdata.terms" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" :preview="sqlPreview" :preview-busy="sqlPreviewBusy" :preview-error="sqlPreviewError" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @preview="previewSql" @close="closeForm"></semantic-item-form>
+          <semantic-item-form v-if="showForm && !editing" :tab="tab" :form="form" :editing="editing" :terms="sdata.terms" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" :preview="sqlPreview" :preview-busy="sqlPreviewBusy" :preview-error="sqlPreviewError" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @preview="previewSql" :ai-busy="aiDraftBusy" :ai-info="aiDraftInfo" :polish-field="polishField" @ai-draft="aiDraft" @ai-draft-sql="aiDraftSql" @close="closeForm"></semantic-item-form>
           <!-- 条目卡片 -->
           <div v-if="folderItems.length" style="display:flex;flex-direction:column;gap:4px">
             <template v-for="item in folderItems" :key="item.id">
@@ -3852,7 +4426,7 @@ app.component('semantic-modal', {
               <!-- 展开/收起指示：这一条正在编辑时给 ▾ 且卡片换底，⛔ 别再让用户自己找表单在哪 -->
               <span style="flex-shrink:0;color:var(--text-dim);display:inline-flex;align-items:center" :title="editing&&editing.id===item.id?'收起编辑':'展开编辑'" v-html="editing&&editing.id===item.id?Icons.chevronDown:Icons.chevronRight"></span>
             </div>
-            <semantic-item-form v-if="showForm && editing && editing.id===item.id" :tab="tab" :form="form" :editing="editing" :terms="sdata.terms" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" :preview="sqlPreview" :preview-busy="sqlPreviewBusy" :preview-error="sqlPreviewError" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @preview="previewSql" @close="closeForm"></semantic-item-form>
+            <semantic-item-form v-if="showForm && editing && editing.id===item.id" :tab="tab" :form="form" :editing="editing" :terms="sdata.terms" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" :preview="sqlPreview" :preview-busy="sqlPreviewBusy" :preview-error="sqlPreviewError" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @preview="previewSql" :ai-busy="aiDraftBusy" :ai-info="aiDraftInfo" :polish-field="polishField" @ai-draft="aiDraft" @ai-draft-sql="aiDraftSql" @close="closeForm"></semantic-item-form>
             </template>
           </div>
           </template>
@@ -3985,13 +4559,30 @@ app.component('semantic-modal', {
       </div>
       <!-- 图谱（语义层 ③）：节点=术语，边=上级/互斥。数据只来自 GET /semantic/graph（悬挂关系已在
            服务端归一），所以这里的图与计数、与 lint 的 error 是同一套判据。 -->
-      <div v-if="tab==='graph'" style="flex:1;overflow:hidden;display:flex;flex-direction:column;gap:8px;padding-top:8px">
+      <!-- 🔴 高度必须写 height:100%，⛔ 不能只写 flex:1：父层（上面那层 v-else）是块级容器，
+           flex:1 在这里不生效，结果图只剩 min-height 那么高 —— 表现就是「只占半屏」。 -->
+      <div v-if="tab==='graph'" style="height:100%;min-height:0;overflow:hidden;display:flex;flex-direction:column;gap:8px;padding-top:8px">
+        <div class="semg-bar" style="flex-shrink:0">
+          <input v-model="graph.q" @keydown.enter.prevent="focusTerm" class="semg-search" placeholder="搜术语名 / 别名，回车聚焦" title="回车把图收窄到这个术语附近；点图上的节点同样可以聚焦">
+          <button @click="focusTerm" :disabled="!String(graph.q||'').trim()" class="btn btn-sm" style="flex-shrink:0">聚焦</button>
+          <span v-if="graph.focus" class="semg-focus" :title="'当前聚焦：' + graph.focus.name">
+            <span style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ graph.focus.name }}</span>
+            <span class="semg-seg" title="展开几跳邻居">
+              <button v-for="dpt in [0,1,2,3]" :key="'gd'+dpt" :class="{'is-on': graph.depth===dpt}" @click="setDepth(dpt)">{{ dpt }}</button>
+            </span>
+            <button class="semg-focus-x" @click="clearFocus" title="取消聚焦，回到全量关系图">✕</button>
+          </span>
+          <label v-else class="semg-chk" title="默认只画有上级/互斥关系的术语；勾上后连没有关系的术语一起画">
+            <input type="checkbox" v-model="graph.includeIsolated" @change="toggleIsolated"> 显示孤立术语
+          </label>
+          <span v-if="graph.note" class="semg-note">{{ graph.note }}</span>
+          <span v-if="graph.data" class="semg-note" style="margin-left:auto;color:var(--text-muted)">{{ graph.data.counts.terms }} 条术语 · {{ graph.data.counts.parent_edges }} 条上级 · {{ graph.data.counts.exclusion_edges }} 条互斥</span>
+          <button @click="loadGraph" :disabled="graph.loading" style="border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 10px;font-size:10px;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.refresh"></span>刷新</button>
+        </div>
         <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:10px;color:var(--text-dim);flex-shrink:0">
           <span style="display:inline-flex;align-items:center;gap:5px"><span style="display:inline-block;width:16px;border-top:1.4px solid #94a3b8"></span>实线箭头 = 上级</span>
           <span style="display:inline-flex;align-items:center;gap:5px"><span style="display:inline-block;width:16px;border-top:1.6px dashed #ef4444"></span>红色虚线 = 互斥</span>
-          <span style="display:inline-flex;align-items:center;gap:5px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;border:2.5px solid #f59e0b;box-sizing:border-box"></span>橙色描边 = 随包术语</span>
-          <span v-if="graph.data" style="margin-left:auto;color:var(--text-muted)">{{ graph.data.counts.terms }} 条术语 · {{ graph.data.counts.parent_edges }} 条上级 · {{ graph.data.counts.exclusion_edges }} 条互斥</span>
-          <button @click="loadGraph" :disabled="graph.loading" style="border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 10px;font-size:10px;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.refresh"></span>刷新</button>
+          <span style="display:inline-flex;align-items:center;gap:5px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;border:2px dashed var(--text-muted);box-sizing:border-box"></span>虚线描边 = 随包术语</span>
         </div>
         <div v-if="graph.loading" class="empty-state" style="flex:1"><span class="spinner"></span> 加载中…</div>
         <div v-else-if="graph.error" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font-size:12px;color:var(--danger)">
@@ -4000,10 +4591,10 @@ app.component('semantic-modal', {
         </div>
         <div v-else-if="!graph.data || !graph.data.nodes.length" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;border:1px dashed var(--border);border-radius:10px;color:var(--text-muted);font-size:12px">
           <span class="big-ico" style="opacity:.35" v-html="Icons.nodes"></span>
-          <div>还没有可画的术语</div>
-          <div style="font-size:10px;color:var(--text-dim)">先在「业务术语」里添加，或装一个行业语义包；互斥与上级会在这里连成线</div>
+          <div>{{ graph.focus ? '这个术语没有可展开的关系' : (graph.includeIsolated ? '还没有可画的术语' : '还没有术语关系') }}</div>
+          <div style="font-size:10px;color:var(--text-dim)">{{ graph.focus ? '取消聚焦回到全量图；或给它设置上级 / 添加互斥' : (sdata.terms.length ? '共 ' + sdata.terms.length + ' 条术语，都还没有上级或互斥 —— 勾上「显示孤立术语」可看全部' : '先在「业务术语」里添加，或装一个行业语义包；互斥与上级会在这里连成线') }}</div>
         </div>
-        <div v-else ref="graphEl" style="flex:1;min-height:380px;border:1px solid var(--border);border-radius:10px;background:var(--surface)"></div>
+        <div v-else ref="graphEl" style="flex:1;min-height:300px;border:1px solid var(--border);border-radius:10px;background:var(--surface)"></div>
       </div>
       <corpus-panel v-if="tab==='corpus'"></corpus-panel>
     </div>

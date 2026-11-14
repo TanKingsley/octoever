@@ -85,53 +85,164 @@ async def get_semantic(request: Request):
 
 
 @router.get("/semantic/graph")
-async def semantic_graph(request: Request):
-    """术语图谱（语义层 ③）：节点 = 术语，边 = 上级 / 互斥。
+async def semantic_graph(request: Request, focus: str = "", depth: int = 1,
+                         include_isolated: bool = True):
+    """术语关系图（语义层 ③）：节点 = 术语，边 = 上级 / 互斥。
 
     **只读、只画关系**：⛔ 不下发 `definition` / `sql_fragment` / `expr` —— 图谱只需要名字，
     把口径文本塞进来等于给这屏多开一个**没有列级权限扫描**的读面（`GET /semantic` 下发的
     那些字段已有各自的裁列口径）。要全文就去看术语列表。
 
-    边只在**两端都存在**时才下发：
-    - 悬挂父（`parent_id` 指向已删行）⇒ 不画虚线，节点自己当顶层；
-    - 悬挂/自反互斥同理 —— 它们由 `lint` 报 error，⛔ 不在图上画一条指向空气的线。
+    边只在**两端都存在**时才下发（悬挂/自反由 `lint` 报 error，不在图上画空气线）；
+    计数 = 实际画出来的边数。画边与计数**只在 `semantic/graph.py` 算一份**。
 
-    计数与 lint 同口径（按**实际画出来的**边数算，不按库里的行数）：图上少一根线而计数说 3，
-    用户会以为是渲染丢了。
+    `focus`（术语 id）+ `depth`（0~3，默认 1）⇒ 只回该术语附近 `depth` 跳的子图，
+    供大图聚焦；不带 `focus` ⇒ 全量图（与历史逐字节一致）。
+
+    `include_isolated=0` ⇒ 全量图里去掉**一条边都没有**的术语（前端「术语关系」的默认视图：
+    几十个孤立点铺满画布，看起来像图坏了）。⛔ 带 `focus` 时不应用这条 ——
+    聚焦一个孤立术语时种子本身没有边，先过滤会把种子也删掉，表现为「搜了术语却是空图」。
     """
     require_permission(request, "semantic")
+    from ..semantic.graph import build_graph, drop_isolated, subgraph
     from ..semantic.store import get_semantic_store
 
     store = get_semantic_store(get_tenant(request))
     store.ensure_loaded()
-    known = {t.id for t in store.terms}
+    graph = build_graph(store.terms, store.exclusions)
+    if focus:
+        return subgraph(graph, [focus], depth=max(0, min(int(depth), 3)))
+    if not include_isolated:
+        return drop_isolated(graph)
+    return graph
 
-    nodes = [{
-        "id": t.id,
-        "name": t.name,
-        "aliases": t.aliases or "",
-        "category": t.category or "",
-        "pack_id": t.pack_id or "",
-        # 悬挂父在这里就归一成空：前端拿到的图与「实际会被渲染的父子关系」逐字一致
-        "parent_id": (t.parent_id if t.parent_id in known else ""),
-    } for t in store.terms]
 
-    edges: list[dict] = []
-    for t in store.terms:
-        if t.parent_id and t.parent_id in known:
-            edges.append({"source": t.parent_id, "target": t.id, "kind": "parent"})
-    for x in store.exclusions:
-        if x.a_term_id in known and x.b_term_id in known and x.a_term_id != x.b_term_id:
-            edges.append({"source": x.a_term_id, "target": x.b_term_id,
-                          "kind": "exclusion", "reason": x.reason or ""})
+@router.get("/semantic/table-groups")
+async def semantic_table_groups(request: Request):
+    """表 → 业务分组（关系图谱的图例/着色），语义层驱动。
 
+    来源优先级与「票多者胜」的判定**只在 `semantic/groups.py` 算一份**；这里只负责取 store。
+    只下发 `{表名: 分类名}`，⛔ 不带 `sql_fragment` / `expr` / 定义文本。
+    没配语义的库返回空表 ⇒ 前端按表名前缀回落（那是前端口径，不在这里补）。
+    """
+    require_permission(request, "semantic")
+    from ..semantic.groups import table_categories
+    from ..semantic.store import get_semantic_store
+
+    store = get_semantic_store(get_tenant(request))
+    store.ensure_loaded()
+    return {"table_categories": table_categories(store.terms, store.metrics)}
+
+
+@router.post("/semantic/ai-draft")
+async def semantic_ai_draft(request: Request, req: dict):
+    """按**真实 schema** 生成指标/术语草稿（含 `expr` 或 `sql_text`），**不落库**。
+
+    与 `/semantic/suggest` 的区别：那条只看分组名，产不出可执行口径；这条把当前数据源
+    （已套业务表白名单 + 列级权限）的表/列/注释喂给模型，再用 `semantic/ai_draft.py`
+    的四条确定性判据校验。不合格整份拒收（400），⛔ 不降级成"存下来再改"。
+
+    返回 `{draft, warnings, basis}`；保存仍走 `POST /semantic/{terms,metrics}`（审核流），
+    AI 生成不绕过审核。⚠️ `definition` 是模型写的，界面必须原样摆出来让人核对。
+    """
+    require_permission(request, "semantic")
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    from ..interpreter import _get_light_llm
+    from ..semantic.ai_draft import (
+        DraftError, build_prompts, parse_draft_json, schema_context,
+        select_relevant_tables, validate_draft, validate_fragment,
+    )
+
+    kind = str(req.get("kind") or "metric").strip().lower()
+    if kind not in ("metric", "term"):
+        raise HTTPException(status_code=400, detail="kind 只能是 metric 或 term")
+    name = str(req.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="先填写名称，AI 按名称生成口径")
+    hint = str(req.get("hint") or "").strip()[:500]
+    # 术语页签的「✨ 生成 SQL」：只产 sql_fragment，并**严格**校验表/列都在本次 schema 里
+    target = str(req.get("target") or "").strip().lower()
+    current = str(req.get("current") or "").strip()[:2000]
+    category = str(req.get("category") or "").strip()
+    datasource_id = str(req.get("datasource_id") or "").strip()
+    db_name = str(req.get("db_name") or "").strip()
+    tenant_id = get_tenant(request)
+    role = request.scope.get("role", "")
+
+    # schema：与 /schema 同口径（业务表白名单 → 列级权限），⛔ 不另开一条读面
+    connector = get_connector(tenant_id, datasource_id or None, db_name or None)
+    tables = await asyncio.to_thread(connector.get_all_tables_info)
+    if datasource_id:
+        from ..utils.datasource_store import get_datasource_store
+        scope = get_datasource_store().get_table_scope(tenant_id, datasource_id, db_name or None)
+        if scope is not None:
+            tables = [t for t in tables if t.name in scope]
+    from .routes_query import _acl_tables
+    tables = _acl_tables(tables, tenant_id, role, datasource_id, db_name)
+    if not tables:
+        raise HTTPException(status_code=400, detail="当前数据源没有可见的表，无法生成口径")
+    definition = str(req.get("definition") or "").strip()[:800]
+
+    # schema 收窄：姓名/定义/现有片段 → 注释认表（复用 `db/table_hint`，确定性）→
+    # 命中表 + 一跳外键邻居。认不出就整份照喂 ⇒ 省 token 但⛔ 不拿"最高分那张"赌。
+    question = " ".join(x for x in (name, definition, hint) if x)
+    prompt_tables, scope_info = select_relevant_tables(
+        question, tables, extra_text=current)
+    context, used, truncated = schema_context(prompt_tables)
+    scope_note = ""
+    if scope_info["narrowed"]:
+        if scope_info["matched"]:
+            scope_note = (
+                f"已按库注释认出主表 {scope_info['matched']}，只提供了它和 "
+                f"{scope_info['neighbor_count']} 张关联表")
+        else:
+            scope_note = (
+                f"只提供了现有片段涉及的 {len(scope_info['seeds'])} 张表及其关联表")
+    tables = prompt_tables  # 校验与提示词**同一份**：模型没看见的表不算它"会用"
+    system, user = build_prompts(
+        kind=kind, target=target, name=name, context=context, n_tables=len(used),
+        definition=definition, hint=hint, category=category, current=current)
+    llm = _get_light_llm("semantic")
+    try:
+        response = await llm.ainvoke([
+            SystemMessage(content=system), HumanMessage(content=user)])
+    except Exception as e:  # noqa: BLE001 —— 上游模型故障，如实回 502
+        logging.exception("semantic ai-draft llm failed")
+        raise HTTPException(status_code=502, detail=f"模型调用失败：{e}") from e
+    content = response.content
+    if isinstance(content, list):
+        content = "".join(
+            b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
+    try:
+        draft = parse_draft_json(str(content or ""))
+        if kind == "term" and target == "sql_fragment":
+            fragment, warnings = validate_fragment(draft.get("sql_fragment"), tables)
+            draft = {"sql_fragment": fragment}
+            warnings.append("SQL 片段由模型生成，保存前请核对")
+        else:
+            draft, warnings = validate_draft(draft, tables, kind=kind)
+    except DraftError as e:
+        # 收窄是有代价的：认错表时模型"确实没看见"正确的表 ⇒ 拒收文案必须说清
+        # 本次只喂了哪几张，否则用户只会看到一句"schema 之外"，无从判断该补什么。
+        detail = str(e)
+        if scope_note:
+            detail += f"（本次{scope_note}：{'、'.join(used)}）"
+        raise HTTPException(status_code=400, detail=detail) from e
+    if scope_note:
+        warnings.append(scope_note + "；若术语涉及别的表，请在定义里写清表名/业务说法")
+    if truncated:
+        warnings.append(
+            f"schema 太大：只把前 {len(used)} 张表给了模型，未列出的表它可能编造，请重点核对")
+    if kind == "metric":
+        warnings.append("口径与定义由模型生成，保存前请人工核对")
     return {
-        "nodes": nodes,
-        "edges": edges,
-        "counts": {
-            "terms": len(nodes),
-            "parent_edges": sum(1 for e in edges if e["kind"] == "parent"),
-            "exclusion_edges": sum(1 for e in edges if e["kind"] == "exclusion"),
+        "draft": draft,
+        "warnings": warnings,
+        "basis": {
+            "tables": used, "truncated": truncated,
+            "narrowed": bool(scope_info["narrowed"]),
+            "matched": scope_info["matched"],
         },
     }
 
