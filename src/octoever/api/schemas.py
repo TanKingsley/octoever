@@ -31,6 +31,11 @@ class NLQueryRequest(BaseModel):
     db_names: list[str] | None = Field(default=None, description="实例级 MySQL 数据源多选库名；≥2 个触发跨库模式，与 db_name 互斥")
     max_rows: int | None = Field(default=None, ge=1, le=5000, description="本次查询返回行数上限；为空使用全局 max_result_rows")
     as_of: str | None = Field(default=None, description="时间回溯：crawl 版本 id（整数串）或 ISO 时间串；命中目标表快照则按该时刻数据执行（不改现网表）")
+    use_ontology: bool = Field(default=False, description="本体增强（实验）：提示词的关联列表只给本次命中的连表子图；开启后使用独立语义缓存。关闭=与原先完全一致")
+    # 🔴 评测可比性用：多候选是**随机源**（0.0/0.5/0.8 三路取最优）。同一配置重跑会
+    # 因为候选不同而抖几道题，这个抖动会淹没 3~5pp 的 A/B 差异。为空 = 用全局配置。
+    sql_candidates: int | None = Field(default=None, ge=1, le=5,
+                                       description="本次 SQL 生成候选数（评测固定为 1 用）；为空使用全局配置")
 
 
 class AgentRunRequest(BaseModel):
@@ -286,6 +291,8 @@ class SQLResult(BaseModel):
     truncated: bool = False
     execution_error: str | None = None
     validation_errors: list[str] = []
+    # 本体关联提醒（warn-only）：**不影响** `is_valid`；关闭本体时恒空。
+    validation_warnings: list[str] = []
     # O-6：schema 内省不完整导致校验放宽时的说明 {reason, tables}；正常路径为 None
     schema_degraded: dict[str, Any] | None = None
     retry_count: int = 0

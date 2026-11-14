@@ -144,6 +144,49 @@ def compare_results(got_cols: list[str], got_rows: list[Any],
     return {"result_match": result_match, "cols_match": cols_match, "detail": detail}
 
 
+def compare_relaxed(got_cols: list[str], got_rows: list[Any],
+                    exp_cols: list[str], exp_rows: list[Any]) -> bool:
+    """**宽松**判据：值答对了，只是多给了展示列 —— 算对。
+
+    ⚠️ 它与严格判据 **并列上报**，⛔ 不替换 `compare_results`：严格口径是历史批次
+    的可比基线，换掉就再也接不上。两档一起看才能分清「答错」与「答对了但形状不同」。
+
+    判对的充要条件：标准结果集的**每一列**都能配到一个**不同**的生成列，两者取值
+    多重集相等，且按这组映射投影后，**行多重集逐行对齐**地与标准结果相等。
+    生成侧多出来的列（枚举解码名、编码/ID 列）不计。
+
+    🔴 **必须逐行对齐**：只比「每一列各自的多重集」会把行错位判成对
+    （`[1|5, 2|3]` 与 `[1|3, 2|5]` 每一列都对得上，但两张表不是一回事）。
+    🔴 少列一律判错（不是"多出展示列"），列数方向是**单向**的。
+    """
+    if len(exp_cols) == 0 or not exp_rows:
+        return got_rows == exp_rows
+    # 标准列数给回溯定上界：正常评测用例是 1~4 列，多到离谱说明不是这个判据该管的事。
+    if len(exp_cols) > 8 or not got_rows or len(got_cols) < len(exp_cols):
+        return False
+
+    need = Counter(_norm_row(r) for r in exp_rows)
+    want_cols = [Counter(_norm_value(r[j]) for r in exp_rows) for j in range(len(exp_cols))]
+    # 每个标准列的同值候选生成列（列内多重集完全相等才算候选）
+    have_cols = [Counter(_norm_value(r[j]) for r in got_rows) for j in range(len(got_cols))]
+    cands = [[k for k, hc in enumerate(have_cols) if hc == wc] for wc in want_cols]
+    if any(not c for c in cands):
+        return False
+
+    def _dfs(j: int, used: frozenset[int], chosen: list[int]) -> bool:
+        if j == len(want_cols):
+            proj = Counter(tuple(_norm_value(r[k]) for k in chosen) for r in got_rows)
+            return proj == need
+        for k in cands[j]:
+            if k in used:
+                continue
+            if _dfs(j + 1, used | {k}, chosen + [k]):
+                return True
+        return False
+
+    return _dfs(0, frozenset(), [])
+
+
 # ============================================================
 #  存储
 # ============================================================
@@ -211,6 +254,8 @@ def _item_dict(row) -> dict[str, Any]:
         "truncated": bool(row.truncated), "from_cache": bool(row.from_cache),
         "expected_ok": row.expected_ok, "expected_row_count": row.expected_row_count,
         "result_match": row.result_match, "cols_match": row.cols_match,
+        # 宽松判据（多出展示列算对）：与 `result_match` 并列，界面两档一起显示。
+        "relaxed_match": row.relaxed_match,
         "metric_hit": row.metric_hit, "metric_first": row.metric_first,
         # 归因（O-13）：NULL = 旧批次 / 没归因；界面按「有值才显示徽标」处理。
         "cause": row.cause or "", "cause_detail": row.cause_detail or "",
@@ -556,6 +601,13 @@ def summarize(items: list[dict[str, Any]]) -> dict[str, Any]:
     matched = [i for i in judged if i.get("result_match") is True]
     mismatch = [i for i in judged if i.get("result_match") is False]
     unknown = [i for i in judged if i.get("result_match") is None]
+    # 宽松判据（值对、多给展示列也算对）。分母**自成一套**：旧批次没有这一列 ⇒
+    # `relaxed_known=0`、`relaxed_accuracy=None`（⛔ 不给 0，也不拿严格的分母硬套）。
+    relaxed_known = [i for i in judged if i.get("relaxed_match") is not None]
+    relaxed_ok = [i for i in relaxed_known if i["relaxed_match"] is True]
+    # 「形状错」= 严格判错但放宽判对：值答对了，只是多给了解码/展示列。
+    # 这个数就是两个正确率之差，单独报出来是为了让人一眼看出差在哪。
+    shape_only = [i for i in relaxed_ok if i.get("result_match") is False]
     ran = [i for i in judged if i.get("exec_ok") is True]
     cols_ok = [i for i in ran if i.get("cols_match") is True]
     confs = [i["confidence"] for i in items if isinstance(i.get("confidence"), int)]
@@ -583,6 +635,12 @@ def summarize(items: list[dict[str, Any]]) -> dict[str, Any]:
         "cols_rate": round(len(cols_ok) / len(ran), 4) if ran else None,
         "mismatch": len(mismatch),
         "unknown": len(unknown),
+        # 宽松口径（并列上报，⛔ 不替代 `accuracy`）：多出纯展示列不算错。
+        "relaxed_known": len(relaxed_known),
+        "relaxed_matched": len(relaxed_ok),
+        "relaxed_accuracy": (round(len(relaxed_ok) / len(relaxed_known), 4)
+                             if relaxed_known else None),
+        "shape_only": len(shape_only),
         "truncated": len(truncated),
         "expected_bad": len(expected_bad),
         "from_cache": len(loaded),
@@ -741,12 +799,21 @@ def classify_cause(*, validation_errors: list[str] | None = None,
     return CAUSE_UNKNOWN, ""
 
 
-def _snapshot() -> dict[str, Any]:
+def _snapshot(*, use_ontology: bool = False,
+              candidates: int | None = None) -> dict[str, Any]:
+    """本批的**可比性指纹**。⛔ 别只记全局 settings：A/B 的臂（本体现在开没开）
+    不是 settings 里的东西，不记进快照就只能靠 label 自由文本认，两批一混就分不清。
+
+    🔴 候选数同一条纪律：请求级收窄（评测固定 1 路）会覆盖全局配置，快照必须记
+    **实际生效**的那个数 —— 记全局值等于给库里的批次盖了个假指纹。
+    """
     return {
         "sql_gen_model": settings.sql_gen_model,
         "sql_gen_mode": settings.sql_gen_mode,
-        "sql_gen_candidates": settings.sql_gen_candidates,
+        "sql_gen_candidates": (candidates if candidates is not None
+                               else settings.sql_gen_candidates),
         "max_result_rows": settings.max_result_rows,
+        "use_ontology": bool(use_ontology),
     }
 
 
@@ -758,7 +825,9 @@ def _is_select(sql: str) -> bool:
 async def run_eval(set_id: str, tenant_id: str = "default", *,
                    username: str = "", label: str = "",
                    limit: int | None = None,
-                   run_id: str | None = None) -> dict[str, Any]:
+                   run_id: str | None = None,
+                   use_ontology: bool = False,
+                   candidates: int | None = None) -> dict[str, Any]:
     """把评估集跑一遍，落 `runs` + `items`，返回批次 dict（含 summary）。
 
     ⚠️ 单条用例失败**不中断整批**：记在 item 的 `error`/`expected_ok` 上，继续下一条。
@@ -766,6 +835,10 @@ async def run_eval(set_id: str, tenant_id: str = "default", *,
 
     🔴 `run_id` 可外部预生成：界面上的「跑一批」必须先拿到 id 才能返回（整批是分钟级），
     否则前端只能靠"轮询列表看新出现的那个"去认领，并发时就认错批次。
+
+    🔴 `use_ontology` 是**本批的实验臂**（默认关 = 与历史批次逐字节一致）：
+    必须同时进 `NLQueryRequest` 与 `config_snapshot`，否则「on 臂」在库里无从辨认，
+    A/B 只能靠 label 自由文本，复跑时无法确认跑的是哪一组。
     """
     from .api.deps import get_executor
     from .api.pipeline import run_pipeline
@@ -800,7 +873,9 @@ async def run_eval(set_id: str, tenant_id: str = "default", *,
     try:
         session.add(NL2SQLEvalRun(
             id=run_id, tenant_id=tenant_id, set_id=set_id, username=username,
-            label=label, config_snapshot=_snapshot(), status=STATUS_RUNNING,
+            label=label, config_snapshot=_snapshot(use_ontology=use_ontology,
+                                                   candidates=candidates),
+            status=STATUS_RUNNING,
             total_items=len(cases), done_items=0, created_at=_now(),
         ))
         session.commit()
@@ -824,6 +899,9 @@ async def run_eval(set_id: str, tenant_id: str = "default", *,
             "validation_errors": [], "exec_ok": None, "row_count": 0,
             "truncated": False, "from_cache": False, "expected_ok": None,
             "expected_row_count": 0, "result_match": None, "cols_match": None,
+            # 宽松判据（多出展示列算对）—— 与 `result_match` 并列上报，⛔ 不替代它。
+            # 三态同上：None = 没判定（标准 SQL 跑不通 / 截断 / 旧批次没这一列）。
+            "relaxed_match": None,
             "match_detail": "", "confidence": None, "usage": None,
             "elapsed_ms": 0, "error": "",
             # 三态：None = 这条没跑到 pipeline（异常/旧版本），⛔ 别默认 False。
@@ -838,6 +916,9 @@ async def run_eval(set_id: str, tenant_id: str = "default", *,
                 question=question, execute=True, include_explanation=False,
                 include_insight=False, max_rows=max_rows,
                 datasource_id=ds, db_name=db, db_names=dbns,
+                use_ontology=use_ontology,
+                # ⛔ 别只记快照不传请求：那样快照说"1 路"，实际还是 3 路。
+                sql_candidates=candidates,
             )
             out = await run_pipeline(
                 req, request_id=f"eval-{run_id[:8]}-{idx}",
@@ -897,12 +978,18 @@ async def run_eval(set_id: str, tenant_id: str = "default", *,
                     # （界面只看到「批次失败」，一条 item 都没落）。
                     item["result_match"] = cmp["result_match"]
                     item["cols_match"] = cmp["cols_match"]
+                    # 宽松判据只在这一步算：标准侧跑通且两侧都未截断，才谈得上"值是答对的"。
+                    item["relaxed_match"] = compare_relaxed(
+                        out.get("columns") or [], out.get("rows") or [],
+                        exp.columns or [], exp.rows or [],
+                    )
                     item["match_detail"] = (cmp["detail"] +
                                             ("" if exp.row_count == len(exp.rows)
                                              else f" · 标准侧截断 {exp.row_count}"))
                 else:
                     item["result_match"] = False
                     item["cols_match"] = False
+                    item["relaxed_match"] = False
                     item["match_detail"] = "生成的 SQL 未执行成功"
         except Exception as e:  # noqa: BLE001 —— 单条失败不中断整批
             logger.warning(f"评测条目失败 (case={case['id']}): {e}")

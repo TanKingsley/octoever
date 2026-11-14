@@ -203,6 +203,10 @@ class NL2SQLEvalItem(Base):
     # 列名是否一致（顺序无关）。与 result_match **分开报**：列名不同但值一致，
     # 说明模型换了别名 —— 对业务是等价的，对下游拼表不是。别把两者合成一个数。
     cols_match: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # 宽松判据：值对、只是多给了展示列（枚举解码名 / 编码列）也算对。
+    # 🔴 与 `result_match` **并列上报**，⛔ 不替代它 —— 严格口径是历史批次的基线。
+    #   None = 没判定（标准 SQL 跑不通 / 截断 / 旧批次没有这一列）
+    relaxed_match: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     match_detail: Mapped[str] = mapped_column(String(255), nullable=False, default="")
     confidence: Mapped[int | None] = mapped_column(Integer, nullable=True)
     usage: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)

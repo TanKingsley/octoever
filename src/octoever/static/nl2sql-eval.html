@@ -133,6 +133,9 @@ textarea.sql-edit:focus { outline:none; border-color:var(--primary); box-shadow:
 /* 归因徽标（O-13）与治理提示（O-10#4）—— 只给「没答对」的条目加信息量，
    答对的条目一个字节都不多。 */
 .ri .cause { font-size:10px; padding:1px 7px; border-radius:999px; border:1px solid var(--border); color:var(--text-muted); background:var(--surface); white-space:nowrap; }
+/* 「值对·多列」：刻意用主色而非灰色 —— 它不是失败原因，是一类被严格判据判掉的正解，
+   与旁边的 `.cause` 徽标必须**一眼可分**（同款式同灰色就变成噪声了）。 */
+.ri .shape { font-size:10px; padding:1px 7px; border-radius:999px; border:1px solid var(--primary); color:var(--primary); background:var(--primary-light); white-space:nowrap; }
 .ri .gov { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:4px; font-size:10px; }
 .ri .gov a { color:var(--primary); text-decoration:none; border-bottom:1px dashed currentColor; cursor:pointer; }
 .ri .gov a:hover { border-bottom-style:solid; }
@@ -393,6 +396,13 @@ textarea.sql-edit:focus { outline:none; border-color:var(--primary); box-shadow:
         <template v-else>
           <div class="run-sum">
             <span>正确率 <b>{{ pct(runSummary.accuracy) }}</b>（{{ runSummary.matched ?? 0 }}/{{ runSummary.judged ?? 0 }}）</span>
+            <!-- 宽松口径与严格口径**并列**：允许多出纯展示列（枚举解码名 / 编码列）。
+                 差额 = 值答对了但形状不同，单列出来，⛔ 别把它加成"正确率"的一部分。 -->
+            <span v-if="runSummary.relaxed_accuracy !== null && runSummary.relaxed_accuracy !== undefined"
+                  title="允许生成侧多给展示列：每个标准列都要能配到一个同值生成列，且逐行对齐；多出的列不计。">
+              值对（多列不计）<b>{{ pct(runSummary.relaxed_accuracy) }}</b>（{{ runSummary.relaxed_matched ?? 0 }}/{{ runSummary.relaxed_known ?? 0 }}）
+              · 其中多列 {{ runSummary.shape_only ?? 0 }} 条
+            </span>
             <span>执行率 <b>{{ pct(runSummary.exec_rate) }}</b></span>
             <!-- 指标口径（A2）：命中率与采用率**分开**报。分母见后端 summarize()：
                  命中率 = 记录过这一列的条目；采用率 = 命中的条目。旧批次两列都是 NULL
@@ -418,6 +428,10 @@ textarea.sql-edit:focus { outline:none; border-color:var(--primary); box-shadow:
             <div v-for="i in reportItems" :key="i.id" class="ri">
               <div class="top">
                 <span>{{ outcomeMark(i.outcome) }}</span>
+                <!-- 严格判错、放宽判对：值答对了只是多给展示列 —— 单独标出来，
+                     否则这一整类会被读成"模型答错"（正是本体让模型解码枚举造成的）。 -->
+                <span v-if="i.result_match === false && i.relaxed_match === true" class="shape"
+                      title="值答对了，只是多给了展示列（枚举解码名 / 编码列）">值对·多列</span>
                 <span v-if="i.cause" class="cause" :title="i.cause_detail || ''">{{ causeLabel(i.cause) }}</span>
                 <span class="q">{{ i.seq + 1 }}. {{ i.question }}</span>
                 <span class="dim" v-if="i.confidence !== null && i.confidence !== undefined"

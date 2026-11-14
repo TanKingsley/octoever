@@ -152,6 +152,8 @@ def cmd_run(args) -> int:
     try:
         run = asyncio.run(ev.run_eval(
             args.set, args.tenant, username=args.by, label=args.label, limit=args.limit,
+            use_ontology=args.use_ontology,
+            candidates=args.candidates,
         ))
     except ValueError as e:
         print(f"❌ {e}")
@@ -160,6 +162,11 @@ def cmd_run(args) -> int:
     print(f"批次: {run['id']}  「{run.get('label') or '未命名'}」")
     print(f"用例 {s.get('total')} 条 · 可判定 {s.get('judged')} 条 · "
           f"正确 {s.get('matched')} 条 ⇒ 正确率 {_pct(s.get('accuracy'))}")
+    # 宽松口径与严格口径**并列**：差出来的那些条就是「值答对了、只是多给了展示列」。
+    if s.get("relaxed_known"):
+        print(f"宽松正确率 {_pct(s.get('relaxed_accuracy'))}（{s.get('relaxed_matched')}/"
+              f"{s.get('relaxed_known')}，多出展示列算对）· 其中值对形状不同 "
+              f"{s.get('shape_only', 0)} 条")
     print(f"执行成功率 {_pct(s.get('exec_rate'))} · 列名一致率 {_pct(s.get('cols_rate'))} · "
           f"平均置信度 {s.get('avg_confidence')}")
     if s.get("expected_bad"):
@@ -174,10 +181,11 @@ def cmd_runs(args) -> int:
     if not rows:
         print("还没有回放批次。")
         return 0
-    print(f"{'run_id':<34} {'状态':<8} {'正确率':>7} {'执行率':>7} {'可判':>5}  {'时间':<19} label")
+    print(f"{'run_id':<34} {'状态':<8} {'正确率':>7} {'放宽':>7} {'执行率':>7} {'可判':>5}  {'时间':<19} label")
     for r in rows:
         s = r.get("summary") or {}
         print(f"{r['id']:<34} {r['status']:<8} {_pct(s.get('accuracy')):>7} "
+              f"{_pct(s.get('relaxed_accuracy')):>7} "
               f"{_pct(s.get('exec_rate')):>7} {s.get('judged', 0):>5}  "
               f"{r['created_at'][:19]:<19} {r.get('label') or ''}")
     return 0
@@ -190,7 +198,7 @@ def cmd_compare(args) -> int:
         print("还没有已完成的回放批次。")
         return 0
     print(f"评估集 {args.set} · 最近 {len(done)} 批\n")
-    print(f"{'批次':<28} {'正确率':>8} {'执行率':>8} {'列名':>8} {'可判':>5} {'置信':>6}")
+    print(f"{'批次':<28} {'正确率':>8} {'放宽':>8} {'执行率':>8} {'列名':>8} {'可判':>5} {'置信':>6}")
     prev = None
     for r in done:
         s = r.get("summary") or {}
@@ -200,7 +208,8 @@ def cmd_compare(args) -> int:
             d = (acc - prev) * 100
             delta = f"  ({d:+.1f}pp)"
         label = _short(r.get("label") or r["id"][:8], 24)
-        print(f"{label:<28} {_pct(acc):>8} {_pct(s.get('exec_rate')):>8} "
+        print(f"{label:<28} {_pct(acc):>8} {_pct(s.get('relaxed_accuracy')):>8} "
+              f"{_pct(s.get('exec_rate')):>8} "
               f"{_pct(s.get('cols_rate')):>8} {s.get('judged', 0):>5} "
               f"{s.get('avg_confidence') if s.get('avg_confidence') is not None else '—'!s:>6}{delta}")
         if acc is not None:
@@ -219,10 +228,17 @@ def cmd_report(args) -> int:
     print(f"批次 {rep['id']} · {rep.get('label') or '未命名'} · {rep['created_at'][:19]}")
     print(f"正确率 {_pct(s['accuracy'])}（{s['matched']}/{s['judged']}） · "
           f"执行率 {_pct(s['exec_rate'])} · 列名一致率 {_pct(s['cols_rate'])}")
+    if s.get("relaxed_known"):
+        print(f"宽松正确率 {_pct(s['relaxed_accuracy'])}（{s['relaxed_matched']}/"
+              f"{s['relaxed_known']}，多出展示列算对）· 其中值对形状不同 "
+              f"{s.get('shape_only', 0)} 条")
     print("-" * 100)
     for i in rep["items"]:
         mark = {"match": "✅", "mismatch": "❌", "unknown": "❔"}[i["outcome"]]
-        print(f"{mark} [{i['seq']:>3}] {_short(i['question'], 70)}")
+        # 严格判错但宽松判对 ⇒ 值答对了、只是多给展示列（最容易被人误读成"错"的一类）
+        shape = " 🟡值对·多列" if (i.get("result_match") is False
+                                  and i.get("relaxed_match") is True) else ""
+        print(f"{mark} [{i['seq']:>3}] {_short(i['question'], 70)}{shape}")
         print(f"      {i['match_detail'] or i['error'] or '—'}")
         if i["outcome"] == "mismatch" or args.all:
             print(f"      生成: {_short(i['sql'], 150)}")
@@ -347,6 +363,11 @@ def main() -> int:
     sp.add_argument("--set", required=True)
     sp.add_argument("--label", default="")
     sp.add_argument("--limit", type=int, default=None, help="只跑前 N 条（调试用）")
+    sp.add_argument("--use-ontology", action="store_true",
+                    help="本体增强臂（默认关 = 与历史批次逐字节一致）；会记进批次快照")
+    sp.add_argument("--candidates", type=int, default=None,
+                    help="本批 SQL 候选数（评测建议 1：多候选是随机源，会淹没 3~5pp 的差异）；"
+                         "为空用全局 sql_gen_candidates")
     sp.add_argument("--by", default="")
     sp.set_defaults(func=cmd_run)
 

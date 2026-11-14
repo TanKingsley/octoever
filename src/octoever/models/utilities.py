@@ -1387,7 +1387,8 @@ def ensure_nl2sql_eval_tables(engine) -> list[str]:
         from sqlalchemy import text as sa_text
 
         have = {c["name"] for c in inspector.get_columns("nl2sql_eval_items")}
-        # (列名, DDL 类型) —— 三批加列都在这一处补：A2 的指标两列 + C 批的归因三列。
+        # (列名, DDL 类型) —— 历次加列都在这一处补：A2 的指标两列 + C 批的归因三列
+        # + 宽松判据一列。
         # ⛔ 别只加列不改这里：create_all 模式（用户服务器）没有 alembic 兜底，
         # 缺一列 = ORM 映射列进 SELECT ⇒ 整批评估读面 500、写面第一条就死。
         new_cols = (
@@ -1396,6 +1397,8 @@ def ensure_nl2sql_eval_tables(engine) -> list[str]:
             ("cause", "VARCHAR(32)"),
             ("cause_detail", "VARCHAR(255)"),
             ("semantic_terms", "INTEGER"),
+            # 宽松判据（多出展示列算对）：与严格 `result_match` 并列上报。
+            ("relaxed_match", "BOOLEAN"),
         )
         added = [c for c, _t in new_cols if c not in have]
         if added:

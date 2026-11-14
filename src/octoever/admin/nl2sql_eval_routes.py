@@ -151,6 +151,11 @@ class RunIn(BaseModel):
     set_id: str
     label: str = ""
     limit: int | None = None
+    # 🔴 本批的实验臂：默认关（= 与历史批次逐字节一致）。会同时落进
+    # `config_snapshot`，否则库里分不清这一批是 on 还是 off。
+    use_ontology: bool = False
+    # 评测可比性：多候选是随机源，同配置重跑会抖几道题。为空 = 用全局配置。
+    candidates: int | None = None
 
 
 @router.post("/runs")
@@ -176,7 +181,9 @@ async def start_run(request: Request, body: RunIn):
     async def _job() -> None:
         try:
             await ev.run_eval(body.set_id, tenant_id, username=username,
-                              label=body.label, limit=body.limit, run_id=run_id)
+                              label=body.label, limit=body.limit, run_id=run_id,
+                              use_ontology=body.use_ontology,
+                              candidates=body.candidates)
         except Exception as e:  # 后台任务没人接异常，必须自己收尾
             logger.exception(f"NL2SQL 评测批次失败 {run_id}")
             ev.mark_run_failed(run_id, e)

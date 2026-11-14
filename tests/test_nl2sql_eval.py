@@ -8,6 +8,7 @@
 import asyncio
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -75,6 +76,46 @@ class TestCompareResults:
         assert "列数" in r["detail"]
 
 
+class TestCompareRelaxed:
+    """宽松判据：值答对了、只是多给展示列也算对。
+
+    它**并列上报**、⛔ 不替代严格判据 —— 严格口径是历史批次的基线。判据的杀伤力：
+    把「多一列枚举解码名」当错，本体唯一可测的收益就会被判据吃掉（实测 70 题里
+    19 条是这一类），于是「本体有没有用」测出来永远是"没用"。
+    """
+
+    def test_extra_display_column_is_ok(self):
+        # 典型形状：编码 + 解码名 + 计数（本体给了「1手机 2电脑」这类定义，模型顺手解码）
+        assert ev.compare_relaxed(
+            ["device_type", "device_type_name", "cnt"], [(1, "手机", 10), (2, "电脑", 4)],
+            ["device_type", "cnt"], [(1, 10), (2, 4)],
+        ) is True
+
+    def test_row_misalignment_is_not_ok(self):
+        # 🔴 只比"每列各自的多重集"会把行错位判成对：两列都对得上，但两张表不是一回事。
+        assert ev.compare_relaxed(
+            ["k", "v"], [(1, 3), (2, 5)],
+            ["k", "v"], [(1, 5), (2, 3)],
+        ) is False
+
+    def test_missing_column_is_not_ok(self):
+        # 少列**不是**"多出展示列"：列数方向是单向的。
+        assert ev.compare_relaxed(["k"], [(1,)], ["k", "v"], [(1, 2)]) is False
+
+    def test_ignores_column_names(self):
+        # 宽松判据只看值：别名、列序都不影响（列序由「逐行对齐」保证，不靠名字）。
+        assert ev.compare_relaxed(["b", "a"], [(10, 1)], ["a", "b"], [(1, 10)]) is True
+
+    def test_wrong_values_stay_wrong(self):
+        assert ev.compare_relaxed(
+            ["k", "n"], [(1, 99)], ["k", "n"], [(1, 10)]
+        ) is False
+
+    def test_empty_expected_matches_only_empty(self):
+        assert ev.compare_relaxed(["a"], [], ["a"], []) is True
+        assert ev.compare_relaxed(["a"], [(1,)], ["a"], []) is False
+
+
 class TestSummarize:
     def _item(self, **kw):
         base = {"expected_ok": True, "truncated": False, "exec_ok": True,
@@ -114,6 +155,33 @@ class TestSummarize:
         assert s["human_rated"] == 2
         assert s["human_good"] == 1
         assert s["human_bad"] == 1
+
+    def test_relaxed_accuracy_reported_alongside_strict(self):
+        """两档**并列**：严格正确率不变，宽松正确率另算，差额单列成 `shape_only`。
+
+        🔴 判据的杀伤力：把 `relaxed_*` 直接并进 `accuracy`（或反过来拿它替换）⇒
+        历史批次立刻不可比；只算总数不报 `shape_only` ⇒ 看不出差在"值对形状不同"。
+        """
+        items = [
+            self._item(relaxed_match=True),                       # 严格对、宽松对
+            self._item(result_match=False, relaxed_match=True),   # 值对·多列
+            self._item(result_match=False, relaxed_match=False),  # 真错
+            self._item(result_match=None, relaxed_match=None),    # 没判定
+        ]
+        s = ev.summarize(items)
+        assert s["judged"] == 4 and s["matched"] == 1 and s["accuracy"] == 0.25
+        # 分母是**记录了宽松结论**的条目（3 条），第三条 None 不进分母也不是错。
+        assert s["relaxed_known"] == 3 and s["relaxed_matched"] == 2
+        assert s["relaxed_accuracy"] == round(2 / 3, 4)
+        assert s["shape_only"] == 1
+
+    def test_old_batch_has_no_relaxed_number(self):
+        """旧批次没有这一列 ⇒ None（⛔ 不给 0），否则旧批次会被读成"全都形状错"。"""
+        s = ev.summarize([self._item(), self._item(result_match=False)])
+        assert s["relaxed_known"] == 0
+        assert s["relaxed_accuracy"] is None
+        assert s["shape_only"] == 0
+        assert s["accuracy"] == 0.5
 
 
 class TestEvalMode:
@@ -701,8 +769,9 @@ def test_ensure_adds_metric_columns_to_an_existing_table():
     with eng.begin() as conn:
         cols = {c["name"] for c in sa.inspect(conn).get_columns("nl2sql_eval_items")}
     # C 批（O-13 / O-10#4）在同一处补了归因三列：漏加 = 评估写面第一条就死。
+    # 宽松判据那列同理：`relaxed_match` 是 ORM 映射列，缺列 ⇒ 整批 SELECT 直接 500。
     assert {"metric_hit", "metric_first",
-            "cause", "cause_detail", "semantic_terms"} <= cols
+            "cause", "cause_detail", "semantic_terms", "relaxed_match"} <= cols
 
 
 class TestAdminGate:
@@ -933,3 +1002,87 @@ class TestStore:
         assert q["latest"] is None
         assert q["trend"] == []
         assert q["case_count"] == 0
+
+
+class TestOntologyArm:
+    """本体 A/B 的**臂**必须从入口一路透传到 pipeline，且落进批次快照。
+
+    🔴 判据的杀伤力：漏传 `use_ontology` ⇒ 两批都是 off，报告会显示「本体毫无影响」
+    —— 一个**没有实验组**的实验，和"测了没用"长得一模一样（200 绿）。
+    """
+
+    @pytest.mark.asyncio
+    async def test_use_ontology_reaches_pipeline_and_snapshot(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from octoever.api import deps as deps_mod
+        from octoever.api import pipeline as P
+
+        s = ev.create_set("臂透传", "t-arm", cases=[
+            {"question": "总共有多少案件", "expected_sql": "SELECT 1 AS n"},
+        ])
+        seen: list[bool] = []
+
+        async def _fake_pipeline(req, **_kw):
+            seen.append(bool(req.use_ontology))
+            return {"sql": "SELECT 1 AS n", "executed": True, "row_count": 1,
+                    "columns": ["n"], "rows": [[1]], "validation_errors": [],
+                    "confidence": {"score": 90}, "total_elapsed_ms": 1}
+
+        class _Exec:
+            async def execute_async(self, sql, max_rows=None, **_kw):
+                return SimpleNamespace(success=True, columns=["n"], rows=[[1]],
+                                       row_count=1, truncated=False, error="")
+
+        monkeypatch.setattr(P, "run_pipeline", _fake_pipeline)
+        monkeypatch.setattr(deps_mod, "get_executor", lambda *a, **k: _Exec())
+
+        run = await ev.run_eval(s["id"], "t-arm", use_ontology=True)
+
+        assert seen == [True], "use_ontology 没传到 NLQueryRequest ⇒ on 臂不存在"
+        assert run["config_snapshot"]["use_ontology"] is True, "快照没记臂 ⇒ 两批无法区分"
+
+        # 默认（关）也必须**显式**记 False，⛔ 不是缺键
+        run2 = await ev.run_eval(s["id"], "t-arm")
+        assert run2["config_snapshot"]["use_ontology"] is False
+
+    @pytest.mark.asyncio
+    async def test_candidates_pin_reaches_pipeline_and_snapshot(self, monkeypatch):
+        """评测要固定候选数：候选（0.0/0.5/0.8 三路取最优）是**随机源**，
+        同配置重跑会抖几道题，那个抖动会淹没 3~5pp 的 A/B 差异。
+
+        🔴 判据的杀伤力：只记快照不传请求 ⇒ 批次上写着 `sql_gen_candidates=1`，
+        实际还是 3 路并行 —— 指纹是假的，比没有指纹更危险。
+        """
+        from types import SimpleNamespace
+
+        from octoever.api import deps as deps_mod
+        from octoever.api import pipeline as P
+
+        s = ev.create_set("候选数钉死", "t-arm", cases=[
+            {"question": "总共有多少案件", "expected_sql": "SELECT 1 AS n"},
+        ])
+        seen: list[Any] = []
+
+        async def _fake_pipeline(req, **_kw):
+            seen.append(req.sql_candidates)
+            return {"sql": "SELECT 1 AS n", "executed": True, "row_count": 1,
+                    "columns": ["n"], "rows": [[1]], "validation_errors": [],
+                    "confidence": {"score": 90}, "total_elapsed_ms": 1}
+
+        class _Exec:
+            async def execute_async(self, sql, max_rows=None, **_kw):
+                return SimpleNamespace(success=True, columns=["n"], rows=[[1]],
+                                       row_count=1, truncated=False, error="")
+
+        monkeypatch.setattr(P, "run_pipeline", _fake_pipeline)
+        monkeypatch.setattr(deps_mod, "get_executor", lambda *a, **k: _Exec())
+
+        run = await ev.run_eval(s["id"], "t-arm", candidates=1)
+        assert seen == [1], "候选数没传到 NLQueryRequest ⇒ 这一批还是 3 路随机"
+        assert run["config_snapshot"]["sql_gen_candidates"] == 1, "快照记成全局值 ⇒ 假指纹"
+
+        run2 = await ev.run_eval(s["id"], "t-arm")
+        assert seen[-1] is None
+        assert (run2["config_snapshot"]["sql_gen_candidates"]
+                == ev.settings.sql_gen_candidates), "未指定时必须记全局实际值"
