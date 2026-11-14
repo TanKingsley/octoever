@@ -2777,6 +2777,9 @@ app.component('semantic-item-form', {
      `pending` 时标题行挂「有待审改动」，因为**卡片与表单里的值仍是正式值**（待审内容不在 /semantic 里）。 */
   props: { tab: String, form: Object, editing: Object, aclRoles: Array,
     owners: { type: Array, default: () => [] },
+    /* 上级术语候选（术语层级 ③）。父组件下发整份术语表，⛔ 不在子组件里自己拉。
+       `form.id` 不在其中（新增）时全部可选。 */
+    terms: { type: Array, default: () => [] },
     /* 试跑（SQL 型指标）：结果/忙态/错误由**父组件**持有 —— 保存成功后父组件会 `resetForm`
        收起表单，预览状态必须跟它一起清，放在子组件自己的 data 里会留下上一次的结果。 */
     preview: { type: Object, default: () => null },
@@ -2788,6 +2791,28 @@ app.component('semantic-item-form', {
     /* 🔴 缺键 = 表型（存量指标没有 `source_kind`）。⛔ 别写成 `!== 'table'`：
        那样所有老指标打开表单都会跳到 SQL 分支，表达式字段消失、一保存就把口径丢了。 */
     isSqlKind() { return ((this.form && this.form.source_kind) || 'table') === 'sql'; },
+    /* 上级候选：**排除自己和自己的后代** —— 后端会 409，但下拉里根本不该出现。
+       后代判据 = 沿 `parent_id` 往上走能碰到自己（`seen` 防库里已有的脏环挂死界面）。 */
+    parentOptions() {
+      const all = this.terms || [];
+      const self = this.editing && this.editing.id;
+      const banned = new Set(self ? [self] : []);
+      if (self) {
+        const byId = new Map(all.map(t => [t.id, t]));
+        all.forEach(t => {
+          let cur = t.id;
+          const seen = new Set();
+          while (cur && !seen.has(cur)) {
+            seen.add(cur);
+            if (cur === self) { banned.add(t.id); break; }
+            const n = byId.get(cur);
+            cur = n ? n.parent_id : '';
+          }
+        });
+      }
+      return all.filter(t => !banned.has(t.id))
+                .slice().sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    },
   },
   methods: {
     // 删除要两击：第一击只武装（.arm-on 红底 + 「确认删除」），第二击才真删。
@@ -2828,6 +2853,12 @@ app.component('semantic-item-form', {
               </div>
               <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">标签</label>
               <input v-model="form.tags" placeholder="用户, 分层" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
+              <label style="font-size:10px;color:var(--text-muted);margin-bottom:2px;display:block;margin-top:8px">上级术语</label>
+              <select v-model="form.parent_id" style="width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
+                <option value="">（无 · 顶层）</option>
+                <option v-for="t in parentOptions" :key="t.id" :value="t.id">{{ t.name }}</option>
+              </select>
+              <div style="font-size:9px;color:var(--text-dim);margin-top:2px">命中这条术语时，会把上级的定义一并带进提示词（「它属于哪一类」）。</div>
             </template>
             <template v-if="tab==='metrics'">
               <!-- 口径类型：表型（单表 + 表达式）/ SQL 型（整条只读 SELECT，可 JOIN）。
@@ -2914,7 +2945,14 @@ app.component('semantic-item-form', {
 /* Semantic Modal */
 app.component('semantic-modal', {
   props: ['open'], emits: ['close'],
-  data() { return { tab:'terms', sdata:{terms:[],metrics:[],relations:[]}, loading:false, aiBusy:false,
+  data() { return { tab:'terms', sdata:{terms:[],metrics:[],relations:[],exclusions:[]}, loading:false, aiBusy:false,
+    /* 互斥约束（语义层 ②）：`exc` 是新增草稿（两端术语 id + 一句原因）。
+       🔴 原因会**逐字进提示词**，所以占位文案要写「什么时候会混」而不是「打个备注」。 */
+    exc:{a:'',b:'',reason:''}, excBusy:false, excErr:'',
+    /* 术语图谱（语义层 ③）：数据只从 `GET /semantic/graph` 取（⛔ 不在前端拿 terms 自己拼边 ——
+       悬挂父/悬挂互斥的归一规则在服务端，前端再拼一份就是第二套口径）。
+       ECharts 实例放 `this._graphChart`（非响应式），⛔ 别放进 data：代理对象会让 setOption 变慢。 */
+    graph:{loading:false,error:'',data:null},
     // 「试跑一次」（SQL 型指标）：结果 / 忙态 / 错误都由这一层持有，随 resetForm 一起清。
     sqlPreview:null, sqlPreviewBusy:false, sqlPreviewError:'',
     selectedFolder:'', showNewFolder:false, newFolderName:'', showForm:false, search:'',
@@ -2949,7 +2987,7 @@ app.component('semantic-modal', {
     // 责任人候选（本空间用户）。**只是候选项**：⛔ 不校验、不拦手填 —— 责任人允许是部门/小组。
     owners:[], ownersLoaded:false,
     aclRoles:[{key:'viewer',label:'业务访客'},{key:'editor',label:'数据编辑'},{key:'analyst',label:'分析师'}],
-    editing:null, form:{name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:'',
+    editing:null, form:{name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:'',parent_id:'',
       expr:'',default_table:'',default_filter:'',format:'',target:'',published:true,
       time_column:'',group_columns:[],
       visible_roles:[],from_col:'',to_col:'',join_type:'LEFT JOIN',description:''} }; },
@@ -2997,6 +3035,19 @@ app.component('semantic-modal', {
       return [...this.sdata.relations].sort((a, b) =>
         (b.created_at || '').localeCompare(a.created_at || '') || (idx.get(a) - idx.get(b)));
     },
+    /* 互斥表单的两端下拉：按分组聚拢（同分组的术语才可能互斥），组内按名字。
+       ⚠️ 两端共用同一份清单 —— 只在一端去掉已选的另一端（见模板 :disabled）。 */
+    termOptions() {
+      const col = (x) => x.category || '';
+      return [...(this.sdata.terms || [])].sort((a, b) =>
+        col(a).localeCompare(col(b)) || (a.name || '').localeCompare(b.name || ''));
+    },
+    exclusionItems() {
+      // 新加的在上（服务端按插入顺序下发）。`created_at` 可能为空（历史行）⇒ 排最后。
+      const idx = new Map((this.sdata.exclusions || []).map((x, i) => [x, i]));
+      return [...(this.sdata.exclusions || [])].sort((a, b) =>
+        (b.created_at || '').localeCompare(a.created_at || '') || (idx.get(a) - idx.get(b)));
+    },
   },
   methods: {
     /* 🔴 拉取失败（401/500/断网）必须**说出来**：此前是 `catch(e){}` 静默吞掉，界面只剩
@@ -3004,13 +3055,15 @@ app.component('semantic-modal', {
        「选择了公安却没有分组目录」，一部分就来自这种静默空）。⛔ 别改回静默。 */
     async load() {
       this.loading=true; this.saveError='';
-      this.sdata={terms:[],metrics:[],relations:[],term_folders:[],metric_folders:[]};
+      this.sdata={terms:[],metrics:[],relations:[],exclusions:[],term_folders:[],metric_folders:[]};
       try{
         const r = await fetch('/api/v1/semantic');
         if (!r.ok) { this.saveError='语义层数据没加载出来（HTTP '+r.status+'）：下面看到的空列表**不代表没有数据**'; return; }
         this.sdata=await r.json();
         this.sdata.term_folders=this.sdata.term_folders||[];
         this.sdata.metric_folders=this.sdata.metric_folders||[];
+        // 老后端不会下发这个键 ⇒ 缺省成 []（渲染路径上每处都读它）
+        this.sdata.exclusions=this.sdata.exclusions||[];
         this.reviewOn=!!this.sdata.review_enabled;
         this.pendingN=this.sdata.pending_count||0;
         try{this.stats=await fetch('/api/v1/semantic/stats').then(r=>r.json());}catch(e){this.stats={};}
@@ -3018,7 +3071,7 @@ app.component('semantic-modal', {
       finally { this.loading=false; this.loadPacks(); this.loadOwners(); }
     },
     heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
-    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this._folderToCat(this.selectedFolder),expr:'',default_table:'',default_filter:'',source_kind:'table',sql_text:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.sqlPreview=null; this.sqlPreviewError=''; this.editing=null; this.showForm=false; this.saveError=''; this.revInfo={version:0,pending:false}; this.rev={open:false,name:'',items:[],loading:false,error:'',busy:0}; },
+    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this._folderToCat(this.selectedFolder),parent_id:'',expr:'',default_table:'',default_filter:'',source_kind:'table',sql_text:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.sqlPreview=null; this.sqlPreviewError=''; this.editing=null; this.showForm=false; this.saveError=''; this.revInfo={version:0,pending:false}; this.rev={open:false,name:'',items:[],loading:false,error:'',busy:0}; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
     /* 「未分组」伪分组 ↔ 真实 `category` 的唯一换算处。⛔ 别把哨兵值发给后端
        （否则库里会多出一个叫 `__ungrouped__` 的分组，而且它会出现在每个空间里）。 */
@@ -3072,6 +3125,8 @@ app.component('semantic-modal', {
     editRelation(r) { this.resetForm(); this.editing={type:'relation',id:r.id}; Object.assign(this.form,r); this.showForm=true; this.loadRevisions('relation',r.id); },
     // 点条目 = 展开/收起（展开态由卡片底色 + ▾/▸ 指示；用户实测：原先看不出哪一条在编辑）
     openEdit(item) { this.tab==='terms' ? this.editTerm(item) : this.editMetric(item); },
+    // 卡片上的「↑ 上级」。指向的行被删/被手工改坏时如实说「已删除」，⛔ 不静默留空白。
+    parentName(id) { const t = (this.sdata.terms || []).find(x => x.id === id); return t ? t.name : '（上级已删除）'; },
     toggleEdit(item) {
       const same = this.showForm && this.editing && this.editing.id === item.id;
       if (same) { this.showForm = false; this.editing = null; } else { this.openEdit(item); }
@@ -3466,9 +3521,143 @@ app.component('semantic-modal', {
       this.resetForm();
       await this.load();
     },
+    /* 新增互斥。失败一律**页内**说（⛔ 不 toast：这是表单，错误得贴着输入框）
+       —— 400/404/409 的 `detail` 是后端逐字给的中文句子，直接展示。 */
+    async addExclusion() {
+      this.excErr='';
+      const { a, b, reason } = this.exc;
+      if (!a || !b) { this.excErr='两端都要选一条术语'; return; }
+      if (a === b) { this.excErr='不能选同一条术语（自反没有意义）'; return; }
+      this.excBusy=true;
+      try {
+        const r = await fetch('/api/v1/semantic/exclusions', { method:'POST',
+          headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ a_term_id:a, b_term_id:b, reason:(reason||'').trim() }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) { this.excErr = d.detail || ('保存失败（HTTP '+r.status+'）'); return; }
+        this.exc = { a:'', b:'', reason:'' };
+        await this.load();
+      } catch(e) { this.excErr='保存失败：'+((e&&e.message)||e); }
+      finally { this.excBusy=false; }
+    },
+    /* 删除互斥：两击武装（全仓同一口径 —— 首击只是变红，3 秒后自动解除）。
+       互斥**没有编辑面**：改一句原因就是删了重建，避免「同一条改写」与「新加一条」两种状态。 */
+    delExclusion(x) {
+      if (this.delArm !== 'exc:'+x.id) {
+        this.delArm = 'exc:'+x.id;
+        clearTimeout(this._excArm);
+        this._excArm = setTimeout(() => { if (this.delArm === 'exc:'+x.id) this.delArm=''; }, 3000);
+        return;
+      }
+      this.delArm=''; this.excErr=''; this.excBusy=true;
+      fetch('/api/v1/semantic/exclusions/'+x.id, { method:'DELETE' })
+        .then(r => { if (!r.ok && r.status !== 404) this.excErr='删除失败（HTTP '+r.status+'）'; return this.load(); })
+        .catch(e => { this.excErr='删除失败：'+((e&&e.message)||e); })
+        .finally(() => { this.excBusy=false; });
+    },
+    // ── 术语图谱（语义层 ③）────────────────────────────────────────────────
+    disposeGraph() {
+      if (this._graphChart) { this._graphChart.dispose(); this._graphChart = null; }
+    },
+    async loadGraph() {
+      this.graph.loading = true; this.graph.error = '';
+      try {
+        const r = await fetch('/api/v1/semantic/graph');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        this.graph.data = await r.json();
+      } catch(e) {
+        this.graph.data = null;
+        this.graph.error = '图谱加载失败：' + ((e && e.message) || e);
+      } finally { this.graph.loading = false; }
+      await this.$nextTick();
+      this.renderGraph();
+    },
+    renderGraph() {
+      const el = this.$refs.graphEl;
+      const d = this.graph.data;
+      this.disposeGraph();
+      if (!el || !d || !(d.nodes || []).length) return;
+      ensureECharts(false).then(() => {
+        // 等待图表库期间切走了 tab / 又重新加载了一次 ⇒ 放弃这一份，交给更新的那次
+        if (!this.$refs.graphEl || this.tab !== 'graph' || this.graph.data !== d) return;
+        const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
+          (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        const dark = App.theme === 'dark';
+        const byId = {}; d.nodes.forEach(n => { byId[n.id] = n.name; });
+        const cats = [];
+        d.nodes.forEach(n => { const c = n.category || '未分组'; if (cats.indexOf(c) < 0) cats.push(c); });
+        const degree = {};
+        (d.edges || []).forEach(e => {
+          degree[e.source] = (degree[e.source] || 0) + 1;
+          degree[e.target] = (degree[e.target] || 0) + 1;
+        });
+        const palette = dark
+          ? ['#818cf8','#38bdf8','#34d399','#fbbf24','#f87171','#c084fc']
+          : ['#4f46e5','#0284c7','#059669','#d97706','#dc2626','#7c3aed'];
+        const data = d.nodes.map(n => ({
+          id: n.id, name: n.name,
+          category: Math.max(0, cats.indexOf(n.category || '未分组')),
+          symbolSize: 24 + Math.min(26, (degree[n.id] || 0) * 7),
+          // 随包术语描黄边（与列表页「随包 v…」同一语义）；手工行不描
+          itemStyle: n.pack_id ? { borderColor: '#f59e0b', borderWidth: 3 } : undefined,
+        }));
+        const links = (d.edges || []).map(e => ({
+          source: byId[e.source], target: byId[e.target], kind: e.kind, reason: e.reason || '',
+          symbol: ['none', e.kind === 'parent' ? 'arrow' : 'none'],
+          symbolSize: [0, 6],
+          lineStyle: e.kind === 'exclusion'
+            ? { color: '#ef4444', type: 'dashed', width: 1.6, curveness: 0.12 }
+            : { color: dark ? '#475569' : '#94a3b8', width: 1.4, type: 'solid' },
+        }));
+        const chart = echarts.init(this.$refs.graphEl);
+        this._graphChart = chart;
+        chart.setOption({
+          color: palette,
+          tooltip: {
+            confine: true,
+            // ⚠️ 名字/别名/分组是**用户写的**，而 ECharts tooltip 按 HTML 渲染 ⇒ 必须转义
+            formatter: (p) => {
+              if (p.dataType === 'edge') {
+                const L = p.data;
+                const head = L.kind === 'exclusion' ? '互斥' : '上级';
+                const arrow = L.kind === 'exclusion' ? ' × ' : ' → ';
+                return '<b>' + head + '</b>：' + esc(L.source) + arrow + esc(L.target)
+                  + (L.reason ? '<br/>' + esc(L.reason) : '');
+              }
+              const n = d.nodes.find(x => x.name === p.name) || {};
+              return '<b>' + esc(p.name) + '</b>'
+                + (n.category ? '<br/>分组：' + esc(n.category) : '')
+                + (n.aliases ? '<br/>别名：' + esc(n.aliases) : '')
+                + (n.pack_id ? '<br/>随包：' + esc(n.pack_id) : '');
+            },
+          },
+          legend: [{ data: cats, bottom: 0, itemWidth: 10, itemHeight: 10,
+                     textStyle: { color: dark ? '#e2e8f0' : '#1a202c', fontSize: 10 } }],
+          series: [{
+            type: 'graph', layout: 'force', roam: true, draggable: true,
+            force: { repulsion: 260, edgeLength: [90, 170], gravity: 0.08 },
+            categories: cats.map(c => ({ name: c })),
+            data, links,
+            label: { show: true, fontSize: 10, color: dark ? '#e2e8f0' : '#1a202c' },
+            emphasis: { focus: 'adjacency', lineStyle: { width: 3 } },
+          }],
+        });
+      }).catch(() => { this.graph.error = '图表库加载失败（echarts.min.js）'; });
+    },
   },
   mounted() { this.load(); },
-  watch: { open(v) { if(v){this.load();this.resetForm();this.selectedFolder='';} }, tab() { this.selectedFolder=''; this.resetForm(); } },
+  watch: {
+    open(v) {
+      if(v){this.load();this.resetForm();this.selectedFolder='';}
+      if (this.tab === 'graph') { v ? this.$nextTick(() => this.loadGraph()) : this.disposeGraph(); }
+    },
+    tab(t) {
+      this.selectedFolder=''; this.resetForm();
+      // 图谱只在**看着它**的时候建实例：切走就 dispose（ECharts 的 rAF 循环不该在后台转）
+      if (t === 'graph') this.$nextTick(() => this.loadGraph());
+      else this.disposeGraph();
+    },
+  },
   /* 尺寸**跟「数据地图」「系统设置」同一组数**（`width:96vw;max-width:1440px;height:90vh`）：
      这一屏是三栏（分组目录 / 条目 / 编辑表单），860px 下右栏被挤成一条，长 `expr` 和定义基本没法看。
      ⛔ 别再单独调这一个值 —— 三处（本处 / 数据地图 / 系统设置）一起改，否则又漂回去。 */
@@ -3477,10 +3666,13 @@ app.component('semantic-modal', {
       <button @click="tab='terms'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='terms'?'var(--primary)':'transparent'),color:tab==='terms'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='terms'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.tag"></span> 业务术语 <span style="font-size:10px;opacity:.6">({{ sdata.terms.length }})</span></button>
       <button @click="tab='metrics'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='metrics'?'var(--primary)':'transparent'),color:tab==='metrics'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='metrics'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.barChart"></span> 业务指标 <span style="font-size:10px;opacity:.6">({{ sdata.metrics.length }})</span></button>
       <button @click="tab='relations'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='relations'?'var(--primary)':'transparent'),color:tab==='relations'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='relations'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.link"></span> 表关联 <span style="font-size:10px;opacity:.6">({{ sdata.relations.length }})</span></button>
-      <!-- 这里原先还有一枚「图谱」tab —— 2026-09-27 删掉（用户拍板）。它是**真·全白**：
-           没有任何 v-if="tab==='graph'" 的内容块，唯一的 renderGraph() 找的 #semantic-graph
-           全仓不存在、函数第一行就是 if (!el) return。删掉的三处 = 本行按钮 + watch 里的
-           setTimeout 分支 + renderGraph() 整个方法；Icons.nodes 保留（ER 图谱还在用）。 -->
+      <!-- 互斥 tab（语义层 ②）：只在提示词里提醒模型，不拒答。计数读 sdata.exclusions，
+           老后端缺这个键时已在上面的 load() 里兜成 []。⚠️ 本段是模板字符串里的 HTML 注释，不能出现反引号。 -->
+      <button @click="tab='exclusions'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='exclusions'?'var(--primary)':'transparent'),color:tab==='exclusions'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='exclusions'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.shield"></span> 互斥 <span style="font-size:10px;opacity:.6">({{ sdata.exclusions.length }})</span></button>
+      <!-- 图谱 tab（语义层 ③）：2026-09-27 曾因**只有按钮、没有内容块**被删；本版是**真接线** ——
+           数据来自 GET /semantic/graph，内容块在下方 v-if="tab==='graph'"，实例挂在 _graphChart。
+           ⛔ 任何一条断了都等于把「全白 tab」放回来：删按钮要连内容块与 loadGraph 一起删。 -->
+      <button @click="tab='graph'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='graph'?'var(--primary)':'transparent'),color:tab==='graph'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='graph'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.nodes"></span> 图谱 <span style="font-size:10px;opacity:.6">({{ sdata.terms.length }})</span></button>
       <!-- 语料 tab：把原来左栏那枚独立入口搬进来（2026-09-27 用户拍板）。🔴 门用 can('template')（后端 GET /examples 同档），⛔ 它**不能比弹窗自己的门（can('semantic')）更高** —— 否则这一屏对某些角色永久不可达；今天两者都是 60。⚠️ 本段是模板字符串里的 HTML 注释，**不能出现反引号**。 -->
       <button v-if="App.can('template')" @click="tab='corpus'" :style="{flex:1,border:'none',background:'none',padding:'10px 0',cursor:'pointer',fontSize:'13px',borderBottom:'2px solid '+(tab==='corpus'?'var(--primary)':'transparent'),color:tab==='corpus'?'var(--primary)':'var(--text-muted)',marginBottom:'-2px',fontWeight:tab==='corpus'?'600':'400',display:'inline-flex',alignItems:'center',justifyContent:'center',gap:'4px'}"><span class="icon-14" v-html="Icons.cube"></span> 语料</button>
     </div>
@@ -3632,7 +3824,7 @@ app.component('semantic-modal', {
             <button @click="newItem()" style="margin-left:auto;padding:5px 12px;border:none;border-radius:5px;background:var(--primary);color:#fff;cursor:pointer;font-size:11px;font-weight:500">+ 新增</button>
           </div>
           <!-- 新增表单贴在分组标题下（编辑表单则贴在对应卡片下方，见列表内 semantic-item-form） -->
-          <semantic-item-form v-if="showForm && !editing" :tab="tab" :form="form" :editing="editing" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" :preview="sqlPreview" :preview-busy="sqlPreviewBusy" :preview-error="sqlPreviewError" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @preview="previewSql" @close="closeForm"></semantic-item-form>
+          <semantic-item-form v-if="showForm && !editing" :tab="tab" :form="form" :editing="editing" :terms="sdata.terms" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" :preview="sqlPreview" :preview-busy="sqlPreviewBusy" :preview-error="sqlPreviewError" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @preview="previewSql" @close="closeForm"></semantic-item-form>
           <!-- 条目卡片 -->
           <div v-if="folderItems.length" style="display:flex;flex-direction:column;gap:4px">
             <template v-for="item in folderItems" :key="item.id">
@@ -3644,6 +3836,7 @@ app.component('semantic-modal', {
                 <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" v-html="highlight(item.name)"></div><span v-if="tab==='metrics'" :style="{flexShrink:0,fontSize:'9px',padding:'1px 6px',borderRadius:'10px',marginLeft:'4px',background:item.published?'var(--success)':'var(--border)',color:item.published?'#fff':'var(--text-dim)'}">{{ item.published?'已发布':'草稿' }}</span><span v-if="tab==='metrics' && (item.visible_roles||[]).length" style="flex-shrink:0;font-size:9px;padding:1px 6px;border-radius:10px;margin-left:4px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e)" :title="'仅 '+item.visible_roles.join('、')+' 可见'">受限</span><span v-if="heat(item.id)" style="font-size:10px;flex-shrink:0;margin-left:4px" :title="'命中 '+(stats[item.id]||0)+' 次'" v-html="heat(item.id)"></span>
                 <div v-if="item.aliases" style="font-size:9px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ item.aliases }}</div>
                 <div v-if="item.definition" style="font-size:9px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px">{{ item.definition }}</div>
+                <div v-if="tab==='terms' && item.parent_id" style="font-size:9px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px" title="上级术语：命中这条时会把上级定义一并带进提示词">↑ 上级：{{ parentName(item.parent_id) }}</div>
                 <div v-if="tab==='metrics' && (item.owner || item.version)" style="font-size:9px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px" title="口径治理：责任人与版本"><span v-html="Icons.user" style="margin-right:2px"></span>{{ item.owner || '—' }}<span v-if="item.version"> · {{ item.version }}</span></div>
               </div>
               <!-- 删除两击：第一击武装（红底 + 「确认删除」），第二击才删；武装态必须显形，别让它停在 opacity:0 -->
@@ -3652,7 +3845,7 @@ app.component('semantic-modal', {
               <!-- 展开/收起指示：这一条正在编辑时给 ▾ 且卡片换底，⛔ 别再让用户自己找表单在哪 -->
               <span style="flex-shrink:0;color:var(--text-dim);display:inline-flex;align-items:center" :title="editing&&editing.id===item.id?'收起编辑':'展开编辑'" v-html="editing&&editing.id===item.id?Icons.chevronDown:Icons.chevronRight"></span>
             </div>
-            <semantic-item-form v-if="showForm && editing && editing.id===item.id" :tab="tab" :form="form" :editing="editing" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" :preview="sqlPreview" :preview-busy="sqlPreviewBusy" :preview-error="sqlPreviewError" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @preview="previewSql" @close="closeForm"></semantic-item-form>
+            <semantic-item-form v-if="showForm && editing && editing.id===item.id" :tab="tab" :form="form" :editing="editing" :terms="sdata.terms" :acl-roles="aclRoles" :owners="ownerOptions" :review-on="reviewOn" :revision="revInfo" :preview="sqlPreview" :preview-busy="sqlPreviewBusy" :preview-error="sqlPreviewError" @save="save" @remove="del" @polish="aiPolish" @toggle-role="toggleAclRole" @history="openHistory" @preview="previewSql" @close="closeForm"></semantic-item-form>
             </template>
           </div>
           </template>
@@ -3732,6 +3925,78 @@ app.component('semantic-modal', {
             <button @click="save" class="btn btn-sm btn-primary" :disabled="!form.from_col" :title="reviewOn ? '本空间开了口径审核：提交后进入待审核，通过前正在用的口径不变' : ''" style="flex-shrink:0">${Icons.save} {{ reviewOn ? '提交审核' : '保存' }}</button>
           </div>
         </div>
+      </div>
+      <!-- 互斥约束（语义层 ②）。⛔ 判据一律正向枚举（见上方注释里那条检查） -->
+      <div v-if="tab==='exclusions'" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px">
+        <div style="background:var(--primary-light);border:1px solid var(--primary);border-radius:10px;padding:12px 16px;display:flex;align-items:center;gap:10px;flex-shrink:0">
+          <span style="flex-shrink:0"><span class="big-ico" v-html="Icons.shield"></span></span>
+          <div style="flex:1;font-size:11px;line-height:1.6">
+            <b style="color:var(--primary)">互斥</b> 表示同一对象不能同时属于两者（如「流入」与「流出」）。<br>
+            当一个问题<b>同时提到两端</b>时，模型会收到一句口径提醒 —— 它<b>不会拒绝回答</b>，只是先确认你要的是哪一个。
+          </div>
+          <span style="font-size:9px;color:var(--text-dim);flex-shrink:0;writing-mode:vertical-rl;letter-spacing:2px">进了提示词</span>
+        </div>
+        <!-- 新增：两端各一个下拉 + 一句原因。原因会逐字进提示词，占位文案要写「什么时候会混」 -->
+        <div style="background:var(--bg);border:1px solid var(--primary);border-radius:10px;padding:12px;flex-shrink:0;display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <select v-model="exc.a" style="flex:1;min-width:130px;padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:11px;background:var(--surface);color:var(--text);outline:none">
+              <option value="">选择一端术语…</option>
+              <option v-for="t in termOptions" :key="'ea'+t.id" :value="t.id" :disabled="t.id===exc.b">{{ t.category ? t.category + ' · ' : '' }}{{ t.name }}</option>
+            </select>
+            <span style="color:var(--text-dim);font-size:12px;flex-shrink:0">×</span>
+            <select v-model="exc.b" style="flex:1;min-width:130px;padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:11px;background:var(--surface);color:var(--text);outline:none">
+              <option value="">选择另一端术语…</option>
+              <option v-for="t in termOptions" :key="'eb'+t.id" :value="t.id" :disabled="t.id===exc.a">{{ t.category ? t.category + ' · ' : '' }}{{ t.name }}</option>
+            </select>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <input v-model="exc.reason" maxlength="256" @keydown.enter.prevent="addExclusion" placeholder="一句原因：什么时候两者会被混起来、为什么不能合并（会写进提示词）" style="flex:1;min-width:200px;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;background:var(--surface);color:var(--text);outline:none">
+            <button @click="addExclusion" :disabled="excBusy || !exc.a || !exc.b" class="btn btn-sm btn-primary" style="flex-shrink:0">{{ excBusy ? '保存中…' : '添加互斥' }}</button>
+          </div>
+          <div v-if="excErr" style="font-size:11px;color:var(--danger)">{{ excErr }}</div>
+          <div v-if="!termOptions.length" style="font-size:11px;color:var(--text-dim)">还没有业务术语 —— 先在「业务术语」tab 里建至少两条，或者装一个行业语义包。</div>
+        </div>
+        <!-- 列表：一条一对。⛔ 不改颜色语义：左端用主色、右端用警示色，两端是「对立」不是「主次」 -->
+        <div v-if="exclusionItems.length" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:6px">
+          <div v-for="x in exclusionItems" :key="x.id" style="padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--surface);display:flex;flex-direction:column;gap:6px">
+            <div style="display:flex;align-items:center;gap:6px;font-size:12px;min-width:0">
+              <b style="color:var(--primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ x.a_name || '（术语已删除）' }}</b>
+              <span style="color:var(--text-dim);flex-shrink:0">×</span>
+              <b style="color:var(--warning-text,#92400e);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ x.b_name || '（术语已删除）' }}</b>
+              <span v-if="x.pack_id" style="flex-shrink:0;font-size:9px;padding:1px 6px;border-radius:6px;background:var(--bg);color:var(--text-muted);border:1px solid var(--border)" :title="'随语义包安装，卸载该包时一起移除'">随包{{ x.pack_version ? ' v'+x.pack_version : '' }}</span>
+              <button @click.stop="delExclusion(x)" :disabled="excBusy" class="pack-del" :class="{'arm-on':delArm==='exc:'+x.id}" :title="delArm==='exc:'+x.id ? '再点一次确认删除' : '删除这条互斥'" style="margin-left:auto;flex-shrink:0"><span v-if="delArm==='exc:'+x.id" class="arm-txt">确认删除</span><span v-else>✕</span></button>
+            </div>
+            <div v-if="x.reason" style="font-size:11px;color:var(--text-muted);line-height:1.5">{{ x.reason }}</div>
+            <div v-else style="font-size:10px;color:var(--text-dim)">没写原因 —— 提示词里只会说这两者互斥，不会解释为什么</div>
+          </div>
+        </div>
+        <div v-else style="padding:30px;text-align:center;color:var(--text-muted);font-size:12px;border:1px dashed var(--border);border-radius:10px">
+          <div style="margin-bottom:8px;opacity:.4"><span class="big-ico" v-html="Icons.shield"></span></div>
+          <div>还没有互斥约束</div>
+          <div style="font-size:10px;color:var(--text-dim);margin-top:4px">装行业语义包会带一批出厂互斥（如公安的「流入 × 流出」）；也可以在这里手工加</div>
+        </div>
+      </div>
+      <!-- 图谱（语义层 ③）：节点=术语，边=上级/互斥。数据只来自 GET /semantic/graph（悬挂关系已在
+           服务端归一），所以这里的图与计数、与 lint 的 error 是同一套判据。 -->
+      <div v-if="tab==='graph'" style="flex:1;overflow:hidden;display:flex;flex-direction:column;gap:8px;padding-top:8px">
+        <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:10px;color:var(--text-dim);flex-shrink:0">
+          <span style="display:inline-flex;align-items:center;gap:5px"><span style="display:inline-block;width:16px;border-top:1.4px solid #94a3b8"></span>实线箭头 = 上级</span>
+          <span style="display:inline-flex;align-items:center;gap:5px"><span style="display:inline-block;width:16px;border-top:1.6px dashed #ef4444"></span>红色虚线 = 互斥</span>
+          <span style="display:inline-flex;align-items:center;gap:5px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;border:2.5px solid #f59e0b;box-sizing:border-box"></span>橙色描边 = 随包术语</span>
+          <span v-if="graph.data" style="margin-left:auto;color:var(--text-muted)">{{ graph.data.counts.terms }} 条术语 · {{ graph.data.counts.parent_edges }} 条上级 · {{ graph.data.counts.exclusion_edges }} 条互斥</span>
+          <button @click="loadGraph" :disabled="graph.loading" style="border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 10px;font-size:10px;display:inline-flex;align-items:center;gap:3px"><span class="icon-12" v-html="Icons.refresh"></span>刷新</button>
+        </div>
+        <div v-if="graph.loading" class="empty-state" style="flex:1"><span class="spinner"></span> 加载中…</div>
+        <div v-else-if="graph.error" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;font-size:12px;color:var(--danger)">
+          <span>{{ graph.error }}</span>
+          <button @click="loadGraph" style="border:1px solid var(--border);border-radius:6px;background:none;color:var(--text-muted);cursor:pointer;padding:3px 12px;font-size:11px">重试</button>
+        </div>
+        <div v-else-if="!graph.data || !graph.data.nodes.length" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;border:1px dashed var(--border);border-radius:10px;color:var(--text-muted);font-size:12px">
+          <span class="big-ico" style="opacity:.35" v-html="Icons.nodes"></span>
+          <div>还没有可画的术语</div>
+          <div style="font-size:10px;color:var(--text-dim)">先在「业务术语」里添加，或装一个行业语义包；互斥与上级会在这里连成线</div>
+        </div>
+        <div v-else ref="graphEl" style="flex:1;min-height:380px;border:1px solid var(--border);border-radius:10px;background:var(--surface)"></div>
       </div>
       <corpus-panel v-if="tab==='corpus'"></corpus-panel>
     </div>

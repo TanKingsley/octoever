@@ -92,6 +92,8 @@ def build_pack(preset: str) -> SkillPack:
         # 🔴 只取三段已知内容，**不整段 dict 拷贝** —— 万一 presets 里将来多出一个段名
         # （比如 "rules"），`validate_pack` 会因未知段报错，而不是把它静默带进来。
         contents={s: list(contents.get(s) or []) for s in CONTENT_SECTIONS},
+        # 互斥对同样只取浅拷贝 —— 出厂数据在 `semantic/presets.py` 里，包本身不可变。
+        exclusions=tuple(dict(x) for x in (contents.get("exclusions") or [])),
     )
     validate_pack(pack)
     return pack
@@ -150,6 +152,8 @@ def list_packs(tenant_id: str) -> list[dict]:
             "vendor": pack.vendor,
             "description": pack.description,
             "counts": pack.counts(),
+            # 互斥对**不塞进 `counts`**：那个三元组的键集合被用例与前端逐字钉着。
+            "exclusion_count": len(pack.exclusions),
             "installed": bool(ver),
             "installed_version": ver,
             "updatable": bool(ver) and is_newer(pack.version, ver),

@@ -18,6 +18,10 @@ class ResolveResult:
     matched_terms: list[Term] = field(default_factory=list)
     matched_metrics: list[Metric] = field(default_factory=list)
     matched_relations: list[Relation] = field(default_factory=list)
+    #: 本次问题**同时命中两端**的互斥对：`[{"a","b","reason"}]`。
+    #: 🔴 只提示、**不拒答**：命中互斥不代表问错了，往往是「两个都要看」——
+    #: 硬拒会把一个能用的问题变成错误弹窗（同 O-10 冲突只在保存时拦的口径）。
+    conflicts: list[dict] = field(default_factory=list)
     prompt_snippet: str = ""    # 可直接注入 LLM Prompt 的文本
 
 
@@ -82,6 +86,10 @@ class SemanticResolver:
                 r for r in _relations
                 if not (references_hidden(getattr(r, "from_col", "") or "", _hidden)
                         or references_hidden(getattr(r, "to_col", "") or "", _hidden))]
+
+        # 互斥约束（②）：**两端都命中**才算「这次问题把它们混在一起了」。
+        # 放在 ACL 过滤**之后** ⇒ 被裁掉的术语不可能出现在约束里（同 sql_fragment 的口径）。
+        result.conflicts = self._collect_conflicts(result.matched_terms, _hidden)
 
         # 收集已知关联关系
         if result.matched_metrics or result.matched_terms:
@@ -148,6 +156,28 @@ class SemanticResolver:
                         return True
         return False
 
+    def _collect_conflicts(self, terms, hidden: set[str]) -> list[dict]:
+        """本次命中术语里成对的互斥约束。
+
+        `reason` 是**人写的自由文本**，会逐字进提示词 ⇒ 与 `sql_fragment` 同档过列级权限扫。
+        扫中时**只丢解释、保留「A 与 B 互斥」本身** —— 约束是关于业务概念的，
+        丢掉整条会让模型重新把它们当成一回事（那才是这条功能要防的错）。
+        """
+        if not terms or not self._store.exclusions:
+            return []
+        matched = {t.id: t.name for t in terms}
+        out: list[dict] = []
+        for x in self._store.exclusions:
+            if x.a_term_id in matched and x.b_term_id in matched:
+                reason = x.reason or ""
+                if reason and hidden:
+                    from ..utils.column_acl import references_hidden
+                    if references_hidden(reason, hidden):
+                        reason = ""
+                out.append({"a": matched[x.a_term_id], "b": matched[x.b_term_id],
+                            "reason": reason})
+        return out
+
     def _hidden_any_table(self) -> set[str]:
         from ..utils.column_acl import hidden_columns_any_table
         return hidden_columns_any_table(
@@ -172,6 +202,26 @@ class SemanticResolver:
             hidden = self._hidden_any_table()
         return not references_hidden(expr, hidden)
 
+    def _parent_chain(self, term: Term, by_id: dict, matched_ids: set[str],
+                      limit: int = 3) -> list[str]:
+        """术语的父链（由近及远，最多 `limit` 层），渲染成 `**名**：定义` 的片段。
+
+        - 父本身就是本次命中的术语 ⇒ **停**：它的定义已经单独列在列表里，再写一遍是重复。
+        - `seen` 防环：库被手工改出环时父链必须还能终止（本函数是提示词路径，不能挂死）。
+        - 中断（父不存在）即停：悬挂 id 不渲染，也不补「上级缺失」之类的话。
+        """
+        out: list[str] = []
+        seen = {term.id}
+        cur = term.parent_id or ""
+        while cur and cur not in seen and len(out) < limit:
+            seen.add(cur)
+            parent = by_id.get(cur)
+            if parent is None or parent.id in matched_ids:
+                break
+            out.append(f"**{parent.name}**" + (f"：{parent.definition}" if parent.definition else ""))
+            cur = parent.parent_id or ""
+        return out
+
     def _build_prompt(self, result: ResolveResult) -> str:
         """构建可注入 LLM system prompt 的语义上下文。"""
         if not result.matched_terms and not result.matched_metrics:
@@ -181,10 +231,17 @@ class SemanticResolver:
 
         if result.matched_terms:
             lines.append("### 匹配的业务术语")
+            _by_id = {t.id: t for t in self._store.terms}
+            _matched_ids = {t.id for t in result.matched_terms}
             for term in result.matched_terms:
                 lines.append(f"- **{term.name}**：{term.definition or term.sql_fragment[:80]}")
                 if term.sql_fragment:
                     lines.append(f"  SQL 片段: `{term.sql_fragment}`")
+                # 层级（③）：命中子术语时把父链带上——父通常是「大类」，缺了它模型只知道
+                # 「这是什么」不知道「它属于哪一类」。⛔ 没设上级 ⇒ 一个字都不多（逐字节不变）。
+                chain = self._parent_chain(term, _by_id, _matched_ids)
+                if chain:
+                    lines.append("  上级：" + " / ".join(chain))
             lines.append("")
 
         if result.matched_metrics:
@@ -207,6 +264,16 @@ class SemanticResolver:
             lines.append("### 已知表关联关系")
             for rel in result.matched_relations:
                 lines.append(f"- `{rel.from_col}` → `{rel.to_col}` ({rel.join_type})")
+            lines.append("")
+
+        # 互斥约束：**没有就算**（空 ⇒ 提示词逐字节不变，不需要开关）
+        if result.conflicts:
+            lines.append("### ⚠️ 互斥约束（同一对象不能同时属于两者）")
+            for c in result.conflicts:
+                line = f"- **{c['a']}** × **{c['b']}**"
+                if c.get("reason"):
+                    line += f"：{c['reason']}"
+                lines.append(line)
             lines.append("")
 
         lines.append("**注意**：如果上述定义中的列名不存在于 Schema，请忽略该条定义。")

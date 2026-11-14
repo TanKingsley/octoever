@@ -97,13 +97,31 @@ def install(tenant_id: str, pack_id: str, by: str = "") -> dict | None:
                 store.add_relation(key[0], key[1], **kw)
             added[section] += 1
 
+    # ---- 互斥约束（装完术语之后，按名字 → id 解析） ----
+    # 🔴 **两端都必须属于这个包**（`pack_id == pack.id`）。撞名跳过的那一头是**用户自己的**
+    # 术语，把包里的互斥挂上去，卸载时按 `gone_term_ids` 一删就把用户的约束带走了。
+    # 计数单独一个键，**不塞进 `added`**：那条三元组的形状被用例与前端钉着
+    # （`changed == added["terms"] + added["metrics"] + added["relations"]`）。
+    exclusions_added = 0
+    by_name = {t.name: t for t in store.terms if t.pack_id == pack.id}
+    for ex in pack.exclusions:
+        a = by_name.get(ex.get("a") or "")
+        b = by_name.get(ex.get("b") or "")
+        if a is None or b is None or a.id == b.id:
+            continue                      # 术语没装上（被改名/被跳过）⇒ 这条约束不成立
+        before_pair = store.find_exclusion(a.id, b.id)
+        store.add_exclusion(a.id, b.id, reason=ex.get("reason") or "",
+                            pack_id=pack.id, pack_version=pack.version)
+        if before_pair is None:
+            exclusions_added += 1
+
     changed = sum(added.values())
     record = record_install(tenant_id, pack.id, pack.version, by)
 
-    if changed:
+    if changed or exclusions_added:
         logger.info(
             f"📦 技能包安装: tenant={tenant_id}, pack={pack.id} v{pack.version}, "
-            f"added={added}, skipped={skipped}"
+            f"added={added}, skipped={skipped}, exclusions={exclusions_added}"
         )
     else:
         logger.info(f"📦 技能包已是最新（无新增）: tenant={tenant_id}, pack={pack.id} v{pack.version}")
@@ -117,6 +135,7 @@ def install(tenant_id: str, pack_id: str, by: str = "") -> dict | None:
         "changed": changed,
         "added": added,
         "skipped": skipped,
+        "exclusions_added": exclusions_added,
         "installed_at": record.get("installed_at", ""),
     }
 

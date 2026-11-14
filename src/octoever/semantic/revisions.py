@@ -29,6 +29,7 @@ from datetime import datetime
 from ..models.base import get_meta_session
 from ..models.core import Tenant
 from ..models.semantic import (
+    SemanticExclusion as _ExclusionModel,
     SemanticMetric as _MetricModel,
     SemanticRelation as _RelationModel,
     SemanticRevision,
@@ -50,7 +51,10 @@ _MODELS = {"term": _TermModel, "metric": _MetricModel, "relation": _RelationMode
 #: 不在内（身份不是内容）；⛔ `pack_id` / `pack_version` 也不在内 —— 来源列只由 installer
 #: 写，放进 payload 等于让一次编辑把手工行变成包行（卸载时会连带删掉）。
 _FIELDS = {
-    "term": ("name", "aliases", "definition", "sql_fragment", "tags", "category"),
+    "term": ("name", "aliases", "definition", "sql_fragment", "tags", "category",
+             # 层级（③）：草稿/快照/回滚的总白名单，漏加 ⇒ 编辑上级**静默丢失**
+             # （`_same()` 也判不出变化 —— 界面显示"保存成功"但层级没动）。
+             "parent_id"),
     "metric": (
         "name", "aliases", "expr", "default_table", "default_filter", "time_column",
         "group_columns", "format", "target", "category", "definition", "published",
@@ -64,7 +68,7 @@ _FIELDS = {
 
 _LIST_FIELDS = {"group_columns", "visible_roles"}
 #: 与 `store.py::_EMPTY_AS_NULL` 同一口径：这两列空串与 NULL 同义（「没填」）
-_EMPTY_AS_NULL = {"owner", "version"}
+_EMPTY_AS_NULL = {"owner", "version", "parent_id"}   # parent_id：NULL 与 "" 同义（= 顶层）
 
 
 class RevisionError(Exception):
@@ -393,6 +397,28 @@ def _check_action(action: str) -> None:
 # ---- 落地 ----
 
 
+def _guard_term_parent(session, tenant_id: str, entity_id: str, parent_id) -> None:
+    """术语层级的**写入点**环检测（`_apply` 是真正落库的唯一地方，审核通过也走这里）。
+
+    路由层已经先拦一次（给用户 409 文案），这里兜住两段窗口：
+    「提交后到批准之间别人又改了层级」与「不开审核时直接落地」。
+    成环**不会报错**，只会让解析器的父链永远走不完。
+    """
+    cur = parent_id or None
+    seen: set[str] = set()
+    while cur:
+        if cur == entity_id:
+            raise RevisionError("上级术语不能是自己或自己的下级（会成环）")
+        if cur in seen:
+            raise RevisionError("术语层级里已有环，无法确定父链")
+        seen.add(cur)
+        row = session.query(_TermModel).filter(
+            _TermModel.id == cur, _TermModel.tenant_id == tenant_id).first()
+        if row is None:
+            raise RevisionError("上级术语不存在")
+        cur = row.parent_id
+
+
 def _apply(session, *, tenant_id, kind, entity_id, action, payload) -> None:
     """把目标状态写进正式表。**payload 是全量**（含空串字段），⛔ 只 `setattr` 非空字段
     —— 那会让「把负责人清空」这类编辑永远落不了地（判据③）。
@@ -402,8 +428,24 @@ def _apply(session, *, tenant_id, kind, entity_id, action, payload) -> None:
     row = _find_row(session, kind, entity_id, tenant_id)
     if action == "delete":
         if row is not None:
+            if kind == "term":
+                # 🔴 级联**必须挂在这里**：这是真实删除路径（含审核批准），
+                #    `store.delete_term` 只覆盖批量删除/直接调用那条路。两处口径必须一致：
+                #    子术语退回顶层 + 带走引用它的互斥行（⛔ 不留悬挂，lint 会报 error）。
+                from sqlalchemy import or_
+                session.query(_TermModel).filter(
+                    _TermModel.tenant_id == tenant_id,
+                    _TermModel.parent_id == entity_id,
+                ).update({"parent_id": None}, synchronize_session=False)
+                session.query(_ExclusionModel).filter(
+                    _ExclusionModel.tenant_id == tenant_id,
+                    or_(_ExclusionModel.a_term_id == entity_id,
+                        _ExclusionModel.b_term_id == entity_id),
+                ).delete(synchronize_session=False)
             session.delete(row)
         return
+    if kind == "term":
+        _guard_term_parent(session, tenant_id, entity_id, (payload or {}).get("parent_id"))
     if row is None:
         row = _MODELS[kind](id=entity_id, tenant_id=tenant_id, created_at=datetime.now())
         session.add(row)

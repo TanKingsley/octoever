@@ -74,11 +74,67 @@ async def get_semantic(request: Request):
         "terms": [t.to_dict() for t in store.terms],
         "metrics": [m.to_dict() for m in store.metrics],
         "relations": [r.to_dict() for r in store.relations],
+        # 🆕 互斥约束（语义层 ②）：两端名字一并下发，前端**别拿 id 去 terms 里再查一遍**
+        # （查不到就是空字符串，界面上会显示成「A × 」看起来像数据坏了）。
+        "exclusions": store.exclusion_pairs(),
         "term_folders": store.term_folders,
         "metric_folders": store.metric_folders,
         "review_enabled": R.review_enabled(tenant),
         "pending_count": R.pending_count(tenant),
     }
+
+
+@router.get("/semantic/graph")
+async def semantic_graph(request: Request):
+    """术语图谱（语义层 ③）：节点 = 术语，边 = 上级 / 互斥。
+
+    **只读、只画关系**：⛔ 不下发 `definition` / `sql_fragment` / `expr` —— 图谱只需要名字，
+    把口径文本塞进来等于给这屏多开一个**没有列级权限扫描**的读面（`GET /semantic` 下发的
+    那些字段已有各自的裁列口径）。要全文就去看术语列表。
+
+    边只在**两端都存在**时才下发：
+    - 悬挂父（`parent_id` 指向已删行）⇒ 不画虚线，节点自己当顶层；
+    - 悬挂/自反互斥同理 —— 它们由 `lint` 报 error，⛔ 不在图上画一条指向空气的线。
+
+    计数与 lint 同口径（按**实际画出来的**边数算，不按库里的行数）：图上少一根线而计数说 3，
+    用户会以为是渲染丢了。
+    """
+    require_permission(request, "semantic")
+    from ..semantic.store import get_semantic_store
+
+    store = get_semantic_store(get_tenant(request))
+    store.ensure_loaded()
+    known = {t.id for t in store.terms}
+
+    nodes = [{
+        "id": t.id,
+        "name": t.name,
+        "aliases": t.aliases or "",
+        "category": t.category or "",
+        "pack_id": t.pack_id or "",
+        # 悬挂父在这里就归一成空：前端拿到的图与「实际会被渲染的父子关系」逐字一致
+        "parent_id": (t.parent_id if t.parent_id in known else ""),
+    } for t in store.terms]
+
+    edges: list[dict] = []
+    for t in store.terms:
+        if t.parent_id and t.parent_id in known:
+            edges.append({"source": t.parent_id, "target": t.id, "kind": "parent"})
+    for x in store.exclusions:
+        if x.a_term_id in known and x.b_term_id in known and x.a_term_id != x.b_term_id:
+            edges.append({"source": x.a_term_id, "target": x.b_term_id,
+                          "kind": "exclusion", "reason": x.reason or ""})
+
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "counts": {
+            "terms": len(nodes),
+            "parent_edges": sum(1 for e in edges if e["kind"] == "parent"),
+            "exclusion_edges": sum(1 for e in edges if e["kind"] == "exclusion"),
+        },
+    }
+
 
 @router.get("/semantic/dictionary")
 async def metric_dictionary(request: Request):
@@ -200,6 +256,36 @@ async def metric_lint(request: Request):
                          for e in group["entries"])
         items.append({"id": "", "name": who, "code": "dup_code", "level": "warn",
                       "message": f"编号 {group['code']} 被多条占用：{who}"})
+
+    # ---- 互斥约束（语义层 ②）：悬挂对 / 自反对 ----
+    # ⚠️ 这两类都是**库里有脏数据**才出现（正常写入路径归一 + 级联已挡住），
+    # 但存量库可能被手工改过 —— 报 error 不报 warn：悬挂对会拿空名字进提示词。
+    _known = {t.id for t in store.terms}
+    for x in store.exclusions:
+        if x.a_term_id == x.b_term_id:
+            items.append({"id": x.id, "name": x.a_term_id, "code": "exclusion_self",
+                          "level": "error", "message": "互斥两端是同一条术语（自反），应删除"})
+            continue
+        _gone = [i for i in (x.a_term_id, x.b_term_id) if i not in _known]
+        if _gone:
+            items.append({"id": x.id, "name": " × ".join(_gone), "code": "exclusion_dangling",
+                          "level": "error",
+                          "message": f"互斥引用的术语已不存在：{_gone}；这条约束不会生效"})
+
+    # ---- 术语层级（语义层 ③）：悬挂上级 / 环 ----
+    # ⚠️ 正常写入路径两头都拦了，这两类只可能来自手工改库；仍报 error：
+    # 悬挂上级会让父链断在半路（模型只看到子、看不到「属于哪一类」），环则永远走不完。
+    for t in store.terms:
+        if not t.parent_id:
+            continue
+        if t.parent_id not in _known:
+            items.append({"id": t.id, "name": t.name, "code": "term_parent_dangling",
+                          "level": "error",
+                          "message": f"上级术语已不存在（{t.parent_id}）；应把它改回顶层或重设上级"})
+        elif store.would_create_cycle(t.id, t.parent_id):
+            items.append({"id": t.id, "name": t.name, "code": "term_parent_cycle",
+                          "level": "error",
+                          "message": "术语层级成环（沿上级走会回到自己）；父链无法确定"})
 
     # ---- 悬挂引用（O-10#3）：配置指向已删表 / 已删列 ----
     # ⚠️ 必须把「扫了什么、哪些没扫到」一起回：0 张表和「扫过了没问题」在界面上长得一样。
@@ -697,6 +783,8 @@ async def create_term(req: SemanticTermCreate, request: Request):
     from ..semantic.store import get_semantic_store
     _store = get_semantic_store(get_tenant(request))
     _reject_conflict(_store, req.name, req.aliases)
+    if req.parent_id and _store.term_by_id(req.parent_id) is None:
+        raise HTTPException(status_code=404, detail="上级术语不存在")
     # 🔴 id 在**提交时**就固定（判据⑩）：待审通过后正式行必须用同一个 id，
     # 否则「这条待审」与「那条正式行」对不上，版本列表也断。
     eid = R.new_entity_id()
@@ -717,6 +805,15 @@ async def update_term(tid: str, req: SemanticTermUpdate, request: Request):
     _current = R.current_snapshot("term", tid, get_tenant(request))
     if _current is None:
         raise HTTPException(status_code=404, detail="术语不存在")
+    if "parent_id" in _payload:
+        # 层级改动两条闸：上级必须存在（404）、不能挂到自己或自己的下级下（409 成环）。
+        # 🔴 放在提交时而不是「审核通过时」：待审的人必须当场知道挂错了，而不是批准时才发现。
+        _pid = _payload.get("parent_id") or ""
+        if _pid:
+            if _store.term_by_id(_pid) is None:
+                raise HTTPException(status_code=404, detail="上级术语不存在")
+            if _store.would_create_cycle(tid, _pid):
+                raise HTTPException(status_code=409, detail="不能把术语挂到它自己或它的下级下面（会成环）")
     if "name" in _payload or "aliases" in _payload:
         # 只改了一半也要拿两边的值拼出最终形状再判（PUT 里 name 缺省 = 沿用旧的）
         _reject_conflict(_store,
@@ -741,6 +838,62 @@ async def delete_term(tid: str, request: Request):
                          action="delete", payload={})
     audit_action(request, "语义层配置", f"删除术语: id={tid}（{rev['status']}）")
     return {"status": "ok", "pending": rev["status"] == "pending", "revision": rev}
+
+
+# ── 术语互斥（语义层 ②）────────────────────────────────────────────────────
+
+@router.post("/semantic/exclusions")
+async def create_exclusion(req: dict, request: Request):
+    """手工加一对互斥。**不进审核流**：它不改任何取数口径，只是给提示词加一句约束，
+    让两条「待审」拖住它没有意义（审核面管的是口径变更，见 `semantic/revisions.py`）。
+
+    顺序无关：`store.add_exclusion` 内部归一成 `(小 id, 大 id)`，所以 (A,B) 与 (B,A)
+    是同一行，不会出现「说两遍、删一条还剩一条」。
+    """
+    require_permission(request, "semantic")
+    from ..semantic.store import get_semantic_store
+
+    store = get_semantic_store(get_tenant(request))
+    store.ensure_loaded()
+    a = str(req.get("a_term_id") or "").strip()
+    b = str(req.get("b_term_id") or "").strip()
+    if not a or not b:
+        raise HTTPException(status_code=400, detail="a_term_id 与 b_term_id 都不能为空")
+    if a == b:
+        raise HTTPException(status_code=400, detail="同一条术语不能与自己互斥")
+    known = {t.id for t in store.terms}
+    missing = [x for x in (a, b) if x not in known]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"术语不存在：{missing}")
+    dup = store.find_exclusion(a, b)
+    if dup is not None:
+        # 🔴 报 409 而不是静默返回已有那条：界面上「保存了但列表没多一条」看起来像丢数据。
+        raise HTTPException(status_code=409, detail="这两条术语已经互斥")
+    item = store.add_exclusion(a, b, reason=str(req.get("reason") or ""))
+    if item is None:
+        raise HTTPException(status_code=400, detail="互斥关系不成立")
+    names = {t.id: t.name for t in store.terms}
+    audit_action(request, "语义层配置",
+                 f"新增互斥: {names.get(a, a)} × {names.get(b, b)}")
+    return {"status": "ok", "item": {
+        "id": item.id, "a_term_id": item.a_term_id, "b_term_id": item.b_term_id,
+        "a_name": names.get(item.a_term_id, ""), "b_name": names.get(item.b_term_id, ""),
+        "reason": item.reason, "pack_id": item.pack_id, "pack_version": item.pack_version,
+        "created_at": item.created_at,
+    }}
+
+
+@router.delete("/semantic/exclusions/{xid}")
+async def delete_exclusion(xid: str, request: Request):
+    require_permission(request, "semantic")
+    from ..semantic.store import get_semantic_store
+
+    store = get_semantic_store(get_tenant(request))
+    if not store.delete_exclusion(xid):
+        raise HTTPException(status_code=404, detail="互斥关系不存在")
+    audit_action(request, "语义层配置", f"删除互斥: id={xid}")
+    return {"status": "ok"}
+
 
 def _check_metric_source(payload: dict) -> None:
     """SQL 型指标在**保存时**做结构校验（形状，不判表是否存在 —— 指标不绑数据源）。

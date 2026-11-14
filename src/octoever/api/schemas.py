@@ -559,6 +559,8 @@ class SemanticTermCreate(BaseModel):
     sql_fragment: str = ""
     tags: str = ""
     category: str = ""
+    # 上级术语 id（层级 ③）。空 = 顶层。🔴 必须声明，否则 Pydantic 静默丢键 ⇒ 存进去永远是顶层。
+    parent_id: str = ""
 
 
 class SemanticTermUpdate(BaseModel):
@@ -568,6 +570,8 @@ class SemanticTermUpdate(BaseModel):
     sql_fragment: str | None = None
     tags: str | None = None
     category: str | None = None
+    # `""` 是**有效值**（清空上级 = 回到顶层），所以这里**不能**用 `exclude_none` 之外的默认吞掉
+    parent_id: str | None = None
 
 
 class SemanticMetricCreate(BaseModel):

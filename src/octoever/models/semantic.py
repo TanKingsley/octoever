@@ -3,7 +3,7 @@
 import logging
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -23,6 +23,10 @@ class SemanticTerm(Base):
     sql_fragment: Mapped[str] = mapped_column(Text, default="")
     tags: Mapped[str] = mapped_column(String(256), default="")
     category: Mapped[str] = mapped_column(String(64), default="")
+    # 上级术语（层级，语义层 ③）：**可空**，NULL = 顶层。只做术语层级，指标/关联不参与。
+    # 🔴 父子链的任何写入都必须过环检测（`store.would_create_cycle`）——
+    # 成环不会报错，只会让解析器的父链永不终止（解析器另有 visited 兜底，见 resolver）。
+    parent_id: Mapped[str | None] = mapped_column(String(8), nullable=True)
     # 来源（④ 技能包）：本行由哪个包带来。**可空、绝不回填**（R5）——
     # NULL = 手工创建的行。这个区分是卸载的**唯一**安全判据：
     # 卸载只 `DELETE WHERE pack_id = ?`，NULL 的行永不被触碰（D5）。
@@ -230,6 +234,25 @@ def ensure_semantic_pack_columns(engine) -> list[str]:
     return added
 
 
+#: 术语层级列（语义层 ③）。**只加列、不回填**：存量行 NULL = 顶层，语义正确。
+_TERM_PARENT_COLS = [("parent_id", "VARCHAR(8)")]
+
+
+def ensure_semantic_term_parent_column(engine) -> list[str]:
+    """给 `semantic_terms` 补 `parent_id`（术语层级，幂等，跨 SQLite/MySQL）。
+
+    `create_all` 只建缺失的表、**从不给已有表加列** ⇒ 「重启新代码但没跑迁移」时，
+    这条腿是唯一的补列路径。缺列的失败形态是语义库整页 500（`GET /semantic` 一读术语就炸）。
+
+    与 `ensure_semantic_pack_columns` 同一个挂载点（`models/base.py`），并复用
+    `models/utilities.py::_ensure_columns` —— 别再复刻第四份「自省 + ALTER」。
+    """
+    from .utilities import _ensure_columns
+
+    return [f"semantic_terms.{c}"
+            for c in _ensure_columns(engine, "semantic_terms", _TERM_PARENT_COLS)]
+
+
 def ensure_semantic_revisions_table(engine) -> bool:
     """缺 `semantic_revisions` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
 
@@ -274,3 +297,52 @@ def ensure_semantic_metric_dict_columns(engine) -> list[str]:
 
     return [f"semantic_metrics.{c}" for c in
             _ensure_columns(engine, "semantic_metrics", _METRIC_DICT_COLS)]
+
+
+# ── 互斥约束（语义层 ②）───────────────────────────────────────────────────
+
+class SemanticExclusion(Base):
+    """两条业务术语互斥：同一对象不能同时属于两者（如「流入」与「流出」）。
+
+    🔴 **成对只存一行**：写入时按 id 字典序把小的放 `a_term_id`、大的放 `b_term_id`。
+    若允许 (a,b) 与 (b,a) 并存，同一约束会在提示词里说两遍，而删掉其中一条之后
+    另一条还在 ⇒ 用户看到的是「删了没反应」。
+    `reason` 会**逐字进提示词**，所以读侧要像 `sql_fragment` 一样过列级权限那道扫。
+    """
+
+    __tablename__ = "semantic_exclusions"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "a_term_id", "b_term_id",
+                         name="uq_semantic_exclusions_pair"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[str] = mapped_column(String(8), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    a_term_id: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
+    b_term_id: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
+    reason: Mapped[str] = mapped_column(String(256), default="")
+    # 来源（④ 技能包）—— 语义同 `SemanticTerm.pack_id`：NULL = 手工创建，卸载永不触碰。
+    pack_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pack_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+def ensure_semantic_exclusions_table(engine) -> bool:
+    """缺 `semantic_exclusions` 表时按其模型建表（幂等，跨 SQLite/MySQL）。互斥约束 ②。
+
+    🔴 缺表的失败形态与 `semantic_revisions` 同档：**语义库整页 500**。`GET /semantic`
+    会把互斥列表一起下发（前端要在条目卡片上标「互斥」），那句查询没有兜底 ⇒
+    `Table ... doesn't exist` 直接把语义库首屏打死，而报错指不到「升级没跑完」。
+
+    ⚠️ 也不许把「读互斥」写成 fail-quiet 来绕：互斥**看不见**与「这两条本来就不互斥」
+    逐字相同，而前者会让模型在提示词里拿不到约束、静默按老样子答。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "semantic_exclusions" in inspector.get_table_names():
+        return False
+    SemanticExclusion.__table__.create(engine)  # type: ignore[attr-defined]
+    logger.info("⛔ semantic_exclusions 表已创建（幂等兜底：术语互斥约束）")
+    return True

@@ -176,12 +176,28 @@ def init_meta_db() -> None:
         logger.warning(
             f"⚠️ semantic_revisions 建表失败（不影响启动；但**语义库整页 500**："
             f"GET /semantic 会顺带查待审计数，那句 count 没有兜底）: {e}")
+    # semantic_exclusions 建表（术语互斥约束 ②）。
+    # 🔴 缺表 ⇒ `GET /semantic` 一起下发的互斥列表直接抛 ⇒ **语义库整页 500**。
+    #    ⚠️ 也不许改成 fail-quiet 兜底：「互斥看不见」与「这两条本来就不互斥」长得一样。
+    try:
+        from .semantic import ensure_semantic_exclusions_table
+        ensure_semantic_exclusions_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ semantic_exclusions 建表失败（不影响启动；但**语义库整页 500**："
+            f"GET /semantic 会一起下发互斥列表，那句查询没有兜底）: {e}")
     # 三张语义表补 pack_id / pack_version（④ 技能包来源列；缺列会让装载/卸载两处都炸）
     try:
         from .semantic import ensure_semantic_pack_columns
         ensure_semantic_pack_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ 语义表 pack 来源列补列失败（不影响启动，技能包装卸不可用）: {e}")
+    # 语义术语补 parent_id（术语层级 ③；缺列 ⇒ `GET /semantic` 一读术语就 500）
+    try:
+        from .semantic import ensure_semantic_term_parent_column
+        ensure_semantic_term_parent_column(engine)
+    except Exception as e:
+        logger.warning(f"⚠️ semantic_terms.parent_id 补列失败（不影响启动，术语层级不可用）: {e}")
     # crawl_runs 补 retry_count / next_retry_at（调度失败自动重试 + 终局告警）
     try:
         from .utilities import ensure_crawl_run_retry_columns

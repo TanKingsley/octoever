@@ -43,6 +43,13 @@ FORBIDDEN_KEYS = frozenset({
 #: 单包条目数上限。防止「包里写了个生成器」这类失控形状（本仓包都是手写 JSON，正常远小于此）。
 MAX_ROWS = 2000
 
+#: 互斥约束允许的键。⚠️ 互斥**不在 `contents` 里**（`unknown_sections` 会把它当未知段拒掉），
+#: 而是 `SkillPack` 的独立字段 —— 它引用的不是「本包自己的行」，而是**本包术语之间的配对**。
+EXCLUSION_FIELDS = ("a", "b", "reason")
+
+#: 单包互斥对数上限（一条互斥 = 一张卡，界面上放不下更多，也没必要）。
+MAX_EXCLUSIONS = 200
+
 
 class PackValidationError(ValueError):
     """包形状不合法。**装载前**抛出，不允许「部分装载」——半个包装进去比不装更难收拾。"""
@@ -57,6 +64,9 @@ class SkillPack:
     vendor: str = "内置"
     description: str = ""
     contents: dict = field(default_factory=dict)
+    #: 出厂互斥对，形如 `[{"a": "流入", "b": "流出", "reason": "..."}]`，**按名字**引用本包术语。
+    #: 默认空 = 该场景没有出厂约束（比硬凑一对错的好）。
+    exclusions: tuple = ()
 
     def rows(self, section: str) -> list[dict]:
         rows = self.contents.get(section) or []
@@ -125,3 +135,46 @@ def validate_pack(pack: SkillPack) -> None:
 
     if total > MAX_ROWS:
         raise PackValidationError(f"包 {pack.id}: 条目数 {total} 超过上限 {MAX_ROWS}")
+
+    _validate_exclusions(pack)
+
+
+def _validate_exclusions(pack: SkillPack) -> None:
+    """出厂互斥对：键白名单、两端非空且不同、**两端都得是本包自己的术语**。
+
+    🔴 「本包术语」这条不是洁癖：installer 只按**包里带进来的 id** 建互斥
+    （撞名跳过的那一头是用户自己的行）。若这里报一个包外名字，装完的表现是
+    `exclusions_added` 恒为 0、界面上一条约束都不出现，而安装返回 200 —— 静默失效。
+    """
+    rows = pack.exclusions or ()
+    if not isinstance(rows, (list, tuple)):
+        raise PackValidationError(f"包 {pack.id}: exclusions 必须是列表")
+    if len(rows) > MAX_EXCLUSIONS:
+        raise PackValidationError(f"包 {pack.id}: 互斥 {len(rows)} 对，超过上限 {MAX_EXCLUSIONS}")
+    term_names = {str(r.get("name") or "") for r in pack.rows("terms") if isinstance(r, dict)}
+    seen: set[frozenset] = set()
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict):
+            raise PackValidationError(f"包 {pack.id}: exclusions[{i}] 必须是 dict")
+        unknown = set(row) - set(EXCLUSION_FIELDS)
+        if unknown:
+            raise PackValidationError(
+                f"包 {pack.id}: exclusions[{i}] 含未知键 {sorted(unknown)}，"
+                f"允许 {list(EXCLUSION_FIELDS)}"
+            )
+        a = str(row.get("a") or "").strip()
+        b = str(row.get("b") or "").strip()
+        if not a or not b:
+            raise PackValidationError(f"包 {pack.id}: exclusions[{i}] 缺少 a/b")
+        if a == b:
+            raise PackValidationError(f"包 {pack.id}: exclusions[{i}] 两端同名 {a!r}（自反无意义）")
+        missing = [n for n in (a, b) if n not in term_names]
+        if missing:
+            raise PackValidationError(
+                f"包 {pack.id}: exclusions[{i}] 引用了本包 terms 里没有的术语 {missing}"
+                f"（包外名字装上去也不会生效）"
+            )
+        pair = frozenset((a, b))
+        if pair in seen:
+            raise PackValidationError(f"包 {pack.id}: exclusions[{i}] 与前面重复：{a} × {b}")
+        seen.add(pair)

@@ -32,6 +32,8 @@ class Term:
     sql_fragment: str = ""   # 对应的 SQL 片段
     tags: str = ""           # 标签，逗号分隔
     category: str = ""       # 分组/文件夹
+    # 上级术语（层级 ③）：空串 = 顶层。只做术语层级，指标/关联没有父。
+    parent_id: str = ""
     # 来源（④ 技能包）：空串 = 手工创建的行。卸载只按 pack_id 匹配，空串行永不被删。
     pack_id: str = ""
     pack_version: str = ""
@@ -135,6 +137,34 @@ class Relation:
         return cls(**{k: d.get(k, "") for k in cls.__dataclass_fields__.keys()})
 
 
+@dataclass
+class Exclusion:
+    """两条业务术语互斥：同一对象不能同时属于两者。
+
+    🔴 **成对归一由 store 负责**（写库前按 id 字典序把小的放 `a_term_id`），
+    不是调用方的责任 —— 放到调用方，「某处忘了归一」就变成两行并存：同一约束在提示词里
+    说两遍，删掉一条后另一条还在（用户看到「删了没反应」）。
+    """
+    id: str
+    a_term_id: str = ""
+    b_term_id: str = ""
+    reason: str = ""          # 会逐字进提示词 ⇒ 读侧要过列级权限扫
+    pack_id: str = ""         # 空串 = 手工创建（卸载只按 pack_id 匹配）
+    pack_version: str = ""
+    created_at: str = ""
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    def other(self, term_id: str) -> str:
+        """给定一端返回另一端；该术语不在本对里则返回空串。"""
+        if term_id == self.a_term_id:
+            return self.b_term_id
+        if term_id == self.b_term_id:
+            return self.a_term_id
+        return ""
+
+
 
 class SemanticStore:
     """语义层存储（MySQL octoever_meta）。
@@ -148,6 +178,7 @@ class SemanticStore:
         self.terms: list[Term] = []
         self.metrics: list[Metric] = []
         self.relations: list[Relation] = []
+        self.exclusions: list[Exclusion] = []
         self.term_folders: list[str] = []
         self.metric_folders: list[str] = []
         self._loaded = False
@@ -181,6 +212,7 @@ class SemanticStore:
             SemanticMetric as SMModel,
             SemanticRelation as SRModel,
             SemanticFolder as SFModel,
+            SemanticExclusion as SEModel,
         )
 
         session = get_meta_session()
@@ -193,6 +225,7 @@ class SemanticStore:
                 id=r.id, name=r.name or "", aliases=r.aliases or "",
                 definition=r.definition or "", sql_fragment=r.sql_fragment or "",
                 tags=r.tags or "", category=r.category or "",
+                parent_id=r.parent_id or "",
                 pack_id=r.pack_id or "", pack_version=r.pack_version or "",
                 created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
             ) for r in term_rows]
@@ -236,8 +269,19 @@ class SemanticStore:
             self.term_folders = [r.name for r in folder_rows if r.folder_type == "term"]
             self.metric_folders = [r.name for r in folder_rows if r.folder_type == "metric"]
 
+            # 互斥约束（②）—— 术语之间的「不能同时成立」。
+            exclusion_rows = session.query(SEModel).filter(
+                SEModel.tenant_id == self._tenant_id,
+            ).all()
+            self.exclusions = [Exclusion(
+                id=r.id, a_term_id=r.a_term_id, b_term_id=r.b_term_id,
+                reason=r.reason or "",
+                pack_id=r.pack_id or "", pack_version=r.pack_version or "",
+                created_at=r.created_at.strftime("%Y-%m-%d %H:%M:%S") if r.created_at else "",
+            ) for r in exclusion_rows]
+
             logger.debug(f"📖 语义层配置加载(MySQL): {len(self.terms)} 术语, {len(self.metrics)} 指标, "
-                         f"{len(self.relations)} 关联")
+                         f"{len(self.relations)} 关联, {len(self.exclusions)} 互斥")
         finally:
             session.close()
 
@@ -330,6 +374,41 @@ class SemanticStore:
 
     # ---- Terms ----
 
+    def term_by_id(self, tid: str) -> Term | None:
+        self._ensure_loaded()
+        return next((t for t in self.terms if t.id == tid), None)
+
+    def ancestor_ids(self, tid: str) -> list[str]:
+        """沿 `parent_id` 向上走到顶，返回祖先 id（**不含自己**）。
+
+        带 `seen` 防环：库里若已有脏环（手工改库 / 旧版本写入），这里也必须能返回，
+        否则一次 `GET /semantic` 就能把进程挂死。
+        """
+        self._ensure_loaded()
+        by_id = {t.id: t for t in self.terms}
+        root = by_id.get(tid)
+        cur = (root.parent_id if root else "") or ""
+        out: list[str] = []
+        seen = {tid}
+        while cur and cur not in seen:
+            out.append(cur)
+            seen.add(cur)
+            nxt = by_id.get(cur)
+            cur = (nxt.parent_id if nxt else "") or ""
+        return out
+
+    def would_create_cycle(self, tid: str, parent_id: str) -> bool:
+        """把 `tid` 挂到 `parent_id` 名下会不会成环。
+
+        成环 ⟺ `parent_id` 是 `tid` 的后代 ⟺ 从 `parent_id` 向上走能碰到 `tid`。
+        （写成「检查 tid 的祖先里有没有 parent」是反的：那只能发现「父是先辈」这种正常情况。）
+        """
+        if not parent_id:
+            return False
+        if parent_id == tid:
+            return True
+        return tid in self.ancestor_ids(parent_id)
+
     def add_term(self, name: str, **kwargs) -> Term:
         from ..models.base import get_meta_session
         from ..models.semantic import SemanticTerm as STModel
@@ -340,6 +419,11 @@ class SemanticStore:
                 if existing.name == name:
                     logger.debug(f"📖 术语已存在，跳过: name={name}")
                     return existing
+
+            # 上级必须已经在（新建的这条不可能成环：它还没有下级）
+            pid = kwargs.get("parent_id") or ""
+            if pid and not any(t.id == pid for t in self.terms):
+                raise ValueError("上级术语不存在")
 
             tid = uuid.uuid4().hex[:8]
             now = datetime.now()
@@ -354,6 +438,8 @@ class SemanticStore:
                     sql_fragment=kwargs.get("sql_fragment", ""),
                     tags=kwargs.get("tags", ""),
                     category=kwargs.get("category", ""),
+                    # 空串归一为 NULL：与 `_EMPTY_AS_NULL` 同一口径（「没填」只有一种表示）
+                    parent_id=kwargs.get("parent_id", "") or None,
                     # 来源列只由 installer 传入；用户可写的 schema 里没有这两个键
                     # （见 api/schemas.py），否则用户能给自己手工行打标 ⇒ 卸载时被删。
                     pack_id=kwargs.get("pack_id", "") or None,
@@ -378,6 +464,16 @@ class SemanticStore:
         from ..models.semantic import SemanticTerm as STModel
 
         self._ensure_loaded()
+        # 层级改动必须先过环检测：成环**不报错**，只会让父链永远走不到头
+        # （解析器虽有 visited 兜底，但那是防死循环，不是允许脏数据）。
+        if "parent_id" in kwargs:
+            pid = kwargs.get("parent_id") or ""
+            kwargs["parent_id"] = pid or None
+            if pid:
+                if not any(t.id == pid for t in self.terms):
+                    raise ValueError("上级术语不存在")
+                if self.would_create_cycle(tid, pid):
+                    raise ValueError("上级术语不能是自己或自己的下级（会成环）")
         session = get_meta_session()
         try:
             row = session.query(STModel).filter(
@@ -387,7 +483,8 @@ class SemanticStore:
             if not row:
                 return None
             for k, v in kwargs.items():
-                if hasattr(row, k) and v is not None:
+                # `parent_id` 例外：`None` 是**有效值**（清空 = 回到顶层），不能被「只写非空」跳过
+                if hasattr(row, k) and (v is not None or k == "parent_id"):
                     setattr(row, k, v)
             session.commit()
         except Exception:
@@ -400,14 +497,18 @@ class SemanticStore:
             for t in self.terms:
                 if t.id == tid:
                     for k, v in kwargs.items():
-                        if hasattr(t, k) and v is not None:
-                            setattr(t, k, v)
+                        if hasattr(t, k) and (v is not None or k == "parent_id"):
+                            # 内存侧空串/NULL 统一成 ""（Term.parent_id 的类型就是 str）
+                            setattr(t, k, (v or "") if k == "parent_id" else v)
                     logger.info(f"📖 术语更新(MySQL): id={tid}, fields={list(kwargs.keys())}")
                     return t
         return None
 
     def delete_term(self, tid: str) -> bool:
+        from sqlalchemy import or_
+
         from ..models.base import get_meta_session
+        from ..models.semantic import SemanticExclusion as SEModel
         from ..models.semantic import SemanticTerm as STModel
 
         self._ensure_loaded()
@@ -419,7 +520,22 @@ class SemanticStore:
             ).first()
             if not row:
                 return False
+            # 🔴 父被删 ⇒ 子退回顶层（`parent_id = NULL`）。⛔ 不级联删子：子是独立术语，
+            #    用户只删了父。留着悬挂 parent_id 会让父链断在半路，lint 报 dangling。
+            session.query(STModel).filter(
+                STModel.tenant_id == self._tenant_id,
+                STModel.parent_id == tid,
+            ).update({"parent_id": None}, synchronize_session=False)
             session.delete(row)
+            # 🔴 级联：删术语必须带走引用它的互斥行，否则留下「一端不存在」的悬挂约束
+            #    （`lint` 会报、`resolve()` 永远匹配不上，而用户只看到「删掉的那条还在别处」）。
+            #    ⚠️ 本函数只覆盖**批量删除 / 直接调用 store** 那条路；单条删除（含审核批准）
+            #    走 `semantic/revisions.py::_apply()`，那边有**同口径的级联**（互斥 + 子退回顶层）。
+            #    改一边必须改另一边，否则两条删除路径给出两种库状态。
+            session.query(SEModel).filter(
+                SEModel.tenant_id == self._tenant_id,
+                or_(SEModel.a_term_id == tid, SEModel.b_term_id == tid),
+            ).delete(synchronize_session=False)
             session.commit()
         except Exception:
             session.rollback()
@@ -430,10 +546,110 @@ class SemanticStore:
         with self._lock:
             before = len(self.terms)
             self.terms = [t for t in self.terms if t.id != tid]
+            # 内存侧同样把子退回顶层 —— 漏了就是「库里已 NULL、本进程还拿着死 id 拼父链」。
+            for t in self.terms:
+                if t.parent_id == tid:
+                    t.parent_id = ""
+            # 内存侧同样级联 —— 漏了就是「库里删了、本进程仍拿悬挂约束去拼提示词」。
+            self.exclusions = [x for x in self.exclusions
+                               if tid not in (x.a_term_id, x.b_term_id)]
             if len(self.terms) < before:
                 logger.info(f"📖 术语删除(MySQL): id={tid}")
                 return True
         return False
+
+    # ---- Exclusions（互斥约束 ②） ----
+
+    @staticmethod
+    def _pair(a: str, b: str) -> tuple[str, str]:
+        """归一成 `(小, 大)` —— 保证同一对只可能有一行（与唯一索引同一个口径）。"""
+        return (a, b) if a <= b else (b, a)
+
+    def find_exclusion(self, a: str, b: str) -> Exclusion | None:
+        """这一对（顺序无关）已有的互斥行。"""
+        self._ensure_loaded()
+        lo, hi = self._pair(a, b)
+        for x in self.exclusions:
+            if x.a_term_id == lo and x.b_term_id == hi:
+                return x
+        return None
+
+    def add_exclusion(self, a_term_id: str, b_term_id: str, reason: str = "",
+                      pack_id: str = "", pack_version: str = "") -> Exclusion | None:
+        """新增一对互斥。自己跟自己 → None；同一对已存在 → 返回已有那条（幂等）。"""
+        from ..models.base import get_meta_session
+        from ..models.semantic import SemanticExclusion as SEModel
+
+        self._ensure_loaded()
+        if not a_term_id or not b_term_id or a_term_id == b_term_id:
+            return None
+        lo, hi = self._pair(a_term_id, b_term_id)
+        existing = self.find_exclusion(lo, hi)
+        if existing is not None:
+            return existing
+
+        xid = uuid.uuid4().hex[:8]
+        now = datetime.now()
+        with self._lock:
+            session = get_meta_session()
+            try:
+                row = SEModel(
+                    id=xid, tenant_id=self._tenant_id,
+                    a_term_id=lo, b_term_id=hi, reason=reason or "",
+                    pack_id=pack_id or None, pack_version=pack_version or None,
+                    created_at=now,
+                )
+                session.add(row)
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()
+
+            x = Exclusion(id=xid, a_term_id=lo, b_term_id=hi, reason=reason or "",
+                          pack_id=pack_id or "", pack_version=pack_version or "",
+                          created_at=now.strftime("%Y-%m-%d %H:%M:%S"))
+            self.exclusions.append(x)
+        logger.info(f"⛔ 互斥约束添加: {lo} × {hi}")
+        return x
+
+    def delete_exclusion(self, xid: str) -> bool:
+        from ..models.base import get_meta_session
+        from ..models.semantic import SemanticExclusion as SEModel
+
+        self._ensure_loaded()
+        session = get_meta_session()
+        try:
+            n = session.query(SEModel).filter(
+                SEModel.id == xid,
+                SEModel.tenant_id == self._tenant_id,
+            ).delete(synchronize_session=False)
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+        if not n:
+            return False
+        with self._lock:
+            self.exclusions = [x for x in self.exclusions if x.id != xid]
+        return True
+
+    def exclusion_pairs(self) -> list[dict]:
+        """给 `resolve()` / 前端用的扁平行（名字一并带上，免得调用方再查一遍术语表）。"""
+        self._ensure_loaded()
+        names = {t.id: t.name for t in self.terms}
+        return [{
+            "id": x.id,
+            "a_term_id": x.a_term_id, "b_term_id": x.b_term_id,
+            "a_name": names.get(x.a_term_id, ""), "b_name": names.get(x.b_term_id, ""),
+            "reason": x.reason,
+            "pack_id": x.pack_id, "pack_version": x.pack_version,
+            # 列表排序用（新加的在上）；⚠️ 不是「改了时间」——互斥没有编辑面，只有建/删。
+            "created_at": x.created_at,
+        } for x in self.exclusions]
 
     # ---- Metrics ----
 
@@ -703,6 +919,7 @@ class SemanticStore:
 
         from ..models.base import get_meta_session
         from ..models.semantic import (
+            SemanticExclusion as SEModel,
             SemanticMetric as SMModel,
             SemanticRelation as SRModel,
             SemanticTerm as STModel,
@@ -711,11 +928,33 @@ class SemanticStore:
         self._ensure_loaded()          # 锁外先加载（_load 内部会取锁，别嵌套）
         session = get_meta_session()
         try:
+            # 🔴 先记下这个包的术语 id，再删行 —— 互斥侧要按 id 清，
+            # 不能只按 `pack_id` 清：用户可能手工把两条包术语绑成互斥（`pack_id` 为空），
+            # 术语一删它就成悬挂对，`resolve()` 拿着空名字照拼提示词，列表页却看不出异常。
+            gone_term_ids = [r[0] for r in session.query(STModel.id).filter(
+                STModel.tenant_id == self._tenant_id,
+                STModel.pack_id == pack_id,
+            ).all()]
+
             counts: dict[str, int] = {}
             for key, model in (("terms", STModel), ("metrics", SMModel), ("relations", SRModel)):
                 counts[key] = session.query(model).filter(
                     model.tenant_id == self._tenant_id,
                     model.pack_id == pack_id,
+                ).delete(synchronize_session=False)
+
+            if gone_term_ids:
+                from sqlalchemy import or_
+                # 用户可能把手工术语挂到了包术语下面（父子不要求同包）⇒ 包术语被删时
+                # 子必须退回顶层，否则 `parent_id` 指向不存在的行（父链断、lint 报错）。
+                session.query(STModel).filter(
+                    STModel.tenant_id == self._tenant_id,
+                    STModel.parent_id.in_(gone_term_ids),
+                ).update({"parent_id": None}, synchronize_session=False)
+                session.query(SEModel).filter(
+                    SEModel.tenant_id == self._tenant_id,
+                    or_(SEModel.a_term_id.in_(gone_term_ids),
+                        SEModel.b_term_id.in_(gone_term_ids)),
                 ).delete(synchronize_session=False)
             session.commit()
         except Exception:

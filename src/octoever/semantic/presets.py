@@ -85,6 +85,15 @@ INDUSTRY_PRESETS = {
             {"from_col": "case_fund_flow.case_id", "to_col": "case_info.case_id", "join_type": "LEFT JOIN", "description": "资金流水 → 案件"},
             {"from_col": "case_suspect.case_id", "to_col": "case_info.case_id", "join_type": "LEFT JOIN", "description": "嫌疑人 → 案件"},
         ],
+        # 🆕 出厂互斥对（语义层 ②）。⚠️ 两端的名字**必须是本包 `terms` 里的 name**，
+        # `validate_pack` 会逐条核对；引用包外名字 ⇒ 装完一条约束都不出现且安装返回 200。
+        # `reason` 会**逐字进提示词**，写「什么时候会混」比写「它们不同」有用。
+        "exclusions": [
+            {"a": "流入", "b": "流出",
+             "reason": "资金方向相反：流入是进入账户，流出是离开账户。统计总额时不能合并，也不能互相抵减。"},
+            {"a": "嫌疑人", "b": "受害人",
+             "reason": "案件中的法律角色相反，分别对应 case_suspect 与 case_victim 两张表；问『涉及多少人』时先确认问的是哪一方。"},
+        ],
     },
     "金融": {
         "terms": [
@@ -113,6 +122,14 @@ INDUSTRY_PRESETS = {
             {"name": "资本充足率", "aliases": "CAR", "expr": "资本净额/风险加权资产*100", "category": "监管", "format": "percentage", "target": ">10.5%"},
             {"name": "成本收入比", "aliases": "CIR, 效率比", "expr": "营业费用/营业收入*100", "category": "经营", "format": "percentage", "target": "<45%"},
         ],
+        "exclusions": [
+            {"a": "活期存款", "b": "定期存款",
+             "reason": "两类存款口径不同（随时支取 vs 约定期限），余额不能相加也不能互抵；「存款总额」才是两者的合计。"},
+            {"a": "对公客户", "b": "零售客户",
+             "reason": "客户主体不同（企业法人 vs 个人），客户数不能相加去重；口径不明确时应先问是哪一类。"},
+            {"a": "不良贷款", "b": "关注类贷款",
+             "reason": "五级分类中的相邻两档，不良是后三类、关注是前一类；把关注类计入不良会虚增不良率。"},
+        ],
     },
     "电商": {
         "terms": [
@@ -137,6 +154,10 @@ INDUSTRY_PRESETS = {
             {"name": "DAU/MAU", "aliases": "粘性, 用户粘性", "expr": "DAU/MAU*100", "category": "用户", "format": "percentage", "target": ">20%"},
             {"name": "CAC", "aliases": "获客成本", "expr": "SUM(营销费用)/COUNT(新用户)", "category": "营销", "format": "currency", "target": ""},
         ],
+        # 电商刻意**不给**出厂互斥：本包术语两两之间没有真正的「同一对象不能同时属于」关系
+        # （DAU 与 MAU 是包含关系不是互斥，GMV 与 客单价 是不同量纲）。硬凑一对错的，
+        # 代价是模型每轮都被一条错误约束提示 —— 宁缺勿滥。
+        "exclusions": [],
     },
     "医疗": {
         "terms": [
@@ -160,6 +181,10 @@ INDUSTRY_PRESETS = {
             {"name": "次均费用", "aliases": "人均费用, 例均费用", "expr": "SUM(总费用)/COUNT(就诊人次)", "category": "控费", "format": "currency", "target": ""},
             {"name": "CMI", "aliases": "病例组合指数, 难度系数", "expr": "SUM(各DRG权重*病例数)/总病例数", "category": "质量", "format": "number", "target": ">1.0"},
             {"name": "病床周转次数", "aliases": "床位周转", "expr": "出院人数/平均开放床位数", "category": "运营", "format": "number", "target": ">30次/年"},
+        ],
+        "exclusions": [
+            {"a": "DRG", "b": "DIP",
+             "reason": "两套医保支付方式（按病组付费 vs 按病种分值付费），同一笔结算不会同时套用；成本与分值口径不可混算。"},
         ],
     },
     "制造": {
@@ -191,6 +216,12 @@ INDUSTRY_PRESETS = {
             {"name": "单位成本", "aliases": "单品成本, 吨成本", "expr": "SUM(总成本)/总产量", "category": "财务", "format": "currency", "target": ""},
             {"name": "准时交付率", "aliases": "OTD, 交期达成率", "expr": "准时订单数/总订单数*100", "category": "供应链", "format": "percentage", "target": ">95%"},
         ],
+        "exclusions": [
+            {"a": "来料检验", "b": "出货检验",
+             "reason": "两个检验节点（IQC 进料 vs OQC 出厂），合格率的分母不同；问「合格率」时必须先确认是进料还是出货。"},
+            {"a": "原材料库存", "b": "成品库存",
+             "reason": "库存形态的两端（待投入的原料 vs 待出库的成品），数量不能相加当「库存总量」，周转天数口径也不同。"},
+        ],
     },
     "法律": {
         "terms": [
@@ -218,6 +249,14 @@ INDUSTRY_PRESETS = {
             {"name": "合同审查周期", "aliases": "审查时长, 审核周期", "expr": "AVG(审查完成日期-审查开始日期)", "category": "合同管理", "format": "number", "target": "<3天"},
             {"name": "案件积压数", "aliases": "在办案件, 未结案", "expr": "COUNT(未结案件)", "category": "案件管理", "format": "number", "target": ""},
             {"name": "合规整改率", "aliases": "整改完成率", "expr": "COUNT(已整改)/COUNT(合规问题)*100", "category": "合规", "format": "percentage", "target": "100%"},
+        ],
+        "exclusions": [
+            {"a": "专利", "b": "商标",
+             "reason": "两类不同的知识产权（技术方案 vs 商业标识），保护对象与期限不同；「IP 数量」分别统计时不重叠。"},
+            {"a": "专利", "b": "著作权",
+             "reason": "技术方案与作品表达分属两套保护（登记机关与保护期都不同），不能互相替代计数。"},
+            {"a": "商标", "b": "著作权",
+             "reason": "标识与作品分属两套权利；一个品牌可以同时拥有两者，但问某一类数量时不能合并。"},
         ],
     },
 
