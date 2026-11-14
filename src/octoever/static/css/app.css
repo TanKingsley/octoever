@@ -2,6 +2,10 @@
 :root {
   /* Palette */
   --primary: #1E90FF; --primary-light: #e8f4ff; --primary-dark: #1870cc;
+  /* 「改版历史」专属暖色（2026-11-15 用户要求用粉红 = 一眼就能从一排蓝色表单里跳出来）。
+     🔴 只给**历史面板/入口**用，⛔ 别拿去当第四种语义色（危险红、警告琥珀、成功绿都已有主）。
+     四个键 = 实心 / 浅底 / 浅底上的字 / 实心上的字。 */
+  --hist: #be185d; --hist-bg: #fdf2f8; --hist-bg-strong: #fce7f3; --hist-text: #be185d; --hist-on: #ffffff;
   --success: #10b981; --warning: #f59e0b; --danger: #ef4444;
   --bg: #f2f6fa; --surface: #ffffff; --surface-alt: #f8faff;
   --border: #e2e8f0; --border-light: #eef1f6;
@@ -63,6 +67,7 @@
   /* 深字配提亮后的主色：#0c1929 on #4da8ff = 7.05:1（白字只有 2.51:1） */
   --on-primary: #0c1929;
   --primary: #4da8ff; --primary-light: #0d2847; --primary-dark: #1E90FF;
+  --hist: #f472b6; --hist-bg: rgba(244,114,182,.12); --hist-bg-strong: rgba(244,114,182,.22); --hist-text: #f9a8d4; --hist-on: #3b0a1f;
   --shadow-sm: 0 1px 2px rgba(0,0,0,.3);
   --shadow: 0 1px 3px rgba(0,0,0,.4);
   --shadow-lg: 0 8px 24px rgba(0,0,0,.5);
@@ -1539,7 +1544,9 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
 }
 .sem-menu-item {
   display:flex; align-items:center; padding:6px 8px; border-radius:6px;
-  font-size:12px; color:var(--text); cursor:pointer;
+  /* 🔴 行高必须写死：`.sem-menu-10` 的「十条」是按 6+6+14=26px 算的；
+     交给浏览器 normal（随字体 1.2~1.5 浮动）⇒ 同一份 CSS 在不同机器上只装得下 8~10 条。 */
+  font-size:12px; line-height:14px; color:var(--text); cursor:pointer;
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
 }
 .sem-menu-item:hover { background:var(--primary-light); }
@@ -1547,6 +1554,14 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
 .sem-menu-tick { flex:0 0 13px; font-size:11px; opacity:0; }
 .sem-menu-item.is-on .sem-menu-tick { opacity:1; }
 .sem-menu-empty { padding:8px; font-size:11px; color:var(--text-dim); }
+/* 互斥两端：**最多铺 10 行**，其余在菜单内部下滑（用户 2026-11-15：术语一多，弹层跟着长）。
+   行高 = 上下内边距 6+6 + 行高约 14 ⇒ 26px；外层 padding 4+4 ⇒ 多算 8px。
+   ⚠️ 改 `.sem-menu-item` 的内边距/字号时要连带改这里的行高，否则「十条」会变成 9 条或 11 条。 */
+.sem-menu.sem-menu-10 { max-height: calc(10 * 26px + 8px); }
+/* 另一端已选的术语：可见但不可点（⛔ 别直接过滤掉 —— 用户会以为术语丢了） */
+.sem-menu-item.is-disabled { opacity:.4; cursor:not-allowed; }
+.sem-menu-item.is-disabled:hover { background:transparent; }
+.sem-menu-item.is-disabled .sem-menu-tick { opacity:0; }
 
 /* ── 语义层「术语关系」工具条（2026-11-15）────────────────────────────
    搜索框 / 聚焦 chip / 跳数档位 / 孤立术语开关。全部走 token：
@@ -1584,3 +1599,98 @@ button, a, input, select, textarea, .btn { transition:all var(--transition); }
 }
 .semg-chk input { accent-color:var(--primary); cursor:pointer; }
 .semg-note { font-size:10px; color:var(--text-dim); }
+
+/* ── 语义层「改版历史」（2026-11-15 用户反馈「打开后不够显目，很难发现」）─────────────
+   两条一起改才叫显目：①右上角入口从 10px 小药丸 → 带图标的按钮（`.sem-rev-btn`）；
+   ②面板从「细边框白盒子」→ 左侧 3px 竖条 + 浅底标题行 + 版本数徽标。
+   🔴 **入口按钮⛔ 不上色**（2026-11-15 用户第二次拍板「不需要粉红色，要么 icon 蓝要么别加颜色」）：
+   它就是一颗普通工具按钮 —— 描边 + 中性底 + **蓝色小图标**，版本徽标走 `--primary-light`。
+   只有**面板**用粉红（`--hist` 四键）：暖色在这套色板里只此一处，一眼认出「这是另一层信息」；
+   ⛔ 别把粉色再带回按钮，也别染到别的组件。⚠️ 字压实心粉上时用 `--hist-on`，⛔ 别写死 #fff。 */
+.sem-rev-btn {
+  display:inline-flex; align-items:center; gap:4px; flex-shrink:0;
+  font-family:inherit; font-size:11px; font-weight:500; line-height:16px;
+  padding:3px 7px; border-radius:6px; cursor:pointer;
+  border:1px solid var(--border); background:var(--surface); color:var(--primary);
+  white-space:nowrap; user-select:none;
+  transition:border-color .15s, background .15s, color .15s;
+}
+.sem-rev-btn:hover { border-color:var(--primary); background:var(--primary-light); }
+.sem-rev-btn .sem-rev-ver {
+  font-size:9px; font-weight:700; line-height:14px; padding:0 5px; border-radius:9px;
+  /* 9px 小字必须够对比：浅底上用 `--primary-dark`（浅色 4.5:1），别用亮蓝（只有 3.0） */
+  background:var(--primary-light); color:var(--primary-dark);
+}
+.sem-rev-btn:hover .sem-rev-ver { background:var(--primary); color:var(--on-primary); }
+
+.sem-rev-panel {
+  margin:8px 0 4px; border:1px solid var(--border); border-left:3px solid var(--hist);
+  border-radius:8px; background:var(--hist-bg); font-size:11px;
+  box-shadow:0 2px 10px rgba(0,0,0,.06); overflow:hidden;
+}
+.sem-rev-head {
+  display:flex; align-items:center; gap:8px; padding:8px 12px;
+  background:var(--hist-bg-strong); border-bottom:1px solid var(--border);
+}
+.sem-rev-title {
+  display:inline-flex; align-items:center; gap:6px; flex-shrink:0;
+  font-size:12px; font-weight:600; color:var(--hist-text);
+}
+.sem-rev-count {
+  font-size:9px; font-weight:700; line-height:15px; padding:0 7px; border-radius:9px;
+  background:var(--hist); color:var(--hist-on); font-variant-numeric:tabular-nums;
+}
+.sem-rev-name {
+  min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  font-size:11px; font-weight:600; color:var(--text);
+}
+.sem-rev-hint { margin-left:auto; flex-shrink:0; font-size:10px; color:var(--text-muted); }
+.sem-rev-close {
+  border:none; background:none; color:var(--text-muted); cursor:pointer;
+  font-size:13px; line-height:1; padding:3px 5px; border-radius:4px; font-family:inherit;
+}
+.sem-rev-close:hover { background:var(--hist-bg-strong); color:var(--text); }
+.sem-rev-error { padding:7px 12px; border-bottom:1px solid var(--border); color:var(--danger); }
+.sem-rev-empty { padding:14px 12px; color:var(--text-dim); line-height:1.6; }
+.sem-rev-list { max-height:320px; overflow-y:auto; }
+.sem-rev-row {
+  padding:8px 12px; border-bottom:1px solid var(--border); transition:background .12s;
+}
+.sem-rev-line { display:flex; align-items:center; gap:8px; }
+/* 「改了什么」摘要行：比元信息更醒目一档（它是用户点开历史最想知道的那句） */
+.sem-rev-diff {
+  margin-top:3px; font-size:10px; line-height:1.45; color:var(--text-muted);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+/* `:last-of-type`（不是 `:last-child`）：下面还可能跟一颗「显示更早的 N 版」按钮，
+   用 :last-child 时最后一行与那颗按钮的 border 会叠成双线 */
+.sem-rev-row:last-of-type { border-bottom:none; }
+/* 「显示更早的 N 版」：只在历史超过一屏阈值时出现，⛔ 不做成主按钮（回滚入口比它重要） */
+.sem-rev-more {
+  display:block; width:100%; padding:6px 12px; font-family:inherit; font-size:10px;
+  border:none; border-top:1px solid var(--border); cursor:pointer;
+  background:var(--hist-bg-strong); color:var(--hist-text); text-align:center;
+}
+.sem-rev-more:hover { background:var(--hist); color:var(--hist-on); }
+.sem-rev-row:hover { background:var(--hist-bg-strong); }
+.sem-rev-ver {
+  flex-shrink:0; font-size:10px; font-weight:700; line-height:15px; padding:0 7px;
+  border-radius:9px; background:var(--hist-bg-strong); color:var(--hist-text);
+  font-variant-numeric:tabular-nums;
+}
+.sem-rev-act { flex-shrink:0; font-weight:600; color:var(--text); }
+.sem-rev-st { flex-shrink:0; font-size:10px; }
+.sem-rev-meta {
+  flex:1; min-width:0; font-size:9px; color:var(--text-dim);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.sem-rev-rollback {
+  flex-shrink:0; white-space:nowrap; font-family:inherit;
+  font-size:10px; padding:3px 9px; border-radius:5px; cursor:pointer;
+  border:1px solid var(--border); background:var(--surface); color:var(--text-muted);
+  transition:border-color .15s, color .15s;
+}
+.sem-rev-rollback:hover:not(:disabled) { border-color:var(--hist); color:var(--hist-text); }
+.sem-rev-rollback:disabled { cursor:progress; opacity:.6; }
+
+@media (max-width: 900px) { .sem-rev-hint { display:none; } }

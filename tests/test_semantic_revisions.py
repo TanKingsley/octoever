@@ -256,6 +256,41 @@ def test_new_entity_id_is_fixed_at_submission_time(store):
     assert R.current_snapshot("term", entity_id, TENANT)["name"] == "新术语"
 
 
+# ---- ⑪ 保留窗口：只留最近 8 版，待审那一条永不剪 ----
+
+
+def test_history_keeps_only_latest_eight_and_never_prunes_pending(store):
+    """用户 2026-11-15 拍板：最多保存 8 版，更久远的不必留。
+
+    ⚠️ 断言用 `R.MAX_KEPT` 而不是字面量 8 —— 改窗口只改一处。
+    🔴 待审那条即使掉出窗口也**不许删**：它是那条改动唯一的一份存档。
+    """
+    t = _add_term(store, definition="v0")
+    for i in range(1, 11):          # 新建 1 条 + 修改 10 条 = 11 次提交
+        _update(store, "term", t.id, definition=f"v{i}")
+
+    rows = R.list_revisions(TENANT, "term", t.id)
+    assert len(rows) == R.MAX_KEPT
+    assert rows[0]["payload"]["definition"] == "v10"     # 最新的在最前（id 倒序）
+    assert all(x["status"] == R.APPROVED for x in rows)
+
+    # 待审落在窗口内：照常保留，总数仍被压到 8
+    _set_review(True)
+    pend = _update(store, "term", t.id, definition="待审中")
+    assert pend["status"] == R.PENDING
+    assert len(R.list_revisions(TENANT, "term", t.id)) == R.MAX_KEPT
+
+    # 之后 admin 直接落地的 8 条把待审挤出窗口 ⇒ 仍不许删它（8 + 1）
+    for i in range(8):
+        payload = dict(R.current_snapshot("term", t.id, TENANT))
+        payload["definition"] = f"a{i}"
+        R.submit_change(store, kind="term", entity_id=t.id, action="update",
+                        payload=payload, actor="admin", actor_level=100)
+    rows = R.list_revisions(TENANT, "term", t.id)
+    assert pend["id"] in [x["id"] for x in rows]
+    assert len(rows) == R.MAX_KEPT + 1
+
+
 MUTATIONS = [
     ("A1 review 开也直接写正式表（草稿进了线上）",
      "src/octoever/semantic/revisions.py",
@@ -310,4 +345,18 @@ MUTATIONS = [
      "        row = _MODELS[kind](id=entity_id, tenant_id=tenant_id, created_at=datetime.now())\n",
      "        row = _MODELS[kind](id=new_entity_id(), tenant_id=tenant_id, created_at=datetime.now())\n",
      "tests/test_semantic_revisions.py::test_new_entity_id_is_fixed_at_submission_time"),
+
+    ("A10 剪枝连待审一起删（提交过的改动没人找得到）",
+     "src/octoever/semantic/revisions.py",
+     "    gone = [rid for rid, st in rows[MAX_KEPT:] if st != PENDING]\n",
+     "    gone = [rid for rid, st in rows[MAX_KEPT:]]  # 变异：连 pending 一起剪\n",
+     "tests/test_semantic_revisions.py::test_history_keeps_only_latest_eight_and_never_prunes_pending"),
+
+    # ⚠️ 锚点**必须带上一行**：两处 `_prune_safely(...)` 只差 4 个空格缩进，
+    # 用「8 空格 + 调用 + commit」当锚点会从 12 空格那条的**中间**匹配上（换错分支还照样红/绿）。
+    ("A11 落地后不剪枝（历史无限增长）",
+     "src/octoever/semantic/revisions.py",
+     "        row.reviewed_at = row.submitted_at\n        _prune_safely(session, tenant_id, kind, entity_id)\n",
+     "        row.reviewed_at = row.submitted_at\n",
+     "tests/test_semantic_revisions.py::test_history_keeps_only_latest_eight_and_never_prunes_pending"),
 ]

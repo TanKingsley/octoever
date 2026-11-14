@@ -3173,7 +3173,9 @@ app.component('semantic-item-form', {
               <span v-if="editing && revision && revision.pending" style="flex-shrink:0;font-size:9px;padding:1px 6px;border-radius:10px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e);font-weight:400" title="这条有一条改动在等审核；页面上显示的是正在生效的旧值">有待审改动</span>
               <!-- 右侧一组（历史键 + 收起）走 margin-left:auto，顺序即视觉顺序：先历史、后 ✕ -->
               <span style="margin-left:auto;display:flex;align-items:center;gap:4px;flex-shrink:0">
-                <span v-if="editing && revision && revision.version" @click.stop="$emit('history')" style="cursor:pointer;font-size:10px;font-weight:400;color:var(--primary);padding:2px 8px;border:1px solid var(--primary);border-radius:10px;background:var(--surface);white-space:nowrap;user-select:none" title="查看改版历史，可回滚到某一版">历史 · r{{ revision.version }}</span>
+                <!-- 入口**始终在**（编辑态）：没有历史时也点得开，面板里写「这条还没有历史」——
+                     藏起来等于让人永远发现不了这个功能（用户反馈「不够显目」）。 -->
+                <button v-if="editing" @click.stop="$emit('history')" class="sem-rev-btn" :title="(revision && revision.version) ? ('查看改版历史（最新 r'+revision.version+'），可回滚到任意一版') : '查看改版历史（这条还没有历史）'"><span class="icon-12" v-html="Icons.history"></span><span v-if="revision && revision.version" class="sem-rev-ver">r{{ revision.version }}</span></button>
                 <span @click.stop="$emit('close')" style="cursor:pointer;font-size:14px;line-height:1;color:var(--text-dim);padding:2px 5px;user-select:none" title="收起">✕</span>
               </span>
             </div>
@@ -3337,6 +3339,10 @@ app.component('semantic-modal', {
     /* 互斥约束（语义层 ②）：`exc` 是新增草稿（两端术语 id + 一句原因）。
        🔴 原因会**逐字进提示词**，所以占位文案要写「什么时候会混」而不是「打个备注」。 */
     exc:{a:'',b:'',reason:''}, excBusy:false, excErr:'',
+    /* 互斥两端的选择器（自绘，同 `.sem-pick`）：`excPick` = '' | 'a' | 'b' 表示哪一格开着。
+       ⛔ 别退回原生 `<select>` —— 它的系统控件自带**灰底**（用户 2026-11-15 又报了一次
+       「底部不要灰色」），且弹层高度由系统决定、无法只铺十行。 */
+    excPick:'', excPos:{top:0,left:0,width:0},
     /* 术语关系图（语义层 ③）：数据只从 `GET /semantic/graph` 取（⛔ 不在前端拿 terms 自己拼边 ——
        悬挂父/悬挂互斥的归一规则在服务端，前端再拼一份就是第二套口径）。
        ECharts 实例放 `this._graphChart`（非响应式），⛔ 别放进 data：代理对象会让 setOption 变慢。
@@ -3369,11 +3375,11 @@ app.component('semantic-modal', {
        `reviewOn` = 本空间开了口径审核（GET /semantic 下发）⇒ 保存按钮写「提交审核」；
        `pendingN` = 待审条数（同上；⚠️ 关掉审核后**存量待审仍在**，计数照报）；
        `saveNotice` = **页内**提示（⛔ 不用 toast：「保存了但没生效」是这一屏最容易被误解的一句话）；
-       `rev` = 历史面板（编辑表单里的「历史 · rN」打开，含回滚）；
+       `rev` = 历史面板（编辑表单里的「改版历史」按钮打开，含回滚）；
        `revInfo` = 当前编辑条目的 `{version, pending}`，标题行那两个标记读它；
        `pend` = 待审核面板（工具条「待审核 N」，仅 `semantic_review` 权限可见）。 */
     reviewOn:false, pendingN:0, saveNotice:'', reviewBusy:false,
-    rev:{open:false,name:'',items:[],loading:false,error:'',busy:0},
+    rev:{open:false,name:'',items:[],loading:false,error:'',busy:0,showAll:false},
     revInfo:{version:0,pending:false},
     pend:{open:false,items:[],loading:false,error:'',notes:{},errId:0,busy:0},
     // 责任人候选（本空间用户）。**只是候选项**：⛔ 不校验、不拦手填 —— 责任人允许是部门/小组。
@@ -3463,7 +3469,7 @@ app.component('semantic-modal', {
       finally { this.loading=false; this.loadPacks(); this.loadOwners(); }
     },
     heat(id) { const n= (this.stats||{})[id]||0; const f=(c)=>'<span class="sem-heat">'+Array(c).fill(Icons.flame).join('')+'</span>'; if(n>=20)return f(3); if(n>=10)return f(2); if(n>=5)return f(1); return ''; },
-    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this._folderToCat(this.selectedFolder),parent_id:'',expr:'',default_table:'',default_filter:'',source_kind:'table',sql_text:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.sqlPreview=null; this.sqlPreviewError=''; this.editing=null; this.showForm=false; this.saveError=''; this.revInfo={version:0,pending:false}; this.rev={open:false,name:'',items:[],loading:false,error:'',busy:0}; this.aiDraftInfo=null; this.aiFilled={}; },
+    resetForm() { this.form={name:'',aliases:'',definition:'',sql_fragment:'',tags:'',category:this._folderToCat(this.selectedFolder),parent_id:'',expr:'',default_table:'',default_filter:'',source_kind:'table',sql_text:'',format:'',target:'',published:true,time_column:'',group_columns:[],visible_roles:[],owner:'',version:'',from_col:'',to_col:'',join_type:'LEFT JOIN',description:''}; this.sqlPreview=null; this.sqlPreviewError=''; this.editing=null; this.showForm=false; this.saveError=''; this.revInfo={version:0,pending:false}; this.rev={open:false,name:'',items:[],loading:false,error:'',busy:0,showAll:false}; this.aiDraftInfo=null; this.aiFilled={}; },
     selectFolder(f) { this.selectedFolder=f; this.resetForm(); this.showSuggest=false; this.suggestions=[]; this.selectedItems=[]; this.batchMode=false; },
     /* 「未分组」伪分组 ↔ 真实 `category` 的唯一换算处。⛔ 别把哨兵值发给后端
        （否则库里会多出一个叫 `__ungrouped__` 的分组，而且它会出现在每个空间里）。 */
@@ -3521,9 +3527,14 @@ app.component('semantic-modal', {
     parentName(id) { const t = (this.sdata.terms || []).find(x => x.id === id); return t ? t.name : '（上级已删除）'; },
     toggleEdit(item) {
       const same = this.showForm && this.editing && this.editing.id === item.id;
-      if (same) { this.showForm = false; this.editing = null; } else { this.openEdit(item); }
+      // 🔴 收起编辑卡**只有一条路**：必须经 closeForm()。此前这里手写 `showForm=false`，
+      // 漏了 `rev.open` ⇒ 点同一条目收起卡片后，上方粉色历史面板还挂着（用户 2026-11-15 报的）。
+      if (same) { this.closeForm(); } else { this.openEdit(item); }
     },
-    closeForm() { this.showForm = false; this.editing = null; },
+    // 🔴 关掉编辑卡必须连带收起改版历史：面板在**列表上方**、卡片在下面，编辑区都收了
+    // 还留一块粉色历史，看起来像「点了历史之后关不掉」（用户 2026-11-15 报的）。
+    // 模板侧另有一道闸：面板 `v-if` 同时要求 `showForm`，将来新增折叠路径也漏不了。
+    closeForm() { this.showForm = false; this.editing = null; this.rev.open = false; },
     // 左栏宽度：拖动分隔条调整（120~420），双击复位；记住上次宽度（纯界面偏好）
     startFolderDrag(e) {
       if (!e || e.button !== 0) return;
@@ -3551,10 +3562,11 @@ app.component('semantic-modal', {
     // ── 审核 / 历史 / 回滚（O-7 后半 + O-8） ───────────────────────────────────────────────────────
     editKind() { return this.editing ? this.editing.type : (this.tab==='terms'?'term':this.tab==='metrics'?'metric':'relation'); },
     async loadRevisions(kind, id) {
-      /* 标题行的「历史 · rN」与「有待审改动」都读这份。读不到 ⇒ 两个标记都不显示
+      /* 标题行的「改版历史」按钮与「有待审改动」都读这份。读不到 ⇒ 两个标记都不显示
          （⛔ 不弹错：它们只是辅助信息，别让审核面挂了拖垮保存）。
          `rev.key` 是请求竞态闸：快速切条目时，晚到的那份不能覆盖当前条目的历史。 */
       const key = kind+':'+id;
+      if (this.rev.key !== key) this.rev.showAll = false;   // 换条目 ⇒ 折叠回「最新 8 版」
       this.rev.key = key; this.rev.loading = true;
       try {
         const r = await fetch('/api/v1/semantic/revisions?kind='+kind+'&entity_id='+encodeURIComponent(id));
@@ -3568,7 +3580,12 @@ app.component('semantic-modal', {
         this.revInfo = {version:v, pending:pending};
       } catch(e) {
         if (this.rev.key !== key) return;
+        /* 🔴 拉不到必须**说出来**：原先静默清成空列表 ⇒ 面板显示「这条还没有历史」，
+           与「历史上真的没有」长得一模一样（用户 2026-11-15 报「看不到历史记录」时，
+           这条路径正好也会给出同样的画面）。⚠️ 标题行的 rN/待审标记仍按「读不到」处理，
+           这里只影响打开着的面板。 */
         this.rev.items = []; this.revInfo = {version:0,pending:false};
+        this.rev.error = '加载改版历史失败（' + ((e && e.message) || e) + '）——这不代表没有历史，请刷新重试';
       } finally { if (this.rev.key === key) this.rev.loading = false; }
     },
     // 面板渲染在弹层正文**顶部**，而「历史」键在第 N 张卡片的表单上 ⇒ 不滚过去就是「点了没反应」
@@ -3669,6 +3686,70 @@ app.component('semantic-modal', {
     revActionLabel(a) { return {create:'新增',update:'修改',delete:'删除'}[a] || a; },
     revStatusLabel(s) { return {approved:'已生效',pending:'待审核',rejected:'已驳回',superseded:'已被新提交取代'}[s] || s; },
     revStatusColor(s) { return s==='approved' ? 'var(--success)' : s==='pending' ? 'var(--warning-text,#92400e)' : s==='rejected' ? 'var(--danger)' : 'var(--text-dim)'; },
+    // 来源：`ui` / `import` / `rollback` 之外还有脚本写的 `ai-bulk`、`seed` ⇒ 别把未知来源
+    // 一律说成「界面」（那会让用户以为是人手改的）。未知来源原样显示，别吞。
+    revSourceLabel(s) {
+      if (!s) return '界面';
+      return {ui:'界面', import:'导入', rollback:'回滚', 'ai-bulk':'AI 批量','seed':'预置数据'}[s] || s;
+    },
+    // ── 「这一版到底改了什么」────────────────────────────────────────────────────────────────────
+    // 后端一直在下发 `payload`（新版全量快照）+ `before`（旧版快照）⇒ **不需要新接口**，
+    // 在界面上把两份快照按同一份字段白名单比一遍即可。字段顺序 = 阅读优先级（⛔ 别用后端列顺序）。
+    revFieldLabels(kind) {
+      // 字段名/中文与后端 `revisions._FIELD_LABELS` 对齐（同一件事别两套说法）
+      if (kind === 'metric') return [['name','名称'],['aliases','别名'],['expr','表达式'],['source_kind','口径类型'],['sql_text','SQL 口径'],['default_table','默认表'],['default_filter','默认过滤'],['time_column','时间列'],['group_columns','分组列'],['format','格式'],['target','目标值'],['category','分组'],['definition','定义'],['published','发布'],['visible_roles','可见角色'],['owner','负责人'],['version','口径版本']];
+      if (kind === 'relation') return [['from_col','起点列'],['to_col','终点列'],['join_type','关联方式'],['description','说明']];
+      return [['name','名称'],['aliases','别名'],['definition','定义'],['sql_fragment','SQL 片段'],['tags','标签'],['category','分组'],['parent_id','上级术语']];
+    },
+    // null / "" / 缺失一律读成空（与后端 `_EMPTY_AS_NULL` 同口径）；数组按内容比，别比引用
+    _revVal(v) {
+      if (v == null) return '';
+      if (Array.isArray(v)) return JSON.stringify(v);
+      if (typeof v === 'boolean') return v ? '是' : '否';
+      return String(v);
+    },
+    _revChanged(x) {
+      const b = x.before || {}, p = x.payload || {};
+      // 🔴 `payload` **不一定是全量**：导入 / AI 批量刷新只写它动过的那几列，`_apply()` 也只
+      // `setattr` 存在的键 ⇒ 只比 payload 里**有**的字段。缺键 = 本次没提交，≠ 清空；
+      // 拿缺键当空串比，会把「AI 改了两列」显示成「删掉了七列」（实测 ai-bulk 行就是这样）。
+      return this.revFieldLabels(x.entity_kind).filter((f) =>
+        Object.prototype.hasOwnProperty.call(p, f[0]) &&
+        this._revVal(b[f[0]]) !== this._revVal(p[f[0]]));
+    },
+    // 默认只铺最近 3 版（2026-11-15 用户定的），点「显示更早」再看全部 —— 后端只保留
+    // 最近 8 版（`revisions.MAX_KEPT`），所以这里最多展开到 8 条。
+    revShown() { return this.rev.showAll ? this.rev.items : this.rev.items.slice(0, 3); },
+    revChange(x) {
+      const pre = x.status === 'pending' ? '拟' : (x.status === 'rejected' ? '被驳回的' : '');
+      if (x.action === 'create') {
+        const set = this.revFieldLabels(x.entity_kind).filter((f) => this._revVal((x.payload||{})[f[0]]) !== '');
+        if (!set.length) return pre + '新增（全部字段为空）';
+        return pre + '新增：' + set.slice(0,4).map(f=>f[1]).join('、') + (set.length>4 ? ' 等 '+set.length+' 项' : '');
+      }
+      if (x.action === 'delete') return pre + '删除整条（仍可回滚恢复）';
+      const ch = this._revChanged(x);
+      if (!ch.length) return '无字段变化（提交内容与当时生效的一致）';
+      return pre + '改动 ' + ch.length + ' 项：' + ch.slice(0,4).map(f=>f[1]).join('、') + (ch.length>4 ? ' 等' : '');
+    },
+    // 快照里的 `parent_id` 存的是术语 id（8 位随机串）⇒ 界面上要翻成名字，否则提示里是一串乱码
+    _revShow(k, v) {
+      if (k === 'parent_id') { const id = this._revVal(v); return id ? this.parentName(id) : '（顶层）'; }
+      return this._revVal(v);
+    },
+    // 悬停看改前 → 改后（截断，整份快照不适合铺在行里）
+    revDiffTip(x) {
+      const b = x.before || {}, p = x.payload || {};
+      const cut = (s) => { s = String(s || '').replace(/\s+/g,' ').trim(); return s ? (s.length>60 ? s.slice(0,60)+'…' : s) : '（空）'; };
+      if (x.action === 'create') {
+        const set = this.revFieldLabels(x.entity_kind).filter((f) => this._revVal(p[f[0]]) !== '');
+        return set.length ? set.slice(0,4).map(f => f[1]+'：'+cut(this._revShow(f[0], p[f[0]]))).join('\n') : '新增了一条空记录';
+      }
+      if (x.action === 'delete') return '整条被删除；点「回滚到此版本」可把原值写回来（历史不会被改写）。';
+      const ch = this._revChanged(x);
+      if (!ch.length) return '字段值与当时生效的一致（可能只改了提交备注/审核理由）';
+      return ch.slice(0,5).map(f => f[1]+'：'+cut(this._revShow(f[0], b[f[0]]))+' → '+cut(this._revShow(f[0], p[f[0]]))).join('\n');
+    },
     pendKindLabel(k) { return {term:'术语',metric:'指标',relation:'表关联'}[k] || k; },
     /* 待审行的标题/摘要：**删除**那条的 `payload` 是空对象（内容在 `before` 里），
        所以两处都要 `payload → before → current` 依次回落，否则删一条术语会显示成「（无名称）」。 */
@@ -4061,6 +4142,63 @@ app.component('semantic-modal', {
         .catch(e => { this.excErr='删除失败：'+((e&&e.message)||e); })
         .finally(() => { this.excBusy=false; });
     },
+    /* 互斥两端的选择器：自绘触发器 + teleport 菜单（与「上级术语」同一套 `.sem-pick`）。
+       理由同上：原生 select 的系统灰底/系统弹层怎么调都不像旁边的 input，且弹层高度不可控。
+       菜单最多铺 10 行（CSS `.sem-menu`），超出**菜单内部滚动**，⛔ 不是把整张列表往下撑。 */
+    excPickLabel(which) {
+      const id = this.exc[which];
+      const t = (this.sdata.terms || []).find(x => x.id === id);
+      if (t) return (t.category ? t.category + ' · ' : '') + (t.name || '（未命名）');
+      return which === 'a' ? '选择一端术语…' : '选择另一端术语…';
+    },
+    toggleExcPicker(which) {
+      if (this.excPick === which) { this.excPick = ''; return; }
+      this.openExcPicker(which);
+    },
+    openExcPicker(which) {
+      const el = this.$refs[which === 'a' ? 'excATrigger' : 'excBTrigger'];
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      this.excPos = { top: r.bottom + 4, left: r.left, width: Math.max(r.width, 220) };
+      this.excPick = which;
+      // 菜单高度要等它渲染出来才知道 ⇒ 下一帧再决定往上开还是往下开
+      this.$nextTick(() => this._placeExcMenu(which));
+    },
+    _placeExcMenu(which) {
+      const pop = this.$refs.excPop;
+      const el = this.$refs[which === 'a' ? 'excATrigger' : 'excBTrigger'];
+      if (!pop || !el) return;
+      const r = el.getBoundingClientRect();
+      const h = pop.offsetHeight;
+      let top = r.bottom + 4;
+      if (top + h > window.innerHeight - 8 && r.top - h - 4 >= 8) top = r.top - h - 4;
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - this.excPos.width - 8));
+      this.excPos = { top, left, width: this.excPos.width };
+    },
+    /* 另一端已选的术语不可选（与服务端口径一致）—— 在**选的时候**就挡，⛔ 别等保存才报错。 */
+    pickExcTerm(id) {
+      const which = this.excPick;
+      if (!which) return;
+      const other = which === 'a' ? this.exc.b : this.exc.a;
+      if (id && id === other) return;
+      this.exc[which] = id;
+      this.excPick = '';
+      this.excErr = '';
+    },
+    _onExcDocDown(e) {
+      if (!this.excPick) return;
+      const t = e.target;
+      if (t && t.closest && t.closest('.sem-pick')) return;   // 触发器自己 toggle
+      const pop = this.$refs.excPop;
+      if (pop && pop.contains(t)) return;
+      this.excPick = '';
+    },
+    _onExcKey(e) { if (e.key === 'Escape' && this.excPick) this.excPick = ''; },
+    _onExcScroll(e) {
+      const pop = this.$refs.excPop;
+      if (pop && pop.contains(e.target)) return;             // 菜单自己滚动不算
+      if (this.excPick) this.excPick = '';
+    },
     // ── 术语图谱（语义层 ③）────────────────────────────────────────────────
     disposeGraph() {
       if (this._graphRO) { this._graphRO.disconnect(); this._graphRO = null; }
@@ -4221,7 +4359,18 @@ app.component('semantic-modal', {
       }).catch(() => { this.graph.error = '图表库加载失败（echarts.min.js）'; });
     },
   },
-  mounted() { this.load(); },
+  mounted() {
+    this.load();
+    // 互斥选择器的收起：点外面 / Esc / 页面滚动（与「上级术语」同一套；菜单自身滚动不算）
+    document.addEventListener('mousedown', this._onExcDocDown, true);
+    document.addEventListener('keydown', this._onExcKey);
+    document.addEventListener('scroll', this._onExcScroll, true);
+  },
+  unmounted() {
+    document.removeEventListener('mousedown', this._onExcDocDown, true);
+    document.removeEventListener('keydown', this._onExcKey);
+    document.removeEventListener('scroll', this._onExcScroll, true);
+  },
   watch: {
     open(v) {
       if(v){this.load();this.resetForm();this.selectedFolder='';}
@@ -4347,25 +4496,38 @@ app.component('semantic-modal', {
         </div>
       </div>
     </div>
-    <!-- 改版历史（O-8）：编辑表单标题上的「历史 · rN」打开。回滚 = 追加一版，历史不删 -->
-    <div v-if="rev.open" class="sem-rev-panel" style="margin:4px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:11px">
-      <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border)">
-        <span style="font-weight:600">改版历史</span>
-        <span style="color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ rev.name }}</span>
-        <span style="margin-left:auto;font-size:10px;color:var(--text-dim)">回滚 = 追加一版，历史不删</span>
-        <button @click="rev.open=false" style="border:none;background:none;color:var(--text-dim);cursor:pointer;font-size:13px">✕</button>
+    <!-- 改版历史（O-8）：编辑表单标题上的「改版历史」按钮打开。回滚 = 追加一版，历史不删。
+         🔴 用户反馈「打开后这块不够显目，很难发现」⇒ 入口从小药丸改成带图标的按钮，面板改成
+         左侧主色竖条 + 主色浅底标题行 + 版本数徽标（样式见 app.css 的 .sem-rev-*，⛔ 别再退回无框线）。 -->
+    <!-- 🔴 showForm 是硬闸：历史只属于**当前展开的编辑卡**，卡片一收面板立即消失
+         （用户 2026-11-15 报「折叠后改版历史卡片还在」）。⛔ 只判 rev.open 会让任何
+         漏调 closeForm 的新折叠路径重新长回这个 bug。 -->
+    <div v-if="rev.open && showForm" class="sem-rev-panel">
+      <div class="sem-rev-head">
+        <span class="sem-rev-title"><span class="icon-14" v-html="Icons.history"></span>改版历史<span class="sem-rev-count">{{ rev.loading ? '…' : (rev.items.length + ' 版') }}</span></span>
+        <span v-if="rev.name" class="sem-rev-name" :title="rev.name">{{ rev.name }}</span>
+        <span class="sem-rev-hint">回滚 = 追加一版，历史不删</span>
+        <button class="sem-rev-close" @click="rev.open=false" title="收起改版历史">✕</button>
       </div>
-      <div v-if="rev.error" style="padding:7px 10px;border-bottom:1px solid var(--border);color:var(--danger)">{{ rev.error }}</div>
+      <div v-if="rev.error" class="sem-rev-error">{{ rev.error }}</div>
       <div v-if="rev.loading" style="padding:14px;text-align:center"><span class="spinner"></span></div>
-      <div v-else-if="!rev.items.length" style="padding:12px;color:var(--text-dim)">没有历史记录（这条还没改过）</div>
-      <div v-else style="max-height:240px;overflow-y:auto">
-        <div v-for="x in rev.items" :key="x.id" style="display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--border)">
-          <span style="font-size:9px;color:var(--text-dim);font-weight:600;flex-shrink:0">r{{ x.version }}</span>
-          <span style="flex-shrink:0">{{ revActionLabel(x.action) }}</span>
-          <span :style="{flexShrink:0,color:revStatusColor(x.status)}">{{ revStatusLabel(x.status) }}</span>
-          <span style="font-size:9px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">{{ x.source==='import' ? '导入' : (x.source==='rollback' ? '回滚' : '界面') }} · {{ x.submitted_by || '—' }} · {{ x.submitted_at || '' }}<template v-if="x.review_note"> · 理由：{{ x.review_note }}</template></span>
-          <button v-if="x.status==='approved'" @click="rollbackRev(x)" :disabled="rev.busy===x.id" style="font-size:10px;padding:3px 8px;border:1px solid var(--border);border-radius:5px;background:none;color:var(--text-muted);cursor:pointer;flex-shrink:0;white-space:nowrap">回滚到此版本</button>
+      <div v-else-if="!rev.items.length && !rev.error" class="sem-rev-empty">这条还没有历史：第一次保存 / 导入 / 回滚之后，这里会逐版列出来，可随时回滚。</div>
+      <div v-else-if="rev.items.length" class="sem-rev-list">
+        <!-- 每行两行：上行是元信息，下行是「这一版改了什么」（revision 本就带 before/payload，
+             界面直接比；⛔ 别再加一个 diff 接口）。下行悬停给改前 → 改后。
+             🔴 payload **不一定是全量**（导入 / AI 批量只写动过的列）⇒ 只比 payload 里有的键，
+             见 revChanged 的注释；拿缺键当空串比会把「改两列」说成「删七列」。 -->
+        <div v-for="x in revShown()" :key="x.id" class="sem-rev-row">
+          <div class="sem-rev-line">
+            <span class="sem-rev-ver">r{{ x.version }}</span>
+            <span class="sem-rev-act">{{ revActionLabel(x.action) }}</span>
+            <span class="sem-rev-st" :style="{color:revStatusColor(x.status)}">{{ revStatusLabel(x.status) }}</span>
+            <span class="sem-rev-meta">{{ revSourceLabel(x.source) }}<template v-if="x.submitted_by && x.submitted_by!==x.source"> · {{ x.submitted_by }}</template> · {{ x.submitted_at || '' }}<template v-if="x.review_note"> · 理由：{{ x.review_note }}</template></span>
+            <button v-if="x.status==='approved'" class="sem-rev-rollback" @click="rollbackRev(x)" :disabled="rev.busy===x.id">回滚到此版本</button>
+          </div>
+          <div class="sem-rev-diff" :title="revDiffTip(x)">{{ revChange(x) }}</div>
         </div>
+        <button v-if="rev.items.length>3 && !rev.showAll" class="sem-rev-more" @click="rev.showAll=true">显示更早的 {{ rev.items.length-3 }} 版（共 {{ rev.items.length }} 版）</button>
       </div>
     </div>
     <div v-if="loading" style="text-align:center;padding:40px"><span class="spinner"></span> 加载中...</div>
@@ -4498,7 +4660,7 @@ app.component('semantic-modal', {
         <!-- 编辑表单 -->
         <div v-if="showForm" style="background:var(--bg);border:1px solid var(--primary);border-radius:10px;padding:12px;flex-shrink:0">
           <!-- 与 semantic-item-form 标题行同一口径（⛔ 不用 float:right，见那边的注释） -->
-          <div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--primary);margin-bottom:8px"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ editing?'编辑':'添加' }}关联</span><span v-if="editing && revInfo.pending" style="flex-shrink:0;font-size:9px;padding:1px 6px;border-radius:10px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e);font-weight:400" title="这条关联有一条改动在等审核；表单里显示的是正在生效的旧值">有待审改动</span><span style="margin-left:auto;display:flex;align-items:center;gap:4px;flex-shrink:0"><span v-if="editing && revInfo.version" @click.stop="openHistory()" style="cursor:pointer;font-size:10px;font-weight:400;color:var(--primary);padding:2px 8px;border:1px solid var(--primary);border-radius:10px;background:var(--surface);white-space:nowrap;user-select:none" title="查看改版历史，可回滚到某一版">历史 · r{{ revInfo.version }}</span></span></div>
+          <div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--primary);margin-bottom:8px"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ editing?'编辑':'添加' }}关联</span><span v-if="editing && revInfo.pending" style="flex-shrink:0;font-size:9px;padding:1px 6px;border-radius:10px;background:var(--warning-bg,#fef3c7);color:var(--warning-text,#92400e);font-weight:400" title="这条关联有一条改动在等审核；表单里显示的是正在生效的旧值">有待审改动</span><span style="margin-left:auto;display:flex;align-items:center;gap:4px;flex-shrink:0"><button v-if="editing" @click.stop="openHistory()" class="sem-rev-btn" :title="revInfo.version ? ('查看改版历史（最新 r'+revInfo.version+'），可回滚到任意一版') : '查看改版历史（这条还没有历史）'"><span class="icon-12" v-html="Icons.history"></span><span v-if="revInfo.version" class="sem-rev-ver">r{{ revInfo.version }}</span></button></span></div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <input v-model="form.from_col" placeholder="来源列: orders.user_id" style="flex:1;min-width:150px;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;background:var(--surface);color:var(--text);outline:none">
             <select v-model="form.join_type" style="width:90px;padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:11px;background:var(--surface);color:var(--text);outline:none;flex-shrink:0"><option>LEFT JOIN</option><option>INNER JOIN</option></select>
@@ -4520,16 +4682,21 @@ app.component('semantic-modal', {
         <!-- 新增：两端各一个下拉 + 一句原因。原因会逐字进提示词，占位文案要写「什么时候会混」 -->
         <div style="background:var(--bg);border:1px solid var(--primary);border-radius:10px;padding:12px;flex-shrink:0;display:flex;flex-direction:column;gap:8px">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <select v-model="exc.a" style="flex:1;min-width:130px;padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:11px;background:var(--surface);color:var(--text);outline:none">
-              <option value="">选择一端术语…</option>
-              <option v-for="t in termOptions" :key="'ea'+t.id" :value="t.id" :disabled="t.id===exc.b">{{ t.category ? t.category + ' · ' : '' }}{{ t.name }}</option>
-            </select>
+            <!-- ⛔ 不用原生 select：系统控件自带灰底 + 弹层高度不可控（用户 2026-11-15 报
+                 「术语越来越多」「底部不要灰色」）。自绘 sem-pick + teleport 菜单，
+                 菜单最多铺 10 行，其余在菜单内部下滑。 -->
+            <button type="button" ref="excATrigger" class="sem-pick" :class="{'is-open': excPick==='a'}" style="flex:1 1 0;min-width:130px" title="一端术语（按分组排列）" @click="toggleExcPicker('a')">{{ excPickLabel('a') }}</button>
             <span style="color:var(--text-dim);font-size:12px;flex-shrink:0">×</span>
-            <select v-model="exc.b" style="flex:1;min-width:130px;padding:7px 8px;border:1px solid var(--border);border-radius:6px;font-size:11px;background:var(--surface);color:var(--text);outline:none">
-              <option value="">选择另一端术语…</option>
-              <option v-for="t in termOptions" :key="'eb'+t.id" :value="t.id" :disabled="t.id===exc.a">{{ t.category ? t.category + ' · ' : '' }}{{ t.name }}</option>
-            </select>
+            <button type="button" ref="excBTrigger" class="sem-pick" :class="{'is-open': excPick==='b'}" style="flex:1 1 0;min-width:130px" title="另一端术语（按分组排列）" @click="toggleExcPicker('b')">{{ excPickLabel('b') }}</button>
           </div>
+          <teleport to="body">
+            <div v-if="excPick" ref="excPop" class="sem-menu sem-menu-10" :style="{left:excPos.left+'px',top:excPos.top+'px',width:excPos.width+'px'}" @mousedown.stop>
+              <div v-for="t in termOptions" :key="'ex-'+excPick+'-'+t.id" class="sem-menu-item" :class="{'is-on': exc[excPick]===t.id, 'is-disabled': (excPick==='a' ? exc.b : exc.a)===t.id}" :title="(excPick==='a' ? exc.b : exc.a)===t.id ? '另一端已经选了它 —— 不能和自己互斥' : t.name" @click="pickExcTerm(t.id)">
+                <span class="sem-menu-tick">✓</span>{{ t.category ? t.category + ' · ' : '' }}{{ t.name }}
+              </div>
+              <div v-if="!termOptions.length" class="sem-menu-empty">还没有业务术语 —— 先在「业务术语」tab 里建至少两条</div>
+            </div>
+          </teleport>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <input v-model="exc.reason" maxlength="256" @keydown.enter.prevent="addExclusion" placeholder="一句原因：什么时候两者会被混起来、为什么不能合并（会写进提示词）" style="flex:1;min-width:200px;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:11px;background:var(--surface);color:var(--text);outline:none">
             <button @click="addExclusion" :disabled="excBusy || !exc.a || !exc.b" class="btn btn-sm btn-primary" style="flex-shrink:0">{{ excBusy ? '保存中…' : '添加互斥' }}</button>

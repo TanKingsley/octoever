@@ -256,6 +256,46 @@ def _insert(session, *, tenant_id, kind, entity_id, action, status, payload, bef
     return row
 
 
+#: 每条实体**最多保留**的版本条数（2026-11-15 用户拍板：只留最近 8 版，更久远的不必保存）。
+#: 保留窗口是**滑动**的：再来一次编辑，最老那条被清掉、最新那条进来。
+MAX_KEPT = 8
+
+
+def _prune(session, tenant_id: str, kind: str, entity_id: str) -> int:
+    """把该实体超出 `MAX_KEPT` 的旧版本删掉，返回删掉的条数。
+
+    🔴 **`pending` 一律不删**：它是那条待审改动**唯一**的一份存档（正式三表里没有草稿），
+    删了就等于「有人提交过、但没人再找得到」。所以实体的实际条数可能是 8 + 未审条数。
+
+    ⚠️ 版本号 `rN` 是**当前保留窗口内的名次**（`version_of()` 数的是现存 approved 行），
+    不是「累计编辑次数」—— 剪枝之后它会回落到 1..8。要累计次数只能另存一列，本批不做。
+    """
+    rows = session.query(SemanticRevision.id, SemanticRevision.status).filter(
+        SemanticRevision.tenant_id == tenant_id,
+        SemanticRevision.entity_kind == kind,
+        SemanticRevision.entity_id == entity_id,
+    ).order_by(SemanticRevision.id.desc()).all()
+    if len(rows) <= MAX_KEPT:
+        return 0
+    gone = [rid for rid, st in rows[MAX_KEPT:] if st != PENDING]
+    if gone:
+        session.query(SemanticRevision).filter(
+            SemanticRevision.id.in_(gone)
+        ).delete(synchronize_session=False)
+    return len(gone)
+
+
+def _prune_safely(session, tenant_id: str, kind: str, entity_id: str) -> None:
+    """剪枝是**附带收益**，失败不许让保存/审核失败（与历史写入同一条 fail-soft 口径）。"""
+    if kind not in KINDS:
+        return
+    try:
+        session.flush()
+        _prune(session, tenant_id, kind, entity_id)
+    except Exception:
+        logger.warning("语义层历史剪枝失败（不影响保存）", exc_info=True)
+
+
 def _supersede_pending(session, tenant_id, kind, entity_id, keep_id=None) -> int:
     """同一实体的旧待审自动让位（判据⑦）。
 
@@ -358,6 +398,9 @@ _FIELD_LABELS = {
     "format": "格式", "target": "目标值", "published": "发布", "visible_roles": "可见角色",
     "owner": "负责人", "version": "口径版本", "from_col": "起点列", "to_col": "终点列",
     "join_type": "关联方式", "description": "说明",
+    # 层级（③）与 SQL 型指标：漏了只会让审计日志里出现英文键，不报错 —— 补上，
+    # 前端 `revFieldLabels()` 用的是同一套中文（两处别各说各的）。
+    "parent_id": "上级术语", "source_kind": "口径类型", "sql_text": "SQL 口径",
 }
 
 
@@ -497,6 +540,7 @@ def submit_change(store, *, kind: str, entity_id: str, action: str, payload: dic
                 action=action, status=PENDING, payload=payload, before=before,
                 source=source, note=note, batch_id=batch_id, actor=actor,
             )
+            _prune_safely(session, tenant_id, kind, entity_id)
             session.commit()
             return _row_to_dict(row)
         except Exception:
@@ -527,6 +571,7 @@ def submit_change(store, *, kind: str, entity_id: str, action: str, payload: dic
         )
         row.reviewed_by = actor or ""
         row.reviewed_at = row.submitted_at
+        _prune_safely(session, tenant_id, kind, entity_id)
         session.commit()
         return _row_to_dict(row)
     except Exception:
@@ -573,6 +618,7 @@ def approve(store, revision_id: int, reviewer: str = "") -> dict:
         row.status = APPROVED
         row.reviewed_by = reviewer or ""
         row.reviewed_at = datetime.now()
+        _prune_safely(session, tenant_id, kind, row.entity_id)
         session.commit()
         result = _row_to_dict(row)
     except Exception:
