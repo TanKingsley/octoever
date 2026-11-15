@@ -75,6 +75,7 @@ NODE_TYPES: tuple[NodeType, ...] = (
     NodeType("account", "账户", "violet", "account:", "text"),
     NodeType("card", "银行卡", "cyan", "card:", "text"),
     NodeType("case", "案件", "green", "case:", "raw"),
+    NodeType("case_type", "案件类型", "indigo", "case_type:", "text"),
     NodeType("device", "设备", "slate", "device:", "text"),
     NodeType("police", "民警", "teal", "police:", "raw"),
 )
@@ -130,6 +131,9 @@ EDGE_KINDS: tuple[EdgeKind, ...] = (
     EdgeKind("involved_case", "涉案",
              frozenset({"suspect", "victim", "account", "device"}),
              frozenset({"case"}), True, {}, True, "green"),
+    # 类型是**案件的属性**，不是一层新的实体：`advances_depth=False`，⛔ 不消耗跳数。
+    EdgeKind("case_of_type", "案件类型", frozenset({"case"}),
+             frozenset({"case_type"}), True, {}, False, "indigo"),
     EdgeKind("same_case", "同案关系", frozenset({"suspect"}),
              frozenset({"suspect"}), False, {"confidence": "max"}, True, "amber"),
     EdgeKind("reports", "报案", frozenset({"victim"}), frozenset({"case"}),
@@ -151,7 +155,8 @@ _EDGE_INDEX: dict[str, EdgeKind] = {e.key: e for e in EDGE_KINDS}
 EDGE_KIND_KEYS: frozenset[str] = frozenset(_EDGE_INDEX)
 
 #: 允许的语义色名（UI 映射到各主题的色值）。⛔ 不收 hex：深色模式会「混白」。
-TOKENS = frozenset({"rose", "amber", "blue", "violet", "cyan", "green", "slate", "teal"})
+TOKENS = frozenset({"rose", "amber", "blue", "violet", "cyan", "green", "slate",
+                    "teal", "indigo"})
 
 CUSTOM_KIND = "custom"
 

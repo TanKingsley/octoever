@@ -6227,14 +6227,21 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
   border-radius:10px;border:1px solid var(--c-border-light);background:var(--c-surface);
   font-size:11px;color:var(--c-text-secondary)}
 .eg-chip-e{border-style:dashed}
-.eg-graph{flex:1;min-height:300px;width:100%}
+/* 画布底：一层极淡的点阵。只为「有纵深」，⛔ 不画坐标——它没有轴，也⛔ 加彩色晕
+   （彩晕压在节点下面会显脏、发土）。点阵走 token，深浅两套自动跟着变；
+   `background` 在 canvas 底下（ECharts 是透明底）。 */
+.eg-graph{flex:1;min-height:300px;width:100%;
+  background-image:radial-gradient(var(--c-border-light) 1px, transparent 1px);
+  background-size:20px 20px;background-position:0 0}
 .eg-legend{flex-shrink:0;border-top:1px solid var(--c-border-light);padding:8px 12px 10px;
   display:flex;flex-direction:column;gap:5px;max-height:132px;overflow-y:auto}
 .eg-lg-group{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--c-text-secondary)}
 .eg-lg-t{font-weight:600;color:var(--c-text-muted);min-width:30px}
 .eg-lg-item{display:inline-flex;align-items:center;gap:5px}
-.eg-swatch{width:9px;height:9px;border-radius:50%;display:inline-block}
-.eg-line{width:16px;height:2px;display:inline-block;border-radius:1px}
+/* 图例色块 = 图上的点心缩版：卡底色描边 + 外圈浅边，和图里「浮起来」的观感一致。 */
+.eg-swatch{width:10px;height:10px;border-radius:50%;display:inline-block;
+  border:1.5px solid var(--c-surface);box-shadow:0 0 0 1px var(--c-border-light)}
+.eg-line{width:18px;height:2px;display:inline-block;border-radius:1px}
 .eg-line.dashed{background:none!important;border-top:2px dashed var(--c-text-muted)}
 .eg-custombadge{font-size:11px;font-weight:600;color:var(--c-text-secondary);
   background:var(--c-surface-alt);border:1px dashed var(--c-border);border-radius:20px;padding:1px 8px}
@@ -6245,6 +6252,13 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 .eg-more-btn{height:24px;padding:0 10px;border-radius:6px;border:1px solid var(--c-border);
   background:var(--c-surface);color:var(--c-accent);font-size:11.5px;font-weight:600;cursor:pointer}
 .eg-more-btn:hover{background:var(--c-accent-light)}
+/* 根说明：读起来像脚注，⛔ 像一条关系（虚线左边框 + 缩进，不换底色）。 */
+.eg-rootnote{padding-left:8px;margin-left:2px;border-left:2px dashed var(--c-border)}
+.eg-depthnote{padding-left:8px;margin-left:2px;border-left:2px solid var(--c-border-light)}
+.eg-clear-btn{height:24px;padding:0 10px;border-radius:6px;border:1px solid var(--c-border);
+  background:var(--c-surface);color:var(--c-text-secondary);font-size:11.5px;font-weight:600;
+  cursor:pointer;flex-shrink:0}
+.eg-clear-btn:hover{background:var(--c-accent-light);color:var(--c-accent)}
 .eg-brief-btn{height:24px;padding:0 10px;margin-left:auto;border-radius:6px;border:1px solid var(--c-border);
   background:var(--c-surface);color:var(--c-accent);font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0}
 .eg-brief-btn:hover{background:var(--c-accent-light)}

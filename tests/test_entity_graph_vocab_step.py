@@ -2,7 +2,7 @@
 
 本文件钉住的四条口径：
 
-1. 🔴 **词表只约束「怎么画」**：14 条标准关系 + `custom`，每条端点类型合法、属性聚合方式已声明。
+1. 🔴 **词表只约束「怎么画」**：15 条标准关系 + `custom`，每条端点类型合法、属性聚合方式已声明。
 2. 🔴 **词表外 kind ⇒ 拒绝该步**，⛔ 不降级成 `custom`（降级会让图例与统计立刻失效）。
 3. 🔴 **`ref:"node"` 只认图里已存在的节点**；同一步要产出的节点必须走 `{type, id_col}`。
 4. 🔴 **参数走 sqlglot 字面量渲染**，⛔ 字符串替换：SQL 字符串里的 `':seed'` 不是占位符。
@@ -24,21 +24,22 @@ from octoever.entity_graph.step import (
 
 
 def test_词表规模与端点类型都在节点集里():
-    assert len(vocab.NODE_TYPES) == 8
-    assert len(vocab.EDGE_KINDS) == 14
+    assert len(vocab.NODE_TYPES) == 9
+    assert len(vocab.EDGE_KINDS) == 15
     for ek in vocab.EDGE_KINDS:
         assert ek.sources <= vocab.NODE_KEYS, ek.key
         assert ek.targets <= vocab.NODE_KEYS, ek.key
         assert set(ek.attrs.values()) <= vocab.ATTR_MODES, ek.key
 
 
-def test_提示词里是14条标准关系加custom():
+def test_提示词里是15条标准关系加custom():
     lines = vocab.vocab_lines()
-    assert len(lines) == 15
+    assert len(lines) == 16
     assert any(l.startswith("- calls（通话）") for l in lines)
     assert any("custom" in l for l in lines)
-    # ⛔ 词表不下发表名（否则模型会误以为「词表 = 可查范围」，v0.2 的错觉）
-    assert not any("case_" in l for l in lines)
+    # ⛔ 词表不下发表名（否则模型会误以为「词表 = 可查范围」，v0.2 的错觉）。
+    # ⚠️ 不能按 `case_` 前缀判：`case_of_type` 是关系 kind，不是表名。
+    assert not any("case_info" in l or "case_call_record" in l for l in lines)
 
 
 def test_号码归一_去空格横线与国家码():
@@ -265,9 +266,9 @@ def test_图例由词表下发且custom单独一条():
     `token` 是令牌名而非 hex（hex 由前端按 `[data-theme]` 决定）。
     """
     lg = vocab.legend()
-    assert len(lg["nodes"]) == len(vocab.NODE_TYPES) == 8
+    assert len(lg["nodes"]) == len(vocab.NODE_TYPES) == 9
     assert {n["key"] for n in lg["nodes"]} == set(vocab.NODE_KEYS)
-    assert len(lg["edges"]) == len(vocab.EDGE_KINDS) + 1 == 15
+    assert len(lg["edges"]) == len(vocab.EDGE_KINDS) + 1 == 16
     custom = [e for e in lg["edges"] if e["custom"]]
     assert len(custom) == 1 and custom[0]["key"] == vocab.CUSTOM_KIND
     assert all(n["token"] for n in lg["nodes"])
@@ -289,3 +290,20 @@ def test_attrs_形状不对时报错说清收到什么():
         assert ei.value.code == "bad_attrs"
         assert "字符串数组" in ei.value.message
         assert '["cnt", "dur"]' in ei.value.message
+
+def test_案件类型是独立节点_案件是类型与人的枢纽():
+    """「近期案发率如何」曾被画成「类型—受害人」两两连线：类型名被塞进了 `case`。
+
+    🔴 类型必须是独立节点；`case` 的 id 只能是案件号。类型不消耗跳数（它是案件属性）。
+    """
+    nt = vocab.node_type("case_type")
+    assert nt is not None and nt.label == "案件类型" and nt.token in vocab.TOKENS
+    ek = vocab.edge_kind("case_of_type")
+    assert ek is not None
+    assert ek.sources == frozenset({"case"}) and ek.targets == frozenset({"case_type"})
+    assert ek.directed is True and ek.advances_depth is False
+    assert vocab.check_edge("case_of_type", "case", "case_type") is None
+    # 两种 id 前缀不同 ⇒ 同一个类型名不会被并进案件节点（⛔ 冒充 `case`）
+    assert vocab.make_node_id("case", "刷单返利诈骗") == "case:刷单返利诈骗"
+    assert vocab.make_node_id("case_type", "刷单返利诈骗") == "case_type:刷单返利诈骗"
+

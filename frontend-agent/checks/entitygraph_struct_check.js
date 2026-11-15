@@ -125,10 +125,48 @@ assert(/"legend": vocab\.legend\(\)/.test(runner),
   '🔴 `runner` 把 `vocab.legend()` 放进 `query_started` —— 前端⛔ 抄第二份 kind 清单')
 assert(/if \(d\.legend\) legend\.value = d\.legend/.test(gv),
   '🔴 `GraphView` 从 `query_started.legend` 取图例')
+
+/* ── 案件类型是独立节点（2026-11-15：实测被画成「类型—受害人」两两连线）────
+   🔴 类型名被写进 `case` ⇒ 多起案件合并成一个假案件，图看着正常、语义全错。
+   类型是案件的属性：`case_of_type` ⛔ 不消耗跳数。 */
+assert(/NodeType\("case_type", "案件类型", "indigo", "case_type:"/.test(vocab)
+  && /EdgeKind\("case_of_type", "案件类型", frozenset\(\{"case"\}\),\s*\n?\s*frozenset\(\{"case_type"\}\), True, \{\}, False, "indigo"\)/.test(vocab),
+  '🔴 类型是独立节点 `case_type`；案件→类型用 `case_of_type` 且不消耗跳数')
+assert(/## 类型 \/ 案件 \/ 枢纽/.test(promptPy)
+  && /类型名只能写进 `case_type` 节点，⛔ 塞进 `case`/.test(promptPy)
+  && /程序\*\*不会\*\*替你补中间的案件节点/.test(promptPy)
+  && /case_of_type/.test(promptPy),
+  '🔴 提示词钉住：类型⛔ 冒充案件；案件是枢纽；程序⛔ 自动补中间节点')
+assert(/indigo: '#6366f1'/.test(gv) && /indigo: '#a5b4fc'/.test(gv),
+  '🔴 新 token `indigo` 在深浅两套里都有（少一个 ⇒ 类型节点静默回落中性灰）')
 for (const kind of ['holds_phone', 'involved_case', 'shares_account']) {
   assert(!gv.includes(kind),
     `🔴 \`GraphView\` 里⛔ 出现词表 kind \`${kind}\`（出现就是抄了一份清单，后端加 kind 时图例会静默少一行）`)
 }
+
+/* ── 互不相连 ⇒ 一个共同起点（2026-11-15 用户实测后要求）────────────────
+   🔴 根是**画出来的脚手架**，不是实体、不是证据。用户的话：「不再出现那种分散的
+   节点，能不能有共同的一个节点，都是基于这个节点展开的」。四条一起才成立：
+   只在多组时补 · 每组只挂一根 · ⛔ 计入计数 · 点它⛔ 当真（没有来源行）。 */
+assert(/function graphComponents\(/.test(gv)
+  && /const comps = graphComponents\(nodes, edges\)/.test(gv)
+  && /const virtualRoot = comps\.length > 1/.test(gv),
+  '🔴 只有**多于一组**互不相连时才补根（有天然中心还补 ⇒ 多一层假结构）')
+assert(/const rootTargets = virtualRoot/.test(gv)
+  && /comps\.map\(comp => \[\.\.\.comp\]\.sort\(/.test(gv)
+  && /\[0\]\)\.filter\(Boolean\)/.test(gv),
+  '🔴 每组只挂**一根**虚线（代表 = 该组关系数最多的点）；⛔ 每个点都连根')
+assert(/if \(data\._virtual\) return/.test(gv)
+  && /id: ROOT_ID,[\s\S]{0,200}?_virtual: true,/.test(gv)
+  && /不是实体/.test(gv),
+  '🔴 根是脚手架：点它⛔ 展开/清空选择，悬浮提示写明「不是实体」')
+assert(/drawnCount\.value = nodes\.length\r?\n/.test(gv)
+  && gv.indexOf('drawnCount.value = nodes.length') < gv.indexOf('id: ROOT_ID,'),
+  '🔴 根⛔ 计入节点数（先计数再补根；否则「先画 N / 共 M」多一个、「画出全部」后还对不上）')
+assert(/v-if="hasRoot" class="eg-lg-group eg-rootnote"/.test(gv)
+  && /eg-rootnote\{/.test(css)
+  && /hasRoot\.value = false/.test(gv),
+  '🔴 图例里有一条根说明（不解释 ⇒ 用户会把虚线当查出来的关系），且重新查询要复位')
 
 assert(/source: e\.source,/.test(gv) && /target: e\.target,/.test(gv),
   '🔴 图的 `links.source/target` 用**节点 id**（按名字连边会被 ECharts 静默丢弃）')
@@ -223,7 +261,7 @@ assert(/extra_token = vocab\.set_extra\(custom_vocab\.load_edges\(\)\)/.test(rou
 assert(/if key in vocab\.EDGE_KIND_KEYS or key == vocab\.CUSTOM_KIND:/.test(customPy)
   && /与标准关系重名/.test(customPy) && /def normalize\(/.test(customPy)
   && /def save\(/.test(customPy) && /自定义关系配置无效/.test(customPy),
-  '🔴 标准 14 种不可改：与标准 key 重名整份拒绝；库里坏配置 ⇒ 按「没有追加」跑并留 warning')
+  '🔴 标准 15 种不可改：与标准 key 重名整份拒绝；库里坏配置 ⇒ 按「没有追加」跑并留 warning')
 
 const putAt = adminPy.indexOf('def put_entity_graph_vocab')
 const putBody = putAt < 0 ? '' : adminPy.slice(putAt, adminPy.indexOf('@router.delete'))
@@ -300,6 +338,70 @@ assert(/export function mountGraph\(/.test(chart) && /inst\.on\('click'/.test(ch
   '🔴 `lib/chart.js::mountGraph` 复用实例并挂点击回调（每次 init 会攒 canvas）')
 assert(/export function disposeGraph\(/.test(chart) && /disposeGraph\(graphEl\.value\)/.test(gv),
   '🔴 卸载时 `disposeGraph`（实例 + window 监听一起收）')
+
+/* 🔴 高亮只有一个方向可走（用户实测报的）：点一步 ⇒ 其余点变暗；再想回到「全部一样亮」
+   没有路 —— ECharts 点空白**不一定**触发 click，⛔ 让用户去猜。必须有显式出口，
+   且它要清三样（选中步 / 图上命中的步 / 详情栏）；只清详情 ≠ 复位。 */
+const clearBlock = (gv.match(/function clearFocus\(\)\s*\{([\s\S]*?)\n\}/) || [])[1] || ''
+assert(/v-if="selected > 0 \|\| hitSteps\.length"/.test(gv)
+  && /@click="clearFocus"/.test(gv)
+  && /selected\.value = 0/.test(clearBlock)
+  && /hitSteps\.value = \[\]/.test(clearBlock)
+  && /drawer\.value = 0/.test(clearBlock)
+  && /nextTick\(drawGraph\)/.test(clearBlock),
+  '🔴 高亮要有显式的「显示全部」出口，且清选中步 / 图上命中 / 详情三样')
+
+/* 🔴 「从哪开始看」只能靠圆大小读出来（用户实测提的）：圆必须**按距起点的跳数递减**，
+   种子最大。层级走**图上边的 BFS**，⛔ 拿 `provenance.step_id` 当层号 —— 模型一步
+   可以同时产出第 1、2 层的点，按步号排会把两层压成一样大。 */
+assert(/const seedIds = nodes\.filter\(isSeedNode\)\.map\(n => n\.id\)/.test(gv)
+  && /const layerOf = new Map\(\)/.test(gv)
+  && /layerOf\.set\(nb, d \+ 1\)/.test(gv)
+  && /const SIZE_BY_LAYER = \[36, 28, 22, 17\]/.test(gv)
+  && /symbolSize: size,/.test(gv)
+  && /_depth: layer,/.test(gv)
+  && /层级：起点（种子）/.test(gv),
+  '🔴 圆大小按**距种子的跳数**递减（种子最大），层级走 BFS；悬浮要能读到层级')
+
+/* 🔴 `labelLayout.hideOverlap` 会**连边标签一起藏**（实测 3 点 2 边只画出 1 个关系名、
+   9 条边也只画出 1 个）。边标签本来就按边数 / 选中步 / custom 限了量；再叠一层
+   ⇒ 关系名静默消失，用户以为"拖一下字就没了/不动了"。所以只给节点标签。 */
+assert(/labelLayout: p => \(p\.dataType === 'edge' \? null : \{ hideOverlap: true \}\)/.test(gv),
+  '🔴 `hideOverlap` 只作用于节点标签：作用到边标签会**静默藏掉关系名**')
+
+/* ── 深色 ECharts 配色：`dark` 主题只管字/轴，**不管 series 颜色** ──────────
+   🔴 只切 `echarts.init(el,'dark')` 不够：九种令牌仍是浅色 hex，压在 `#132238`
+   上 blue 3.0 / slate 3.4 / violet 3.7 / teal 4.3 ⇒ 节点、图例、边标签都糊。
+   这里直接量对比度，⛔ 别靠"看着是亮色"过。 */
+const paletteOf = name => {
+  const block = (gv.match(new RegExp(`const ${name} = \\{([\\s\\S]*?)\\}`)) || [])[1] || ''
+  return Object.fromEntries([...block.matchAll(/(\w+):\s*'(#[0-9a-fA-F]{6})'/g)]
+    .map(m => [m[1], m[2]]))
+}
+const lightPal = paletteOf('TOKEN_COLOR')
+const darkPal = paletteOf('TOKEN_COLOR_DARK')
+const relLum = hex => {
+  const ch = hex.replace('#', '').match(/.{2}/g)
+    .map(h => parseInt(h, 16) / 255)
+    .map(v => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)))
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+}
+const contrastOn = (hex, bg) => {
+  const [a, b] = [relLum(hex), relLum(bg)].sort((x, y) => y - x)
+  return (a + 0.05) / (b + 0.05)
+}
+assert(Object.keys(lightPal).length === 9
+  && Object.keys(darkPal).sort().join() === Object.keys(lightPal).sort().join(),
+  '🔴 深色令牌组键集合与浅色一致（少一个 ⇒ 该类型静默回落中性灰）')
+const darkBad = Object.entries(darkPal)
+  .filter(([, hex]) => contrastOn(hex, '#132238') < 4.5)
+  .map(([k, hex]) => `${k} ${contrastOn(hex, '#132238').toFixed(1)}:1`)
+assert(darkPal && darkBad.length === 0,
+  '🔴 深色令牌在 `#132238` 上对比度 ≥ 4.5（ECharts `dark` 主题不管 series 颜色）'
+  + (darkBad.length ? `：${darkBad.join(' / ')}` : ''))
+assert(/tokenColor\s*=\s*t\s*=>\s*\(isDarkTheme\(\)\s*\?\s*TOKEN_COLOR_DARK\s*:\s*TOKEN_COLOR\)/.test(gv)
+  && /isDarkTheme\s*=\s*\(\)\s*=>\s*document\.documentElement\.getAttribute\('data-theme'\)\s*===\s*'dark'/.test(gv),
+  '🔴 `tokenColor` 按 `data-theme` 选深色一组（两套都是显式色档，⛔ canvas 里不认 `var()`）')
 
 /* ── 33~37：外观层（卡底 ≠ 屏面底 / 七档灯 / 深色 / 窄屏）────────────────── */
 
@@ -465,7 +567,7 @@ const MUTATIONS = [
   ['M16 允许覆盖标准关系', '../src/octoever/entity_graph/custom_vocab.py',
     [['    if key in vocab.EDGE_KIND_KEYS or key == vocab.CUSTOM_KIND:',
       '    if False:']],
-    '标准 14 种不可改'],
+    '标准 15 种不可改'],
   ['M17 词表写面丢超管门', '../src/octoever/admin/platform_config_routes.py',
     [['    username, _ = _require_super_admin(request)\n    from ..entity_graph import custom_vocab',
       '    username, _ = ""\n    from ..entity_graph import custom_vocab']],
@@ -571,6 +673,53 @@ const MUTATIONS = [
   ['M44 取证摘要按钮不出现', 'src/views/GraphView.vue',
     [['<button v-if="brief" class="eg-brief-btn"', '<button v-if="false" class="eg-brief-btn"']],
     '取证摘要入口'],
+  ['M45 深色不回落到亮档（仍用浅色 hex）', 'src/views/GraphView.vue',
+    [["const tokenColor = t => (isDarkTheme() ? TOKEN_COLOR_DARK : TOKEN_COLOR)[t] || '#94a3b8'",
+      "const tokenColor = t => TOKEN_COLOR[t] || '#94a3b8'"]],
+    '按 `data-theme` 选深色一组'],
+  ['M46 深色蓝令牌仍是浅色值', 'src/views/GraphView.vue',
+    [["blue: '#60a5fa'", "blue: '#4560dd'"]],
+    '深色令牌在'],
+  ['M47 深色令牌组少一个键', 'src/views/GraphView.vue',
+    [["slate: '#94a3b8', teal: '#2dd4bf',", "teal: '#2dd4bf',"]],
+    '深色令牌组键集合'],
+  ['M48 案件类型边的终点又写回案件', '../src/octoever/entity_graph/vocab.py',
+    [['             frozenset({"case_type"}), True, {}, False, "indigo"),',
+      '             frozenset({"case"}), True, {}, False, "indigo"),']],
+    '类型是独立节点'],
+  ['M49 提示词丢掉类型/枢纽段', '../src/octoever/entity_graph/prompt.py',
+    [['        ("""## 类型 / 案件 / 枢纽', '        ("""## 类型']],
+    '提示词钉住'],
+  ['M50 indigo 浅色调成不可辨的深色', 'src/views/GraphView.vue',
+    [["  indigo: '#6366f1',", "  indigo: '#000000',"]],
+    '新 token `indigo`'],
+  ['M51 只有一组也补根', 'src/views/GraphView.vue',
+    [['  const virtualRoot = comps.length > 1', '  const virtualRoot = comps.length > 0']],
+    '只有**多于一组**'],
+  ['M52 根被当成实体（点它会清空选择）', 'src/views/GraphView.vue',
+    [["      _virtual: true,\n      _steps: [],\n      _prov: [],\n      _type: '研判入口（非实体）',",
+      "      _virtual: false,\n      _steps: [],\n      _prov: [],\n      _type: '研判入口（非实体）',"]],
+    '根是脚手架'],
+  ['M53 每个点都连到根', 'src/views/GraphView.vue',
+    [['    ? comps.map(comp => [...comp].sort((a, b) =>', '    ? nodes.map(comp => [comp].sort((a, b) =>']],
+    '每组只挂'],
+  ['M54 根被算进节点数', 'src/views/GraphView.vue',
+    [['  drawnCount.value = nodes.length\n', '  drawnCount.value = nodes.length + 1\n']],
+    '根⛔ 计入节点数'],
+  ['M55 重新查询不复位根', 'src/views/GraphView.vue',
+    [['  hasRoot.value = false\n', '\n']],
+    '重新查询要复位'],
+  ['M56 高亮只关详情不复位', 'src/views/GraphView.vue',
+    [['@click="clearFocus"', '@click="drawer = 0"']],
+    '显示全部'],
+  ['M57 层级不推进（所有点同层）', 'src/views/GraphView.vue',
+    [['if (!layerOf.has(nb)) { layerOf.set(nb, d + 1); queue.push(nb) }',
+      'if (!layerOf.has(nb)) { layerOf.set(nb, d); queue.push(nb) }']],
+    '距种子的跳数'],
+  ['M58 hideOverlap 又管到边标签', 'src/views/GraphView.vue',
+    [["      labelLayout: p => (p.dataType === 'edge' ? null : { hideOverlap: true }),",
+      "      labelLayout: { hideOverlap: true },"]],
+    '静默藏掉关系名'],
 ]
 
 console.log('研判图谱 P0-4 结构检查')

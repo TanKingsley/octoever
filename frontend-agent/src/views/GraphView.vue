@@ -72,6 +72,10 @@
           <span class="eg-pane-t">结果图谱</span>
           <span class="eg-dim">{{ countsText }}</span>
           <span v-if="summary" class="eg-summary" :title="summary">{{ summary }}</span>
+          <!-- 🔴 有高亮时必须有一个**显式**的回去的路：点一步会让其余点变暗，用户不能
+               靠「再点空白」猜（ECharts 空白处不一定触发 click）。清 selected/hit/detail 三样。 -->
+          <button v-if="selected > 0 || hitSteps.length" class="eg-clear-btn"
+                  title="取消高亮，恢复显示全部节点与关系" @click="clearFocus">显示全部</button>
           <!-- 取证摘要：后端确定性生成（`done.brief`），这里只下载，⛔ 不在前端另拼一份。 -->
           <button v-if="brief" class="eg-brief-btn" title="下载取证摘要（Markdown）"
                   @click="downloadBrief">取证摘要</button>
@@ -124,6 +128,22 @@
               <button class="eg-more-btn" @click="renderAll = true">画出全部</button>
             </template>
             <span v-else class="eg-dim">已画出全部 {{ drawnCount }} 个节点。</span>
+          </div>
+          <!-- 圆大小 = 距起点的跳数：不写出来，用户只会觉得大小忽大忽小。 -->
+          <div v-if="hasLayer" class="eg-lg-group eg-depthnote">
+            <span class="eg-lg-t">先后</span>
+            <span class="eg-dim">
+              圆从大到小 = 距起点 <b>0 / 1 / 2 … 跳</b>；越小离起点越远，悬浮可看确切层级。
+              与起点连不上的点画得最小。
+            </span>
+          </div>
+          <!-- 🔴 根是**画出来的脚手架**，不是实体、不是证据：说清它为什么出现、它代表什么。 -->
+          <div v-if="hasRoot" class="eg-lg-group eg-rootnote">
+            <span class="eg-lg-t">本次研判</span>
+            <span class="eg-dim">
+              虚线根只是把互不相连的几组结果挂在同一个起点上，<b>不是实体关系</b>，
+              也不计入节点/边数。组与组之间这次没有查到关系。
+            </span>
           </div>
         </div>
 
@@ -301,8 +321,36 @@ const REASON_LABEL = {
    `query_started.legend` 下发（后端 `vocab.legend()` 是唯一真值）。
    新增一个 token 没在这里登记 ⇒ 用中性灰画，**不会漏画**。 */
 const TOKEN_COLOR = {
-  rose: '#e5484d', amber: '#d97706', blue: '#4560dd', violet: '#7c5cff',
-  cyan: '#0891b2', green: '#16a34a', slate: '#64748b', teal: '#0d9488',
+  rose: '#f43f5e', amber: '#f59e0b', blue: '#3b82f6', violet: '#8b5cf6',
+  cyan: '#06b6d4', green: '#22c55e', slate: '#94a3b8', teal: '#14b8a6',
+  indigo: '#6366f1',
+}
+/* 深色主题下的同一批令牌（亮档）。浅色那组**逐字节不动** ⇒ 浅色回归逐像素不变。
+   🔴 深色卡底 `#132238` 上原色 blue 3.0 / slate 3.4 / violet 3.7 / teal 4.3 ⇒ 节点、图例、
+   边标签全部压不住（ECharts 的 `dark` 主题只管字/轴，**不管 series 颜色**）。
+   ⚠️ 键集合必须与 `TOKEN_COLOR` 完全一致：少一个就静默回落中性灰。 */
+const TOKEN_COLOR_DARK = {
+  rose: '#f87171', amber: '#fbbf24', blue: '#60a5fa', violet: '#a78bfa',
+  cyan: '#22d3ee', green: '#4ade80', slate: '#94a3b8', teal: '#2dd4bf',
+  indigo: '#a5b4fc',
+}
+const isDarkTheme = () => document.documentElement.getAttribute('data-theme') === 'dark'
+
+/* 画布上的「墨色」：卡底 / 正文 / 次要文字 / 光晕底。⛔ 不要用 `var(--c-*)` ——
+   ECharts 拿到的是字面量，`var()` 会被当成颜色名丢掉（canvas 里**静默变成黑色**，
+   深色模式下这块就成了一坨黑字）。两套值都按主题给，和 series 色一样是硬编码档。 */
+const INK = {
+  light: { surface: '#ffffff', text: '#1f2937', muted: '#64748b', halo: '#ffffff',
+           shadow: 'rgba(15,23,42,0.16)', grid: 'rgba(100,116,139,0.16)' },
+  dark: { surface: '#132238', text: '#dbe3ef', muted: '#94a3b8', halo: '#132238',
+          shadow: 'rgba(0,0,0,0.5)', grid: 'rgba(148,163,184,0.14)' },
+}
+const inkOf = () => (isDarkTheme() ? INK.dark : INK.light)
+
+/** 图上文字最多 14 字：长案号 / 长账户名会把图撑成一团字，全文在悬浮与右栏里看。 */
+const shortLabel = s => {
+  const t = String(s == null ? '' : s)
+  return t.length > 14 ? t.slice(0, 14) + '…' : t
 }
 
 const state = ref('idle')
@@ -334,6 +382,13 @@ const MAX_DRAWN = 120
 const renderAll = ref(false)
 const drawnCount = ref(0)
 const hiddenCount = ref(0)
+// 🔴 共同根：图里有多个互不相连的组件时，界面加一个**非实体**的「本次研判」根。
+//    ⛔ 它不算节点数、没有 provenance、点它不打开详情、不进取证摘要 —— 否则就是把
+//    "程序补的根"混进证据图。它只是把分散的几组挂在一起，方便一起看。
+const ROOT_ID = '__query_root__'
+const hasRoot = ref(false)
+// 有起点、才有「第几层」这个口径；没有种子（纯条件题）⇒ 退回按关系数给大小。
+const hasLayer = ref(false)
 // 图上最后点选的溯源条目（`{step_id, row_ref}`）：用来在详情里标出**具体行**。
 const pickedRefs = ref([])
 const runningNote = ref('')
@@ -348,7 +403,7 @@ function emptyGraph() {
 
 const stateLabel = s => STATE_LABEL[s] || s
 const reasonLabel = r => REASON_LABEL[r] || r
-const tokenColor = t => TOKEN_COLOR[t] || '#94a3b8'
+const tokenColor = t => (isDarkTheme() ? TOKEN_COLOR_DARK : TOKEN_COLOR)[t] || '#94a3b8'
 const cell = v => (v == null ? '' : String(v))
 
 const drawerRow = computed(() => timeline.value.find(r => r.step_id === drawer.value) || null)
@@ -591,6 +646,34 @@ function applyDone(d) {
   nextTick(drawGraph)
 }
 
+/* 连通分量（只按**画出来的**点/边算）。用于判断要不要补「本次研判」虚根。 */
+function graphComponents(nodes, edges) {
+  const byId = new Map(nodes.map(n => [n.id, n]))
+  const adj = new Map(nodes.map(n => [n.id, []]))
+  for (const e of edges) {
+    if (!adj.has(e.source) || !adj.has(e.target)) continue
+    adj.get(e.source).push(e.target)
+    adj.get(e.target).push(e.source)
+  }
+  const seen = new Set()
+  const out = []
+  for (const n of nodes) {
+    if (seen.has(n.id)) continue
+    const comp = []
+    const stack = [n.id]
+    seen.add(n.id)
+    while (stack.length) {
+      const id = stack.pop()
+      if (byId.has(id)) comp.push(byId.get(id))
+      for (const nb of adj.get(id) || []) {
+        if (!seen.has(nb)) { seen.add(nb); stack.push(nb) }
+      }
+    }
+    out.push(comp)
+  }
+  return out
+}
+
 function drawGraph() {
   if (!graphEl.value) return
   const allNodes = graph.value.nodes || []
@@ -618,12 +701,48 @@ function drawGraph() {
   hiddenCount.value = ordered.length - nodes.length
   const ids = new Set(nodes.map(n => n.id))
   const edges = allEdges.filter(e => ids.has(e.source) && ids.has(e.target))
+  // 🔴 层级 = 从**起点（种子）**出发的最短跳数，只走**已经画出来的**边。
+  //    用户要「一眼看出从哪开始读」⇒ 圆随层数递减，种子最大。
+  //    ⛔ 别拿 `provenance.step_id` 当层号：模型一步可以同时产出第 1、2 层的点。
+  const seedIds = nodes.filter(isSeedNode).map(n => n.id)
+  const layerOf = new Map()
+  if (seedIds.length) {
+    const adj = new Map(nodes.map(n => [n.id, []]))
+    for (const e of edges) {
+      if (!adj.has(e.source) || !adj.has(e.target)) continue
+      adj.get(e.source).push(e.target)
+      adj.get(e.target).push(e.source)
+    }
+    const queue = [...seedIds]
+    for (const id of seedIds) layerOf.set(id, 0)
+    for (let i = 0; i < queue.length; i++) {
+      const d = layerOf.get(queue[i])
+      for (const nb of adj.get(queue[i]) || []) {
+        if (!layerOf.has(nb)) { layerOf.set(nb, d + 1); queue.push(nb) }
+      }
+    }
+  }
+  // 没有种子（纯条件/统计题）时退回按关系数定大小 —— 那种题没有「从哪开始」这回事。
+  const layered = seedIds.length > 0
+  hasLayer.value = layered
+  const SIZE_BY_LAYER = [36, 28, 22, 17]
   const catOf = {}
   legend.value.nodes.forEach((n, i) => { catOf[n.key] = i })
   const sel = selected.value
   const hits = new Set(hitSteps.value)
   const kinds = {}
   legend.value.edges.forEach(e => { kinds[e.key] = e })
+  // 当前主题的墨色：卡底（节点描边/字的光晕底）、正文、次要文字、投影。
+  const ink = inkOf()
+  // 🔴 互不相连时补一个**非实体**的根：每组只挂一根虚线过去（代表 = 该组关系数最多的点）。
+  //    ⛔ 只有一组时不补（有天然中心，补了反而多一层假结构）。
+  const comps = graphComponents(nodes, edges)
+  const virtualRoot = comps.length > 1
+  hasRoot.value = virtualRoot
+  const rootTargets = virtualRoot
+    ? comps.map(comp => [...comp].sort((a, b) =>
+        (Number(b.degree) || 0) - (Number(a.degree) || 0))[0]).filter(Boolean)
+    : []
 
   const data = nodes.map(n => {
     const prov = n.provenance || []
@@ -631,26 +750,54 @@ function drawGraph() {
     const involved = sel > 0 && stepsOf.includes(sel)
     const hit = hits.size > 0 && stepsOf.some(id => hits.has(id))
     const dim = (sel > 0 && !involved) || (hits.size > 0 && !hit)
+    // 种子 = 用户给的起点：给一圈金边，进图第一眼就知道从哪儿长出来的。
+    const seed = stepsOf.includes(0)
+    // 层号：-1 = 与起点不连通（⛔ 别写成「第 99 层」，那是假话）
+    const layer = layered ? (layerOf.has(n.id) ? layerOf.get(n.id) : -1) : null
+    const deg = Math.min(Number(n.degree) || 0, 4)
+    // 层内按关系数微调（≤3.2），但**顶不到上一层的下限** ⇒ 大小仍只读作「第几层」。
+    const size = layered
+      ? (layer >= 0
+          ? SIZE_BY_LAYER[Math.min(layer, SIZE_BY_LAYER.length - 1)] + deg * 0.8
+          : 15 + deg * 0.8)
+      : 16 + Math.min(Number(n.degree) || 0, 8) * 2.4
+    const name = n.label || n.id
     return {
       id: n.id,
-      name: n.label || n.id,
+      name,
       category: catOf[n.type] != null ? catOf[n.type] : 0,
-      symbolSize: 14 + Math.min(Number(n.degree) || 0, 6) * 2 + (involved ? 6 : 0),
+      symbolSize: size,
       _steps: stepsOf,
       // 🔴 带上 `row_ref`：点开节点要能看到**具体是哪一行**，⛔ 只报 step 号。
       _prov: prov.map(p => ({ step_id: p.step_id, row_ref: p.row_ref })),
       _type: n.type,
       _degree: n.degree,
+      _depth: layer,
       itemStyle: {
         color: tokenColor((legend.value.nodes.find(t => t.key === n.type) || {}).token),
-        opacity: dim ? 0.16 : 1,
-        borderColor: involved ? '#f59e0b' : 'transparent',
-        borderWidth: involved ? 3 : 0,
+        opacity: dim ? 0.14 : 1,
+        // 卡底色描边 + 轻投影：点从底上「浮起来」，而不是印在纸上的一个圆。
+        borderColor: involved || seed ? '#f59e0b' : ink.surface,
+        borderWidth: involved ? 2.5 : (seed ? 2 : 1.5),
+        shadowBlur: dim ? 0 : 10,
+        shadowColor: ink.shadow,
+        shadowOffsetY: 2,
       },
-      label: { show: !dim, fontSize: 11 },
+      label: {
+        show: !dim,
+        fontSize: 11,
+        color: ink.text,
+        // 字底光晕 = 留白，线和点穿过文字时也读得清（⛔ 实心标签块：120 点上会糊成一墙）。
+        textBorderColor: ink.halo,
+        textBorderWidth: 2.5,
+        formatter: () => shortLabel(name),
+      },
     }
   })
 
+  // 🔴 小图（边 ≤12）直接把关系名写在线上：几张点/边时不写，图看着就是一堆没名字的线；
+  //    大图不写（会糊成一片），仍可在选中某步时只亮它那几条。
+  const showEdgeLabels = edges.length <= 12
   const links = edges.map(e => {
     const prov = e.provenance || []
     const stepsOf = prov.map(p => p.step_id)
@@ -669,21 +816,74 @@ function drawGraph() {
       _meaning: e.meaning || '',
       lineStyle: {
         color: tokenColor(meta.token),
-        width: involved ? 2.6 : 1.3,
-        opacity: dim ? 0.1 : (e.kind === 'custom' ? 0.85 : 0.65),
+        width: involved ? 2.6 : 1.4,
+        opacity: dim ? 0.08 : (e.kind === 'custom' ? 0.8 : 0.6),
         type: e.kind === 'custom' ? 'dashed' : 'solid',
-        curveness: e.kind === 'calls' ? 0.12 : 0,
+        curveness: e.kind === 'calls' ? 0.14 : 0.02,
       },
       symbol: meta.directed ? ['none', 'arrow'] : ['none', 'none'],
-      symbolSize: [0, 7],
+      symbolSize: [0, 8],
       label: {
-        show: involved || e.kind === 'custom',
+        show: involved || e.kind === 'custom' || showEdgeLabels,
         formatter: e.kind === 'custom' ? (e.label || '自定义') : (meta.label || e.kind),
         fontSize: 10,
-        color: tokenColor(meta.token),
+        // 🔴 文字穿正文色、不穿 series 色：边的身份由线自己带，字染上色会与节点抢眼。
+        color: involved ? ink.text : ink.muted,
+        textBorderColor: ink.halo,
+        textBorderWidth: 2,
+        distance: 2,
+        // 🔴 关系名一律横排：默认会沿边的角度旋转，竖着的字在力导向图里几乎读不出来。
+        rotate: 0,
       },
     }
   })
+
+  if (virtualRoot) {
+    data.push({
+      id: ROOT_ID,
+      name: '本次研判',
+      symbol: 'roundRect',
+      symbolSize: [98, 34],
+      _virtual: true,
+      _steps: [],
+      _prov: [],
+      _type: '研判入口（非实体）',
+      _degree: comps.length,
+      itemStyle: {
+        // 定值深灰底 + 近白字：深浅两套主题下都是「牌子」，⛔ 跟着 series 色走（会被当成一类实体）。
+        color: '#334155',
+        opacity: 0.95,
+        borderColor: '#94a3b8',
+        borderType: 'dashed',
+        borderWidth: 1.5,
+        shadowBlur: 12,
+        shadowColor: ink.shadow,
+        shadowOffsetY: 2,
+      },
+      label: {
+        show: true, fontSize: 12, fontWeight: 600, color: '#f8fafc',
+        position: 'inside',
+      },
+    })
+    for (const node of rootTargets) {
+      links.push({
+        source: ROOT_ID,
+        target: node.id,
+        _virtual: true,
+        _steps: [],
+        _prov: [],
+        _kind: '',
+        _attrs: {},
+        _label: '',
+        _meaning: '',
+        lineStyle: { color: ink.muted, width: 1.2, opacity: 0.42,
+                     type: 'dashed', curveness: 0 },
+        symbol: ['none', 'none'],
+        symbolSize: [0, 0],
+        label: { show: false },
+      })
+    }
+  }
 
   const option = {
     tooltip: {
@@ -699,7 +899,14 @@ function drawGraph() {
       categories: legend.value.nodes.map(n => ({ name: n.label })),
       data,
       links,
-      force: { repulsion: 190, edgeLength: [70, 150], gravity: 0.06 },
+      // 🔴 `labelLayout.hideOverlap`：字**互相压住时自动藏**（点仍画）。没有它，120 点上
+      //    标签会叠成一团黑；有它，图还是全的，只是字按空间让位（全文在悬浮/右栏）。
+      // 🔴 `hideOverlap` **只给节点标签**。它对**边标签**同样生效，而边标签本来就自己限了量
+      //    （只在边 ≤12、或选中某步 / 自定义边时写关系名）；再让它按空间让位，结果是
+      //    **关系名被静默藏掉**（实测 3 点 2 边只画出 1 个、9 条边也只画出 1 个）——
+      //    用户会以为"拖一下关系字就没了/不动了"。节点标签仍按空间让位，避免 120 点糊墙。
+      labelLayout: p => (p.dataType === 'edge' ? null : { hideOverlap: true }),
+      force: { repulsion: 230, edgeLength: [80, 160], gravity: 0.09 },
       emphasis: { focus: 'adjacency', lineStyle: { width: 3 } },
       lineStyle: { opacity: 0.65 },
       label: { position: 'bottom', distance: 3 },
@@ -731,12 +938,25 @@ function provText(prov) {
   }).join('、')
 }
 function nodeTip(n) {
+  if (n._virtual) {
+    return '<b>本次研判</b><br>这是一个<b>画图用的起点，不是实体</b>：'
+      + '图中 ' + esc(n._degree) + ' 组结果互不相连，虚线只是把它们挂在一起。'
+      + '<br>组与组之间这次没有查到关系 —— 不算证据。'
+  }
   const notes = provText(n._prov)
+  // 圆大小就是这一行：0 = 起点（最大），数字越大离起点越远（越小）。
+  const depth = n._depth == null ? ''
+    : n._depth === 0 ? '<br>层级：起点（种子）'
+    : n._depth > 0 ? '<br>层级：第 ' + esc(n._depth) + ' 层'
+    : '<br>层级：与起点不连通（图上没有连回种子的关系）'
   return '<b>' + esc(n.name) + '</b><br>类型：' + esc(n._type)
-    + '<br>关系数：' + esc(n._degree)
+    + '<br>关系数：' + esc(n._degree) + depth
     + (notes ? '<br>来源：' + esc(notes) : '')
 }
 function edgeTip(e) {
+  if (e._virtual) {
+    return '<b>分组归属</b><br>虚线不是查出来的关系：只表示这一组结果属于本次研判。'
+  }
   const meta = legend.value.edges.find(x => x.key === e._kind) || {}
   const attrs = Object.keys(e._attrs || {})
   const notes = provText(e._prov)
@@ -749,6 +969,8 @@ function edgeTip(e) {
 
 function onGraphPick(p) {
   const data = (p && p.data) || {}
+  // 🔴 根是脚手架：点它不展开、不清空已选步骤（它没有 provenance，也没有来源行）。
+  if (data._virtual) return
   const prov = data._prov || []
   const steps = prov.map(x => Number(x.step_id) || 0).filter(x => x > 0)
   if (!steps.length) {
@@ -764,6 +986,16 @@ function onGraphPick(p) {
   pickedRefs.value = prov.map(x => ({ step_id: Number(x.step_id) || 0, row_ref: x.row_ref }))
   drawer.value = first
   nextTick(drawGraph)
+}
+
+/** 取消聚焦：回到「全部一样亮」的初始状态（选中步 / 图上高亮 / 详情栏一起收）。
+    🔴 关详情按钮**不走这里**（它只收详情栏、保留高亮）——两者是不同的动作。 */
+function clearFocus() {
+  selected.value = 0
+  hitSteps.value = []
+  pickedRefs.value = []
+  drawer.value = 0
+  if (graphEl.value) nextTick(drawGraph)
 }
 
 function pick(row) {
@@ -804,6 +1036,8 @@ async function run() {
   renderAll.value = false
   drawnCount.value = 0
   hiddenCount.value = 0
+  hasRoot.value = false
+  hasLayer.value = false
   runningNote.value = ''
   lastResultId = 0
 
