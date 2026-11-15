@@ -564,6 +564,24 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
   .cfg-nav-item { flex:0 0 auto; border:1px solid var(--border) }
 }
 
+/* ══ 研判图谱 · 自定义关系（P1）══════════════════════════════════════════════
+   一行一条关系：key / 中文名 / 起点 / 终点 / 方向 / 颜色 / 属性。
+   ⚠️ 颜色只用现有令牌：这一屏的深色适配靠重定义令牌，⛔ 不在这里写 hex。 */
+.egv-hint { margin:0 0 10px; font-size:11px; line-height:1.65; color:var(--text-muted) }
+.egv-list { display:flex; flex-direction:column; gap:6px; overflow-x:auto; padding-bottom:2px }
+.egv-row { display:grid; min-width:880px; gap:6px; align-items:center;
+           grid-template-columns:1.15fr 1fr 1.1fr 1.1fr .72fr .82fr 1.3fr 24px }
+.egv-row.egv-head { font-size:10px; color:var(--text-muted); min-width:880px }
+.egv-inp { width:100%; min-width:0; padding:3px 6px; font-size:11px }
+.egv-del { width:24px; height:24px; padding:0; border:0; border-radius:5px; background:transparent;
+           color:var(--text-muted); cursor:pointer; font-size:12px; line-height:1 }
+.egv-del:hover { color:var(--danger); background:color-mix(in srgb, var(--danger) 10%, transparent) }
+.egv-meta { font-size:10.5px; line-height:1.6; color:var(--text-muted); word-break:break-word }
+/* 窄屏：表格化的一行塞不下 ⇒ 保持横向滚动（平台配置是管理员桌面面，⛔ 别折成卡片） */
+@media (max-width:1080px) {
+  .egv-row, .egv-row.egv-head { min-width:760px }
+}
+
 /* ══ 深色适配（2026-10-27）════════════════════════════════════════════════════
    本页读了 `nl2sql-theme`、也吃 `app.css` 的令牌，但**自己的颜色全是写死的浅色值**，
    此前一条 `[data-theme="dark"]` 都没有。两类问题：
@@ -2184,6 +2202,50 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               </div>
             </div>
 
+        <!-- 研判图谱 · 自定义关系（P1）：标准 14 种代码内置、不可改，这里只**追加**。
+             落点必须在这屏的「查询与执行」板块里 —— 词表管的是结果图怎么画，
+             与 `entity_graph_*` 那几个成本旋钮同属查询面；放到「空间管理」会让人
+             误以为它是某个空间的属性（词表是平台级、跨空间共享的）。 -->
+        <div class="card" v-if="!cfgQuery.trim() && cfgActive==='query'">
+          <h3 class="cfg-h">研判图谱 · 自定义关系<span class="cfg-count">{{ egv.kinds.length }}/{{ egv.maxKinds }}</span>
+            <span class="cfg-h-act">
+              <button class="btn btn-primary cfg-save" @click="saveEgVocab"
+                      :disabled="egvSaving || egvLoading">{{ egvSaving ? '保存中…' : '保存关系词表' }}</button>
+            </span>
+          </h3>
+          <div class="egv-hint">标准关系不可改；这里新增的 kind 会同时进<b>模型提示词、结果图图例与合并规则</b>（下一次研判请求即生效）。颜色只收语义 token —— 深色主题会自动换另一档，写死 hex 会在深色下糊掉。</div>
+          <div v-if="egvLoading" class="egv-hint">加载中…</div>
+          <template v-else>
+            <div v-if="egvMsg" class="msg msg-alert" :class="noticeCls(egvMsg)" style="margin:0 0 10px"
+                 v-html="msgHtml(egvMsg, Icons.notification)"></div>
+            <div class="egv-list">
+              <div class="egv-row egv-head">
+                <span>key</span><span>中文名</span><span>起点类型</span><span>终点类型</span>
+                <span>方向</span><span>颜色</span><span>属性（名=聚合）</span><span></span>
+              </div>
+              <div class="egv-row" v-for="(r, i) in egv.kinds" :key="i">
+                <input class="form-input egv-inp" v-model="r.key" placeholder="co_offender" spellcheck="false" aria-label="关系 key">
+                <input class="form-input egv-inp" v-model="r.label" placeholder="同案犯" aria-label="中文名">
+                <input class="form-input egv-inp" v-model="r.sources" placeholder="suspect" :title="'可用：' + egvNodeKeys" aria-label="起点类型">
+                <input class="form-input egv-inp" v-model="r.targets" placeholder="suspect" :title="'可用：' + egvNodeKeys" aria-label="终点类型">
+                <select class="form-input egv-inp" v-model="r.directed" aria-label="方向">
+                  <option :value="true">有向</option><option :value="false">无向</option>
+                </select>
+                <select class="form-input egv-inp" v-model="r.token" aria-label="颜色">
+                  <option v-for="t in egv.tokens" :key="t" :value="t">{{ t }}</option>
+                </select>
+                <input class="form-input egv-inp" v-model="r.attrs" placeholder="cnt=sum, dur=sum" aria-label="属性聚合">
+                <button class="egv-del" @click="egvDel(i)" :title="'删除第 ' + (i + 1) + ' 条（保存后生效）'">✕</button>
+              </div>
+              <div v-if="!egv.kinds.length" class="egv-hint">还没有追加任何关系 —— 标准 14 种仍然可用。</div>
+            </div>
+            <div class="form-row" style="margin-top:10px;align-items:center;gap:12px">
+              <button class="btn" @click="egvAdd" :disabled="egv.kinds.length >= egv.maxKinds">+ 新增关系</button>
+              <span class="egv-meta">可用节点类型：{{ egvNodeKeys }}<br>聚合方式：{{ egv.attrModes.join(' / ') }} · 多条用逗号分隔；不写聚合默认 sum</span>
+            </div>
+          </template>
+        </div>
+
         <!-- 提示词灰度（P1-2）：候选正文是**平台级可编辑配置**（存 platform_settings['prompt_gray']），
              不随发版携带；这里选内置模板 + 编辑正文 + 勾试点空间。
              ⚠️ 为什么不是 `/spaces`：那个独立页全仓**没有任何入口链接** —— 放错屏 = 功能不存在。
@@ -2687,6 +2749,13 @@ const app = Vue.createApp({
       grayLoading: false,
       graySaving: false,
       grayMsg: '',
+      // 研判图谱自定义关系（P1）：标准 14 种不可改，这里只维护「平台追加」那一份。
+      // 🔴 四组元数据（可用节点类型 / 色 / 聚合方式 / 上限）**全部由后端下发**，
+      //    ⛔ 前端不抄第二份清单（新增节点类型时抄的那份会让下拉少一项且不报错）。
+      egv: { kinds: [], tokens: [], nodeTypes: [], attrModes: [], maxKinds: 50 },
+      egvLoading: false,
+      egvSaving: false,
+      egvMsg: '',
       // 平台配置（V1 只读）：板块与字段**全部由后端注册表下发**，前端只存渲染态。
       cfgGroups: [],           // [{key,title,count,subgroups:[{title,count,fields:[...]}]}]
       cfgActive: 'model',      // 当前板块（key）；后端没返回它时右侧空，⛔ 不猜默认板块
@@ -2813,6 +2882,8 @@ const app = Vue.createApp({
     // 数组 `includes` 是 O(n) 且要在三处 × 每次重渲染上跑；Set 是 O(1) 且只为一次变更重算。
     hintsHiddenSet() { return new Set(Array.isArray(this.hintsHidden) ? this.hintsHidden : []) },
     isAdmin() { return window.AppStore?.role === 'admin' || window.AppStore?.role === 'super_admin' },
+    // 研判图谱自定义关系的「可用节点类型」提示：清单一律来自后端下发。
+    egvNodeKeys() { return (this.egv.nodeTypes || []).map(n => n.key).join(' / ') },
     /* 平台配置的跨板块搜索。匹配面 = 键名 / 子分组名 / 板块名 / 当前值
        —— 凭据字段的值**根本没下发**，所以不参与匹配（否则搜 `sk-` 会一条都不中，
        看着像搜索坏了）。结果按「板块 › 子分组 › 键名」给路径，点一条跳过去并高亮。 */
@@ -3983,6 +4054,7 @@ const app = Vue.createApp({
       } catch(e) { /* 灰度卡会因 `tenants` 空而少勾选项，正文仍可编辑 */ }
       this.loadGray()
       this.loadPlatformConfig()   // 与灰度**并列**：任一张卡读失败都不该拖住另一张
+      this.loadEgVocab()          // 同上：词表读不出来只让那一张卡报红
     },
     // 平台配置 V1（只读）：板块 / 字段 / 来源 / 生效档位**全部由服务端下发**
     // （`GET /admin/platform-settings` ← `settings_registry.py`）。
@@ -4172,6 +4244,79 @@ const app = Vue.createApp({
         }
       } catch(e) { this.grayMsg = '❌ 网络错误' }
       this.graySaving = false
+    },
+    // ── 研判图谱自定义关系（P1）──────────────────────────────────────────
+    // 一行 = 一条平台追加的关系；保存是**整份替换**（与后端「全有或全无」一致）。
+    // ⚠️ attrs 在输入框里是 `cnt=sum, dur=sum` 这样的扁平写法，提交前才变成对象 ——
+    //    直接绑对象会让 `v-model` 在输入中途（`cnt=su`）就改结构，体验与校验都会抖。
+    egvRow(k) {
+      return {
+        key: k.key || '', label: k.label || '',
+        sources: (k.sources || []).join(','), targets: (k.targets || []).join(','),
+        directed: k.directed !== false, token: k.token || 'slate',
+        attrs: Object.entries(k.attrs || {}).map(([a, m]) => a + '=' + m).join(', '),
+      }
+    },
+    egvSplit(s) {
+      return String(s || '').split(/[,，\s]+/).map(x => x.trim()).filter(Boolean)
+    },
+    egvAdd() {
+      if (this.egv.kinds.length >= this.egv.maxKinds) {
+        this.egvMsg = '❌ 最多 ' + this.egv.maxKinds + ' 条自定义关系'
+        return
+      }
+      this.egv.kinds.push(this.egvRow({}))
+    },
+    egvDel(i) { this.egv.kinds.splice(i, 1) },
+    async loadEgVocab() {
+      this.egvLoading = true
+      try {
+        const r = await fetch('/api/v1/admin/entity-graph-vocab')
+        const d = await r.json().catch(() => ({}))
+        if (r.ok) {
+          this.egv = {
+            kinds: (Array.isArray(d.kinds) ? d.kinds : []).map(k => this.egvRow(k)),
+            tokens: d.tokens || [], nodeTypes: d.node_types || [],
+            attrModes: d.attr_modes || [], maxKinds: d.max_kinds || 50,
+          }
+          this.egvMsg = ''
+        } else {
+          this.egvMsg = '❌ 关系词表读取失败（' + r.status + '）'
+        }
+      } catch (e) { this.egvMsg = '❌ 关系词表加载失败' }
+      this.egvLoading = false
+    },
+    async saveEgVocab() {
+      this.egvSaving = true; this.egvMsg = ''
+      try {
+        const kinds = this.egv.kinds.map(r => {
+          const attrs = {}
+          for (const part of String(r.attrs || '').split(/[,，\s]+/)) {
+            if (!part) continue
+            const [a, m] = part.split('=')
+            if (a && a.trim()) attrs[a.trim()] = (m || 'sum').trim()
+          }
+          return {
+            key: r.key, label: r.label,
+            sources: this.egvSplit(r.sources), targets: this.egvSplit(r.targets),
+            directed: r.directed !== false,
+            token: r.token || 'slate', attrs,
+          }
+        })
+        const r = await fetch('/api/v1/admin/entity-graph-vocab', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kinds }),
+        })
+        const d = await r.json().catch(() => ({}))
+        if (r.ok) {
+          this.egv.kinds = (Array.isArray(d.kinds) ? d.kinds : []).map(k => this.egvRow(k))
+          this.egvMsg = '✅ 已保存，下一次研判请求即生效'
+        } else {
+          // 🔴 服务端的校验话术逐字回显（哪一条、哪个字段不对）；⛔ 不吞成「保存失败」
+          this.egvMsg = '❌ ' + (d.detail || '保存失败')
+        }
+      } catch (e) { this.egvMsg = '❌ 网络错误' }
+      this.egvSaving = false
     },
     // 能力包清单（⑥，H4：**零新端点**，复用超管那一档的 `GET /api/v1/admin/mcp-ext`）。
     // 🔴 摊平后**必须再并入"本空间停用了、但平台上已经没有"的那些键**（在 `spSkillChips` 里做）：

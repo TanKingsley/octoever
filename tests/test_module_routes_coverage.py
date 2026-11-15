@@ -241,12 +241,13 @@ def test_exempt_paths_all_exist():
 #: `PUT /reports/plans/{plan_id}`、`DELETE /reports/plans/{plan_id}`。
 #: ⚠️ 它们挂在**独立前缀** `/api/v1/reports`（不数 `/agent` 前缀），而闸门仍是
 #: `require_module("agent")` ⇒ 只数 `_gate_of()` 的计数会少 7 而不自知。
-#: 🆕 报告批 2/3/4 之后**按实际重数**：`_gate_of()=='agent'` 共 **56** 个
+#: 🆕 报告批 2/3/4 之后**按实际重数**：`_gate_of()=='agent'` 共 **57** 个
 #: （报告前缀下 19 个：templates / runs / runs/{id} / deliver / preview / generate /
-#: mail-status / 计划四个 / 批 3 的文风提示词六个 / 批 4 的向导三个 / 批 5 的 confirm）。
+#: mail-status / 计划四个 / 批 3 的文风提示词六个 / 批 4 的向导三个 / 批 5 的 confirm；
+#: 🆕 研判图谱前缀 `/api/v1/entity-graph` 下 1 个）。
 #: ⚠️ 这个数**只数挂了闸的端点**，加端点时照样要在 `routes_agent.py` 顶部那条链条里
 #: 同时抬 —— 否则棘轮又松回去。
-MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 56}
+MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 57}
 
 
 def test_gate_covers_every_module_route():

@@ -193,6 +193,38 @@ def put_platform_settings(request: Request, payload: dict):
     }
 
 
+@router.get("/entity-graph-vocab")
+def get_entity_graph_vocab(request: Request):
+    """研判图谱：平台追加的关系词表（仅读；只增改 custom，标准 14 种不可改）。"""
+    _require_super_admin(request)
+    from ..entity_graph import custom_vocab, vocab
+
+    return {
+        "kinds": custom_vocab.load(),
+        "max_kinds": custom_vocab.MAX_KINDS,
+        "tokens": sorted(vocab.TOKENS),
+        "node_types": [{"key": nt.key, "label": nt.label} for nt in vocab.NODE_TYPES],
+        "attr_modes": sorted(vocab.ATTR_MODES),
+        "standard_keys": sorted(vocab.EDGE_KIND_KEYS),
+    }
+
+
+@router.put("/entity-graph-vocab")
+def put_entity_graph_vocab(request: Request, payload: dict):
+    """整份替换（全有或全无）：任何一条不合法 ⇒ 400，库与内存都不动。"""
+    username, _ = _require_super_admin(request)
+    from ..entity_graph import custom_vocab
+
+    try:
+        kinds = custom_vocab.save(payload)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    _audit(request, username,
+           "研判图谱 自定义关系 " + (f"{len(kinds)} 条：" + "、".join(k["key"] for k in kinds)
+                                    if kinds else "清空"))
+    return {"kinds": kinds}
+
+
 @router.delete("/platform-settings/{name}")
 def delete_platform_setting(name: str, request: Request):
     """恢复默认值（删掉覆盖行 + 内存回到覆盖前的快照）。"""

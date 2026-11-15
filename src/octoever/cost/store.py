@@ -443,7 +443,11 @@ MODULE_ROUTES: dict[str, tuple[str, ...]] = {
     #    `require_module("agent")`，所以 `MODULE_GATE_FLOOR["agent"]` 同步抬高。
     # 🆕 离线地图包（图表 `type:"map"`）：只给智能调度/报告的图提供边界，
     #    与报告同一道门 —— 关掉 agent 时图表整片消失，地图也没有存在意义。
-    "agent": ("/api/v1/agent", "/api/v1/reports", "/api/v1/maps"),
+    # 🆕 研判图谱（实体关系检索）：独立前缀 `/api/v1/entity-graph`，归 agent ——
+    #    它是智能调度里的一个屏（「研判图谱」导航项），关掉智能调度时必须一起消失。
+    #    ⚠️ 同前缀下的端点**全部**挂 `require_module("agent")`（routes_entity_graph.py）。
+    "agent": ("/api/v1/agent", "/api/v1/reports", "/api/v1/maps",
+              "/api/v1/entity-graph"),
 }
 
 # D2「已进入系统的工作要走完」的 HTTP 续跑入口 —— 必须放行。

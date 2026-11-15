@@ -95,11 +95,11 @@ def test_list_reports_installed_version_and_counts(client):
     packs = {p["pack_id"]: p for p in c.get("/api/v1/skill-packs").json()["packs"]}
     ps = packs["public-security"]
     assert ps["installed"] is True
-    assert ps["installed_version"] == "1.2.0"   # 🆕 2026-11-14 新增 10 张案件域表
+    assert ps["installed_version"] == "1.3.0"   # 🆕 2026-11-15 新增案件类型码表关联
     assert ps["updatable"] is False
-    # 🆕 2026-11-14：公安 44 + 新表 18 术语；指标 20 + 新表 12；表关联 6 + 新表 18
-    assert ps["counts"] == {"terms": 62, "metrics": 32, "relations": 24}
-    assert ps["installed_counts"] == {"terms": 62, "metrics": 32, "relations": 24}
+    # 🆕 2026-11-15：表关联 24 → 25（新增 case_info.case_type → case_type_dict.type_code）
+    assert ps["counts"] == {"terms": 62, "metrics": 32, "relations": 25}
+    assert ps["installed_counts"] == {"terms": 62, "metrics": 32, "relations": 25}
     # 未装的包不能报实有行数
     assert packs["finance"]["installed_counts"] is None
 

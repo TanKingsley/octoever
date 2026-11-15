@@ -63,7 +63,21 @@ ACCOUNT_TYPES = [1, 1, 1, 1, 2, 2, 3, 3, 4, 5]
 RISK = [1, 1, 2, 2, 3]
 FREEZE = [0, 0, 0, 0, 0, 1, 2]
 ROLES = [1, 2, 3, 4, 5, 6]
-CASE_TYPES = [1, 1, 1, 2, 3, 4, 5, 6, 7]
+CASE_TYPES = [1, 1, 2, 2, 3, 4, 5, 6, 6, 7, 7, 8, 9, 10]
+#: 案件类型字典（`case_info.case_type` 的**唯一可读口径**）。原先 case_type 只是 1~7 的裸整数、
+#: 与 case_name 各自随机 ⇒ 「杭州案件特征」这类分析读不出可读类别。字典表见 DDL['case_type_dict']。
+CASE_TYPE_NAMES: dict[int, tuple[str, str, str]] = {
+    1: ("刷单返利诈骗", "利诱型", "以兼职刷单/点赞返利为名诱导垫付资金"),
+    2: ("冒充客服退款诈骗", "冒充型", "冒充电商/快递客服以理赔退款为由诱导转账"),
+    3: ("虚假投资理财诈骗", "利诱型", "以高回报理财/荐股平台为名诱导充值"),
+    4: ("冒充公检法诈骗", "冒充型", "冒充公安/检察院以涉案审查为由要求转账验资"),
+    5: ("网络贷款诈骗", "利诱型", "以低息无抵押放款为名骗取保证金/解冻费"),
+    6: ("交友诱导投资诈骗", "情感型", "婚恋交友建立信任后诱导投资/赌博（杀猪盘）"),
+    7: ("虚假购物游戏交易诈骗", "交易型", "低价商品/游戏账号装备交易后不发货或骗取解冻费"),
+    8: ("网络赌博跑分洗钱", "资金型", "搭建赌博平台/招募卡农跑分，为电诈资金提供转移通道"),
+    9: ("裸聊敲诈勒索", "情感型", "诱骗下载 APP 裸聊并录制视频，以此要挟转账消视频"),
+    10: ("二手交易私下转账", "交易型", "二手/私下交易诱导脱离平台付款后不发货或拉黑"),
+}
 CASE_LEVELS = [1, 1, 1, 2, 2, 3]
 CASE_STATUS = [0, 1, 1, 1, 2, 3, 4]
 CALL_TYPES = [1, 1, 1, 2, 3, 4]
@@ -102,6 +116,25 @@ def _d(v: float) -> Decimal:
 
 
 DDL: dict[str, str] = {
+    "case_type_dict": """
+CREATE TABLE IF NOT EXISTS `case_type_dict` (
+  `type_code` tinyint NOT NULL COMMENT '案件类型码（case_info.case_type）',
+  `type_name` varchar(64) NOT NULL DEFAULT '' COMMENT '类型名称（可读口径）',
+  `type_group` varchar(32) NOT NULL DEFAULT '' COMMENT '类型分组：利诱型/冒充型/情感型/交易型',
+  `description` varchar(255) NOT NULL DEFAULT '' COMMENT '一句话说明（进提示词的可读定义）',
+  `create_at` datetime DEFAULT NULL COMMENT '记录创建时间',
+  `update_at` datetime DEFAULT NULL COMMENT '记录更新时间',
+  `delete_mark` tinyint NOT NULL DEFAULT 0 COMMENT '逻辑删除：0正常 1已删除',
+  PRIMARY KEY (`type_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='案件类型字典表（case_info.case_type 的可读口径）'""",
+    # 增量补数的幂等台账（`augment_*` 只在没记过时跑一次）
+    "seed_meta": """
+CREATE TABLE IF NOT EXISTS `seed_meta` (
+  `k` varchar(64) NOT NULL COMMENT '增量批次键',
+  `v` varchar(255) NOT NULL DEFAULT '' COMMENT '备注/影响行数',
+  `update_at` datetime DEFAULT NULL COMMENT '执行时间',
+  PRIMARY KEY (`k`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='种子数据增量批次台账'""",
     "case_region": """
 CREATE TABLE IF NOT EXISTS `case_region` (
   `region_code` varchar(12) NOT NULL COMMENT '行政区划代码',
@@ -337,15 +370,15 @@ def _new_cases(start: int, end: int) -> list[dict]:
         file_dt = _dt()
         status = RNG.choice(CASE_STATUS)
         close = file_dt + timedelta(days=RNG.randint(20, 150)) if status in (2, 3, 4) else None
+        # 🔴 案名必须由**类型**推出来（原先两者各自随机 ⇒ 同一案件「案由说刷单、类型说冒充客服」，
+        # 图谱/特征分析按类型聚合时和案名对不上）。类型名与说明见 CASE_TYPE_NAMES。
+        ctype = RNG.choice(CASE_TYPES)
+        tname, _tgroup, tdesc = CASE_TYPE_NAMES[ctype]
         out.append({
             "case_id": cid,
             "case_code": f"FA2026{cid:06d}",
-            "case_name": RNG.choice([
-                "冒充客服退款诈骗案", "刷单返利诈骗案", "虚假投资理财诈骗案",
-                "网络赌博跑分案", "冒充公检法诈骗案", "裸聊敲诈勒索案",
-                "贷款代办诈骗案", "虚假购物诈骗案", "游戏账号交易诈骗案",
-            ]),
-            "case_type": RNG.choice(CASE_TYPES),
+            "case_name": tname + "案",
+            "case_type": ctype,
             "case_level": RNG.choice(CASE_LEVELS),
             "crime_address": f"浙江省杭州市{RNG.choice(DISTRICTS)}"
                              f"{RNG.choice(['文一西路', '延安路', '江南大道', '文三路'])}"
@@ -360,8 +393,7 @@ def _new_cases(start: int, end: int) -> list[dict]:
             "total_loss_money": _d(RNG.uniform(2000, 900000)),
             "suspect_count": RNG.randint(0, 12),
             "victim_count": RNG.randint(1, 8),
-            "case_summary": "受害人经网络社交平台结识对方，被以高额回报诱导多次转账，"
-                            "后对方失联。",
+            "case_summary": tdesc + "；受害人多次转账后对方失联。",
             "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
         })
     return out
@@ -559,6 +591,223 @@ def _rows_case_children(case_ids: list[int], suspect_by_case: dict[int, list[int
     }
 
 
+#: 案名关键词 → 类型码（顺序即优先级）。
+#: 🔴 先查字典全名（`type_name in name`），再按这里的顺序兜底：否则「股票群带单杀猪盘」会被
+#: 「交友」抢成类型 6、而它其实是投资理财型，「虚拟货币跑分洗钱」也会被「投资」抢成类型 3。
+_TYPE_KEYWORDS: list[tuple[int, tuple[str, ...]]] = [
+    (4, ("公检法", "纪检", "税务", "海关", "出入境", "经侦", "反诈中心", "国安")),
+    (9, ("裸聊", "敲诈")),
+    (8, ("赌博", "跑分", "卡农", "GOIP", "引流", "洗钱", "棋牌", "百家乐", "扑克",
+         "麻将", "彩票")),
+    (1, ("刷单", "点赞", "兼职")),
+    (2, ("客服", "理赔", "退货")),
+    (10, ("二手", "私下交易")),
+    (7, ("购物", "游戏")),
+    (5, ("贷款", "经营贷", "消费贷", "网贷", "解冻", "信贷")),
+    # 「杀猪盘」的定义性机制是**先交友后投资** ⇒ 归 6，⛔ 别被后面的「投资」抢走
+    (6, ("杀猪盘", "交友")),
+    (3, ("投资", "理财", "配资", "原油", "贵金属", "黄金", "外汇", "股票",
+         "虚拟币", "虚拟货币", "期货")),
+    (10, ("交易",)),
+]
+
+
+def _type_code_for_name(name: str) -> int | None:
+    """从案名反推类型码（用于修**历史行**：老数据里 case_type 与案名各自随机、对不上）。"""
+    n = name or ""
+    for code, (tname, _group, _desc) in CASE_TYPE_NAMES.items():
+        if tname in n:
+            return code
+    for code, words in _TYPE_KEYWORDS:
+        if any(w in n for w in words):
+            return code
+    return None
+
+
+def _normalize_case_types(conn) -> dict[str, int]:
+    """把 `case_type` 钉成案名对应的类型，形成「可读类别 ↔ 整数码」一一对应。
+
+    - `case_id <= 100`：**老演示行**案名与摘要都是精心写的 ⇒ 只改 `case_type`，⛔ 不动案名。
+    - `case_id > 100`：本脚本生成，案名来自旧名称池 ⇒ 一并改成字典名 + 字典说明。
+    幂等（同样输入永远得到同样结果），无需 seed_meta 记账。
+    """
+    from sqlalchemy import text
+
+    fixed = renamed = 0
+    for cid, name, cur, summary in conn.execute(text(
+            "SELECT case_id, case_name, case_type, CASE WHEN case_summary IS NULL THEN '' "
+            "ELSE case_summary END FROM case_info WHERE delete_mark=0")).all():
+        cid, cur = int(cid), int(cur or 0)
+        code = _type_code_for_name(name)
+        if code is None:
+            continue
+        if cid > 100:
+            tname, _g, tdesc = CASE_TYPE_NAMES[code]
+            new_name, new_sum = tname + "案", tdesc + "；受害人多次转账后对方失联。"
+            if cur == code and name == new_name and summary == new_sum:
+                continue          # 已归一，别再白写 900 行
+            conn.execute(text(
+                "UPDATE case_info SET case_type=:t, case_name=:n, case_summary=:s "
+                "WHERE case_id=:c"),
+                {"t": code, "n": new_name, "s": new_sum, "c": cid})
+            renamed += 1
+        elif cur != code:
+            conn.execute(text("UPDATE case_info SET case_type=:t WHERE case_id=:c"),
+                         {"t": code, "c": cid})
+            fixed += 1
+    return {"type_fixed": fixed, "renamed": renamed}
+
+
+def _case_type_rows() -> list[dict]:
+    now = datetime.now()
+    return [{"type_code": code, "type_name": name, "type_group": group,
+             "description": desc, "create_at": now, "update_at": now, "delete_mark": 0}
+            for code, (name, group, desc) in CASE_TYPE_NAMES.items()]
+
+
+def _split_phones(raw) -> list[str]:
+    """`case_suspect.phone` 是**逗号拼接多值**（1~3 个），图索引按号码匹配前必须拆开。"""
+    return [p.strip() for p in str(raw or "").replace(" ", "").split(",") if p.strip()]
+
+
+def _augment_links(conn) -> dict[str, int]:
+    """增量补「人 — 号码」链路：嫌疑人号码 ↔ 受害人号码、同案嫌疑人互打。
+
+    🔴 为什么必须补：原先 3 万条通话的号码是**独立随机池**，与 `case_suspect.phone` /
+    `case_victim.phone` 几乎零交集（实测 30000 条里只有 1 条沾嫌疑人号码）⇒ 图索引做
+    「这个号关联了谁」时通话这条边永远是空的。本函数**只在原有数据上追加**，⛔ 不改不删旧行。
+
+    幂等：`seed_meta` 里有批次键就跳过（重复执行不会重复插入）。
+    """
+    from sqlalchemy import text
+
+    KEY = "augment_links_v1"
+    if conn.execute(text("SELECT 1 FROM seed_meta WHERE k=:k"), {"k": KEY}).scalar():
+        return {}
+
+    suspects_by_case: dict[int, list[tuple[int, list[str]]]] = {}
+    for sid, cid, ph in conn.execute(text(
+            "SELECT suspect_id, case_id, phone FROM case_suspect "
+            "WHERE delete_mark=0 AND phone<>''")):
+        suspects_by_case.setdefault(int(cid), []).append((int(sid), _split_phones(ph)))
+    victims_by_case: dict[int, list[tuple[int, str]]] = {}
+    for vid, cid, ph in conn.execute(text(
+            "SELECT victim_id, case_id, phone FROM case_victim "
+            "WHERE delete_mark=0 AND phone<>''")):
+        victims_by_case.setdefault(int(cid), []).append((int(vid), str(ph).strip()))
+    cases = {int(cid): (happen, filed) for cid, happen, filed in conn.execute(text(
+        "SELECT case_id, happen_time, file_time FROM case_info WHERE delete_mark=0"))}
+
+    calls: list[dict] = []
+    for cid, sus in suspects_by_case.items():
+        pairs = [(sid, ph) for sid, phones in sus for ph in phones]
+        if not pairs:
+            continue
+        _happen, filed = cases.get(cid, (None, None))
+        base = filed or _happen or datetime.now()
+
+        def _call(sid, caller, callee, days):
+            return {
+                "case_id": cid, "suspect_id": sid,
+                "caller_phone": caller, "callee_phone": callee,
+                "call_time": base - timedelta(days=RNG.randint(0, days),
+                                              seconds=RNG.randint(0, 86399)),
+                "duration_sec": RNG.choice([0, 12, 35, 68, 120, 240, 600]),
+                "call_type": RNG.choice([1, 1, 1, 3]),   # 电诈以电话 + VoIP 为主
+                "tower_location": RNG.choice(DISTRICTS),
+                "is_key_call": 1 if RNG.random() < 0.15 else 0,
+                "create_at": _dt(), "update_at": _dt(), "delete_mark": 0,
+            }
+
+        # ① 嫌疑人打给受害人（每个案件 1~2 个嫌疑人号码 × 最多 3 名受害人 × 1~2 通）
+        vics = victims_by_case.get(cid) or []
+        if vics:
+            for sid, sph in pairs[:2]:
+                for _vid, vph in vics[:3]:
+                    if vph == sph:
+                        continue
+                    for _ in range(RNG.randint(1, 2)):
+                        calls.append(_call(sid, sph, vph, 25))
+        # ② 同案嫌疑人互打（团伙内部联络）
+        if len(pairs) >= 2:
+            (a_id, a_ph), (_b_id, b_ph) = RNG.sample(pairs, 2)
+            for _ in range(RNG.randint(1, 2)):
+                calls.append(_call(a_id, a_ph, b_ph, 40))
+
+    if calls:
+        _insert(conn, "case_call_record", calls)
+    conn.execute(text("INSERT INTO seed_meta (k, v, update_at) VALUES (:k, :v, :t)"),
+                 {"k": KEY, "v": f"新增通话 {len(calls)} 条", "t": datetime.now()})
+    return {"calls": len(calls)}
+
+
+def _augment_shared_accounts(conn) -> dict[str, int]:
+    """增量补「串并案」：同一个 `account_no` 出现在**多起案件**里。
+
+    原数据里账户号是全局随机、无复用 ⇒ 「这些案是不是一伙的」这类跨案关联永远为 0。
+    做法：挑 25 个枢纽账户，各在另外 2 起案件里再出现一份（同一账户号/开户行/注册手机），
+    账号主来自**目标案件自己的嫌疑人**。同样只追加、不改旧行。
+    """
+    from sqlalchemy import text
+
+    KEY = "augment_shared_accounts_v1"
+    if conn.execute(text("SELECT 1 FROM seed_meta WHERE k=:k"), {"k": KEY}).scalar():
+        return {}
+
+    hubs = conn.execute(text(
+        "SELECT account_id, case_id, account_no, account_name, bank_name, register_phone, "
+        "risk_level, account_type FROM case_account "
+        "WHERE delete_mark=0 AND freeze_status=0 "
+        "ORDER BY account_id LIMIT 600")).all()
+    case_ids = [int(r[0]) for r in conn.execute(text(
+        "SELECT case_id FROM case_info WHERE delete_mark=0"))]
+    suspect_of_case = {int(cid): int(sid) for cid, sid in conn.execute(text(
+        "SELECT case_id, MIN(suspect_id) FROM case_suspect "
+        "WHERE delete_mark=0 GROUP BY case_id"))}
+    max_aid = int(conn.execute(text(
+        "SELECT COALESCE(MAX(account_id),0) FROM case_account")).scalar() or 0)
+
+    rows: list[dict] = []
+    for _aid, cid, no, name, bank, regph, risk, atype in RNG.sample(
+            hubs, min(25, len(hubs))):
+        others = [c for c in RNG.sample(case_ids, min(8, len(case_ids))) if int(c) != int(cid)][:2]
+        for oc in others:
+            max_aid += 1
+            rows.append({
+                "account_id": max_aid, "case_id": oc,
+                "suspect_id": suspect_of_case.get(oc) or 1,
+                "account_type": int(atype or 1), "account_no": no, "account_name": name,
+                "bank_name": bank, "register_phone": regph,
+                "freeze_status": 0, "freeze_time": None,
+                "total_in_flow": _d(RNG.uniform(0, 3000000)),
+                "total_out_flow": _d(RNG.uniform(0, 3000000)),
+                "risk_level": risk,
+                "create_at": _dt(), "update_at": _dt(), "delete_mark": 0,
+            })
+    if rows:
+        _insert(conn, "case_account", rows)
+    conn.execute(text("INSERT INTO seed_meta (k, v, update_at) VALUES (:k, :v, :t)"),
+                 {"k": KEY, "v": f"新增跨案复用账户 {len(rows)} 行", "t": datetime.now()})
+    return {"shared_accounts": len(rows)}
+
+
+def _ensure_phone_indexes(conn) -> list[str]:
+    """通话表按号码查必须有索引（图索引的手机号检索就是 `caller_phone/callee_phone = ?`）。"""
+    from sqlalchemy import text
+
+    added: list[str] = []
+    for idx, col in (("idx_call_caller_phone", "caller_phone"),
+                     ("idx_call_callee_phone", "callee_phone")):
+        exists = conn.execute(text(
+            "SELECT COUNT(*) FROM information_schema.statistics "
+            "WHERE table_schema=DATABASE() AND table_name='case_call_record' "
+            "AND index_name=:i"), {"i": idx}).scalar()
+        if not exists:
+            conn.execute(text(f"CREATE INDEX `{idx}` ON `case_call_record` (`{col}`)"))
+            added.append(idx)
+    return added
+
+
 def _insert(conn, table: str, rows: list[dict]) -> int:
     if not rows:
         return 0
@@ -608,6 +857,8 @@ def main() -> int:
                          ("case_suspect", N_SUSPECT), ("case_account", N_ACCOUNT),
                          ("case_fund_flow", N_FLOW)):
                 print(f"[dry] {t}: {count(t)} → {n}")
+            print("[dry] 案件类型归一（case_type 按案名重钉）")
+            print("[dry] 追加 嫌疑人↔受害人/嫌疑人的通话、跨案复用账户 + 通话号码索引")
             return 0
 
         # ---- 维度表 ----
@@ -615,6 +866,9 @@ def main() -> int:
             _insert(conn, "case_region", _regions())
         if count("sys_user") == 0:
             _insert(conn, "sys_user", _police_users())
+        # 案件类型字典（case_info.case_type 原本是裸整数 1~7，没有可读名 ⇒ 特征分析读不出类别）
+        if count("case_type_dict") == 0:
+            _insert(conn, "case_type_dict", _case_type_rows())
 
         # ---- 既有表续号 ----
         def max_id(table: str, pk: str) -> int:
@@ -677,6 +931,9 @@ def main() -> int:
             "UPDATE case_info c JOIN sys_user u ON u.user_id=c.handler_police_id "
             "SET c.handler_police=u.real_name WHERE c.case_id > 100"))
 
+        # 案件类型与案名对齐（老数据里两者各自随机 ⇒ 按类型聚合和按案名看不是一回事）
+        print("案件类型归一:", _normalize_case_types(conn))
+
         # ---- 资金流水 ----
         fmax = max_id("case_fund_flow", "flow_id")
         if fmax < N_FLOW:
@@ -709,14 +966,24 @@ def main() -> int:
             if count(table) == 0:
                 _insert(conn, table, rows)
 
+        # ---- 增量补链路（只在原有数据上追加，幂等）----
+        # 图检索/研判要的是「一个手机号 → 受害人/同伙/账户/案件」这样的多跳链路，
+        # 而原数据里通话号码与人物号码零交集、账户号全局不复用 ⇒ 先把这两类边补出来。
+        print("补通话链路:", _augment_links(conn))
+        print("补跨案复用账户:", _augment_shared_accounts(conn))
+
+    # 索引单独一个事务：MySQL 里 CREATE INDEX 会**隐式提交**，混在主事务里会让回滚失去意义
+    with engine.begin() as conn:
+        print("补号码索引:", _ensure_phone_indexes(conn) or "已存在")
+
     # ---- 汇总 ----
     with engine.connect() as conn:
         print("表".ljust(24), "行数")
-        for t in ("case_info", "case_victim", "case_suspect", "case_account",
-                  "case_fund_flow", "case_region", "sys_user", "case_evidence",
-                  "case_call_record", "case_bank_card", "case_freeze_record",
-                  "case_report", "case_suspect_relation", "case_device",
-                  "case_transfer_chain"):
+        for t in ("case_info", "case_type_dict", "case_victim", "case_suspect",
+                  "case_account", "case_fund_flow", "case_region", "sys_user",
+                  "case_evidence", "case_call_record", "case_bank_card",
+                  "case_freeze_record", "case_report", "case_suspect_relation",
+                  "case_device", "case_transfer_chain", "seed_meta"):
             print(t.ljust(24), conn.execute(text(f"SELECT COUNT(*) FROM `{t}`")).scalar())
     print("\n✅ 完成。界面里请刷新一次 Schema 缓存后再试 NL2SQL。")
     return 0

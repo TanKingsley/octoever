@@ -59,7 +59,8 @@
 🆕 **2026-10-28 重数 ⇒ 55**（含报告前缀 `/api/v1/reports/*` 下挂同一道闸的 18 个：
 批 3 的文风提示词六个 + 批 4 的向导三个）。
 🆕 批 5 再加 `POST /reports/wizard/confirm` ⇒ **56**。
-`MODULE_GATE_FLOOR["agent"]` 已同步抬到 56。
+🆕 研判图谱（实体关系检索）独立前缀 `/api/v1/entity-graph` 加 1 个 ⇒ **57**。
+`MODULE_GATE_FLOOR["agent"]` 已同步抬到 57。
 
 🔴 **`GET /config` 与 `PUT /config` 的准入不同**（读面不判角色、写面判 `admin`+）——
 理由写在各自 handler 的 docstring 里，⛔ 不要为了"对齐"给读面也加一道角色门。

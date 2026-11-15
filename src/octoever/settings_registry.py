@@ -149,6 +149,11 @@ _HOT = {
     "sql_fix_enabled", "sql_fix_max_retries",
     # 链路熔断：`api/nl2sql_breaker._cfg()` 每次现读（同 `mcp_ext/breaker.py`）
     "nl2sql_breaker_enabled", "nl2sql_breaker_failures", "nl2sql_breaker_cooldown",
+    # 🆕 研判图谱：四个键都在 `routes_entity_graph.py` 的**每次请求**现读
+    "entity_graph_default_depth", "entity_graph_max_depth",
+    "entity_graph_default_steps", "entity_graph_max_steps",
+    "entity_graph_top_k", "entity_graph_max_custom_edges",
+    "entity_graph_max_parallel_steps",
     # 检索
     "fewshot_min_similarity", "schema_sample_rows", "rerank_min_count",
     "cache_enabled", "cache_similarity_threshold", "doc_retrieval_enabled",
@@ -260,6 +265,11 @@ _WRITABLE = {
     "nl2sql_breaker_enabled", "nl2sql_breaker_failures", "nl2sql_breaker_cooldown",
     "query_cost_guard_enabled", "query_cost_guard_max_scan_rows",
     "query_cost_guard_explain_timeout_ms", "query_cost_guard_whitelist",
+    # 🆕 研判图谱：默认/上限两档都是成本旋钮（读点在每次请求）
+    "entity_graph_default_depth", "entity_graph_max_depth",
+    "entity_graph_default_steps", "entity_graph_max_steps",
+    "entity_graph_top_k", "entity_graph_max_custom_edges",
+    "entity_graph_max_parallel_steps",
     # 检索与缓存
     "schema_sample_rows", "fewshot_min_similarity", "rerank_min_count",
     "cache_enabled", "cache_similarity_threshold", "doc_retrieval_enabled",
@@ -494,6 +504,15 @@ _DESC: dict[str, str] = {
     "nl2sql_breaker_enabled": "查询链路熔断总开关（连续失败后自动短路，⛔ 不是自修复开关）",
     "nl2sql_breaker_failures": "模型/执行各自连续几次失败后熔断",
     "nl2sql_breaker_cooldown": "熔断冷却秒数，到期后半开只放一个试探",
+    # ── 查询与执行 › 研判图谱 ──
+    # 读点：`api/routes_entity_graph.py` 每次请求现读 ⇒ 热生效。
+    "entity_graph_default_depth": "研判图谱：请求未指定跳数时用几跳（成本与圈层大小的默认档）",
+    "entity_graph_max_depth": "研判图谱：平台允许的最大跳数（请求体超限会被夹到这个值）",
+    "entity_graph_default_steps": "研判图谱：请求未指定步数时用几步（一步 = 一次模型生成 + 一次 SQL）",
+    "entity_graph_max_steps": "研判图谱：平台允许的最大步数（硬上限，防长时间取数）",
+    "entity_graph_top_k": "研判图谱：条件聚合后最多展开几个证据最强的对象（只进提示词，不截断统计）",
+    "entity_graph_max_custom_edges": "研判图谱：单次查询最多画几条自定义关系（标准关系不占这个额度）",
+    "entity_graph_max_parallel_steps": "研判图谱：一批最多几步互不依赖的取数（0=关闭并逐步取数；上限 3）",
     # ── 数据采集 › 抓取与限额 ──
     "crawl_allow_internal_targets": "允许采集指向内网 / 环回地址（默认拦截，SSRF 防护）",
     "crawl_domain_blacklist": "全局域名黑名单（逗号分隔，支持 *. 前缀；空=不启用）",
@@ -763,6 +782,9 @@ def _group_of(name: str) -> str | None:
             or name in {"fewshot_min_similarity", "schema_sample_rows",
                         "rerank_min_count", "doc_retrieval_enabled"}:
         return "retrieval"
+    if name.startswith(("entity_graph_",)):
+        # 🆕 研判图谱（实体关系检索）：与查询共用执行链路与防护，归「查询与执行」。
+        return "query"
     if name.startswith(("sql_timeout", "query_cost_guard_", "conversation_",
                         "stats_", "business_metrics_", "nl2sql_breaker_")) \
             or name in {"allow_execution", "max_result_rows", "sql_fix_timeout",
@@ -788,6 +810,9 @@ def _group_of(name: str) -> str | None:
 
 
 def _subgroup_of(group: str, name: str) -> str:
+    if name.startswith("entity_graph_"):
+        # 单开一张卡：这四档是一组（默认/上限 × 跳数/步数），拆开看会看不出耦合。
+        return "研判图谱"
     if group == "model":
         return "模型接入" if name in {
             "llm_provider", "openai_api_key", "anthropic_api_key",

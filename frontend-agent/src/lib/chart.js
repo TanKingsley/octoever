@@ -344,3 +344,49 @@ export function mountOption(el, option) {
     if (inst) { inst.dispose(); inst = null }
   }
 }
+
+/* ── 🆕 研判图谱：关系图（可点 + 可高亮，**不导出**）────────────────────────
+   与上面 `mountOption` 的三处差别，每处都有理由：
+
+   1. **实例复用**：选步 / 点节点会重画很多次（图例高亮是纯视觉），每次都
+      `init` 一个新实例会攒 canvas 与监听。这里按容器缓存实例，只 `setOption`。
+   2. **点击回调**：`series.type:"graph"` 的节点/边要能反查来源步骤（双向高亮）。
+   3. **不缓存重放**：图本身**已经**是服务端 `ResultGraph` 的状态（`done.graph` /
+      `graph_delta` 增量），这一层只把它映射成 ECharts 的 nodes/links。
+      ⚠️ 与 `docs/entity-graph-p0-plan.md`「⛔ 不建结果缓存」一致：这里不保存历史图。
+
+   🔴 `links.source/target` **必须是节点的 `id`**（ECharts 的 graph 系列按 id 连边；
+   写名字会被静默丢弃 —— 术语关系图那条坑，见 `semantic-graph-landed`）。 */
+const _graphs = new WeakMap()   // 容器 → { inst, onResize, onPick }
+
+export function mountGraph(el, option, onPick) {
+  if (!el || !option) return
+  load().then(api => {
+    if (!el.isConnected) return
+    let g = _graphs.get(el)
+    if (!g) {
+      const inst = api.init(el, isDark() ? 'dark' : null, { renderer: 'canvas' })
+      const onResize = () => { if (inst) inst.resize() }
+      window.addEventListener('resize', onResize)
+      g = { inst, onResize, onPick: null }
+      _graphs.set(el, g)
+      inst.on('click', p => { if (g.onPick) g.onPick(p) })
+      requestAnimationFrame(() => { if (inst) inst.resize() })
+    }
+    g.onPick = onPick
+    g.inst.setOption({ ...chartOption(option), backgroundColor: 'transparent' },
+      { notMerge: true })
+  }).catch(e => {
+    console.warn('[chart]', e.message)
+    if (el) el.textContent = '图谱组件加载失败：' + e.message
+  })
+}
+
+/** 必须与 `mountGraph` 同生共死（卸载图谱屏时调用），否则实例与监听一起泄漏。 */
+export function disposeGraph(el) {
+  const g = el && _graphs.get(el)
+  if (!g) return
+  if (g.onResize) window.removeEventListener('resize', g.onResize)
+  try { g.inst.dispose() } catch (e) { /* 已释放 */ }
+  _graphs.delete(el)
+}

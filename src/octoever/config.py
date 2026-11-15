@@ -1010,6 +1010,29 @@ class Settings(BaseSettings):
     nl2sql_breaker_enabled: bool = True      # 查询链路熔断总开关（关=每次照旧各失败一次）
     nl2sql_breaker_failures: int = 5         # 连续几次失败后跳闸（llm / execution 各自计数）
     nl2sql_breaker_cooldown: float = 60.0    # 跳闸冷却秒数，到期后半开只放一个试探
+    # ── 🆕 研判图谱（实体关系检索 v0.3，`entity_graph/`）──
+    # 🔴 四个键决定的是**成本与圈层大小**，不是业务口径。读点全部在**每次请求**现读
+    #    （`api/routes_entity_graph.py`）⇒ 改完即生效，⛔ 不用重启。
+    # 请求体可带 `depth`/`steps`，一律夹到 `[1, max_*]`（超限收敛并回 `clamped`，⛔ 报错）。
+    # 默认值取 2/8 的理由：一步 = 一次模型生成 + 一次 SQL；8 步足够「种子 → 一跳 → 二跳
+    # 再回连」这种最常用的三动作链，再多的事用户应当缩小问题重开一次（结果图不落库，
+    # 一次跑太久只会得到一张看不完的图）。5/20 是平台上限：20 步 ≈ 20 次生成，
+    # 已接近单次请求的成本红线。
+    entity_graph_default_depth: int = 2     # 请求未指定跳数时的默认值
+    entity_graph_max_depth: int = 5         # 平台允许的最大跳数（实体关系的最短路径很少 >5）
+    entity_graph_default_steps: int = 8     # 请求未指定步数时的默认值
+    entity_graph_max_steps: int = 20        # 平台允许的最大步数（硬上限，防止无限取数）
+    # 🆕 P1：条件研判的「先聚合、再从证据最强的若干个对象展开」。
+    # 只进**提示词**（模型据此写 SQL 的 LIMIT），不是程序侧硬截断 —— 硬截断会把
+    # 聚合步的统计数字改小，而那正是条件研判要看的结论。
+    entity_graph_top_k: int = 10            # 条件聚合后最多展开几个对象
+    # 🆕 P1：custom 边上限从 `graph.py::MAX_CUSTOM` 抬成平台可配（默认仍是 20）。
+    entity_graph_max_custom_edges: int = 20  # 单次查询最多几条自定义关系
+    # 🆕 P1：并行独立步。0 = 关（默认，提示词与关闭前**逐字节一致**）；开 = 一次可输出
+    # 至多 N 步互不依赖的批次，批内 SQL 有界并发。N 同时是「一批最多几步」与线程上限，
+    # 代码里再夹到 `runner.PARALLEL_HARD_CAP`（3）—— 多条 SQL 同时打业务库，
+    # 不是越多越好（演示库之外的真实库只有 2 核）。
+    entity_graph_max_parallel_steps: int = 0
     upload_max_batch: int = 20          # 知识库上传单批最大文件数（文件/文件夹模式共用，.env UPLOAD_MAX_BATCH）
     sse_rows_cap: int = 500             # SSE 流式响应行数截断
     extraction_raw_response_limit: int = 5000  # 智能提取结果保存的模型原始输出最大字符数；空或 0 = 不截断（.env EXTRACTION_RAW_RESPONSE_LIMIT）

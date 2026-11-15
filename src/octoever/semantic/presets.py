@@ -135,6 +135,9 @@ INDUSTRY_PRESETS = {
             {"from_col": "case_transfer_chain.to_account_id", "to_col": "case_account.account_id", "join_type": "LEFT JOIN", "description": "资金链路（收款）→ 涉案账户"},
             {"from_col": "case_transfer_chain.case_id", "to_col": "case_info.case_id", "join_type": "LEFT JOIN", "description": "资金链路 → 案件"},
             {"from_col": "case_info.handler_police_id", "to_col": "sys_user.user_id", "join_type": "LEFT JOIN", "description": "案件 → 办案民警"},
+            # 🆕 2026-11-15 v1.3.0（研判图谱 P1）：案件类型码表接线。`case_info.case_type`
+            #    是 tinyint 码，不 JOIN `case_type_dict` 就聚不出「刷单返利」这类可读口径。
+            {"from_col": "case_info.case_type", "to_col": "case_type_dict.type_code", "join_type": "LEFT JOIN", "description": "案件 → 案件类型字典（案由码 → 中文类型，研判条件题必须 JOIN）"},
         ],
         # 🆕 出厂互斥对（语义层 ②）。⚠️ 两端的名字**必须是本包 `terms` 里的 name**，
         # `validate_pack` 会逐条核对；引用包外名字 ⇒ 装完一条约束都不出现且安装返回 200。

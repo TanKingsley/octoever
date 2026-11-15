@@ -84,6 +84,7 @@
            但 `tabs` 与这里必须**逐一同步** —— 漏一个的症状是「点了没反应」，不是报错。 -->
       <TasksView v-if="app.activeTab === 'tasks'" />
       <ToolsView v-if="app.activeTab === 'tools'" />
+      <GraphView v-if="app.activeTab === 'graph'" />
       <FilesView v-if="app.activeTab === 'files'" />
       <ReportsView v-if="app.activeTab === 'reports'" />
       <ExtView v-if="app.activeTab === 'ext'" />
@@ -218,6 +219,7 @@ const ExtView = defineAsyncComponent(() => import('./views/ExtView.vue'))
 const SkillUploadView = defineAsyncComponent(() => import('./views/SkillUploadView.vue'))
 const AgentStatsView = defineAsyncComponent(() => import('./views/AgentStatsView.vue'))
 const EvalView = defineAsyncComponent(() => import('./views/EvalView.vue'))
+const GraphView = defineAsyncComponent(() => import('./views/GraphView.vue'))
 import AgentConfigPanel from './components/AgentConfigPanel.vue'
 import { useColumnResize } from './lib/useColumnResize.js'
 
@@ -270,6 +272,16 @@ const tabs = computed(() => {
        一条 `waiting_human` 的任务在刷新之后就再也没有任何入口。 */
     out.push({ key: 'tasks', label: '任务',     icon: Icons.select })
     out.push({ key: 'tools', label: '可用能力', icon: Icons.tool })
+    /* 🆕 研判图谱（实体关系检索 v0.3，P0-4）：模型逐步写 SQL、程序逐步过闸执行，
+       左栏看执行过程，右栏看结果图谱。
+       🔴 **独立一项，⛔ 不塞进「可用能力」或「对话」**：它读的是业务数据、跑的是
+       真实 SQL（会花钱、受 ACL/RLS 约束），与"我能用哪些工具"不是同一件事；
+       而塞进对话屏就等于把"可核实的执行轨迹"藏进一条聊天记录里。
+       🔴 归属 = `moduleOn`（同「对话」「任务」「文件」「报告」）：模块关掉时没有
+       业务数据可读，这一屏必须一起消失。⛔ 别挂 `canConfigureExternal`。
+       ⚠️ 图标 `Icons.graph`（三角相连）与「外部工具」的 `Icons.nodes`（Y 形）不同形 ——
+       两枚在侧栏里会同时出现。 */
+    out.push({ key: 'graph', label: '研判图谱', icon: Icons.graph })
     /* 🆕 报告（B1d）：定期报告的配置面 —— 选模板 / 绑指标 / 填周期 / 看运行记录。
        🔴 归属判据同「对话」「任务」「文件」，⛔ **不是**「外部工具」那一类：这一屏读的是
        **这个空间的运行时数据**（本空间的模板清单、本空间的计划与运行记录），
