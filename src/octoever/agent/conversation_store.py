@@ -122,6 +122,7 @@ class AgentConversationStore:
         scenario_ids: list | None = None,
         skill_versions: dict | None = None,
         charts: list | None = None,
+        graphs: list | None = None,
     ) -> bool:
         """落一轮问答，并推进线程的 `title`（首轮）与 `updated_at`。
 
@@ -209,6 +210,10 @@ class AgentConversationStore:
                 # `None` 保持 `None`（= 没有这个信息，存量行 / 手搓 out 的调用方），
                 # ⛔ 别写成 `list(charts or [])`。
                 charts=None if charts is None else list(charts),
+                # 🆕 P2-①：研判图（`[{idx, question, seeds, graph, legend, stats,
+                # steps, truncated, brief, termination}]`）。**与上一列逐字同款**：
+                # `None` 保持 `None`（= 没有这个信息），⛔ 别写成 `list(graphs or [])`。
+                graphs=None if graphs is None else list(graphs),
                 created_at=now,
             ))
             # 首轮问句当前 40 字当标题（口径同 `ConversationStore.create` 的「新对话」）
@@ -663,6 +668,11 @@ class AgentConversationStore:
             # ⚠️ `or []` 在这里把「未知（NULL）」与「没有图（[]）」收敛成一档：
             # 前端对两者的行为**完全相同**（保留围栏源码），所以不需要三态。
             "charts": list(row.charts or []),
+            # 🆕 P2-①：这一轮的研判图。与 SSE `entity_graph` 的 `done` 帧**同形**
+            # （前端 `restore()` 用同一份画法重画，见 `ChatView.restore()`）。
+            # ⚠️ `or []` 与上面 `charts` 同一条口径：未知（NULL）与"没有图（[]）"
+            # 在前端走**同一条**分支（不画图），不需要三态。
+            "graphs": list(row.graphs or []),
             "unfinished": row.unfinished or "",
             "iters": int(row.iters or 0),
             "elapsed_ms": int(row.elapsed_ms or 0),

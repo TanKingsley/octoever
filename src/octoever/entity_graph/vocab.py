@@ -24,135 +24,97 @@ from __future__ import annotations
 
 import re
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
+
+from .domain_pack import ATTR_MODES, DEFAULT_PACK, EdgeKind, NodeType
 
 __all__ = [
     "ATTR_MODES",
     "CUSTOM",
     "CUSTOM_KIND",
+    "DEFAULT_PACK",
     "EDGE_KINDS",
     "EDGE_KIND_KEYS",
     "NODE_KEYS",
     "NODE_TYPES",
     "TOKENS",
+    "EdgeKind",
+    "NodeType",
+    "active_pack",
     "all_edge_kinds",
     "check_edge",
     "custom_edge",
     "edge_kind",
+    "edge_kinds",
     "edge_merge_key",
     "extra_kinds",
     "is_custom",
     "legend",
     "make_node_id",
     "merge_attr",
+    "node_keys",
     "node_type",
+    "node_types",
     "normalize_id",
     "reset_extra",
+    "reset_pack",
     "set_extra",
+    "set_pack",
     "split_node_id",
     "standard_edge_kinds",
     "vocab_lines",
 ]
 
 
+# ---------------------------------------------------------------- 当前领域包
+#
+# 🔴 模块级的 `NODE_TYPES` / `EDGE_KINDS` 是**默认包**的快照（管理员配置面、
+#    `custom_vocab` 的校验基线用它）；**运行期**该用哪个包由 ContextVar 决定 ——
+#    与 `_EXTRA` 同一条理由：同一个进程里两个空间并发，各拿各的副本。
+#    ⛔ 不要改成模块级可变全局（会把甲空间的图例画到乙空间上，且两边都「成功」）。
+
+_ACTIVE: ContextVar = ContextVar("entity_graph_active_pack", default=DEFAULT_PACK)
+
+
+def active_pack():
+    """当前请求生效的领域包（缺省 = 默认包）。"""
+    return _ACTIVE.get()
+
+
+def set_pack(pack) -> Token:
+    return _ACTIVE.set(pack or DEFAULT_PACK)
+
+
+def reset_pack(token: Token) -> None:
+    _ACTIVE.reset(token)
+
+
 # ---------------------------------------------------------------- 节点
 
-
-@dataclass(frozen=True)
-class NodeType:
-    key: str
-    label: str
-    token: str
-    id_prefix: str
-    #: `phone` 走号码归一；`text` 去分隔符；`raw` 只 strip
-    normalizer: str
-
-
-NODE_TYPES: tuple[NodeType, ...] = (
-    NodeType("suspect", "嫌疑人", "rose", "suspect:", "raw"),
-    NodeType("victim", "受害人", "amber", "victim:", "raw"),
-    NodeType("phone", "手机号", "blue", "phone:", "phone"),
-    NodeType("account", "账户", "violet", "account:", "text"),
-    NodeType("card", "银行卡", "cyan", "card:", "text"),
-    NodeType("case", "案件", "green", "case:", "raw"),
-    NodeType("case_type", "案件类型", "indigo", "case_type:", "text"),
-    NodeType("device", "设备", "slate", "device:", "text"),
-    NodeType("police", "民警", "teal", "police:", "raw"),
-)
-
+NODE_TYPES: tuple[NodeType, ...] = DEFAULT_PACK.nodes
 _NODE_INDEX: dict[str, NodeType] = {t.key: t for t in NODE_TYPES}
 NODE_KEYS: frozenset[str] = frozenset(_NODE_INDEX)
 
 
+def node_types() -> tuple[NodeType, ...]:
+    """**当前生效包**的节点类型（⚠️ 提示词/报错提示必须用它，别用 `NODE_TYPES`）。"""
+    return active_pack().nodes
+
+
+def node_keys() -> frozenset[str]:
+    return frozenset(t.key for t in node_types())
+
+
 # ---------------------------------------------------------------- 边
 
-#: 属性合并方式。⛔ 未声明的属性不聚合（取首个非空，冲突记 `attr_conflicts`）。
-ATTR_MODES = frozenset({"sum", "max", "min", "first"})
-
-
-@dataclass(frozen=True)
-class EdgeKind:
-    key: str
-    label: str
-    sources: frozenset[str]
-    targets: frozenset[str]
-    directed: bool
-    #: 属性名 → 合并方式。顺序即展示顺序。
-    attrs: dict[str, str]
-    #: 该关系是否代表「实体向前走一跳」。仅作提示词与界面的口径说明；
-    #: **真正的深度预算由 step.advances_depth 决定**（见 step.py）。
-    advances_depth: bool
-    token: str
-
-    def describe(self) -> str:
-        """提示词里的一行（精简版，⛔ 不下发颜色/线型）。"""
-        src = "/".join(sorted(self.sources))
-        tgt = "/".join(sorted(self.targets))
-        arrow = "↔" if not self.directed else "→"
-        attr = ""
-        if self.attrs:
-            attr = "；属性 " + "、".join(f"{k}({v})" for k, v in self.attrs.items())
-        return f"{self.key}（{self.label}）：{src} {arrow} {tgt}{attr}"
-
-
-EDGE_KINDS: tuple[EdgeKind, ...] = (
-    EdgeKind("holds_phone", "持有号码", frozenset({"suspect", "victim"}),
-             frozenset({"phone"}), True, {}, True, "blue"),
-    EdgeKind("calls", "通话", frozenset({"phone"}), frozenset({"phone"}), False,
-             {"cnt": "sum", "dur": "sum", "first_t": "min", "last_t": "max"}, True, "blue"),
-    EdgeKind("owns_account", "持有账户", frozenset({"suspect"}),
-             frozenset({"account"}), True, {"in_amt": "sum", "out_amt": "sum"}, True, "violet"),
-    EdgeKind("binds_phone", "账户绑定手机", frozenset({"account"}),
-             frozenset({"phone"}), True, {}, False, "cyan"),
-    EdgeKind("account_card", "账户的银行卡", frozenset({"account"}),
-             frozenset({"card"}), True, {}, True, "cyan"),
-    EdgeKind("transfers", "转账", frozenset({"account"}), frozenset({"account"}), True,
-             {"amt": "sum", "cnt": "sum", "first_t": "min", "last_t": "max"}, True, "rose"),
-    EdgeKind("involved_case", "涉案",
-             frozenset({"suspect", "victim", "account", "device"}),
-             frozenset({"case"}), True, {}, True, "green"),
-    # 类型是**案件的属性**，不是一层新的实体：`advances_depth=False`，⛔ 不消耗跳数。
-    EdgeKind("case_of_type", "案件类型", frozenset({"case"}),
-             frozenset({"case_type"}), True, {}, False, "indigo"),
-    EdgeKind("same_case", "同案关系", frozenset({"suspect"}),
-             frozenset({"suspect"}), False, {"confidence": "max"}, True, "amber"),
-    EdgeKind("reports", "报案", frozenset({"victim"}), frozenset({"case"}),
-             True, {}, True, "amber"),
-    EdgeKind("frozen", "冻结", frozenset({"account", "card"}), frozenset({"case"}),
-             True, {"amt": "sum", "last_t": "max"}, True, "rose"),
-    EdgeKind("uses_device", "使用设备", frozenset({"suspect"}),
-             frozenset({"device"}), True, {}, True, "slate"),
-    EdgeKind("shares_account", "共用账户", frozenset({"suspect", "account"}),
-             frozenset({"suspect", "account"}), False, {"cnt": "sum", "cases": "sum"},
-             True, "violet"),
-    EdgeKind("shares_phone", "共用号码", frozenset({"suspect", "victim"}),
-             frozenset({"suspect", "victim"}), False, {"cnt": "sum"}, True, "blue"),
-    EdgeKind("shares_device", "共用设备", frozenset({"suspect"}),
-             frozenset({"suspect"}), False, {"cnt": "sum"}, True, "slate"),
-)
-
+#: 属性合并方式在 `domain_pack.py`（`ATTR_MODES`，此处 re-export）。
+EDGE_KINDS: tuple[EdgeKind, ...] = DEFAULT_PACK.edges
 _EDGE_INDEX: dict[str, EdgeKind] = {e.key: e for e in EDGE_KINDS}
 EDGE_KIND_KEYS: frozenset[str] = frozenset(_EDGE_INDEX)
+
+
+def edge_kinds() -> tuple[EdgeKind, ...]:
+    """**当前生效包**的标准关系（不含平台追加的 custom）。"""
+    return active_pack().edges
 
 #: 允许的语义色名（UI 映射到各主题的色值）。⛔ 不收 hex：深色模式会「混白」。
 TOKENS = frozenset({"rose", "amber", "blue", "violet", "cyan", "green", "slate",
@@ -204,8 +166,8 @@ def custom_edge(*, key: str, label: str, sources, targets, attrs,
 
 
 def all_edge_kinds() -> tuple[EdgeKind, ...]:
-    """标准 + 本次平台追加（顺序：标准在前，追加保持配置顺序）。"""
-    return EDGE_KINDS + _EXTRA.get()
+    """**当前生效包**的标准 + 本次平台追加（顺序：标准在前，追加保持配置顺序）。"""
+    return edge_kinds() + _EXTRA.get()
 
 
 # ---------------------------------------------------------------- 查询
@@ -213,7 +175,11 @@ def all_edge_kinds() -> tuple[EdgeKind, ...]:
 
 def node_type(key: str) -> NodeType | None:
     """未知类型 ⇒ `None`（⛔ 抛异常：由调用方决定是拒绝该步还是整体报错）。"""
-    return _NODE_INDEX.get(str(key or "").strip().lower())
+    k = str(key or "").strip().lower()
+    for nt in node_types():
+        if nt.key == k:
+            return nt
+    return None
 
 
 def edge_kind(key: str) -> EdgeKind | None:
@@ -221,9 +187,9 @@ def edge_kind(key: str) -> EdgeKind | None:
     k = str(key or "").strip().lower()
     if k == CUSTOM_KIND:
         return CUSTOM
-    ek = _EDGE_INDEX.get(k)
-    if ek is not None:
-        return ek
+    for ek in edge_kinds():
+        if ek.key == k:
+            return ek
     for extra in _EXTRA.get():
         if extra.key == k:
             return extra
@@ -234,8 +200,18 @@ def is_custom(key: str) -> bool:
     return str(key or "").strip().lower() == CUSTOM_KIND
 
 
+def strength_of(key: str) -> tuple[str, str] | None:
+    """边 kind 声明的证据强度 `(属性名, 单位)`；没声明 / 未知 kind ⇒ `None`。
+
+    🔴 跨 kind **不可比**：调用方（图输出、前端边宽）必须按 kind 分组使用，
+    ⛔ 把所有边放进同一个尺度里比大小（金额 vs 次数 vs 分数）。
+    """
+    ek = edge_kind(key)
+    return ek.strength if ek is not None else None
+
+
 def standard_edge_kinds() -> tuple[EdgeKind, ...]:
-    return EDGE_KINDS
+    return edge_kinds()
 
 
 def check_edge(kind: str, source_type: str, target_type: str) -> str | None:
@@ -310,7 +286,7 @@ def split_node_id(node_id: str) -> tuple[str, str] | None:
     if ":" not in s:
         return None
     prefix, body = s.split(":", 1)
-    nt = _NODE_INDEX.get(prefix.strip().lower())
+    nt = node_type(prefix)
     if nt is None or not body:
         return None
     return nt.key, body
@@ -375,6 +351,14 @@ def vocab_lines() -> list[str]:
     return lines
 
 
+def _strength_dict(ek: EdgeKind) -> dict | None:
+    """图例里的强度口径（只有声明，没有值 —— 值在每条边上）。"""
+    if not ek.strength:
+        return None
+    attr, unit = ek.strength
+    return {"attr": attr, "unit": unit}
+
+
 def legend() -> dict:
     """界面图例：**词表的唯一真值**从这里下发，⛔ 前端别再抄一份 kind 清单。
 
@@ -385,17 +369,19 @@ def legend() -> dict:
     return {
         "nodes": [
             {"key": nt.key, "label": nt.label, "token": nt.token}
-            for nt in NODE_TYPES
+            for nt in node_types()
         ],
         "edges": [
             {"key": ek.key, "label": ek.label, "token": ek.token,
-             "directed": ek.directed, "custom": False}
-            for ek in EDGE_KINDS
+             "directed": ek.directed, "custom": False,
+             "strength": _strength_dict(ek)}
+            for ek in edge_kinds()
         ] + [
             # 平台追加的关系：有声明好的端点与聚合方式，但仍是「自定义进去的」
             {"key": ek.key, "label": ek.label, "token": ek.token,
-             "directed": ek.directed, "custom": True}
+             "directed": ek.directed, "custom": True,
+             "strength": _strength_dict(ek)}
             for ek in _EXTRA.get()
         ] + [{"key": CUSTOM_KIND, "label": CUSTOM.label, "token": CUSTOM.token,
-              "directed": CUSTOM.directed, "custom": True}],
+              "directed": CUSTOM.directed, "custom": True, "strength": None}],
     }

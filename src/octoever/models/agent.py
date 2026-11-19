@@ -148,6 +148,25 @@ class AgentTurn(Base):
     # ⚠️ 与那边不同的是：这一列的读面**当下就有**（前端内联渲染），
     # 所以 `_turn_dict` 里**必须有它**（与 `scenario_ids` 的"只采集不读"相反）。
     charts: Mapped[list | None] = mapped_column(JSON, nullable=True, default=None)
+    # 🆕 P2-①（2026-11-15）：这一轮里 `entity_graph` 工具产出的**研判图**
+    # —— `[{"idx", "question", "seeds", "graph", "legend", "stats", "steps",
+    #      "truncated", "brief", "termination"}]`。
+    #
+    # 🔴 **为什么必须落库**：图是这一轮答案的**证据本身**（点 / 关系 / 取证摘要），
+    # 实时那一遍由 SSE `entity_graph` 帧直接画在对话里；不落库的话刷新一次
+    # 图就没了，只剩一行「查关系图谱」的工具卡 —— 用户会以为检索失败过。
+    # 与 `charts` 是**同一个问题的同一种解法**（见上一列的注释）。
+    #
+    # 🔴 **存整张图，不存结果集**：`graph` / `legend` 就是当时下发给前端的那两个
+    # 对象（工具在 `done` 帧里发的原样），刷新后 `restore()` 画出来与实时同一张
+    # 图。⛔ 别改成"存种子、刷新时重跑研判"：那会多一次真实取数，且两次之间
+    # 数据可能变了 —— 用户看到的就不再是"他问那一刻"的图。
+    #
+    # 🔴 **三态与 `charts` 逐字同款**：`NULL` = 没有这个信息（加这一列之前的存量行），
+    # `[]` = 知道、且这一轮没有图（没调这个工具 / 调了但一帧 done 都没收到）。
+    # ⛔ 别写 `DEFAULT '[]'`。
+    # ⚠️ 读面同样**当下就有**（`ChatView.restore()` 重画）⇒ `_turn_dict` 里必须有它。
+    graphs: Mapped[list | None] = mapped_column(JSON, nullable=True, default=None)
     # 触顶/超时原因**文本**（不是 bool）—— 刷新恢复后仍要看得到这条排障信息。
     # ⚠️ 非空的轮次**不进下一轮的历史**（截断的结论当完整答案回灌，模型会把半截当事实）。
     unfinished: Mapped[str] = mapped_column(String(512), default="")

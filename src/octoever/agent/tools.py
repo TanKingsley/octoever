@@ -95,6 +95,7 @@ from ..utils.doc_export import EXPORT_FORMATS
 # 🔴 事件种类名**只有一份定义**（`task_store.AWAIT_KIND_*`），这里引用它而不是写字面量：
 # 收敛器（`awaiter.py`）按同一个常量去 `probe`，两处漂开的表现是「任务挂起后再也没人唤醒」。
 # ⚠️ `task_store` 只 import `config`，与本模块无环（包内 level=1 相对 import 不受 AST 白名单约束）。
+from .events import STAGE_ENTITY_GRAPH
 from .task_store import AWAIT_KIND_CRAWL_RUN
 
 logger = logging.getLogger(__name__)
@@ -5293,6 +5294,213 @@ REPORT_GENERATE = ToolSpec(
 )
 
 
+# ---------------------------------------------------------------- 研判图谱（P2）
+
+
+#: 一次最多几个种子。⚠️ 不是"越多越好"：种子是**起点**，跳数才是扩散手段；
+#: 十几个种子会让提示词里的"已知实体"块盖过表结构，模型开始瞎连。
+_MAX_EG_SEEDS = 8
+
+
+def _eg_publish(frame: dict) -> None:
+    """把研判的一帧推给父流（对话里那张图就靠它）。**拿不到通道 ⇒ 静默跳过**。
+
+    ⚠️ 读的是 `loop._SUBAGENT_EVENT_SINK` —— 那个 contextvar 由 `_run_one_tool`
+    在**每次**工具调用前 set，名字里带 `subagent` 只是因为第一个用户是子智能体。
+    ⛔ 别为它另造一条：那要再改 `loop.py` 的 set/reset 两处，而漏改的表现是
+    「网页上画得出、对话里画不出」——**两端都不报错**。
+    """
+    from .loop import _SUBAGENT_EVENT_SINK
+
+    sink = _SUBAGENT_EVENT_SINK.get()
+    if sink is None:
+        return
+    try:
+        sink(frame)
+    except Exception as e:  # noqa: BLE001 —— 推不动图不该毁掉这次研判
+        logger.warning("研判图谱：推送进度帧失败: %s", e)
+
+
+async def _entity_graph(args: dict, ctx: ToolCtx) -> str:
+    """跑一次实体关系研判：**图推给界面**，摘要文本还给模型。
+
+    🔴 **模型拿到的是确定性摘要（`brief`），不是图的 JSON**：几百个节点进上下文
+    既没用又贵，而且模型看到图之后极容易被诱导去"复述"节点清单 —— 那张图
+    用户已经看着了。摘要里的每个数字都能回指到具体某一页查询。
+
+    ⚠️ 预算两段：内层 `time_budget`（研判自己收口，会如实说明"到了预算上限"）
+    必须**小于**外层工具超时（`TOOL_TIMEOUT_SETTING`），否则先到点的是外层，
+    模型拿到的只是一句笼统的「工具超时」—— 与 `run_subagent` 同一条理由。
+    """
+    from ..config import settings
+    from ..entity_graph import session as eg_session
+    from ..entity_graph.runner import RunnerContext
+
+    question = str(args.get("question") or "").strip()
+    if not question:
+        return "研判图谱需要 question（要搞清楚什么）。"
+    raw_seeds = args.get("seeds") or []
+    # 🔴 「至少一个种子」只在这里判（**模型**得给起点），⛔ 不下沉到
+    #    `session.normalize_seeds`：网页上「起始实体」本来就可空（纯条件/统计题），
+    #    下沉过去那条路就 400，而界面上写着"可空"。
+    if not isinstance(raw_seeds, list) or not raw_seeds:
+        return "研判图谱需要至少一个种子实体（seeds: [{type, id}]）。"
+    if len(raw_seeds) > _MAX_EG_SEEDS:
+        return (f"种子最多 {_MAX_EG_SEEDS} 个，这次给了 {len(raw_seeds)} 个。"
+                "请挑最关键的几个重试，其余靠 depth 追出来。")
+    # 领域包（节点/关系词表）一次运行只解析一次，种子校验与提示词共用同一份。
+    pack = eg_session.pack_for(ctx.tenant_id)
+    try:
+        seeds = eg_session.normalize_seeds(raw_seeds, pack)
+    except ValueError as e:
+        # 🔴 如实把**可用类型**回给模型 —— 它没有别的途径知道平台实体词表。
+        return f"种子不合法：{e}"
+
+    depth, steps, _clamped = eg_session.budgets(args.get("depth"), args.get("steps"))
+    top_k, max_custom, max_parallel = eg_session.limits()
+
+    # 数据源：与网页那条路**同一组工厂**（数据源/库的选择走 ctx，⛔ 不从 args 取）。
+    try:
+        from ..api.deps import get_connector, get_executor, get_validator
+
+        ds, db, dbs = ctx.datasource_id, ctx.db_name, list(ctx.db_names or [])
+        connector = get_connector(ctx.tenant_id, ds or "", db or "", dbs or None)
+        executor = get_executor(ctx.tenant_id, ds or "", db or "", dbs or None)
+        dialect = connector._get_dialect_name()
+    except Exception as e:  # noqa: BLE001 —— 工具永不抛（`ToolSpec.handler` 的契约）
+        logger.warning("研判图谱：数据源初始化失败: %s", e)
+        return "数据源不可用，研判没法跑。请先确认连接配置，或改用 sql_query 逐条查。"
+
+    schema = eg_session.snapshot(connector, tenant_id=ctx.tenant_id, role=ctx.role,
+                                 datasource_id=ds or "", db_name=db or "",
+                                 db_names=dbs)
+    outer = float(getattr(settings, "agent_tool_entity_graph_timeout", 120.0))
+    runner_ctx = RunnerContext(
+        tenant_id=ctx.tenant_id, username=ctx.username, role=ctx.role,
+        datasource_id=ds or "", db_name=db or "", db_names=dbs,
+        dialect=dialect, schema=schema,
+        validator=get_validator(dialect=(dialect or None)), executor=executor,
+        question=question, seeds=seeds, depth=depth, steps=steps,
+        top_k=top_k, max_custom_edges=max_custom, max_parallel_steps=max_parallel,
+        relations=eg_session.relations(ctx.tenant_id),
+        time_budget=max(20.0, outer - 20.0),
+        max_rows=int(ctx.max_rows or 500),
+        request_id="",
+    )
+
+    _eg_publish({"stage": STAGE_ENTITY_GRAPH, "phase": "start", "question": question,
+                 "seeds": len(seeds), "depth": depth, "max_steps": steps})
+    done: dict = {}
+    legend: dict = {}
+    count = 0
+    agen = eg_session.iter_events(runner_ctx, pack)
+    try:
+        async for evt in agen:
+            kind = evt.get("event")
+            if kind == "query_started":
+                # 🔴 图例（类型/关系的令牌与中文名）只在首帧下发一次，而界面要等到
+                # `done` 才有图可画 ⇒ 必须**顺手存下来**，跟着 done 一起给前端。
+                # 漏了它的症状：点全画成中性灰、关系名退化成 kind 原文，零报错。
+                legend = (evt.get("data") or {}).get("legend") or {}
+            elif kind == "step_result":
+                count += 1
+                data = evt.get("data") or {}
+                _eg_publish({"stage": STAGE_ENTITY_GRAPH, "phase": "step", "count": count,
+                             "step": data.get("step_id"),
+                             "ok": bool(data.get("ok"))})
+            elif kind == "done":
+                done = evt.get("data") or {}
+    except Exception as e:  # noqa: BLE001
+        logger.exception("研判图谱：运行中抛异常")
+        return f"研判中断：{e}。已有一条关系都没画成，可以换个问法或改用 sql_query。"
+    finally:
+        await agen.aclose()
+
+    if not done:
+        return "研判没有产出（没有收到收尾事件）。可以换个问法重试。"
+    stats = done.get("stats") or {}
+    term = done.get("termination") or {}
+    _eg_publish({"stage": STAGE_ENTITY_GRAPH, "phase": "done",
+                 "graph": done.get("graph") or {},
+                 "steps": done.get("steps") or [], "stats": stats,
+                 "truncated": bool(done.get("truncated")),
+                 "brief": done.get("brief") or "",
+                 # 🔴 负证据（「已查无」）随帧下发：只埋在步骤表里等于没告诉界面
+                 #    「查过了、没有」与「没查」的区别。
+                 "negatives": done.get("negatives") or [],
+                 "legend": legend,
+                 "termination": term})
+
+    brief = str(done.get("brief") or "").strip()
+    head = (f"研判完成：{stats.get('nodes', 0)} 个节点 / {stats.get('edges', 0)} 条关系，"
+            f"用了 {stats.get('steps_used', 0)} 步")
+    if term.get("message"):
+        head += f"（收口原因：{term.get('message')}）"
+    # 🔴 **如实告知已经画在界面上**：模型没有别的途径知道图已经给用户看了，
+    # 不说它就会把摘要再复述一遍（用户眼前的图与一段重复的文字）。
+    tail = "\n\n（关系图已经画在对话里给用户看了，上面的摘要就是全部可说的内容。）"
+    return f"{head}\n\n{brief}{tail}" if brief else f"{head}。\n\n（关系图已画在对话里。）"
+
+
+#: 🆕 P2-①：研判图谱进对话。用户问"这几个人/号/卡怎么连起来的"时用它。
+#: 🔴 **不是新的取数通道**：它自己写只读 SQL，过的是与 NL2SQL 同一套安全闸门
+#: （`entity_graph/gates.py`：AST / 表白名单 / 列级权限 / 成本防护），
+#: ⛔ 别在这里再放一层"模型给的 SQL"。
+ENTITY_GRAPH = ToolSpec(
+    name="entity_graph",
+    description=(
+        "查**实体之间的关联**：给一个或多个种子实体（手机号 / 账户 / 银行卡 / 嫌疑人 /"
+        " 受害人 / 案件 / 案件类型 / 设备 / 民警），平台会按跳数逐步追查它们和哪些人、"
+        "号、卡、案有关，**在界面里画出一张关系图**，并回你一份取证摘要。\n"
+        "什么时候用：用户问「这几个人怎么联系上的」「这个号还出现在哪些案子里」"
+        "「帮我把这个案子的人/号/卡串起来」—— 也就是**对象之间怎么连**的问题。\n"
+        # 🔴 **路由句**（2026-11-19）：实测同一问题有时被模型改走手工 SQL —— 工具装配着、
+        # schema 也发了，但那一轮**一张图都没画**（22:00 那轮 trace 17 步全是 sql_query）。
+        # 不能靠"模型自己想起来"：用户说「研判 X」时本工具必须是**第一动作**。
+        "🔴 用户说「**研判**这个号码 / 账户 / 人」「串一下」「关系网」「谁跟谁有关」时，"
+        "**先调用本工具**（图会直接画进对话），需要精确数字再用 sql_query 补。\n"
+        "⚠️ 默认只追 2 跳；用户想要更深的链条时把 depth 写到 3~5（平台上限内）。\n"
+        "⛔ 只想知道某个数（多少人、多少钱）用 sql_query；⛔ 想看口径用 metrics_dictionary。\n"
+        "⚠️ question 写「要搞清楚什么」（一句人话），**不要写 SQL** —— 查询由平台自己生成"
+        "并逐条过安全闸门。"
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "question": {
+                "type": "string",
+                "description": "要研判的问题，一句人话（例如「这个手机号背后的人和案子是怎么连起来的」）",
+            },
+            "seeds": {
+                "type": "array",
+                "description": f"种子实体，最多 {_MAX_EG_SEEDS} 个。类型用英文标识："
+                               "suspect / victim / phone / account / card / case / "
+                               "case_type / device / police（拿不准就先传，系统会把可用类型回给你）",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "type": {"type": "string", "description": "实体类型标识"},
+                        "id": {"type": "string", "description": "实体的值（手机号、账号、姓名、案件编号…）"},
+                        "label": {"type": "string", "description": "界面上显示的名字；不填就用 id"},
+                    },
+                    "required": ["type", "id"],
+                },
+            },
+            "depth": {"type": "integer",
+                      "description": "追几跳（不填按平台默认；会被夹到平台上限）"},
+            "steps": {"type": "integer",
+                      "description": "最多几步查询（不填按平台默认；会被夹到平台上限）"},
+        },
+        "required": ["question", "seeds"],
+    },
+    readonly=True,
+    handler=_entity_graph,
+    # 🔴 模型每次写的查询都不同、结果也可能随时间变 ⇒ **不可重放**
+    # （重放工具的前提是"再调一次得到同一份东西"，这里不成立）。
+    replayable=False,
+)
+
+
 #: 全部**已注册**的工具。🔴 这是白名单 —— `build_tools` 只从这里挑，
 #: 模型没有任何路径能调到一个不在此表中的工具。
 #:
@@ -5364,6 +5572,10 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         # （`_subagents_parallel_on`，缺键 = 关）—— 与 `run_python` 同档，
         # 理由是本机资源撑不住"每个空间默认一次开 8 路"（见 `config.py` 该字段）。
         RUN_SUBAGENTS,
+        # 🆕 P2-① 研判图谱：`readonly=True`（只写只读 SELECT，且过的是与 NL2SQL
+        # 同一套闸门）⇒ `space_toggleable` 直接放行，不需要 opt-in 那两把钥匙。
+        # 🔴 成本闸门在别处：外层超时 + 研判自己的步数/时间预算，⛔ 别读成"免费"。
+        ENTITY_GRAPH,
         # 🆕 导出批：本表里**第四个** `readonly=False` 的成员（前三个：`schema_reindex`
         # / `crawl_run` / `extraction_run`）。它不像那三个那样"改业务数据" ——
         # 它产生的是**用户自己的文件**，🔴 但装配闸门只认那两把钥匙、不认这个区别
@@ -5704,6 +5916,11 @@ TOOL_TIMEOUT_SETTING: dict[str, str] = {
     # 就必然超时"，而模型拿到的只是一句笼统的工具超时（信其实已经发出去了）。
     # ⚠️ 与收件人上限是同一个预算的两半，改一边要重算另一边（`config.py` 该字段）。
     "send_notification": "agent_tool_notify_timeout",
+    # 🆕 P2-①：`entity_graph` 单配一档。它一次要跑**多轮模型 + 多条只读 SQL**
+    # （步数默认 8），⛔ 不能沿用 KB 那档（30s）—— 实测第 2 步就会被外层掐断。
+    # 🔴 与 `run_subagent` 同一条算式：外层必须**大于**研判自身预算（handler 里
+    # `max(20, 本值 - 20)`），否则先到点的是外层，模型拿到的只是一句笼统的超时。
+    "entity_graph": "agent_tool_entity_graph_timeout",
 }
 
 
@@ -5717,7 +5934,7 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
     | `nl2sql` | `sql_query` / `kb_search` / `kb_list` / `schema_describe` / `schema_preview` / `describe_capabilities` / `metrics_dictionary` / `metric_query` / `questions_library` / `corpus_examples_list` / `schema_reindex` |
     | `crawl` | `sources_list` / `crawl_quota` / `crawl_run` / `crawl_run_snapshot` |
     | `extraction` | `extraction_configs_list` / `extraction_run` |
-    | `agent` | `notifications_list` / `load_skill` / `read_skill_file` / `dataset_join` / `dataset_filter` / `dataset_aggregate` / `file_export` / `report_generate`（⚠️ 后者的装配**还有一道**：模板表为空时不装）/ `run_python`（⚠️ **空间 opt-in 才装**，缺键 = 关）/ `run_subagent`（🆕 阶段 3，默认装；它自己再按 `ctx.subagent_tools` 收窄）/ `run_subagents`（🆕 批 6a，⚠️ **空间 opt-in 才装**，缺键 = 关）/ `send_notification`（🆕 对话推送批，默认装；跨人调用**再**过 `approval_if` 那道闸） |
+    | `agent` | `notifications_list` / `load_skill` / `read_skill_file` / `dataset_join` / `dataset_filter` / `dataset_aggregate` / `file_export` / `report_generate`（⚠️ 后者的装配**还有一道**：模板表为空时不装）/ `run_python`（⚠️ **空间 opt-in 才装**，缺键 = 关）/ `run_subagent`（🆕 阶段 3，默认装；它自己再按 `ctx.subagent_tools` 收窄）/ `run_subagents`（🆕 批 6a，⚠️ **空间 opt-in 才装**，缺键 = 关）/ `send_notification`（🆕 对话推送批，默认装；跨人调用**再**过 `approval_if` 那道闸） / `entity_graph`（🆕 P2-①，默认装；研判自己的步数/时间预算与外层超时是同一个预算的两半） |
 
     🔴 **上面这张表是"镜像"，权威是下面那个函数体**（`specs += [...]` 的**四条并排分支**）
     再加 `tests/test_agent_tools.py::MODULE_BUILTINS` —— **三处必须同时改**。
@@ -5828,6 +6045,11 @@ def build_tools(tenant_id: str, ctx: ToolCtx) -> list[ToolSpec]:
         # 两把钥匙齐全 + 跨人必审批 + 收件人限本空间 + 日配额，四道闸都在，
         # 而 opt-in 会让"用户说发我邮箱、模型说没有这个能力"原样复现。
         specs += [SEND_NOTIFICATION]
+        # 🆕 P2-① 研判图谱：归 agent（"把对象串起来看"是调度这个能力的一部分，
+        # ⛔ 不归 nl2sql —— 那里是"问一个数"）。
+        # ⚠️ 位置在 `file_export` **之前**：本桶尾部被逐字钉住
+        # （`tests/test_agent_file_export.py`），追加到最尾会红。
+        specs += [ENTITY_GRAPH]
         specs += [FILE_EXPORT]
         # 🔴 **模板表为空 ⇒ 不装配**（判据 J5）。装一个"任何 report_id 都不存在"的工具
         # 只会让模型撞一轮再回来，而它并不知道自己少的是一个模板还是一整条能力。

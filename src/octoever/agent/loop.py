@@ -86,6 +86,7 @@ from ..utils.error_i18n import is_context_length_error
 # 在 `run_agent` 里出现一次就会被误读成某个局部变量。
 from . import control, policy, task_store
 from .events import (
+    STAGE_ENTITY_GRAPH,
     STAGE_LLM_DELTA,
     STAGE_ROUND_END,
     STAGE_ROUND_START,
@@ -1656,6 +1657,16 @@ def _subagent_sink(emit: Callable[[dict], None], idx: str,
             _frame("tool", tool=evt.get("tool"))
         elif stage == STAGE_TOOL_RESULT:
             _frame("tool_done", tool=evt.get("tool"), ok=bool(evt.get("ok")))
+        elif stage == STAGE_ENTITY_GRAPH:
+            # 🆕 P2-①：研判图谱的帧**原样透传**，只补 `idx` 把它挂到那一行上。
+            # 🔴 与上面三档**规则相反**，理由是内容不同：那三档是**另一个上下文**
+            # 的正文（透传会把子运行的话当成父轮说的话），而这里带的是工具自己
+            # 产出的图/摘要，**本来就是这一轮要展示给用户的东西**。
+            # ⚠️ 仍然走同一个翻译器（而不是在 handler 里直接调 `emit`）：
+            # `emit` 只闭包在 `_run_one_tool` 里，工具拿不到；而 `idx` 只有这里知道。
+            out = {"stage": STAGE_ENTITY_GRAPH, "idx": idx}
+            out.update({k: v for k, v in evt.items() if k not in ("stage", "idx")})
+            emit(out)
         # 其余帧（`llm_delta` / `think` / `round_end` …）**有意不转发**，理由见上。
 
     # 🔴 并行版靠这个属性给自己的每一路盖序号（`tools.py::_run_subagents`）。
@@ -3150,7 +3161,8 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
                       scenario_ids: list[str] | None = None,
                       skill_versions: dict[str, str] | None = None,
                       flow: dict | None = None,
-                      elapsed_ms: int = 0) -> dict:
+                      elapsed_ms: int = 0,
+                      graphs: list[dict] | None = None) -> dict:
     """攒断点快照的 payload。**这是快照格式的唯一定义处**（`models/agent.py` 里那份
     是给人读的副本，改这里要同步那边）。
 
@@ -3257,6 +3269,11 @@ def _snapshot_payload(messages: list, steps: list[dict], tool_names: list[str],
         # 🆕 跨尝试累计的墙钟（见 docstring）。⚠️ `int` + 非负：恢复侧要拿它当
         # 起算点做加法，负数/字符串会让总耗时静默变小（帧里那个数没人校验）。
         "elapsed_ms": max(0, int(elapsed_ms or 0)),
+        # 🆕 P2-①：暂停前已经攒下的研判图。🔴 **必须跟着快照走**：暂停**不写**
+        # `agent_turns` 行（恢复跑完才写），图又**重算不出来**（是一次真实研判的
+        # 产物）⇒ 不存 = 恢复过的轮次库里永远没有图，而用户实时那一遍明明看过。
+        # ⚠️ 形状不对的读侧只记 warning（同 `rounds` 那把尺子），理由见恢复分支。
+        "graphs": list(graphs or []),
     }
 
 
@@ -3267,7 +3284,8 @@ def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
                      skill_versions: dict[str, str] | None = None,
                      flow: dict | None = None,
                      on_event: Callable[[dict], None] | None = None,
-                     elapsed_ms: int = 0) -> None:
+                     elapsed_ms: int = 0,
+                     graphs: list[dict] | None = None) -> None:
     """落快照。**存不下也要让暂停照常完成**（记 warning 就够）。
 
     ⚠️ 反过来说：存不下 ⇒ 这次暂停**恢复不了**（恢复端点会因为没有断点返回 409，
@@ -3282,7 +3300,7 @@ def _save_checkpoint(store, task_id: str, messages: list, steps: list[dict],
     try:
         store.save_checkpoint(task_id, _snapshot_payload(
             messages, steps, tool_names, iters, question, ctx, rounds, scenario_ids,
-            skill_versions, flow, elapsed_ms))
+            skill_versions, flow, elapsed_ms, graphs=graphs))
     except Exception as e:  # noqa: BLE001 —— 见 docstring
         logger.warning(f"[agent] 断点快照落库失败（任务 {task_id}，将无法恢复）：{e}")
         if on_event is not None:
@@ -3742,7 +3760,8 @@ def _paused_unfinished(p) -> str:
 def _paused_result(*, answer, trace, tool_names, note, unfinished, iters,
                    elapsed_ms: int, max_iters: int, total_timeout: float,
                    rounds, usage_total, scenario_ids, skill_versions,
-                   paused_kind: str, awaited, specs, charts=None) -> dict:
+                   paused_kind: str, awaited, specs, charts=None,
+                   graphs=None) -> dict:
     """暂停/终止这条路的返回值（形状与 `_final_result` **刻意不同**）。"""
     return {
         "answer": answer,
@@ -3778,6 +3797,11 @@ def _paused_result(*, answer, trace, tool_names, note, unfinished, iters,
         # 它，判据是「落库方读的是同一个形状」）。暂停时那半截答案里若已有
         # `chart` 围栏，这里也照样建得出来（数据来自 `ctx.last_query`）。
         "charts": list(charts or []),
+        # 🆕 P2-①：这次尝试里已经产出的研判图。⚠️ 暂停**不写** `agent_turns` 行
+        # ⇒ 这里给出去的动作目前只是**形状对齐**（两个 dict 的键集必须相等）；
+        # 真正接住它的是快照（`_snapshot_payload` 的 `graphs`），
+        # 恢复后由下一次 `_final_result` 连同新图一起落库。
+        "graphs": list(graphs or []),
         "paused": True,
         "pause_kind": paused_kind,
         # 🆕 站外提醒的两个新事实（见 `_tool_call_facts` 与上面的 `awaited`）。
@@ -3791,7 +3815,7 @@ def _paused_result(*, answer, trace, tool_names, note, unfinished, iters,
 def _final_result(*, answer, trace, tool_names, note, unfinished, iters,
                   elapsed_ms: int, max_iters: int, total_timeout: float,
                   rounds, usage_total, scenario_ids, skill_versions,
-                  awaited, specs, charts=None) -> dict:
+                  awaited, specs, charts=None, graphs=None) -> dict:
     """正常走完（含超时降级）这条路的返回值。"""
     return {
         "answer": answer,
@@ -3863,6 +3887,12 @@ def _final_result(*, answer, trace, tool_names, note, unfinished, iters,
         # ⚠️ `charts` 也落 `agent_turns.charts`（刷新后 `restore()` 走那一列），
         # 两处**形状必须一致**。
         "charts": list(charts or []),
+        # 🆕 P2-①：这一轮 `entity_graph` 产出的研判图（`_remember_graph` 在 emit 里攒）。
+        # 🔴 **⛔ 不放进 `done` 帧**：实时那一遍前端已经由 `entity_graph` 帧画过图了，
+        # 再发一份是第二个真值源 + 一次契约版本抬升。它只走**落库**这一条路
+        # （`runner._finish_after_answer` → `agent_turns.graphs` → 刷新时 `restore()`）。
+        # ⚠️ 空列表 = 这一轮没图（或调了但一帧 done 都没收到）。
+        "graphs": list(graphs or []),
     }
 
 
@@ -3975,6 +4005,55 @@ def _fill_missing_tool_results(messages: list, note: str) -> list:
         out.append(ToolMessage(content=note, tool_call_id=tc["id"],
                                name=tc.get("name") or ""))
     return out
+
+
+#: 🆕 P2-①：一次 run 最多留几张研判图（`agent_turns.graphs` 的落库上限）。
+#: 一次提问调一两次 `entity_graph` 是常态；留上限是为了防"模型在循环里反复重画"
+#: 把一行的 JSON 撑到几 MB（图本身几十~几百个点，每张都是完整 JSON）。
+#: ⚠️ 超上限时**丢最旧的**、留最近几张 —— 用户最后看到的就是最近那张。
+_GRAPHS_MAX = 3
+
+
+def _remember_graph(graphs: list[dict], pending: dict, evt: dict) -> None:
+    """把 `entity_graph` 的帧攒成「这一轮要落库的图」列表。**永不抛**。
+
+    🔴 **为什么写在这里而不是工具里**：`ToolCtx` 上没有 task/conversation
+    （那是端点层的东西），工具也就没有落库的门路；而这一层拿到的帧**已经过**
+    `_subagent_sink` 补好了 `idx`（见那边的 pass-through 分支），正好是读侧要的形状。
+
+    ⚠️ 两档输入：`start` 帧带 `question` / `seeds`（种子**个数**，不是列表），
+    `done` 帧带整张图。图只在 `done` 到 ⇒ 必须把 `start` 里那两个字段先记在
+    `pending` 里，`done` 时并进去；否则刷新后那张卡说不出"这一轮在查什么"。
+    ⚠️ `step` 帧整档忽略（纯进度，落库没有意义）。
+
+    形状与 `ChatView.restore()` 一一对应 —— 改这里就要同改那边与
+    `models/agent.py::AgentTurn.graphs` 的注释（三处是一张字段表的副本）。
+    """
+    phase = evt.get("phase")
+    idx = evt.get("idx")
+    if phase == "start":
+        pending[idx] = {"question": evt.get("question") or "",
+                        "seeds": evt.get("seeds") or 0}
+        return
+    if phase != "done":
+        return
+    head = pending.pop(idx, {})
+    graphs.append({
+        "idx": "" if idx is None else idx,
+        "question": head.get("question", ""),
+        "seeds": head.get("seeds", 0),
+        "graph": evt.get("graph") or {},
+        "legend": evt.get("legend") or {},
+        "stats": evt.get("stats"),
+        # 🔴 落的是**步数**不是步列表：`steps` 里是每一步的 SQL 与结果摘要，
+        # 读侧（内嵌卡 / 恢复）只用得到"几步"，整份落进去会让这一列大一个量级。
+        "steps": len(evt.get("steps") or []),
+        "truncated": bool(evt.get("truncated")),
+        "brief": evt.get("brief") or "",
+        "termination": evt.get("termination"),
+    })
+    if len(graphs) > _GRAPHS_MAX:
+        del graphs[:len(graphs) - _GRAPHS_MAX]
 
 
 async def run_agent(question: str, ctx: ToolCtx, *,
@@ -4114,7 +4193,21 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         """本任务**跨所有尝试**已花的墙钟（毫秒）。终局与落库两处共用这一份。"""
         return prior_elapsed_ms + int((time.perf_counter() - t_start) * 1000)
 
+    #: 🆕 P2-①：这一轮要落 `agent_turns.graphs` 的研判图（`_remember_graph` 攒）。
+    #: 🔴 **收帧放在 `emit` 里、且在 `on_event is None` 的早退之前**：落库与推流
+    #: 是两件独立的事 —— 推流没接（回放 / 用例）不代表图不存在。放早退之后就变成
+    #: "有没有人看"决定"库里有没有"，那是本仓反复栽过的那种静默。
+    #: ⚠️ 恢复路径**不重新攒**（图是暂停前发生的事）：下面恢复分支从快照接回来。
+    graphs: list[dict] = []
+    _pending_graphs: dict = {}
+
     def emit(data: dict) -> None:
+        # 🔴 只认 `entity_graph` 这一档；`stage` 缺省 / 别的档直接跳过。
+        if data.get("stage") == STAGE_ENTITY_GRAPH:
+            try:
+                _remember_graph(graphs, _pending_graphs, data)
+            except Exception as e:  # noqa: BLE001 —— 展示层问题不许带崩一轮
+                logger.warning(f"[agent] 研判图攒帧失败：{e}")
         if on_event is None:
             return
         try:
@@ -4320,6 +4413,29 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             logger.warning(f"[agent] 快照里的 rounds 形状非法（{type(raw_rounds).__name__}），"
                            "按空处理（只影响 Trace 面板每轮的说明，不影响作答）")
             rounds = []
+        # 🆕 P2-①：暂停前的研判图**只在快照里**（暂停不写 `agent_turns` 行 ——
+        # 恢复跑完才写一行）。不接回来 ⇒ 恢复过的轮次库里没有图，而实时那一遍
+        # 用户明明已经看过它了（与 `charts` 靠快照里的 `last_query` 重算同一条道理，
+        # 区别是图**重算不出来**：那是一次真实研判的产物）。
+        # ⚠️ 与 `rounds` **同一把尺子**：形状不对记 warning 当空，⛔ 不抛 `SnapshotCorrupt`
+        # —— 图是纯展示数据，为它让一个本来能恢复的任务 failed 不值得。
+        raw_graphs = resume_from.get("graphs")
+        _seeded: list[dict] = []
+        if isinstance(raw_graphs, list):
+            _seeded = [g for g in raw_graphs if isinstance(g, dict)]
+            if len(_seeded) != len(raw_graphs):
+                logger.warning("[agent] 快照里的研判图有条目不是对象，已丢弃那些条目")
+        elif raw_graphs is not None:
+            logger.warning(f"[agent] 快照里的 graphs 形状非法（{type(raw_graphs).__name__}），"
+                           "按空处理（只影响刷新后那张内嵌图，不影响作答）")
+        # 🔴 **前插、不重新绑定**：上面的 `_prepare_resume` 可能已经重放过一次
+        # `interrupted` 的 `entity_graph`，它的 done 帧已经进了 `graphs`
+        # ⇒ `graphs = [...]` 会把这次恢复**唯一**的那张图丢掉（而快照里没有它 ——
+        # 暂停时它还在飞）。快照里那些更旧，排前面；超上限时从头部删，留下的仍是最近几张。
+        graphs[0:0] = _seeded
+        if len(graphs) > _GRAPHS_MAX:
+            del graphs[:len(graphs) - _GRAPHS_MAX]
+            logger.warning("[agent] 研判图超上限，只留最近 %d 张", _GRAPHS_MAX)
         # 🆕 归因列：**逐字接过快照里那一份，⛔ 不重读配置**。
         # 恢复时 system 整份来自快照（见上面那段），而此刻空间配置**可能已经被改过**
         # ⇒ 重读会把「当时挂的是 A」记成「现在启用了 B」，而且**没有任何红灯**。
@@ -4794,7 +4910,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
                         flow_at=state.get("flow_at"))
         _save_checkpoint(store, task_id, messages, steps, tool_names, iters, question, ctx,
                          rounds, scenario_ids, skill_versions, flow, on_event=emit,
-                         elapsed_ms=_elapsed_ms())
+                         elapsed_ms=_elapsed_ms(), graphs=graphs)
         logger.info(f"[agent] 第 {iters} 轮被平台中断（{p.kind}），已落断点："
                     f"steps={len(steps)} done={sum(1 for s in steps if s['state'] == STEP_DONE)}")
         answer = state["full"]
@@ -4818,7 +4934,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
             usage_total=usage_total, scenario_ids=scenario_ids,
             skill_versions=skill_versions, paused_kind=paused_kind,
             awaited=awaited, specs=specs,
-            charts=_inline_charts(answer, ctx))
+            charts=_inline_charts(answer, ctx), graphs=graphs)
     finally:
         # 🆕 批 6b：**红线 1 —— 不许有孤儿协程**。任务结束 / 暂停 / 取消 / 未预期异常
         # 四条路径都会走到这里：
@@ -4917,7 +5033,7 @@ async def run_agent(question: str, ctx: ToolCtx, *,
         max_iters=max_iters, total_timeout=total_timeout, rounds=rounds,
         usage_total=usage_total, scenario_ids=scenario_ids,
         skill_versions=skill_versions, awaited=awaited, specs=specs,
-        charts=_inline_charts(answer, ctx))
+        charts=_inline_charts(answer, ctx), graphs=graphs)
 
 
 def _inline_charts(answer: str, ctx: ToolCtx) -> list[dict]:

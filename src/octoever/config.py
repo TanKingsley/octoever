@@ -476,6 +476,14 @@ class Settings(BaseSettings):
     # 120 = 3 波 × 30s + 导出余量。⚠️ 与槽位总数上限（`report/spec.MAX_SLOTS_PER_REPORT`）
     # 是同一个预算的两半 —— 改任意一边都要重算另一边。
     agent_tool_report_timeout: float = 120.0
+    # 🆕 P2-①：`entity_graph`（研判图谱进对话）的外层超时。
+    # 🔴 与 `run_subagent` 同一条算式：外层**必须大于**研判自己那段预算，否则先到点
+    # 的是外层，模型拿到的只是一句笼统的「工具超时」，而研判本来能带着
+    # 「跳数用尽 / 到了时间预算」的收口说明回来（信息量更大的结果被更差的覆盖）。
+    # handler 里内层取 `max(20, 本值 - 20)`（`agent/tools.py::_entity_graph`）。
+    # ⚠️ 它与 `entity_graph_default_steps` × 单步耗时是同一个预算的两半：
+    # 步数调大而这里不动 ⇒ 最后一步经常跑不完（收口原因会写「时间预算用尽」）。
+    agent_tool_entity_graph_timeout: float = 120.0
     # 🆕 2026-11-05：报告**叙述阶段**是否允许模型按需检索知识库（默认关）。
     # 关 ⇒ 叙述只写文字，与加这个能力之前逐字节一致；开 ⇒ 模型自己判断要不要查，
     # 只给它 `kb_search` / `kb_list`（`report/enrich.py`），⛔ 不给任何数据工具。
@@ -1033,6 +1041,11 @@ class Settings(BaseSettings):
     # 代码里再夹到 `runner.PARALLEL_HARD_CAP`（3）—— 多条 SQL 同时打业务库，
     # 不是越多越好（演示库之外的真实库只有 2 核）。
     entity_graph_max_parallel_steps: int = 0
+    # 🆕 B2 领域包：平台默认用哪套画图口径（节点类型 / 关系词表 + 体检表清单）。
+    # 租户可在 `Tenant.config["entity_graph"]["pack"]` 覆盖（一个租户一个演示场景）。
+    # 🔴 值必须是 `entity_graph.domain_pack.DOMAIN_PACKS` 里登记的 id；未知 id 只记
+    #    warning 并回落默认包 —— ⛔ 不能让一个拼错的配置把研判图谱整体关掉。
+    entity_graph_pack: str = "public-security"
     upload_max_batch: int = 20          # 知识库上传单批最大文件数（文件/文件夹模式共用，.env UPLOAD_MAX_BATCH）
     sse_rows_cap: int = 500             # SSE 流式响应行数截断
     extraction_raw_response_limit: int = 5000  # 智能提取结果保存的模型原始输出最大字符数；空或 0 = 不截断（.env EXTRACTION_RAW_RESPONSE_LIMIT）

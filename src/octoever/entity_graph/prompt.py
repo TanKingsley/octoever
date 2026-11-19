@@ -47,7 +47,7 @@ _MAX_CELL = 80
 
 def _node_type_lines() -> list[str]:
     return [f"- {t.key}（{t.label}）：id 形如 `{t.id_prefix}<值>`"
-            for t in vocab.NODE_TYPES]
+            for t in vocab.node_types()]
 
 
 def schema_block(schema: Any, *, max_tables: int = _MAX_SCHEMA_TABLES,
@@ -229,12 +229,13 @@ def system_prompt(*, schema: Any, seeds: list[dict], depth: int, steps: int,
 
         """## 输出格式（每次只输出**一个** JSON 对象：不要解释、不要 markdown 围栏）
 
-继续取数：一个 step 对象，**只允许这五个键**：
+继续取数：一个 step 对象，**只允许这六个键**（`intent` 可省）：
 {"purpose": "这一步要查清什么（中文，≤200字）",
  "sql": "SELECT ...（一条只读语句）",
  "params": {"name": 值},
  "produces": {"nodes": [...], "edges": [...]},
- "advances_depth": 0}
+ "advances_depth": 0,
+ "intent": "这一步想证明或排除什么（可省，≤120字）"}
 
 结束：{"finished": true, "summary": "一句话结论（图上看到了什么）"}""",
 
@@ -262,7 +263,9 @@ def system_prompt(*, schema: Any, seeds: list[dict], depth: int, steps: int,
    跳数用尽后只能写 0。
 7. 关系类型必须在词表内。词表覆盖不到的才用 `custom`，并给 `label`（≤12 字）与 `meaning`。
    同一种关系不要这一步叫 `custom`、下一步叫标准 kind —— 它们不会合并。
-8. 结果为空**不是错误**：换一条 SQL 或换一个思路；被拒的步会告诉你原因，改完再试。""",
+8. 结果为空**不是错误**：换一条 SQL 或换一个思路；被拒的步会告诉你原因，改完再试。
+9. `intent` 可省。**写了 `intent` 且本次查出 0 行**的步，会被记为一条「已查无」（负证据）
+   —— 它是结论的一部分：你可以在 `summary` 里说「查过了、没有」，而不是「没查」。""",
     ]
     return "\n\n".join(parts)
 

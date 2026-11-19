@@ -170,8 +170,12 @@ def test_tools_endpoint_lists_available(_user, monkeypatch):
         # 🆕 对话推送：与 `file_export` 同桶，但必须排在它**之前** ——
         # `test_agent_file_export.py` 钉死了尾部顺序 `[file_export, report_generate]`。
         "send_notification",
+        # 🆕 P2-①：`entity_graph` 同桶、只读（它自己只写只读 SELECT）。
+        # 位置照 `build_tools` 的装配序 —— 同 `send_notification`，**必须在**
+        # `file_export` 之前（尾部顺序被 `test_agent_file_export.py` 钉死）。
+        "entity_graph",
         "file_export", "report_generate"]
-    assert body["count"] == 27
+    assert body["count"] == 28
     # 写工具**如实**标出来（**六个**），其余全部只读
     assert [t["name"] for t in body["tools"] if not t["readonly"]] == [
         "schema_reindex", "crawl_run", "extraction_run", "send_notification",

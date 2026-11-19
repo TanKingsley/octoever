@@ -17,8 +17,10 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 from . import vocab
@@ -67,7 +69,29 @@ class _Edge:
             d["label"] = self.label
             d["meaning"] = self.meaning
             d["custom"] = True
+        else:
+            strength = _strength_dict(self.kind, self.attrs)
+            if strength is not None:
+                d["strength"] = strength
         return d
+
+
+def _strength_dict(kind: str, attrs: dict) -> dict | None:
+    """边声明的强度属性 → `{"attr","unit","value"}`；缺值/非数值 ⇒ `None`。
+
+    🔴 **不画成 0**：0 表示「量最小」，缺席表示「这条边没带这个量」——
+    两者在证据链上是相反的意思。🔴 不同 kind 的 unit 不同，前端必须按 kind 分组比。
+    """
+    spec = vocab.strength_of(kind)
+    if not spec:
+        return None
+    attr, unit = spec
+    value = attrs.get(attr)
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return {"attr": attr, "unit": unit, "value": value}
 
 
 class ResultGraph:

@@ -107,6 +107,14 @@ _BUILTIN = ["sql_query", "kb_search", "kb_list",
             # 🆕 子智能体（阶段 3）：默认装配、与外部 MCP 的生死无关 ——
             # 它派出去的那一层只读白名单同样只走平台自己的工具。
             "run_subagent",
+            # 🆕 对话推送批（`send_notification`）：**补一笔旧账** —— 它加进
+            # `build_tools` 时本清单没跟着补，于是本文件那三条断言**一直是红的**
+            # （错误信息看起来像"外部工具故障连累了内置工具"，实际只是漏登记）。
+            # 与 `test_agent_tools.py` 里 `load_skill` 那次旧账同形。
+            "send_notification",
+            # 🆕 P2-① 研判图谱：与外部 MCP 的生死无关（它只走平台自己的
+            # 连接器与只读闸门）。位置照 `build_tools` 装配序。
+            "entity_graph",
             # 🆕 导出批（`file_export`）：同上 —— 「外部 MCP 挂了 ⇒ 连文件都导不出来」
             # 同样是一条会被当成平台整体故障报上来的症状。
             # 🆕 B1a（`report_generate`）：同族 —— 它取数走的是平台自己的指标执行器，

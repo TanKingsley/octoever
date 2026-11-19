@@ -195,7 +195,7 @@ def test_presets_list_keeps_old_shape_and_adds_installed(client):
     assert fin["terms"] == 16 and fin["metrics"] == 6      # 旧键仍在
     assert fin["pack_id"] == "finance"
     assert fin["installed"] is True
-    assert fin["installed_version"] == "1.0.0"
+    assert fin["installed_version"] == "1.1.0"   # E1b：金融包加表关联
 
 
 def test_import_preset_twice_second_changed_zero(client):

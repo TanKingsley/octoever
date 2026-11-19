@@ -1,0 +1,192 @@
+"""研判会话的公共装配 —— **HTTP 路由与 agent 工具共用这一份**。
+
+## 为什么抽出来
+
+两个入口今天都要做同一串事：
+
+1. 把 `depth` / `steps` 夹到 `[1, max_*]`；
+2. 读三个成本旋钮（Top-K / custom 上限 / 并行步）；
+3. 读本空间的语义层表关联；
+4. 把模型给的实体归一化成节点 id；
+5. 取一次表结构建白名单（**已裁列级权限**）；
+6. `set_extra(custom_vocab.load_edges())` 装平台追加的关系词表，跑完复位。
+
+两处各写一遍的失效形态是**静默漂移**：网页上按 5 层跑、对话里按 2 层跑；或者
+一边装了自定义关系词表另一边没有（模型永远用不出平台加的那种关系）。两种都
+不会报错，只有"同一个问题两处答得不一样"这个症状。
+
+## 错误语义由调用方翻
+
+本模块**从不抛 `HTTPException`**（它不属于 HTTP 层）：形状错误抛 `ValueError`，
+数据源取不到由调用方自己兜。路由翻成 400/503，工具翻成**一句给模型看的文字**
+（`ToolSpec.handler` 永不抛）。
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from ..config import settings
+from . import custom_vocab, domain_pack, vocab
+from .gates import SchemaSnapshot
+from .runner import PARALLEL_HARD_CAP, RunnerContext, run_entity_graph
+
+logger = logging.getLogger(__name__)
+
+
+def clamp_budget(value: Any, default: int, maximum: int,
+                 minimum: int = 1) -> tuple[int, bool]:
+    """夹到 `[minimum, maximum]`；返回 `(值, 是否被夹过)`。⛔ 不报错（静默夹）。"""
+    clamped = False
+    if value is None:
+        value = default
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        value = default
+        clamped = True
+    if value > maximum:
+        value, clamped = maximum, True
+    if value < minimum:
+        value, clamped = minimum, True
+    return value, clamped
+
+
+def budgets(depth: Any = None, steps: Any = None) -> tuple[int, int, dict]:
+    """两个预算的最终值 + 被夹的痕迹。`default > max` 时**以 max 为准**。"""
+    max_depth = max(1, int(getattr(settings, "entity_graph_max_depth", 5)))
+    max_steps = max(1, int(getattr(settings, "entity_graph_max_steps", 20)))
+    default_depth = min(int(getattr(settings, "entity_graph_default_depth", 2)), max_depth)
+    default_steps = min(int(getattr(settings, "entity_graph_default_steps", 8)), max_steps)
+    d, d_clamped = clamp_budget(depth, default_depth, max_depth)
+    s, s_clamped = clamp_budget(steps, default_steps, max_steps)
+    return d, s, {"depth": d_clamped, "steps": s_clamped}
+
+
+def limits() -> tuple[int, int, int]:
+    """P1 的三个成本旋钮：Top-K 只进提示词；custom 上限进结果图；并行步上有硬上限。"""
+    top_k = max(1, int(getattr(settings, "entity_graph_top_k", 10)))
+    max_custom = max(0, int(getattr(settings, "entity_graph_max_custom_edges", 20)))
+    # 0 = 关；平台配置再高也夹到 `PARALLEL_HARD_CAP` —— 提示词与线程上界同一个数。
+    max_parallel = min(PARALLEL_HARD_CAP, max(
+        0, int(getattr(settings, "entity_graph_max_parallel_steps", 0))))
+    return top_k, max_custom, max_parallel
+
+
+def relations(tenant_id: str) -> list[dict]:
+    """语义层已知的表关联（只读）。
+
+    🔴 这是「类型字典接线」：`case_info.case_type → case_type_dict.type_code` 这类
+    码表 JOIN 从列名猜不出来，不提示模型就永远聚不出类型口径。
+    ⚠️ 可见性不在本函数判：裁剪要跟着 `SchemaSnapshot`（ACL 后的表/列）走，
+    交给 `prompt.relations_block` 过滤；这里只负责取数。
+    ⚠️ 读不到（元库抖动 / 空间没装语义包）⇒ 空列表 + warning，⛔ 不拖垮研判。
+    """
+    try:
+        from ..semantic.store import get_semantic_store
+
+        store = get_semantic_store(tenant_id)
+        store.ensure_loaded()
+        return [{"from_col": r.from_col, "to_col": r.to_col,
+                 "description": r.description} for r in store.relations]
+    except Exception as e:  # noqa: BLE001 —— 语义层的可用性不该决定研判能不能跑
+        logger.warning("研判图谱：读取语义层表关联失败，本次不注入 JOIN 提示: %s", e)
+        return []
+
+
+def pack_for(tenant_id: str) -> domain_pack.DomainPack:
+    """本空间生效的领域包（租户覆盖 → 平台默认 → 默认包）。
+
+    🔴 一次请求只解析一次，把结果**同时**交给 `normalize_seeds` 与 `iter_events` ——
+    两边各解析一次的话，租户配置刚好在这中间被改，就会出现「种子按 A 包校验、
+    提示词按 B 包下发」的半截口径（且不报错）。
+    """
+    return domain_pack.resolve_pack(tenant_id)
+
+
+def normalize_seeds(seeds: list[dict], pack=None) -> list[dict]:
+    """`[{"type","id","label"?}]` ⇒ 归一化节点。**未知类型 / 归一化后为空 ⇒ `ValueError`**。
+
+    重复种子按 `id` 去重（同一实体说两遍不是错，静默收一次）。
+
+    🔴 **空列表是合法的**（返回 `[]`）：网页上「起始实体」本来就可空 ——
+    纯条件/统计题（"杭州有多少起杀猪盘"）没有"从哪个实体开始"这回事，
+    提示词与画法都有无种子分支（`entity-graph-option.js` 的 `layered`）。
+    「至少要一个种子」是 **agent 工具**那条路的约束（模型得给起点），
+    写在 `agent/tools.py::_entity_graph` 里 —— ⛔ 别下沉到这个共用函数：
+    一下沉，网页那条路就 400，而界面上写的是"可空"（自相矛盾且零报错）。
+    """
+    token = vocab.set_pack(pack) if pack is not None else None
+    try:
+        out: list[dict] = []
+        seen: set[str] = set()
+        for raw in seeds or []:
+            if not isinstance(raw, dict):
+                # ⚠️ 刻意是 `ValueError` 而不是 ruff 建议的 `TypeError`：两条调用路径
+                # （`routes_entity_graph` 400 / agent 工具回话术）都只接 `ValueError`，
+                # 换异常类型会让一次坏入参变成 500。
+                raise ValueError(  # noqa: TRY004
+                    f"种子格式不对：{raw!r}（要 {{\"type\":…,\"id\":…}}）")
+            nt = vocab.node_type(raw.get("type") or "")
+            if nt is None:
+                raise ValueError(
+                    f"未知实体类型「{raw.get('type')}」"
+                    f"（可用：{'/'.join(sorted(vocab.node_keys()))}）")
+            raw_id = str(raw.get("id") or "").strip()
+            node_id = vocab.make_node_id(nt.key, raw_id)
+            if node_id is None:
+                raise ValueError(f"实体「{raw_id}」归一化后为空")
+            if node_id in seen:
+                continue
+            seen.add(node_id)
+            label = str(raw.get("label") or raw_id).strip() or raw_id
+            out.append({"id": node_id, "type": nt.key, "label": label})
+        return out
+    finally:
+        if token is not None:
+            vocab.reset_pack(token)
+
+
+def snapshot(connector: Any, *, tenant_id: str, role: str,
+             datasource_id: str, db_name: str, db_names: list[str]) -> SchemaSnapshot:
+    """取一次表结构建白名单。**整体失败 ⇒ 降级**（⛔ 拿空集当「所有表都不存在」）。"""
+    try:
+        tables = (connector.get_multi_db_tables_info(db_names) if db_names
+                  else connector.get_all_tables_info())
+        try:
+            failures = connector.schema_failures(db_names or None)
+        except Exception:  # noqa: BLE001 —— 失败清单取不到就按「没有未知表」走
+            failures = []
+        return SchemaSnapshot.from_tables(
+            tables, tenant_id=tenant_id, role=role, datasource_id=datasource_id,
+            db_name=db_name, unknown_tables=failures)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("研判图谱：读取表结构失败，本次降级（不判表/列）: %s", e)
+        return SchemaSnapshot(degraded={"reason": "schema_unavailable",
+                                        "tables": [], "error": str(e)[:200]})
+
+
+async def iter_events(ctx: RunnerContext, pack=None):
+    """跑一次研判，逐帧产出（调用方决定推给谁）。
+
+    🔴 平台追加的关系词表**按请求**装载（ContextVar）：提示词、图例、合并规则
+    三处都读同一份。⚠️ 必须在 `run_entity_graph` 之前 set，finally 复位 ——
+    复位漏了的后果是**下一轮**沿用上一轮的关系词表（跨空间串味）。
+
+    `pack` 是本次生效的领域包（`pack_for(tenant_id)`）；⚠️ 两个生产调用点
+    （HTTP 路由 / agent 工具）**必须传**。缺省 = 当前上下文里那个包
+    （测试与默认包路径逐字节一致），⛔ 不是「按 tenant_id 再查一次」——
+    再查一次会让两处解析结果有机会不一致。
+    """
+    token_pack = vocab.set_pack(pack) if pack is not None else None
+    token = vocab.set_extra(custom_vocab.load_edges())
+    agen = run_entity_graph(ctx)
+    try:
+        async for event in agen:
+            yield event
+    finally:
+        await agen.aclose()
+        vocab.reset_extra(token)
+        if token_pack is not None:
+            vocab.reset_pack(token_pack)

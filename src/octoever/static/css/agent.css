@@ -6193,6 +6193,19 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 .eg-reason{margin-top:3px;font-size:11.5px;line-height:1.6;color:var(--c-warning-text);
   background:var(--c-warning-light);border-radius:5px;padding:3px 6px;word-break:break-word}
 .eg-row.st-failed .eg-reason{color:var(--c-danger-text);background:var(--c-danger-light)}
+/* 「已查无」= 查过了、0 行。⛔ 不用警告/危险色：它不是失败，也不是数据缺失。 */
+.eg-negchip{font-weight:600;color:var(--c-accent);background:var(--c-accent-light);
+  border-radius:4px;padding:0 5px;font-size:10.5px}
+.eg-negbox{margin:8px 10px 10px;border:1px solid var(--c-border-light);border-radius:6px;
+  background:var(--c-surface-alt);padding:7px 9px}
+.eg-neg-h{font-size:11.5px;font-weight:600;color:var(--c-text-secondary);margin-bottom:4px}
+.eg-neg-row{display:flex;gap:6px;align-items:baseline;font-size:11.5px;line-height:1.7;
+  color:var(--c-text);cursor:pointer;border-radius:4px;padding:1px 3px}
+.eg-neg-row:hover{background:var(--c-surface)}
+.eg-neg-intent{flex:1;min-width:0;word-break:break-word}
+.eg-intentnote{font-size:11.5px;line-height:1.7;color:var(--c-text-secondary);
+  background:var(--c-accent-light);border-radius:6px;padding:6px 8px;margin-bottom:8px;word-break:break-word}
+.eg-intentnote b{color:var(--c-accent);margin-right:5px}
 /* 详情是**真三栏**（⛔ 浮在时间线上的底部抽屉）：左侧主色边表示「它属于当前选中那一步」。 */
 .eg-detailpane{width:400px;flex-shrink:0;overflow:hidden;border-left:2px solid var(--c-accent);
   animation:eg-detail-in .16s ease-out}
@@ -6233,6 +6246,25 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 .eg-graph{flex:1;min-height:300px;width:100%;
   background-image:radial-gradient(var(--c-border-light) 1px, transparent 1px);
   background-size:20px 20px;background-position:0 0}
+/* 画布 + 浮在右上角的操作条。🔴 浮层只压 canvas，⛔ 压图例（图例是下面的独立块）。
+   🔴 这些按钮**只动视图**（缩放/复位/查找/存图），⛔ 触发重画 —— 重画会重跑力导向。 */
+.eg-graphwrap{position:relative;flex:1;min-height:300px;display:flex;flex-direction:column}
+.eg-tools{position:absolute;top:8px;right:8px;z-index:2;display:flex;gap:4px;align-items:center;
+  padding:4px;border-radius:8px;background:var(--c-surface);border:1px solid var(--c-border);
+  box-shadow:0 6px 16px -12px rgba(15,23,42,.6)}
+.eg-tool{height:24px;padding:0 8px;border-radius:5px;border:1px solid transparent;background:transparent;
+  color:var(--c-text-secondary);font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+.eg-tool:hover:not(:disabled){background:var(--c-surface-alt);color:var(--c-text)}
+.eg-tool:disabled{opacity:.45;cursor:not-allowed}
+.eg-find{width:148px;height:24px;padding:0 7px;border-radius:5px;border:1px solid var(--c-border);
+  background:var(--c-surface);color:var(--c-text);font-size:11.5px}
+.eg-find:focus{outline:none;border-color:var(--c-accent)}
+.eg-toolnote{position:absolute;top:40px;right:8px;z-index:2;display:flex;gap:6px;align-items:center;
+  max-width:70%;padding:3px 8px;border-radius:6px;background:var(--c-surface-alt);
+  border:1px solid var(--c-border-light);font-size:11px;line-height:1.6;color:var(--c-text-secondary)}
+.eg-toolnote-x{padding:0 2px;border:0;background:transparent;color:var(--c-text-muted);
+  font-size:13px;line-height:1;cursor:pointer}
+.eg-toolnote-x:hover{color:var(--c-text)}
 .eg-legend{flex-shrink:0;border-top:1px solid var(--c-border-light);padding:8px 12px 10px;
   display:flex;flex-direction:column;gap:5px;max-height:132px;overflow-y:auto}
 .eg-lg-group{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--c-text-secondary)}
@@ -6262,6 +6294,13 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 .eg-brief-btn{height:24px;padding:0 10px;margin-left:auto;border-radius:6px;border:1px solid var(--c-border);
   background:var(--c-surface);color:var(--c-accent);font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0}
 .eg-brief-btn:hover{background:var(--c-accent-light)}
+/* 证据包导出：与「取证摘要」并排，⛔ 不再抢 auto 外边距（两个都 auto 会被撑成两边各一块）。 */
+.eg-export-btn{height:24px;padding:0 10px;margin-left:0;border-radius:6px;border:1px solid var(--c-border);
+  background:var(--c-surface);color:var(--c-accent);font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0}
+.eg-export-btn:hover:not(:disabled){background:var(--c-accent-light)}
+.eg-export-btn:disabled{opacity:.55;cursor:progress}
+/* 导出失败停在原地（⛔ 不 toast）：这句是用户判断要不要重试的唯一依据。 */
+.eg-export-err{color:var(--c-danger);font-size:11.5px;flex-shrink:0}
 .eg-term{flex-shrink:0;display:flex;gap:10px;align-items:baseline;padding:7px 12px;
   border-top:1px solid var(--c-border-light);font-size:12px;color:var(--c-text-secondary)}
 .eg-idle{min-height:260px}

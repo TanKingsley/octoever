@@ -36,7 +36,8 @@ def _txt(value: Any) -> str:
 
 def brief_markdown(*, question: str, seeds: list[dict], reason: str, message: str,
                    summary: str, stats: dict, steps: list[dict], graph: dict,
-                   scope: dict | None = None) -> str:
+                   scope: dict | None = None,
+                   negatives: list[dict] | None = None) -> str:
     """生成取证摘要（Markdown）。纯函数，便于单测。"""
     lines: list[str] = ["# 研判图谱 · 取证摘要", ""]
     lines.append(f"- 问题：{_txt(question)}")
@@ -88,6 +89,16 @@ def brief_markdown(*, question: str, seeds: list[dict], reason: str, message: st
                 lines.append("   " + ln)
             lines.append("   ```")
     lines.append("")
+
+    # 🔴 负证据：带 intent 且 0 行的步 = 「查过了、没有」。
+    #    ⛔ 和数据缺失混为一谈 —— 这里只写模型自己声明过的意图与结果。
+    if negatives:
+        lines += ["## 已查无（负证据）", ""]
+        for n in negatives:
+            lines.append(
+                f"- 第 {int(n.get('step_id') or 0)} 步：{_txt(n.get('intent'))}"
+                f" —— 0 行")
+        lines.append("")
 
     nodes = list((graph or {}).get("nodes") or [])
     nodes.sort(key=lambda n: int(n.get("degree") or 0), reverse=True)

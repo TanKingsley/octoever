@@ -176,6 +176,22 @@ INDUSTRY_PRESETS = {
             {"name": "资本充足率", "aliases": "CAR", "expr": "资本净额/风险加权资产*100", "category": "监管", "format": "percentage", "target": ">10.5%"},
             {"name": "成本收入比", "aliases": "CIR, 效率比", "expr": "营业费用/营业收入*100", "category": "经营", "format": "percentage", "target": "<45%"},
         ],
+        # 🆕 2026-11-19（研判图谱 E1b）：8 条表关联，对应 `scripts/seed_demo_finance_db.py`
+        #    的 `demo_finance` 库。🔴 只写**从列名猜不出来**的那几条：
+        #    `fin_holding.customer_id → fin_customer.customer_id` 这类同名列不写
+        #    （模型本来就会 JOIN，写进来只会让提示词变长）。
+        #    漏了码表那条的后果最重：`channel_code` 是 tinyint，不 JOIN
+        #    `fin_channel_dict` 就永远聚不出「手机银行/柜面」这类可读口径。
+        "relations": [
+            {"from_col": "fin_account.customer_id", "to_col": "fin_customer.customer_id", "join_type": "LEFT JOIN", "description": "账户 → 客户"},
+            {"from_col": "fin_card.account_id", "to_col": "fin_account.account_id", "join_type": "LEFT JOIN", "description": "银行卡 → 账户"},
+            {"from_col": "fin_txn.from_account_id", "to_col": "fin_account.account_id", "join_type": "LEFT JOIN", "description": "交易（转出）→ 账户"},
+            {"from_col": "fin_txn.to_account_id", "to_col": "fin_account.account_id", "join_type": "LEFT JOIN", "description": "交易（转入）→ 账户"},
+            {"from_col": "fin_txn.merchant_id", "to_col": "fin_merchant.merchant_id", "join_type": "LEFT JOIN", "description": "交易 → 商户（0 表示不是消费，JOIN 后为 NULL）"},
+            {"from_col": "fin_txn.channel_code", "to_col": "fin_channel_dict.channel_code", "join_type": "LEFT JOIN", "description": "交易 → 渠道字典（码 → 中文口径，按渠道分类的题必须 JOIN）"},
+            {"from_col": "fin_device_login.device_id", "to_col": "fin_device.device_id", "join_type": "LEFT JOIN", "description": "登录记录 → 设备（共用设备/多账户同设备要从这里走）"},
+            {"from_col": "fin_risk_event.customer_id", "to_col": "fin_customer.customer_id", "join_type": "LEFT JOIN", "description": "风险事件 → 客户"},
+        ],
         "exclusions": [
             {"a": "活期存款", "b": "定期存款",
              "reason": "两类存款口径不同（随时支取 vs 约定期限），余额不能相加也不能互抵；「存款总额」才是两者的合计。"},

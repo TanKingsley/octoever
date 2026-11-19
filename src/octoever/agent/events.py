@@ -52,7 +52,12 @@ from __future__ import annotations
 #: 子循环的帧**不直接透传**（那会与父层的 `llm_delta` / `tool_call` 混流，父屏把它
 #: 当成自己的轮次）⇒ 只翻成三档"第几轮 / 正在调什么 / 调完没有"，挂在**父层那一行
 #: 工具调用**的 `idx` 上。`<6` 的服务端不发这一帧 ⇒ 前端只是没有进度行，不是错误。
-CONTRACT_VERSION = 7
+#: 🆕 8（P2-①）：新增 `entity_graph` 这一档（研判图谱在对话里出图）。
+#: 🔴 三条**同批**改，少一条就会两头对不上：
+#: ① 这里的常量与 `PAYLOAD_KEYS`；② `agent-events.js` 的 `CONTRACT_VERSION`
+#: 与 `STAGES`；③ `ChatView` 的处理体（不认识 ⇒ 控制台一句 `frameIssue`，
+#: 图上什么都不出现，而流是绿的）。
+CONTRACT_VERSION = 8
 
 # ── stage 常量表 ────────────────────────────────────────────────────────────
 #: 流的第一帧：把 `task_id` 交给前端 —— 没有它，模型跑着的时候**没有暂停按钮可点**
@@ -73,6 +78,13 @@ STAGE_TOOL_RESULT = "tool_result"
 #: ⛔ 子循环的正文 / 思考 / 参数**一律不转发** —— 那是另一个上下文的内容，
 #: 透传会让父屏把它当成本轮自己的输出。
 STAGE_SUBAGENT_PROGRESS = "subagent_progress"
+#: 🆕 8：研判图谱（P2-①）。工具 `entity_graph` 在**对话里**出图所需的全部载荷都在
+#: 这一帧里 —— 它走的是子智能体那条 contextvar 通道（`loop._subagent_sink`），
+#: 但**只补 `idx`、其余原样透传**（⛔ 不像子运行那样"只翻三档"：这里要带的是
+#: 整张图，而它不是另一个上下文的正文）。
+#: 三档 `phase`：`start`（种子/预算已定）/ `step`（第几步跑完）/ `done`（整张图 +
+#: 摘要 + 收口原因）。前端只在 `done` 时真正画图，前两档只喂进度文案。
+STAGE_ENTITY_GRAPH = "entity_graph"
 #: ⚠️ 下面三个**同时是终止帧**（见 `runner.TERMINAL_STAGES`，那里才是判据）。
 STAGE_DONE = "done"
 STAGE_PAUSED = "paused"
@@ -89,6 +101,7 @@ STAGES: tuple[str, ...] = (
     STAGE_TOOL_CALL,
     STAGE_TOOL_RESULT,
     STAGE_SUBAGENT_PROGRESS,
+    STAGE_ENTITY_GRAPH,
     STAGE_DONE,
     STAGE_PAUSED,
     STAGE_ERROR,
@@ -129,6 +142,13 @@ PAYLOAD_KEYS: dict[str, frozenset[str]] = {
     # 路径**不发**这个键（帧与 6 逐字节相同）；`sub is None` ⇒ 一个键都不写。
     STAGE_SUBAGENT_PROGRESS: frozenset({"idx", "phase", "iter", "tool", "ok",
                                         "sub"}),
+    # 🆕 8：研判图谱。`steps` = **步记录列表**（只有 `done` 发）；`max_steps` 是
+    # 本次允许多少步（只有 `start` 发）—— ⛔ 两者不同义，别合并成一个键。
+    STAGE_ENTITY_GRAPH: frozenset({
+        "idx", "phase", "question", "seeds", "depth", "max_steps",
+        "count", "step", "ok", "graph", "steps", "stats", "truncated",
+        "brief", "legend", "termination",
+    }),
     STAGE_PAUSED: frozenset({"task_id", "task_status", "conversation_id", "text"}),
     STAGE_DONE: frozenset({
         "task_id", "conversation_id", "answer", "agent_trace", "tools_available",

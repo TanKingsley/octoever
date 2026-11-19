@@ -212,9 +212,10 @@ def test_帧载荷的两个键都登记在契约白名单里():
     from octoever.agent import events as E
     assert {"step", "steps"} <= E.PAYLOAD_KEYS[E.STAGE_ROUND_START]
     assert {"step", "steps"} <= E.PAYLOAD_KEYS[E.STAGE_ROUND_END]
-    assert E.CONTRACT_VERSION == 7, \
+    assert E.CONTRACT_VERSION == 8, \
         ("批 9 抬到 3、批 ⑦ 抬到 4、S10b-B2 抬到 5（`done` 加 `charts`）、"
-         "子智能体进度抬到 6、并行派发抬到 7（`subagent_progress` 加 `sub`）"
+         "子智能体进度抬到 6、并行派发抬到 7（`subagent_progress` 加 `sub`）、"
+         "P2-① 研判图谱抬到 8（新增 stage `entity_graph`，`done` 加 `legend`）"
          " —— 每次都只抬一格，⛔ 别把两批写死成同一个数")
 
 
@@ -356,7 +357,7 @@ MUTATIONS = [
     # ── ⑤ 契约（发了没登记的键 / 版本没抬）──
     ('Z9 契约版本忘了抬（前端按旧口径解新帧）',
      'src/octoever/agent/events.py',
-     'CONTRACT_VERSION = 7', 'CONTRACT_VERSION = 3',
+     'CONTRACT_VERSION = 8', 'CONTRACT_VERSION = 3',
      'tests/test_agent_flow_step.py::test_帧载荷的两个键都登记在契约白名单里'),
 
     ('Z10 `round_end` 的载荷没登记新键（发了没登记 ⇒ 端到端会拦下）',

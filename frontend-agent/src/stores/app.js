@@ -20,6 +20,12 @@ export const useAppStore = defineStore('app', () => {
   // **可显示的屏**纠正它（超管进未开通的空间时没有对话屏，写死 `'chat'` 会留一片空白）。
   const activeTab = ref('chat')
 
+  // 🆕 对话里的内嵌研判图 →「研判图谱」页：把**同一个问题**带过去（只填不问，
+  // 是否重跑由用户自己按「开始研判」决定 —— ⛔ 一换屏就自动花一次研判预算）。
+  // 形状 `{question}`；`null` = 没有待接管的问题。**读取方取走即清**
+  // （⛔ 留着：下次再进那一屏，旧问题又会冒出来）。
+  const graphPrefill = ref(null)
+
   const toasts = ref([])
   const busy = ref(0)
 
@@ -2052,7 +2058,7 @@ export const useAppStore = defineStore('app', () => {
     return () => { stopped = true; if (timer) clearTimeout(timer) }
   }
 
-  return { activeTab, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded, toolsFailed,
+  return { activeTab, graphPrefill, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded, toolsFailed,
            builtinCatalog, extCatalog, extCatalogLoaded,
            agentCfg, kbList, kbLoaded, loadAgentConfig, loadKbs, saveAgentConfig,
            agentPrompt, promptSave, loadAgentPrompt, saveAgentPrompt, rollbackAgentPrompt,

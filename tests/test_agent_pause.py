@@ -728,6 +728,9 @@ async def test_a_pause_keeps_the_partial_answer_and_the_same_return_shape(env, s
         # 🆕 2026-11-08：答案里的图（`[{"src", "option"}]`）。两条路的**键集必须相等**
         # 是这条用例的主题 ⇒ 正常返回加了它（S10b-B2）、暂停这一支也得有。
         "charts",
+        # 🆕 P2-①：这一轮的研判图（落 `agent_turns.graphs`）。同一条理由 ——
+        # 两条路键集不等就是 `_finish_after_answer` 里一次 `KeyError`。
+        "graphs",
     }, "暂停的返回形状与正常返回不一致 —— 落库方会 KeyError"
     # 🔴 批 3 起同一行还带 `ms/in/out/cached/cost`（用量那一半另有守门人）
     # ⇒ 这里**投影**到正文那一半，只钉暂停路径有没有留下"它想干什么"。

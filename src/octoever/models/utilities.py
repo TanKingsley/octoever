@@ -1029,6 +1029,12 @@ _TURN_SKILL_VERSIONS_DDL = ("skill_versions", "JSON")
 # 🔴 与上面三条同一条理由：可空、无 DEFAULT（JSON 列加不上跨库一致的 DEFAULT），
 # 且存量行"当时有没有图"本来就不存在 —— 编一个 `'[]'` 会把「不知道」写成「知道、没有图」。
 _TURN_CHARTS_DDL = ("charts", "JSON")
+# 🆕 P2-①：这一轮 `entity_graph` 产出的研判图（`[{idx, question, seeds, graph,
+# legend, stats, steps, truncated, brief, termination}]`）。与迁移
+# `b7c8d9e0f1a2_add_agent_turn_graphs.py` **逐字一致**（两条腿同构）。
+# 🔴 与上面四条同一条理由：可空、无 DEFAULT，存量行留 NULL = 「没有这个信息」，
+# ⛔ 别用 `'[]'` 把「不知道」写成「知道、这一轮没有图」。
+_TURN_GRAPHS_DDL = ("graphs", "JSON")
 
 # 与 `alembic/versions/bb22cc33dd44_add_agent_tasks.py::_TASK_HEARTBEAT_DDL` **逐字一致**
 # （两条腿同构）。可空 ⇒ 不需要默认值回填，存量行留 NULL = 「从未心跳过」。
@@ -1134,7 +1140,7 @@ def ensure_agent_turn_task_columns(engine) -> list[str]:
                             [_TURN_TASK_ID_DDL, _TURN_MAX_ITERS_DDL,
                              _TURN_TOTAL_TIMEOUT_DDL, _TURN_ROUNDS_DDL,
                              _TURN_SCENARIO_IDS_DDL, _TURN_SKILL_VERSIONS_DDL,
-                             _TURN_CHARTS_DDL])
+                             _TURN_CHARTS_DDL, _TURN_GRAPHS_DDL])
     # 索引单独补：`_ensure_columns` 只管列（照 `ensure_board_columns` 的分工）
     if added:
         try:

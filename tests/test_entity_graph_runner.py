@@ -491,7 +491,8 @@ def test_SSE帧能编码取数结果里的Decimal与日期():
     from datetime import date, timedelta
     from decimal import Decimal
 
-    from octoever.api.routes_entity_graph import _json_default, _sse_frame
+    from octoever.api.routes_entity_graph import _sse_frame
+    from octoever.entity_graph.serde import json_default as _json_default
 
     # `calls` 支持的属性是 cnt/dur/…（见 `vocab`）；Decimal 放 `cnt` 上：它既进
     # `step_result.rows`，又会累加进 `done.graph` 的边属性，两个出口都被覆盖。

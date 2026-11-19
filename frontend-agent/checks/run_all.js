@@ -5,7 +5,7 @@
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
  * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十九个**脚本是这半个前端
- * **唯一**的真检查（合计 **2155** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * **唯一**的真检查（合计 **2203** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -671,6 +671,30 @@
  *    `filesview_struct_check.js` 144→**145**（Ⓕ89 —— 每条正文排版规则的选择器列表里
  *    `.answer .md` 与 `.pv-md` **必须同时在场**；`.mmd*`/`.ech*` 两组排除在外）；
  *    变异 **+1**（F88 表格那条摘掉 `.pv-md`）⇒ 145 条。合计 **2039→2040**。
+ *
+ *    🆕 2026-11-19「研判图谱 E3：证据强度 + 负证据」：`entitygraph_struct_check.js`
+ *    156→**161**（① 强度口径在词表、`legend()` 随边下发；② 边只在**声明且数值**时带
+ *    `strength`，缺值/非数值 ⇒ 不下发（⛔ 回落 0 = 画成"量最小"）；③ 边宽只按
+ *    `strengthScale.get(e.kind)` 在**同一种关系内**缩放、无强度画基础宽；④ `intent` 可省、
+ *    带意图的 0 行才记负证据并进 `done.negatives`；⑤「已查无」画在过程栏 / 详情 / 内嵌卡，
+ *    载荷带 `negatives`）；变异 **+5**（M85 缺失回落 0 / M86 跨 kind 比大小 / M87 零行
+ *    一律记负证据 / M88 时间线不标已查无 / M89 帧不带 negatives，逐条 `--only` 实测如期红、
+ *    逐字节还原、还原后复跑全绿）⇒ 89 条。合计 **2196→2201**。
+ *
+ *    🆕 2026-11-19「研判图谱 · 工具路由句」：同一问题实测两次，一次调 `entity_graph`、
+ *    一次 17 步全是 `sql_query`（工具装配着、schema 也发了，图照样不出现）——
+ *    只有历史里那句「图谱因跳数预算用尽而终止」在起作用。`entitygraph_struct_check.js`
+ *    161→**162**（描述里必须有「先调用本工具」这条路由句）；变异 **+1**（M90 删路由句
+ *    ⇒ 如期红、逐字节还原）⇒ 90 条。合计 **2201→2202**。
+ *
+ *    🆕 2026-11-19「回放卡也能导出证据包（部分包）」：用户报「刷新后导出钮灰掉」——
+ *    回放卡没有 `payload`（`agent_turns.graphs` 只落步数），原设计索性不给导。
+ *    现在改为导**部分证据包**并显式声明缺步骤：`entitygraph_struct_check.js`
+ *    162→**163**（⑥ 内嵌卡必须用 `exportPayload`（回放卡兜底）+ `steps_missing` +
+ *    带摘要；⑦ manifest 必须写 `steps_complete` / `steps_missing_reason`）；
+ *    变异 M83 改判（删掉 `steps_missing` 声明 ⇒ 如期红）+ 新增 M91（manifest 把缺步骤
+ *    写死成完整 ⇒ 如期红，两条 `--only` 实测、逐字节还原、还原后复跑全绿）⇒ 91 条。
+ *    合计 **2202→2203**。
  */
 const { spawnSync } = require('child_process')
 const path = require('path')
@@ -998,7 +1022,7 @@ const EXPECTED = {
   'chart_struct_check.js': 17,
   'reports_struct_check.js': 440,
   'page_shell_check.js': 41,
-  'entitygraph_struct_check.js': 115,
+  'entitygraph_struct_check.js': 163,
 }
 
 let failed = 0

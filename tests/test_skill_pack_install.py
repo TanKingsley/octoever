@@ -63,7 +63,7 @@ def test_install_stamps_pack_id_and_version(tid):
     assert terms and metrics
     for row in terms + metrics:
         assert row.pack_id == "finance", f"未打标：{row.name}"
-        assert row.pack_version == "1.0.0"
+        assert row.pack_version == "1.1.0"   # E1b：金融包加表关联 ⇒ 1.0.0 → 1.1.0
 
 
 def test_install_reports_honest_added_counts(tid):
@@ -86,7 +86,7 @@ def test_install_reports_honest_added_counts(tid):
     assert again["added"] == {"terms": 0, "metrics": 0, "relations": 0}
     assert again["skipped"] == {"terms": res["added"]["terms"],
                                 "metrics": res["added"]["metrics"],
-                                "relations": 0}
+                                "relations": res["added"]["relations"]}
 
 
 def test_install_twice_changed_zero(tid):
@@ -115,7 +115,7 @@ def test_install_unknown_pack_returns_none(tid):
 def test_install_records_tenant_install_ledger(tid):
     install(tid, "finance")
     assert is_installed(tid, "finance")
-    assert installed_version(tid, "finance") == "1.0.0"
+    assert installed_version(tid, "finance") == "1.1.0"
     rec = get_packs(tid)["finance"]
     assert rec["installed_by"] == ""
     assert rec["installed_at"]
@@ -285,7 +285,7 @@ def test_upgrade_inserts_new_and_keeps_edited_row(tid, monkeypatch):
     edited = next(m for m in store.metrics if m.name == "不良贷款率")
     store.update_metric(edited.id, target="<5%")     # 用户改过的行
 
-    upgraded = SkillPack(id="finance", name="金融", version="1.1.0", contents={
+    upgraded = SkillPack(id="finance", name="金融", version="1.2.0", contents={
         "terms": [{"name": "新增术语A", "definition": "1.1 版新增"}],
         "metrics": [{"name": "不良贷款率", "expr": "SUM(坏)/SUM(总)*100", "target": "<9%"}],
     })
@@ -293,11 +293,11 @@ def test_upgrade_inserts_new_and_keeps_edited_row(tid, monkeypatch):
                         lambda pid: upgraded if pid == "finance" else None)
 
     res = install(tid, "finance")
-    assert res["version"] == "1.1.0"
-    assert res["version_before"] == "1.0.0"
+    assert res["version"] == "1.2.0"
+    assert res["version_before"] == "1.1.0"
     assert res["added"] == {"terms": 1, "metrics": 0, "relations": 0}
     assert res["skipped"]["metrics"] == 1
-    assert installed_version(tid, "finance") == "1.1.0"
+    assert installed_version(tid, "finance") == "1.2.0"
 
     store.reload()
     assert "新增术语A" in {t.name for t in store.terms}

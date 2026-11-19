@@ -37,6 +37,9 @@ __all__ = [
 
 #: step 顶层**只允许**这五个键。多余键 ⇒ 拒绝（防模型塞 `limit`/`explain`/`timeout`）。
 _STEP_KEYS = frozenset({"purpose", "sql", "params", "produces", "advances_depth"})
+#: 可选键（写了也不进「多余键」拒绝）。`intent` = 本步想证明/排除什么；
+#: 带它且查出 0 行 ⇒ 记一条**负证据**（「已查无」），见 runner.py。
+_OPTIONAL_STEP_KEYS = frozenset({"intent"})
 _PRODUCES_KEYS = frozenset({"nodes", "edges"})
 _NODE_KEYS = frozenset({"type", "id_col", "label_col"})
 
@@ -44,6 +47,7 @@ _NODE_KEYS = frozenset({"type", "id_col", "label_col"})
 _SCALARS = (str, int, float, bool)
 
 _MAX_PURPOSE = 200
+_MAX_INTENT = 120
 _MAX_SQL = 20000
 _MAX_CUSTOM_LABEL = 12
 _MAX_CUSTOM_MEANING = 120
@@ -106,6 +110,8 @@ class Step:
     nodes: tuple[NodeSpec, ...] = ()
     edges: tuple[EdgeSpec, ...] = ()
     advances_depth: int = 0
+    #: 本步想证明/排除什么（可省）。带它且 0 行 ⇒ 负证据「已查无」。
+    intent: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -150,7 +156,7 @@ def _parse_endpoint(raw: Any, where: str, known_node_ids: set[str] | None) -> Ed
             raise _err("bad_endpoint",
                        f"`{where}.id` 不是合法节点 id：'{node_id}'",
                        [f"节点 id 形如 '{nt.id_prefix}<值>'，类型限 "
-                        f"{'/'.join(sorted(vocab.NODE_KEYS))}" for nt in vocab.NODE_TYPES])
+                        f"{'/'.join(sorted(vocab.node_keys()))}" for nt in vocab.node_types()])
         if known_node_ids is not None and node_id not in known_node_ids:
             raise _err("unknown_node",
                        f"`{where}.id` 指向的节点还不存在：'{node_id}'",
@@ -165,7 +171,7 @@ def _parse_endpoint(raw: Any, where: str, known_node_ids: set[str] | None) -> Ed
     nt = vocab.node_type(str(ntype))
     if nt is None:
         raise _err("bad_endpoint", f"`{where}.type` 未知节点类型 '{ntype}'",
-                   [f"可用类型：{'/'.join(sorted(vocab.NODE_KEYS))}"])
+                   [f"可用类型：{'/'.join(sorted(vocab.node_keys()))}"])
     label_col = raw.get("label_col")
     return EdgeEndpoint(
         type=nt.key,
@@ -184,7 +190,7 @@ def _parse_node(raw: Any, idx: int) -> NodeSpec:
     nt = vocab.node_type(str(raw.get("type") or ""))
     if nt is None:
         raise _err("bad_produces", f"produces.nodes[{idx}].type 未知 '{raw.get('type')}'",
-                   [f"可用类型：{'/'.join(sorted(vocab.NODE_KEYS))}"])
+                   [f"可用类型：{'/'.join(sorted(vocab.node_keys()))}"])
     label_col = raw.get("label_col")
     return NodeSpec(
         type=nt.key,
@@ -274,16 +280,26 @@ def parse_step(raw: Any, *, known_node_ids: set[str] | None = None) -> Step:
     """
     if not isinstance(raw, dict):
         raise _err("bad_shape", "step 必须是对象")
-    extra = set(raw) - _STEP_KEYS
+    extra = set(raw) - _STEP_KEYS - _OPTIONAL_STEP_KEYS
     if extra:
         raise _err("bad_shape", f"step 有多余键：{'、'.join(sorted(extra))}",
-                   [f"只允许：{'、'.join(sorted(_STEP_KEYS))}"])
+                   [f"只允许：{'、'.join(sorted(_STEP_KEYS | _OPTIONAL_STEP_KEYS))}"])
     missing = _STEP_KEYS - set(raw)
     if missing:
         raise _err("bad_shape", f"step 缺少键：{'、'.join(sorted(missing))}")
 
     purpose = _require_str(raw.get("purpose"), "purpose", max_len=_MAX_PURPOSE)
     sql = _require_str(raw.get("sql"), "sql", max_len=_MAX_SQL)
+
+    # 🔴 可省。写空串 = 没写（⛔ 不因此拒步：模型常把可选字段留空）。
+    intent_raw = raw.get("intent")
+    intent = ""
+    if intent_raw is not None:
+        if not isinstance(intent_raw, str):
+            raise _err("bad_shape", "`intent` 必须是字符串")
+        intent = intent_raw.strip()
+        if len(intent) > _MAX_INTENT:
+            raise _err("bad_shape", f"`intent` 超过 {_MAX_INTENT} 字")
 
     params_raw = raw.get("params")
     if not isinstance(params_raw, dict):
@@ -324,7 +340,7 @@ def parse_step(raw: Any, *, known_node_ids: set[str] | None = None) -> Step:
     # 去猜「这一列会产出哪个 id」，而那正是本设计拒绝的「程序替模型编关系」。
     edges = tuple(_parse_edge(e, i, known_node_ids) for i, e in enumerate(edges_raw))
     return Step(purpose=purpose, sql=sql, params=params, nodes=nodes, edges=edges,
-                advances_depth=advances, raw=dict(raw))
+                advances_depth=advances, intent=intent, raw=dict(raw))
 
 
 def required_output_cols(step: Step) -> set[str]:

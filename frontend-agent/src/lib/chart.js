@@ -345,7 +345,7 @@ export function mountOption(el, option) {
   }
 }
 
-/* ── 🆕 研判图谱：关系图（可点 + 可高亮，**不导出**）────────────────────────
+/* ── 🆕 研判图谱：关系图（可点 + 可高亮；导出 PNG 走 `graphPng`）──────────────
    与上面 `mountOption` 的三处差别，每处都有理由：
 
    1. **实例复用**：选步 / 点节点会重画很多次（图例高亮是纯视觉），每次都
@@ -357,7 +357,44 @@ export function mountOption(el, option) {
 
    🔴 `links.source/target` **必须是节点的 `id`**（ECharts 的 graph 系列按 id 连边；
    写名字会被静默丢弃 —— 术语关系图那条坑，见 `semantic-graph-landed`）。 */
-const _graphs = new WeakMap()   // 容器 → { inst, onResize, onPick }
+const _graphs = new WeakMap()   // 容器 → { inst, onResize, onPick, data, sig }
+
+/* 🔴 节点/边**同一批**重画时必须走 merge，`notMerge: true` 会把序列整个重建：
+      · 力导向从**初始位置**重跑 ⇒ 用户点一步 / 切「显示未连接」，图就当场重排一次
+        （实测 3 个点：merge 停在原位附近，notMerge 跳到一套完全不同的位置）；
+      · 用户的缩放/平移也一起被复位（`zoom`/`center` 回到 option 里的默认值）。
+   只有**节点 id 集合真的变了**（新增/换图）才 notMerge —— 那种情况本来就得重建。
+   判据只比 id 与边的端点，**不比**样式：高亮/变暗改的正是样式，那恰恰是最不该重排的一次。 */
+function graphSig(option) {
+  const s = (option.series || [])[0] || {}
+  const ids = (s.data || []).map(d => String(d.id)).sort().join(',')
+  const ls = (s.links || [])
+    .map(l => `${l.source}>${l.target}:${l._kind || ''}`).sort().join(',')
+  return ids + '#' + ls
+}
+
+/* 🔴🔴 边标签必须从 ECharts 的 **LabelManager 里摘出来**（`disableLabelLayout`）。
+   只要 series 上有 `labelLayout`（节点 `hideOverlap` 要它），管理器就会把所有带字的
+   元素都收进名单，并给宿主 `setTextConfig({ local: false })` —— 标签从此按**全局
+   坐标**摆放。节点标签每帧由宿主重算（`position` 在），**边标签没有 position**
+   ⇒ 缩放 / 平移只动线不动字，而且**首帧就摆偏**（实测：`layout:'none'` 下字停在
+   (140,127)、真中点 (114,119)）。
+   标上 `disableLabelLayout` 之后边标签留在宿主坐标系里，自己跟着线走（实测四种
+   动作：滚轮放大、拖拽平移、setOption 放大、复位 —— 字与线位移逐像素一致）。
+   ⚠️ 名单在 `series:beforeupdate` 才重建 ⇒ 打标当帧还没生效，必须再渲染一帧
+   （见 `mountGraph` 里那次 `setOption`）。节点标签仍归管理器管，`hideOverlap` 不受影响。 */
+function _unmanageEdgeLabels(inst) {
+  const s = inst.getModel().getSeriesByIndex(0)
+  const ed = s && s.getEdgeData && s.getEdgeData()
+  if (!ed) return 0
+  let n = 0
+  for (let i = 0; i < ed.count(); i++) {
+    const el = ed.getItemGraphicEl(i)
+    const t = el && el.getTextContent()
+    if (t && !t.disableLabelLayout) { t.disableLabelLayout = true; n++ }
+  }
+  return n
+}
 
 export function mountGraph(el, option, onPick) {
   if (!el || !option) return
@@ -368,18 +405,110 @@ export function mountGraph(el, option, onPick) {
       const inst = api.init(el, isDark() ? 'dark' : null, { renderer: 'canvas' })
       const onResize = () => { if (inst) inst.resize() }
       window.addEventListener('resize', onResize)
-      g = { inst, onResize, onPick: null }
+      g = { inst, onResize, onPick: null, data: [], sig: '' }
       _graphs.set(el, g)
       inst.on('click', p => { if (g.onPick) g.onPick(p) })
       requestAnimationFrame(() => { if (inst) inst.resize() })
     }
     g.onPick = onPick
+    // 查找要按名字/号码回查 dataIndex ⇒ 这里留一份**当前**的点（画什么就查什么）
+    g.data = (option.series && option.series[0] && option.series[0].data) || []
+    const sig = graphSig(option)
+    const same = g.sig === sig
+    g.sig = sig
     g.inst.setOption({ ...chartOption(option), backgroundColor: 'transparent' },
-      { notMerge: true })
+      { notMerge: !same })
+    // 🔴 见 `_unmanageEdgeLabels`：打标当帧名单里还有边标签 ⇒ 再走一帧让管理器
+    //    在「没有边标签」的名单上重摆一次（否则首帧的边标签还停在全局坐标上）。
+    //    merge（⛔ notMerge）：力导向沿用当前位置，图不会重排。
+    if (_unmanageEdgeLabels(g.inst)) {
+      const z = Number(g.inst.getOption().series[0].zoom) || 1
+      g.inst.setOption({ series: [{ zoom: z }] })
+    }
   }).catch(e => {
     console.warn('[chart]', e.message)
     if (el) el.textContent = '图谱组件加载失败：' + e.message
   })
+}
+
+/* ── 🆕 图谱交互（缩放 / 复位 / 查找 / 存图）────────────────────────────
+   🔴 这四个动作**只动视图**（`series.zoom` / `series.center` / `emphasis`），
+   ⛔ 都不重建数据 —— 换一份 nodes/links 就重跑力导向、图会重排（见 `mountGraph` 上面那段）。
+   两处屏（研判图谱页 + 对话内嵌卡）都走这一份，⛔ 在页面里各写一套。
+
+   返回值统一：`false` = 图还没挂上（`load()` 是异步的）⇒ 调用方**如实说一句**
+   "图还没画好"，⛔ 让按钮点了没反应（与上面 `onClick` 那条口径一致）。 */
+function graphInst(el) {
+  const g = el && _graphs.get(el)
+  return g ? g.inst : null
+}
+
+/** 缩放：`factor` 是**倍数**（1.25 = 放大一档，0.8 = 缩小一档），叠到当前视图上。
+    🔴 走 `series.zoom`（`setOption`）而**不是** `dispatchAction graphRoam`：
+    那个 action 是 `update:'none'` —— 只把数字写进模型，一帧都不重画（实测：zoom
+    从 1 变到 2.2，线/字位置一个像素没动），按钮等于没反应。 */
+export function graphZoom(el, factor) {
+  const inst = graphInst(el)
+  if (!inst) return false
+  const cur = Number(inst.getOption().series[0].zoom) || 1
+  const next = Math.min(6, Math.max(0.25, cur * factor))
+  inst.setOption({ series: [{ zoom: next }] })
+  return true
+}
+
+/** 复位：缩放回 100% + 视图回到中心。**节点位置不动**（只重置视口变换）。 */
+export function graphResetView(el) {
+  const inst = graphInst(el)
+  if (!inst) return false
+  inst.setOption({ series: [{ zoom: 1, center: ['50%', '50%'] }] })
+  return true
+}
+
+/** 查找：实体名 / 实体 id 的**不区分大小写子串**匹配，命中项高亮
+    （`emphasis.focus:'adjacency'` 会自动把无关的点压暗）。
+    ⚠️ 只做视图高亮，⛔ 过滤数据：图里一个点都不会消失（"图里少了一块"没有解释，
+    与 `.eg-graph` 图例只说明颜色那条注释同一个理由）。
+    返回 `{found, total}`；`null` = 图还没挂上。 */
+export function graphFind(el, q) {
+  const inst = graphInst(el)
+  if (!inst) return null
+  const g = _graphs.get(el)
+  const data = (g && g.data) || []
+  inst.dispatchAction({ type: 'downplay', seriesIndex: 0 })
+  const s = String(q == null ? '' : q).trim().toLowerCase()
+  if (!s) return { found: 0, total: data.length }
+  const idx = []
+  data.forEach((d, i) => {
+    if (!d || d._virtual) return      // 虚根不是实体，不参与查找
+    const name = String(d.name == null ? '' : d.name).toLowerCase()
+    const id = String(d.id == null ? '' : d.id).toLowerCase()
+    if (name.includes(s) || id.includes(s)) idx.push(i)
+  })
+  if (idx.length) inst.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: idx })
+  return { found: idx.length, total: data.length }
+}
+
+/** 收起查找高亮（复位视口不动 emphasis，两者是两个动作）。 */
+export function graphClearFind(el) {
+  const inst = graphInst(el)
+  if (!inst) return false
+  inst.dispatchAction({ type: 'downplay', seriesIndex: 0 })
+  return true
+}
+
+/** 存成 PNG：与 `onClick` 同一条口径 —— 贴图用**页面底色**，⛔ transparent
+    （深色主题下粘进白文档就是一片黑）。 */
+export function graphPng(el, filename) {
+  const inst = graphInst(el)
+  if (!inst) return false
+  const url = inst.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: pageBg() })
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename || 'entity-graph.png'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  return true
 }
 
 /** 必须与 `mountGraph` 同生共死（卸载图谱屏时调用），否则实例与监听一起泄漏。 */

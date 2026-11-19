@@ -688,6 +688,11 @@ def _finish_after_answer(job: Job, task_id: str, out: dict, t0: float) -> None:
             # 缺键落 `NULL`（未知 / 手搓 `out` 的调用方），⛔ 不是 `[]`（"知道、且没有图"）。
             # 同 `scenario_ids`/`skill_versions` 的三态，理由逐字相同。
             charts=out.get("charts"),
+            # 🆕 P2-①：这一轮的研判图（`entity_graph` 的 done 帧攒下来的）。
+            # 🔴 与 `charts` 一样**不带默认值** —— 缺键落 `NULL`（未知），
+            # ⛔ 不是 `[]`（"知道、且没有图"）。手搓 `out` 的用例就走这条。
+            # ⚠️ 恢复过的任务这里含**快照接回来的**那几张（见 `_snapshot_payload`）。
+            graphs=out.get("graphs"),
         )
         if not ok:
             logger.warning(f"[{job.request_id}] 会话 {job.conversation_id} 轮次未落库")

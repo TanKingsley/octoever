@@ -153,7 +153,7 @@ _HOT = {
     "entity_graph_default_depth", "entity_graph_max_depth",
     "entity_graph_default_steps", "entity_graph_max_steps",
     "entity_graph_top_k", "entity_graph_max_custom_edges",
-    "entity_graph_max_parallel_steps",
+    "entity_graph_max_parallel_steps", "entity_graph_pack",
     # 检索
     "fewshot_min_similarity", "schema_sample_rows", "rerank_min_count",
     "cache_enabled", "cache_similarity_threshold", "doc_retrieval_enabled",
@@ -176,6 +176,9 @@ _HOT = {
     "agent_report_narrative_timeout", "agent_report_narrative_enrich_seconds",
     "agent_report_narrative_enrich_rounds", "agent_report_planner_timeout",
     "agent_tool_report_timeout",
+    # 🆕 P2-① 研判图谱：外层超时走 `TOOL_TIMEOUT_SETTING` → `_tool_timeout`
+    # （每次调用现取），内层预算由 handler 现算 ⇒ 改完即生效。
+    "agent_tool_entity_graph_timeout",
     # 🆕 代码沙箱：socket 连接/排队/超时都在 `agent/sandbox.py` 的**每次调用**现读
     # （socket 路径与排队档属部署拓扑，⛔ 不进 `_WRITABLE`：界面上改成别的路径
     #   只会静默变成「沙箱未就绪」）
@@ -269,7 +272,7 @@ _WRITABLE = {
     "entity_graph_default_depth", "entity_graph_max_depth",
     "entity_graph_default_steps", "entity_graph_max_steps",
     "entity_graph_top_k", "entity_graph_max_custom_edges",
-    "entity_graph_max_parallel_steps",
+    "entity_graph_max_parallel_steps", "entity_graph_pack",
     # 检索与缓存
     "schema_sample_rows", "fewshot_min_similarity", "rerank_min_count",
     "cache_enabled", "cache_similarity_threshold", "doc_retrieval_enabled",
@@ -308,6 +311,9 @@ _WRITABLE = {
     "agent_report_narrative_timeout", "agent_report_narrative_enrich_seconds",
     "agent_report_narrative_enrich_rounds", "agent_report_planner_timeout",
     "agent_tool_report_timeout",
+    # 🆕 P2-① 研判图谱：外层超时走 `TOOL_TIMEOUT_SETTING` → `_tool_timeout`
+    # （每次调用现取），内层预算由 handler 现算 ⇒ 改完即生效。
+    "agent_tool_entity_graph_timeout",
     # 多轮 / 指标出口
     "conversation_context_enabled", "conversation_rewrite_min_len",
     "sse_rows_cap", "stats_max_trend_days", "stats_top_tables_limit",
@@ -513,6 +519,7 @@ _DESC: dict[str, str] = {
     "entity_graph_top_k": "研判图谱：条件聚合后最多展开几个证据最强的对象（只进提示词，不截断统计）",
     "entity_graph_max_custom_edges": "研判图谱：单次查询最多画几条自定义关系（标准关系不占这个额度）",
     "entity_graph_max_parallel_steps": "研判图谱：一批最多几步互不依赖的取数（0=关闭并逐步取数；上限 3）",
+    "entity_graph_pack": "研判图谱：默认领域包（决定节点类型/关系词表与体检表清单；内置 public-security 公安、finance 金融；空间可在租户配置里覆盖）",
     # ── 数据采集 › 抓取与限额 ──
     "crawl_allow_internal_targets": "允许采集指向内网 / 环回地址（默认拦截，SSRF 防护）",
     "crawl_domain_blacklist": "全局域名黑名单（逗号分隔，支持 *. 前缀；空=不启用）",
@@ -566,6 +573,9 @@ _DESC: dict[str, str] = {
     "agent_tool_schema_index_timeout": "schema_reindex 内层读超时（秒，大库首次可能很慢）",
     "agent_tool_schema_index_outer_timeout": "schema_reindex 外层超时（秒，必须大于内层）",
     "agent_tool_report_timeout": "report_generate 外层超时（秒，一次要取多个槽位）",
+    "agent_tool_entity_graph_timeout": (
+        "entity_graph（对话里出研判图）外层超时（秒，须大于研判自身预算；"
+        "与默认步数是同一个预算的两半）"),
     "agent_sandbox_socket": "代码沙箱的 unix socket 路径（须与 compose 命名卷一致）",
     "agent_sandbox_queue_wait": "沙箱排队最多等几秒，等满即回「沙箱忙」",
     "agent_sandbox_max_waiters": "沙箱同时排队人数上限；0=只按等待时长兜底",

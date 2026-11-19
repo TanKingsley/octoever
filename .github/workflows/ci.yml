@@ -25,6 +25,12 @@ jobs:
       - name: No leaked credentials in tracked files
         run: bash scripts/check-leaked-secrets.sh
 
+      # 🆕 B4 零硬编码闸门：演示库表名只许出现在 `entity_graph/domain_pack.py`。
+      # stdlib only ⇒ 装依赖之前就能跑；放前面失败得更快。
+      # 只看**会执行的字符串**（跳过 docstring），见脚本头部口径。
+      - name: No hardcoded demo table names
+        run: python scripts/check_no_hardcoded_tables.py
+
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
@@ -94,7 +100,7 @@ jobs:
   # ⚠️ 本工程**没有** eslint / vitest，所以这里不写 `npm run lint` —— 写了就是
   # `command not found` 直接红。要加，先把脚本和配置做出来；**别用 `|| true` 糊过去**，
   # 那是把闸门变成装饰。
-  # ✅ `npm run test` = `node checks/run_all.js`（29 份 / 2155 条结构断言），**不是**单元测试 ——
+  # ✅ `npm run test` = `node checks/run_all.js`（29 份 / 2203 条结构断言），**不是**单元测试 ——
   #    🆕 2026-10-04 起这个数是 `run_all.js` **实测**的（末尾那张 `EXPECTED` 表对不上当场红），
   #    ⛔ 不再手抄 —— 手抄那版漂了两处（step2b 119→120、taskcard_replayable 23→27）没人发现。
   # 这个工程至今仍没有测试运行器。它断的是「这一段在不在、选择器对不对、产物里带没带」，

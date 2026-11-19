@@ -39,7 +39,7 @@ from . import prompt as prompt_mod
 from . import vocab
 from .gates import GateContext, SchemaSnapshot, StepOutcome, run_step
 from .graph import ResultGraph, merge_step
-from .step import StepError, parse_step
+from .step import Step, StepError, parse_step
 
 logger = logging.getLogger(__name__)
 
@@ -172,6 +172,23 @@ def _outcome_dict(out: StepOutcome, elapsed_ms: int, *, with_rows: bool = True) 
         data.pop("columns", None)
         data["rows"] = []
     return data
+
+
+def _note_negative(negatives: list[dict], step_id: int, step: Step,
+                   outcome: StepOutcome, data: dict) -> None:
+    """带 `intent` 的步：把意图记进步骤行；**0 行** ⇒ 记一条负证据。
+
+    🔴 只有写出了意图的步才算负证据：没有意图的 0 行只说明「这条 SQL 没查到」，
+    说明不了「这件事查过了没有」——把两者混在一起会让摘要凭空多出结论。
+    """
+    if not step.intent:
+        return
+    data["intent"] = step.intent
+    if outcome.state == "empty":
+        negatives.append({
+            "step_id": step_id, "intent": step.intent,
+            "sql": step.sql, "row_count": 0,
+        })
 
 
 def _content_text(result: Any) -> str:
@@ -309,6 +326,8 @@ async def run_entity_graph(ctx: RunnerContext) -> AsyncIterator[dict]:
 
     gate_ctx = ctx.gate_context()
     steps: list[dict] = []
+    #: 负证据（「已查无」）：带 intent 且 0 行的步。进 `done.negatives` 与摘要。
+    negatives: list[dict] = []
     reason = "steps"
     message = ""
     summary = ""
@@ -526,6 +545,7 @@ async def run_entity_graph(ctx: RunnerContext) -> AsyncIterator[dict]:
                 advanced = _crossed_frontier(graph, sid, before_ids)
                 data["advances_depth"] = bool(step.advances_depth)
                 data["advanced"] = advanced
+                _note_negative(negatives, sid, step, outcome, data)
 
                 yield _ev("step_result", {
                     "step_id": sid, "state": outcome.state,
@@ -637,6 +657,7 @@ async def run_entity_graph(ctx: RunnerContext) -> AsyncIterator[dict]:
         # 两者不一致时按「未推进」记账，并在回执里告诉它（见 `step_feedback`）。
         data["advances_depth"] = bool(step.advances_depth)
         data["advanced"] = advanced
+        _note_negative(negatives, step_id, step, outcome, data)
 
         yield _ev("step_result", {
             "step_id": step_id, "state": outcome.state, "row_count": outcome.row_count,
@@ -669,12 +690,13 @@ async def run_entity_graph(ctx: RunnerContext) -> AsyncIterator[dict]:
 
     yield _done(reason=reason, message=message, graph=graph, steps=steps,
                 step_id=step_id, elapsed=_elapsed_ms(), summary=summary,
-                ctx=ctx, scope=scope)
+                ctx=ctx, scope=scope, negatives=negatives)
 
 
 def _done(*, reason: str, message: str, graph: ResultGraph, steps: list[dict],
           step_id: int, elapsed: int, summary: str,
-          ctx: RunnerContext | None = None, scope: dict | None = None) -> dict:
+          ctx: RunnerContext | None = None, scope: dict | None = None,
+          negatives: list[dict] | None = None) -> dict:
     data = graph.to_dict()
     counts = data["counts"]
     stats = {
@@ -688,7 +710,8 @@ def _done(*, reason: str, message: str, graph: ResultGraph, steps: list[dict],
     if ctx is not None:
         brief = brief_mod.brief_markdown(
             question=ctx.question, seeds=ctx.seeds, reason=reason, message=message,
-            summary=summary, stats=stats, steps=steps, graph=data, scope=scope)
+            summary=summary, stats=stats, steps=steps, graph=data, scope=scope,
+            negatives=negatives or [])
     return _ev("done", {
         "termination": {"reason": reason, "message": message},
         "summary": summary,
@@ -696,5 +719,8 @@ def _done(*, reason: str, message: str, graph: ResultGraph, steps: list[dict],
         "truncated": data["truncated"],
         "graph": data,
         "steps": steps,
+        # 🔴 负证据单独一块：界面把它画成「已查无」，⛔ 别只埋在步骤表里
+        #    （"查过了没有"和"没查"是两种结论）。
+        "negatives": list(negatives or []),
         "brief": brief,
     })

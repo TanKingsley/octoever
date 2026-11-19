@@ -212,6 +212,58 @@ def test_a_legacy_row_without_rounds_reads_back_as_an_empty_list():
         session.close()
 
 
+def test_append_turn_records_the_graphs_and_the_rest_payload_carries_them():
+    """🆕 P2-①（2026-11-15）：研判图落库 + 从 REST 载荷里原样读回。
+
+    🔴 这是「刷新之后图还在」这条承诺的**唯一**判据：实时那一遍走 SSE
+    `entity_graph` 帧（不经过这里），刷新那一遍走 `agent_turns.graphs`。
+    变异：`_turn_dict` 里去掉 `"graphs": list(row.graphs or [])` ⇒ 键断言变红
+    （前端 `restore()` 拿不到图，界面看起来只是"这轮没画图"）。
+    """
+    s = _store("alice")
+    cid = s.create()
+    graphs = [{
+        "idx": "0.0", "question": "这几个号怎么连起来的", "seeds": 1,
+        "graph": {"nodes": [{"id": "a", "type": "phone"}], "edges": []},
+        "legend": {"nodes": [{"key": "phone", "label": "手机号", "token": "p1"}]},
+        "stats": {"nodes": 1, "edges": 0, "steps_used": 2},
+        "steps": 2, "truncated": False, "brief": "没有直接关系。",
+        "termination": {"reason": "done", "message": ""},
+    }]
+    s.append_turn(cid, question="问", answer="答", graphs=graphs)
+
+    t = s.turns(cid)[0]
+    assert t["graphs"] == graphs, "研判图没有原样读回 —— 刷新后那张卡就是空的"
+    assert "graphs" in t
+
+
+def test_a_legacy_row_without_graphs_reads_back_as_an_empty_list_and_stays_null():
+    """🔴 没传 `graphs` ⇒ 库里是 **NULL**（= 没有这个信息），载荷里读成 `[]`。
+
+    变异：`append_turn` 里写成 `graphs=list(graphs or [])` ⇒ 最后那条
+    `row.graphs is None` 变红 —— 「不知道」被写成「知道、这一轮没有图」。
+    ⚠️ 与 `rounds` / `charts` 同一条三态纪律（见 `AgentTurn.graphs` 的注释）。
+    """
+    s = _store("alice")
+    cid = s.create()
+    s.append_turn(cid, question="问", answer="答")     # 不传 graphs ⇒ 列是 NULL
+
+    t = s.turns(cid)[0]
+    assert t["graphs"] == []
+    assert "graphs" in t
+
+    from octoever.models.agent import AgentTurn as TurnModel
+    from octoever.models.base import get_meta_session
+
+    session = get_meta_session()
+    try:
+        row = (session.query(TurnModel)
+               .filter(TurnModel.conversation_id == cid).one())
+        assert row.graphs is None, "不传 `graphs` 时列上被写了空数组 —— 「没有这个信息」丢了"
+    finally:
+        session.close()
+
+
 def test_append_turn_persists_the_skill_versions_map_and_keeps_null_distinct():
     """🆕 批 13：这一轮用的是**哪一版** —— 逐字落库，且 `NULL` / `{}` 分得开。
 
