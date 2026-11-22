@@ -46,6 +46,60 @@
             <span v-html="Icons.stop"></span> 停止
           </button>
           <span v-if="runningNote" class="eg-dim">{{ runningNote }}</span>
+          <button class="eg-runs-btn" :class="{ on: runsOpen }"
+                  title="本空间最近的研判运行记录（统计 + 步骤摘要；结果图不落库）"
+                  @click="toggleRuns">运行记录</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 🆕 E8 运行台账：入口在顶栏（模块关掉时整页一起消失）。
+         🔴 只展示统计与步骤摘要 —— 结果图不落库，这里**本来就没有**可回放的行。 -->
+    <div v-if="runsOpen" class="eg-runs">
+      <div class="eg-runs-h">
+        <span class="eg-runs-t">运行记录</span>
+        <span class="eg-dim">{{ runsTotal }} 次 · {{ retentionText }}</span>
+        <button class="eg-runs-x" :disabled="runsLoading" title="刷新"
+                @click="loadRuns">↻</button>
+        <button class="eg-runs-x" title="收起" @click="runsOpen = false">✕</button>
+      </div>
+      <div v-if="runsErr" class="eg-runs-err">{{ runsErr }}</div>
+      <div v-else-if="runsLoading && !runs.length" class="eg-runs-empty">读取中…</div>
+      <div v-else-if="!runs.length" class="eg-runs-empty">
+        {{ runsEnabled ? '还没有运行记录' : '运行台账已关闭（平台配置）' }}
+      </div>
+      <div v-else class="eg-runs-list">
+        <div v-for="r in runs" :key="r.id" class="eg-run-row"
+             :class="{ open: openRun === r.id }"
+             @click="openRun = openRun === r.id ? '' : r.id">
+          <span class="eg-run-time">{{ fmtRunTime(r.created_at) }}</span>
+          <span class="eg-run-q" :title="r.question">{{ r.question || '（无问题）' }}</span>
+          <span class="eg-run-state" :class="runStateClass(r)">{{ runStateText(r) }}</span>
+          <span class="eg-run-n">{{ r.steps_used }} 步{{ r.steps_dropped ? '+' + r.steps_dropped : '' }}</span>
+          <span class="eg-run-n">{{ fmtRunMs(r.elapsed_ms) }}</span>
+          <div v-if="openRun === r.id" class="eg-run-detail" @click.stop>
+            <div class="eg-run-meta">
+              <span>终止：{{ reasonLabel(r.termination) }}</span>
+              <span v-if="r.username">发起：{{ r.username }}</span>
+              <span>节点 {{ r.nodes }} · 边 {{ r.edges }}</span>
+              <span>调用模型 {{ fmtRunMs(r.llm_ms) }}</span>
+              <span>提示词 {{ r.prompt_version || '—' }}</span>
+            </div>
+            <div v-if="r.failed_steps || r.denied_steps || r.empty_steps" class="eg-run-counts">
+              <span v-if="r.denied_steps" class="warn">策略拦截 {{ r.denied_steps }}</span>
+              <span v-if="r.failed_steps" class="bad">失败 {{ r.failed_steps }}</span>
+              <span v-if="r.empty_steps">空结果 {{ r.empty_steps }}</span>
+            </div>
+            <div class="eg-run-steps">
+              <div v-for="s in r.steps" :key="s.step_id" class="eg-run-step">
+                <span class="eg-run-sid">#{{ s.step_id }}</span>
+                <span class="eg-run-sp" :title="s.purpose">{{ s.purpose }}</span>
+                <span class="eg-run-ss" :class="'st-' + s.state">{{ stateLabel(s.state) }}</span>
+                <span class="eg-run-n">{{ s.row_count }} 行</span>
+                <span class="eg-run-n">{{ fmtRunMs(s.elapsed_ms) }}</span>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -133,6 +187,51 @@
                  :style="{ background: tokenColor(e.token) }"></i>{{ e.label }}<template v-if="e.key === 'custom'">（自定义，单独计数）</template>
             </span>
           </div>
+          <!-- 标签（E5）：阈值与口径来自领域包（只读），命中数来自 `done.labels.hits`。
+               🔴 「本次未判」必须与「0 命中」分开写 —— 前者是没查，后者是查了没有。 -->
+          <div v-if="labelShown" class="eg-lg-group eg-lg-labels">
+            <span class="eg-lg-t">标签</span>
+            <label v-for="t in labelDefs" :key="t.key" class="eg-lg-item eg-lg-pick"
+                   :class="{ on: activeLabels.includes(t.key) }"
+                   :title="'≥' + t.threshold + t.unit + (t.note ? '；' + t.note : '')">
+              <input type="checkbox" :checked="activeLabels.includes(t.key)"
+                     @change="toggleLabel(t.key)" />
+              <span>{{ t.label }}</span>
+              <span class="eg-lg-count">{{ labelCounts[t.key] || 0 }}</span>
+            </label>
+            <span class="eg-dim">
+              单档阈值（≥ 显示的数字），口径由领域包固定、⛔ 不可改；勾选＝只看带标实体，
+              其余变暗但<b>不从图上删</b>。命中值、阈值、口径见点的悬浮提示。
+            </span>
+          </div>
+          <div v-if="labelsNote" class="eg-lg-group">
+            <span class="eg-warn">本次未判标签</span>
+            <span class="eg-dim">{{ labelsNote }}</span>
+          </div>
+          <!-- 串并案（E6）：跨 ≥2 起案件共用的身份实体（号码/账户/设备/银行卡）。
+               🔴 组是**候选**：后端只走身份关系（⛔ 转账/通话不进连通性），要人工确认。
+               点一下 = 只看这一组（其余变暗，⛔ 不从图上删）。 -->
+          <div v-if="clusterShown" class="eg-lg-group eg-lg-clusters">
+            <span class="eg-lg-t">串并案</span>
+            <button v-for="(c, i) in clusters" :key="c.id" type="button"
+                    class="eg-lg-item eg-cl-pick"
+                    :class="{ on: activeCluster === c.id }"
+                    :title="c.label + '；点一下只看这一组（再点一次取消）'"
+                    @click="toggleCluster(c.id)">
+              <i class="eg-cl-swatch" :style="{ borderColor: clusterColor(i) }"></i>
+              <span>{{ c.label }}</span>
+              <span class="eg-lg-count">{{ clusterCases(c) }} 案</span>
+            </button>
+            <span v-if="clustersTruncated" class="eg-warn">
+              另有 {{ clustersTruncated }} 组未显示（超出单次上限）
+            </span>
+            <span class="eg-dim">
+              按「同一号码/账户/设备/银行卡挂在 ≥2 起案件上」分组，只算身份关系，
+              <b>转账与通话不算</b>；合并后仍可能同属多组时取第一组着色。
+              这是<b>候选</b>，需人工核实。聚焦时其余变暗但<b>不从图上删</b>。
+            </span>
+          </div>
+
           <div v-if="graph.custom_edges.length" class="eg-lg-group">
             <span class="eg-custombadge">本次 {{ graph.custom_edges.length }} 条自定义关系</span>
             <span class="eg-dim">虚线 + 标签；不与标准关系合并计数。</span>
@@ -187,6 +286,68 @@
           </div>
         </div>
 
+        <!-- 实体归一（E7）：同一人的候选对。🔴 **不改图** —— 这里只做「人看过并做了判断」
+             的留痕；节点 id / 边 / 计数一个都不动（归一错了比不做更糟）。
+             点一行 = 高亮这两个点（其余变暗，⛔ 不从图上删）；虚线描边 = 它是候选。 -->
+        <div v-if="mergeShown || !mergeEvaluated" class="eg-merges">
+          <div class="eg-mg-h">
+            <span class="eg-mg-t">实体归一</span>
+            <span v-if="mergeShown" class="eg-dim">
+              {{ mergeCandidates.length }} 对疑似同一人
+            </span>
+            <span v-if="mergeTruncated" class="eg-warn">
+              另有 {{ mergeTruncated }} 对未显示（超出单次上限）
+            </span>
+          </div>
+          <div v-for="m in mergeCandidates" :key="m.id" class="eg-mg-row"
+               :class="{ on: activeMerge === m.id, done: !!mergeDecisions[m.id] }"
+               :title="'点一下高亮这两个点（再点一次取消）'"
+               @click="toggleMerge(m.id)">
+            <i class="eg-mg-swatch"></i>
+            <div class="eg-mg-main">
+              <div class="eg-mg-pair">{{ mergePairText(m) }}</div>
+              <div class="eg-mg-why">{{ m.label }}<template v-if="m.note">；{{ m.note }}</template></div>
+              <div v-if="mergeDecisionText(m.id)" class="eg-mg-done">
+                {{ mergeDecisionText(m.id) }}
+              </div>
+            </div>
+            <div class="eg-mg-acts" @click.stop>
+              <button v-if="mergeDecisions[m.id] !== 'confirmed'" type="button"
+                      class="eg-mg-btn ok" :disabled="!!mergeBusy"
+                      @click="decideMerge(m, 'confirmed')">确认</button>
+              <button v-if="mergeDecisions[m.id] !== 'rejected'" type="button"
+                      class="eg-mg-btn no" :disabled="!!mergeBusy"
+                      @click="decideMerge(m, 'rejected')">驳回</button>
+              <button v-if="mergeDecisions[m.id]" type="button"
+                      class="eg-mg-btn undo" :disabled="!!mergeBusy"
+                      @click="undoMerge(m)">撤消</button>
+            </div>
+          </div>
+          <div v-if="mergeGuards.length" class="eg-mg-note">
+            <span v-for="g in mergeGuards" :key="g.key" class="eg-dim">
+              {{ g.label }}命中但{{ g.reason }} {{ g.count }} 次
+            </span>
+          </div>
+          <div v-if="mergeSkipped.length" class="eg-mg-note">
+            <span v-for="(sk, i) in mergeSkipped" :key="i" class="eg-warn">
+              {{ sk.reason }}
+            </span>
+          </div>
+          <div v-if="!mergeEvaluated" class="eg-mg-note">
+            <span class="eg-warn">本次未判实体归一</span>
+            <span class="eg-dim">{{ mergeNote }}</span>
+          </div>
+          <div v-if="mergeActionErr" class="eg-mg-note">
+            <span class="eg-warn">{{ mergeActionErr }}</span>
+          </div>
+          <div v-if="mergeShown" class="eg-mg-note">
+            <span class="eg-dim">
+              按「两侧证件号一致 / 号码有交集且证件号不冲突 / 姓名+生日一致」判候选，
+              空值不算相等；<b>只出候选，不合并节点</b>，确认结果留痕供人工复核。
+            </span>
+          </div>
+        </div>
+
         <div v-if="termination" class="eg-term">
           <b>{{ reasonLabel(termination.reason) }}</b>
           <span class="eg-dim">{{ termination.message }}</span>
@@ -221,6 +382,8 @@
                 <span v-if="row.row_count != null">{{ row.row_count }} 行</span>
                 <!-- 🔴 「查过了、没有」≠「没查」：带意图的 0 行单独标出来。 -->
                 <span v-if="row.intent && row.state === 'empty'" class="eg-negchip">已查无</span>
+                <!-- 失败归因：与状态文字并列（状态说「怎么失败的」，归因说「该修哪里」）。 -->
+                <span v-if="row.cause" class="eg-cause" :title="row.cause_detail || ''">{{ causeLabel(row.cause) }}</span>
                 <span v-if="row.delta">新增 {{ row.delta.added_nodes.length }} 点 / {{ row.delta.added_edges.length }} 边</span>
               </div>
               <!-- 🔴 被拒/失败的原因**就写在行上**（⛔ 藏进详情 = 看起来像"它没跑过"）。 -->
@@ -269,6 +432,11 @@
           <div v-if="pickedRefsForStep.length" class="eg-refnote">
             图上点选带来的来源行：
             <b v-for="(r, i) in pickedRefsForStep" :key="i" class="eg-refchip">{{ r || '（空）' }}</b>
+          </div>
+          <div v-if="drawerRow.cause" class="eg-gate eg-causenote">
+            <b>失败归因：{{ causeLabel(drawerRow.cause) }}</b>
+            <div v-if="drawerRow.cause_detail">{{ drawerRow.cause_detail }}</div>
+            <div class="eg-dim">归因是确定性判定：只看这一步的闸门与错误码，不重放查询。</div>
           </div>
           <div v-if="drawerRow.verdict" class="eg-gate">
             <b>闸门记录</b>
@@ -357,7 +525,9 @@ import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import { mountGraph, disposeGraph, graphZoom, graphResetView, graphFind,
          graphClearFind, graphPng } from '../lib/chart.js'
-import { buildGraphOption, isSeedNode, MAX_DRAWN, tokenColor } from '../lib/entity-graph-option'
+import {
+  buildGraphOption, clusterColor, isSeedNode, MAX_DRAWN, tokenColor,
+} from '../lib/entity-graph-option'
 import { exportEvidence } from '../lib/evidence-export.js'
 
 const app = useAppStore()
@@ -373,6 +543,17 @@ const STATE_LABEL = {
   denied: '被拒绝',
   truncated: '已截断',
 }
+/* 失败归因（E4）：与 `entity_graph/attribution.py::LABELS` 逐字对应。
+   ⚠️ 只有 `done.steps` 带 `cause`（实时 `step_result` 帧不带）；成功步为空串 ⇒ 不显示。 */
+const CAUSE_LABEL = {
+  schema_mapping: '表/列映射错',
+  exec_error: 'SQL 执行失败',
+  produce_shape: 'produces 形状错',
+  budget: '预算耗尽',
+  drift: '模型偏航',
+  unknown: '归不了因',
+}
+const causeLabel = c => CAUSE_LABEL[c] || c
 const REASON_LABEL = {
   complete: '模型自报完成',
   depth: '跳数预算用尽',
@@ -394,6 +575,41 @@ const timeline = ref([])
 const negatives = ref([])
 const graph = ref(emptyGraph())
 const legend = ref({ nodes: [], edges: [] })
+// 节点标签（E5）：`done.labels` 原样三段 —— defs（口径）/ hits（按节点分组的实测值）/
+// evaluated（🔴 false = 没判，⛔ 不是「0 命中」）。activeLabels 是界面上的聚焦勾选。
+const labelDefs = ref([])
+const labelHits = ref({})
+const labelsEvaluated = ref(true)
+const labelsNote = ref('')
+const activeLabels = ref([])
+// 串并案（E6）：`done.clusters` 原样两段 —— clusters（跨案共享实体的组）/ truncated
+// （超出上限没报的组数，🔴 如实计数，⛔ 静默截断）。activeCluster 是聚焦的组 id。
+// 🔴 组是**候选**（后端只走身份关系、跨 ≥2 起案件），⛔ 当成已确认的团伙。
+const clusters = ref([])
+const clustersTruncated = ref(0)
+const activeCluster = ref('')
+// 实体归一（E7）：`done.merges` 原样四段 —— candidates（候选对）/ guards（证件号冲突
+// 被否决的次数）/ skipped（没判或截断的原因）/ truncated。🔴 候选**不改图**：
+// 节点 id、边、计数一个都不动，只描边 + 悬浮说明；确认/驳回写进 `entity_graph_merges`。
+const mergeCandidates = ref([])
+const mergeTruncated = ref(0)
+const mergeEvaluated = ref(true)
+const mergeNote = ref('')
+const mergeGuards = ref([])
+const mergeSkipped = ref([])
+const mergeDecisions = ref({})
+const activeMerge = ref('')
+const mergeBusy = ref('')
+const mergeActionErr = ref('')
+// 🆕 E8 运行台账（统计 + 步骤摘要；结果图不落库）。
+const runsOpen = ref(false)
+const runsLoading = ref(false)
+const runsErr = ref('')
+const runs = ref([])
+const runsTotal = ref(0)
+const runsEnabled = ref(true)
+const retentionDays = ref(30)
+const openRun = ref('')
 const summary = ref('')
 // 后端 `done.brief`：取证摘要（Markdown）。前端只负责展示/下载，⛔ 再拼一份。
 const brief = ref('')
@@ -571,6 +787,103 @@ const presentEdgeKinds = computed(() => {
     .filter(e => seen.has(e.key))
     .sort((a, b) => (a.key === 'custom' ? 1 : 0) - (b.key === 'custom' ? 1 : 0))
 })
+// 标签口径 + 本次命中数。🔴 数字全部来自后端 `done.labels`（⛔ 前端不按阈值重算）。
+const labelCounts = computed(() => {
+  const out = {}
+  for (const hits of Object.values(labelHits.value)) {
+    for (const h of hits) out[h.key] = (out[h.key] || 0) + 1
+  }
+  return out
+})
+const labelShown = computed(() => labelDefs.value.length > 0)
+const toggleLabel = key => {
+  const i = activeLabels.value.indexOf(key)
+  if (i >= 0) activeLabels.value.splice(i, 1)
+  else activeLabels.value.push(key)
+}
+// 串并案（E6）：有组才显示图例。聚焦一次一个组（组之间可能共享实体，同时勾两个会画成「全亮」）。
+const clusterShown = computed(() => clusters.value.length > 0)
+const toggleCluster = id => { activeCluster.value = activeCluster.value === id ? '' : id }
+const clusterCases = c => (c.cases || []).length
+// 实体归一（E7）：面板只在有候选时出现；聚焦一次一对（其余变暗，⛔ 不从图上删）。
+const mergeShown = computed(() => mergeCandidates.value.length > 0)
+const mergeNodeMap = computed(() => {
+  const m = {}
+  for (const n of graph.value.nodes || []) m[n.id] = n
+  return m
+})
+const typeLabel = t => ((legend.value.nodes || []).find(x => x.key === t) || {}).label || t
+const mergePairText = m => (m.node_ids || []).map(id => {
+  const n = mergeNodeMap.value[id] || {}
+  return (n.label || id) + (n.type ? '（' + typeLabel(n.type) + '）' : '')
+}).join(' ↔ ')
+const mergeDecisionText = id => mergeDecisions.value[id] === 'confirmed'
+  ? '已确认：同一人'
+  : mergeDecisions.value[id] === 'rejected' ? '已驳回：不是同一人' : ''
+const toggleMerge = id => { activeMerge.value = activeMerge.value === id ? '' : id }
+
+/* 读回这批候选各自的判断（缺席 = 还没判）。🔴 读失败不阻断研判，但按钮仍可用；
+   写失败**必须留在原地**（`mergeActionErr`），⛔ 弹一下就消失。 */
+async function loadMergeDecisions() {
+  const ids = mergeCandidates.value.map(m => m.id).filter(Boolean)
+  if (!ids.length) { mergeDecisions.value = {}; return }
+  try {
+    const r = await fetch('/api/v1/entity-graph/merges?candidate_ids='
+      + encodeURIComponent(ids.join(',')), { credentials: 'include' })
+    if (r.status === 401) { app.forceLogin(); return }
+    if (!r.ok) return
+    const j = await r.json()
+    const out = {}
+    for (const [cid, it] of Object.entries(j.items || {})) out[cid] = it.decision
+    mergeDecisions.value = out
+  } catch (e) { /* 读判断失败：面板仍可操作，写的时候会报错 */ }
+}
+async function decideMerge(m, decision) {
+  if (mergeBusy.value) return
+  mergeBusy.value = m.id
+  mergeActionErr.value = ''
+  try {
+    const r = await fetch('/api/v1/entity-graph/merges', {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ candidate_id: m.id, rule: m.rule,
+                             node_ids: m.node_ids, decision, note: '' }),
+    })
+    if (r.status === 401) { app.forceLogin(); return }
+    let detail = ''
+    try { const j = await r.json(); detail = j.detail || '' } catch (e) { /* 非 JSON */ }
+    if (!r.ok) { mergeActionErr.value = detail || ('保存失败（HTTP ' + r.status + '）'); return }
+    mergeDecisions.value = { ...mergeDecisions.value, [m.id]: decision }
+  } catch (e) {
+    mergeActionErr.value = '保存失败：' + ((e && e.message) || e)
+  } finally {
+    mergeBusy.value = ''
+  }
+}
+async function undoMerge(m) {
+  if (mergeBusy.value) return
+  mergeBusy.value = m.id
+  mergeActionErr.value = ''
+  try {
+    const r = await fetch('/api/v1/entity-graph/merges/' + encodeURIComponent(m.id), {
+      method: 'DELETE', credentials: 'include',
+    })
+    if (r.status === 401) { app.forceLogin(); return }
+    let detail = ''
+    try { const j = await r.json(); detail = j.detail || '' } catch (e) { /* 非 JSON */ }
+    if (!r.ok && r.status !== 404) {
+      mergeActionErr.value = detail || ('撤消失败（HTTP ' + r.status + '）')
+      return
+    }
+    const next = { ...mergeDecisions.value }
+    delete next[m.id]
+    mergeDecisions.value = next
+  } catch (e) {
+    mergeActionErr.value = '撤消失败：' + ((e && e.message) || e)
+  } finally {
+    mergeBusy.value = ''
+  }
+}
 // 有任一条**画出**的关系声明了强度 ⇒ 图例里要写「边宽只在同种关系内可比」。
 // 口径来自后端 `legend().edges[].strength`，⛔ 前端不另抄一份声明。
 const strengthNote = computed(() => presentEdgeKinds.value.some(e => !!e.strength))
@@ -701,6 +1014,46 @@ function applyDone(d) {
   stats.value = d.stats || null
   if (d.graph) graph.value = d.graph
   negatives.value = Array.isArray(d.negatives) ? d.negatives : []
+  // 🔴 三态：`evaluated === false` 是「没判」（执行器未配 / 被闸门拒 / 开关关），
+  //    ⛔ 不能渲染成「0 个实体命中」—— 那会把「没查」读成「干净」。
+  const lb = d.labels || {}
+  labelDefs.value = Array.isArray(lb.defs) ? lb.defs : []
+  labelsEvaluated.value = lb.evaluated !== false
+  labelsNote.value = labelsEvaluated.value ? ''
+    : ((lb.skipped || []).map(s => s.reason).filter(Boolean).join('；') || '本次未判标签')
+  const byNode = {}
+  for (const h of lb.hits || []) {
+    if (!h || !h.node_id) continue
+    ;(byNode[h.node_id] = byNode[h.node_id] || []).push(h)
+  }
+  labelHits.value = byNode
+  // 重跑后旧勾选可能已经没有对应规则 ⇒ 只保留还在的定义。
+  const keys = new Set(labelDefs.value.map(x => x.key))
+  activeLabels.value = activeLabels.value.filter(k => keys.has(k))
+  // 实体归一（E7）：三态同上 —— `evaluated=false` 是「没判」，⛔ 不是「0 个候选」。
+  // 候选 id 由后端按 (节点对, 规则) 算稳定哈希 ⇒ 下次研判还能对上这次的判断。
+  const mg = d.merges || {}
+  mergeCandidates.value = Array.isArray(mg.candidates) ? mg.candidates : []
+  mergeTruncated.value = Number(mg.truncated) || 0
+  mergeEvaluated.value = mg.evaluated !== false
+  mergeGuards.value = Array.isArray(mg.guards) ? mg.guards : []
+  mergeSkipped.value = Array.isArray(mg.skipped) ? mg.skipped : []
+  mergeNote.value = mergeEvaluated.value ? ''
+    : (mergeSkipped.value.map(x => x.reason).filter(Boolean).join('；') || '本次未判实体归一')
+  mergeDecisions.value = {}
+  mergeActionErr.value = ''
+  if (activeMerge.value && !mergeCandidates.value.some(m => m.id === activeMerge.value)) {
+    activeMerge.value = ''
+  }
+  if (mergeCandidates.value.length) loadMergeDecisions()
+  // 串并案（E6）：组 id 是后端按成员集合算的稳定哈希 ⇒ 重跑后成员的组会保持同一个 id；
+  // 但如果成员变了，旧 id 就不再存在 ⇒ 聚焦要跟着收掉（⛔ 留着一个不存在的组 = 图全暗）。
+  const cl = d.clusters || {}
+  clusters.value = Array.isArray(cl.clusters) ? cl.clusters : []
+  clustersTruncated.value = Number(cl.truncated) || 0
+  if (activeCluster.value && !clusters.value.some(c => c.id === activeCluster.value)) {
+    activeCluster.value = ''
+  }
   // 以 done.steps 为准补齐（晚连上、或某帧坏了都不至于缺行）。
   for (const s of d.steps || []) {
     const row = ensureRow(s.step_id)
@@ -714,6 +1067,8 @@ function applyDone(d) {
       //    导出包会缺列而**不报错**；0 行 + intent 的「已查无」也靠它。
       intent: s.intent || row.intent || '',
       advanced: s.advanced, advances_depth: s.advances_depth,
+      // 失败归因（E4）：只在 `done.steps` 里有；实时帧没有 ⇒ 保留空串（不显示）。
+      cause: s.cause || row.cause || '', cause_detail: s.cause_detail || row.cause_detail || '',
     })
     if (!row.verdict && s.state === 'denied' && s.gate) {
       row.verdict = { gate: s.gate, code: s.code, message: s.message || '', hints: s.hints || [] }
@@ -721,6 +1076,8 @@ function applyDone(d) {
   }
   state.value = 'done'
   runningNote.value = ''
+  // 台账是**跑完才写**的（服务端在 done 帧写入）⇒ 打开着就顺手刷新一次。
+  if (runsOpen.value) loadRuns()
   nextTick(drawGraph)
 }
 
@@ -735,6 +1092,9 @@ function drawGraph() {
     selected: selected.value, hitSteps: hitSteps.value,
     showIsolated: showIsolated.value, renderAll: renderAll.value,
     maxDrawn: MAX_DRAWN,
+    labelHits: labelHits.value, activeLabels: activeLabels.value,
+    clusters: clusters.value, activeCluster: activeCluster.value,
+    merges: mergeCandidates.value, activeMerge: activeMerge.value,
   })
   drawnCount.value = r.drawnCount
   hiddenCount.value = r.hiddenCount
@@ -743,8 +1103,9 @@ function drawGraph() {
   mountGraph(graphEl.value, r.option, onGraphPick)
 }
 
-// 两个开关只影响画法（0 度是否显示 / 是否画全量）⇒ 切了就重画，⛔ 等下一次跑。
-watch([showIsolated, renderAll], () => { if (graphEl.value) drawGraph() })
+// 三个开关只影响画法（0 度是否显示 / 是否画全量 / 按标签聚焦）⇒ 切了就重画，⛔ 等下一次跑。
+watch([showIsolated, renderAll, activeLabels, activeCluster, activeMerge],
+  () => { if (graphEl.value) drawGraph() })
 
 function onGraphPick(p) {
   // 点图 = 换焦点：查找高亮先收掉，⛔ 让两种"亮"叠在一起分不清哪个是哪个。
@@ -795,6 +1156,51 @@ function pick(row) {
   if (graph.value.nodes.length) nextTick(drawGraph)
 }
 
+/* ── 运行台账（E8） ─────────────────────────────────────────────────── */
+
+const retentionText = computed(() => (
+  retentionDays.value > 0 ? `保留 ${retentionDays.value} 天` : '长期保留'
+))
+const runStateText = r => (r.primary_cause
+  ? causeLabel(r.primary_cause)
+  : (r.termination === 'complete' ? '完成' : reasonLabel(r.termination || '')))
+const runStateClass = r => (r.primary_cause ? 'bad'
+  : (r.termination === 'complete' ? 'ok' : 'warn'))
+const fmtRunMs = ms => {
+  const v = Number(ms) || 0
+  return v >= 10000 ? `${(v / 1000).toFixed(1)} s` : `${v} ms`
+}
+const fmtRunTime = iso => {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace('T', ' ')
+  const p = n => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+async function loadRuns() {
+  if (runsLoading.value) return
+  runsLoading.value = true
+  runsErr.value = ''
+  try {
+    const r = await fetch('/api/v1/entity-graph/runs?limit=50', { credentials: 'include' })
+    if (r.status === 401) { app.forceLogin(); return }
+    if (!r.ok) { runsErr.value = '读取失败（HTTP ' + r.status + '）'; return }
+    const j = await r.json()
+    runs.value = Array.isArray(j.items) ? j.items : []
+    runsTotal.value = Number(j.total) || 0
+    runsEnabled.value = j.enabled !== false
+    retentionDays.value = Number(j.retention_days) || 0
+  } catch (e) {
+    runsErr.value = '读取失败：' + ((e && e.message) || e)
+  } finally {
+    runsLoading.value = false
+  }
+}
+function toggleRuns() {
+  runsOpen.value = !runsOpen.value
+  if (runsOpen.value) loadRuns()
+}
+
 /* ── 发起与中止 ─────────────────────────────────────────────────────── */
 
 function seedPayload() {
@@ -812,6 +1218,27 @@ async function run() {
   negatives.value = []
   graph.value = emptyGraph()
   legend.value = { nodes: [], edges: [] }
+  // 标签跟着上一次结果走：新一次开跑先清空（⛔ 别让上一轮的高频号码留在新图上）。
+  labelDefs.value = []
+  labelHits.value = {}
+  labelsEvaluated.value = true
+  labelsNote.value = ''
+  activeLabels.value = []
+  // 串并案跟着上一次结果走：新一次开跑先清空（⛔ 别让上一轮的组留在新图上）。
+  clusters.value = []
+  clustersTruncated.value = 0
+  activeCluster.value = ''
+  // 实体归一跟着上一次结果走：新一次开跑先清空（⛔ 别让上一轮的候选留在新图上）。
+  mergeCandidates.value = []
+  mergeTruncated.value = 0
+  mergeEvaluated.value = true
+  mergeNote.value = ''
+  mergeGuards.value = []
+  mergeSkipped.value = []
+  mergeDecisions.value = {}
+  activeMerge.value = ''
+  mergeBusy.value = ''
+  mergeActionErr.value = ''
   summary.value = ''
   brief.value = ''
   requestId.value = ''

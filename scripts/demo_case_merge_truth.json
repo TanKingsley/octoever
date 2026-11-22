@@ -1,0 +1,93 @@
+{
+  "generated": "2026-11-20",
+  "schema": "anti_fraud_case",
+  "seed_base": 940000,
+  "people": [
+    {
+      "suspect_id": 940001,
+      "case_id": 900100,
+      "name": "王归一",
+      "id_card": "330102199001019999",
+      "phone": "1708000001",
+      "birth": "1990-01-01"
+    },
+    {
+      "suspect_id": 940002,
+      "case_id": 900101,
+      "name": "王归一",
+      "id_card": "330102199001019999",
+      "phone": "1708000002",
+      "birth": "1990-01-01"
+    },
+    {
+      "suspect_id": 940003,
+      "case_id": 900102,
+      "name": "陈冲突",
+      "id_card": "330102198801018888",
+      "phone": "1708000003",
+      "birth": "1988-01-01"
+    },
+    {
+      "suspect_id": 940004,
+      "case_id": 900100,
+      "name": "陈冲突二",
+      "id_card": "110102198801018888",
+      "phone": "1708000003",
+      "birth": "1988-01-01"
+    },
+    {
+      "suspect_id": 940005,
+      "case_id": 900100,
+      "name": "李同名",
+      "id_card": "",
+      "phone": "1708000005",
+      "birth": "1988-08-08"
+    },
+    {
+      "suspect_id": 940006,
+      "case_id": 900101,
+      "name": "李同名",
+      "id_card": "",
+      "phone": "1708000006",
+      "birth": "1988-08-08"
+    },
+    {
+      "suspect_id": 940009,
+      "case_id": 900102,
+      "name": "赵空卡",
+      "id_card": "",
+      "phone": "1708000009",
+      "birth": "1985-05-05"
+    },
+    {
+      "suspect_id": 940010,
+      "case_id": 900100,
+      "name": "赵空卡",
+      "id_card": "",
+      "phone": "1708000010",
+      "birth": "1986-06-06"
+    }
+  ],
+  "expected": {
+    "candidates": [
+      {
+        "node_ids": [
+          "suspect:940001",
+          "suspect:940002"
+        ],
+        "rule": "id_card"
+      },
+      {
+        "node_ids": [
+          "suspect:940005",
+          "suspect:940006"
+        ],
+        "rule": "name_birth"
+      }
+    ],
+    "guards": {
+      "phone": 1
+    }
+  },
+  "notes": "940003/940004 号码同但证件号冲突 ⇒ 只记 guards；940009/940010 姓名同生日不同 ⇒ 不出候选。"
+}

@@ -9,6 +9,12 @@ system + 词表 + 表结构那一大块可以整块命中缓存。
 ⇒ `system_prompt()` 的参数只在**请求开始时**求值一次（`runner.run_entity_graph`）。
 ⛔ 不要把 `depth_left` / `steps_left` / 图摘要塞进来。
 
+## 版本（E4 灰度）
+
+`system_prompt(version=...)` 按版本分派到 `_system_prompt_v1/_v2…`；配置键
+`entity_graph_prompt_version` 每次请求读一次，**未知值回落 v1**。`done.prompt_version`
+带出的是 `resolve_version()` 的结果（真实生效的版本，不是配置里写的那个）。
+
 ## 两段「模型看到什么」
 
 - **表结构**：来自 `SchemaSnapshot`（**已经过列级权限裁剪**）。隐藏列不出现在这里，
@@ -23,11 +29,14 @@ from typing import Any
 from . import vocab
 
 __all__ = [
+    "PROMPT_VERSION",
+    "VERSIONS",
     "bad_output_feedback",
     "batch_rejected_feedback",
     "graph_digest",
     "initial_message",
     "relations_block",
+    "resolve_version",
     "schema_block",
     "step_feedback",
     "system_prompt",
@@ -145,10 +154,10 @@ def relations_block(schema: Any, relations: list[Any] | None, *,
             + "\n".join(lines))
 
 
-def system_prompt(*, schema: Any, seeds: list[dict], depth: int, steps: int,
-                  dialect: str = "", top_k: int = 10,
-                  relations: list[Any] | None = None,
-                  max_parallel: int = 0) -> str:
+def _system_prompt_v1(*, schema: Any, seeds: list[dict], depth: int, steps: int,
+                      dialect: str = "", top_k: int = 10,
+                      relations: list[Any] | None = None,
+                      max_parallel: int = 0) -> str:
     """一次请求的系统提示。**参数只在请求开始时求值一次**（见模块 docstring）。
 
     `max_parallel=0`（默认）⇒ 提示词与未引入并行时**逐字节一致**：并行那一段
@@ -268,6 +277,43 @@ def system_prompt(*, schema: Any, seeds: list[dict], depth: int, steps: int,
    —— 它是结论的一部分：你可以在 `summary` 里说「查过了、没有」，而不是「没查」。""",
     ]
     return "\n\n".join(parts)
+
+
+# ---------------------------------------------------------------- 版本注册表（E4 灰度）
+
+#: 当前默认版本。🔴 **v1 = 今天的提示词，逐字节不变** —— 灰度要有对照，
+#: 所以加 v2 时只能**新登记一个 builder**，⛔ 别原地改 v1（那样两版一起变，A/B 失去意义）。
+PROMPT_VERSION = "v1"
+
+#: 版本 → builder。加 v2 的步骤：写 `_system_prompt_v2(...)`（同样的关键字参数）
+#: 并在这里登记；`done.prompt_version` 会如实带出**真正生效**的版本（见 `resolve_version`）。
+_BUILDERS = {"v1": _system_prompt_v1}
+
+#: 可选版本（供配置校验/界面提示；⛔ 顺序 = 展示顺序）。
+VERSIONS = tuple(_BUILDERS)
+
+
+def resolve_version(value: Any) -> str:
+    """配置值 → **真正生效**的版本。未知/空 ⇒ v1。
+
+    🔴 不抛错：配置写错不该让研判整个跑不起来（与 `entity_graph_pack` 的回落同一取舍）；
+    但 `done.prompt_version` 报的是这里返回的值 ⇒ 界面/评估看到的永远是真实版本，
+    不会出现「配置写 v2、跑的其实是 v1、两处都不报错」。
+    """
+    v = str(value or "").strip().lower()
+    return v if v in _BUILDERS else PROMPT_VERSION
+
+
+def system_prompt(*, schema: Any, seeds: list[dict], depth: int, steps: int,
+                  dialect: str = "", top_k: int = 10,
+                  relations: list[Any] | None = None,
+                  max_parallel: int = 0,
+                  version: str = PROMPT_VERSION) -> str:
+    """按 `version` 选 builder（未知 ⇒ v1）。参数与 v1 的签名保持一致。"""
+    builder = _BUILDERS[resolve_version(version)]
+    return builder(schema=schema, seeds=seeds, depth=depth, steps=steps,
+                   dialect=dialect, top_k=top_k, relations=relations,
+                   max_parallel=max_parallel)
 
 
 def initial_message(*, question: str) -> str:

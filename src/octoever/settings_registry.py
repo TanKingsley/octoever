@@ -154,6 +154,9 @@ _HOT = {
     "entity_graph_default_steps", "entity_graph_max_steps",
     "entity_graph_top_k", "entity_graph_max_custom_edges",
     "entity_graph_max_parallel_steps", "entity_graph_pack",
+    "entity_graph_prompt_version", "entity_graph_labels",
+    "entity_graph_merge_rules", "entity_graph_runs_enabled",
+    "entity_graph_run_keep_sql", "entity_graph_run_retention_days",
     # 检索
     "fewshot_min_similarity", "schema_sample_rows", "rerank_min_count",
     "cache_enabled", "cache_similarity_threshold", "doc_retrieval_enabled",
@@ -273,6 +276,9 @@ _WRITABLE = {
     "entity_graph_default_steps", "entity_graph_max_steps",
     "entity_graph_top_k", "entity_graph_max_custom_edges",
     "entity_graph_max_parallel_steps", "entity_graph_pack",
+    "entity_graph_prompt_version", "entity_graph_labels",
+    "entity_graph_merge_rules", "entity_graph_runs_enabled",
+    "entity_graph_run_keep_sql", "entity_graph_run_retention_days",
     # 检索与缓存
     "schema_sample_rows", "fewshot_min_similarity", "rerank_min_count",
     "cache_enabled", "cache_similarity_threshold", "doc_retrieval_enabled",
@@ -520,6 +526,14 @@ _DESC: dict[str, str] = {
     "entity_graph_max_custom_edges": "研判图谱：单次查询最多画几条自定义关系（标准关系不占这个额度）",
     "entity_graph_max_parallel_steps": "研判图谱：一批最多几步互不依赖的取数（0=关闭并逐步取数；上限 3）",
     "entity_graph_pack": "研判图谱：默认领域包（决定节点类型/关系词表与体检表清单；内置 public-security 公安、finance 金融；空间可在租户配置里覆盖）",
+    "entity_graph_prompt_version": "研判图谱：提示词版本（灰度通道；每次请求现读；未知值回落 v1；当前只有 v1）",
+    "entity_graph_labels": "研判图谱：节点标签开关（按领域包规则打「高频通话/资金归集」等标；关掉只是不判标签，研判照跑；缺键=开）",
+    "entity_graph_merge_rules": "研判图谱：实体归一的判等规则（逗号分隔，可 id_card/phone/name_birth；空串=关；规则阈值由领域包声明，租户只能开关）",
+    # ── 查询与执行 › 研判图谱 › 运行台账（E8）──
+    # 读点：`utils/entity_graph_run_store`（每次写入现读）⇒ 热生效。
+    "entity_graph_runs_enabled": "研判图谱：运行台账开关（每次跑完记一条统计+步骤摘要；结果图仍不落库；缺键=开）",
+    "entity_graph_run_keep_sql": "研判图谱：台账步骤摘要是否落 SQL 原文（默认关：台账受众比请求方广，SQL 含业务表名与常量）",
+    "entity_graph_run_retention_days": "研判图谱：运行台账保留天数（0=不清理；写入时顺手清本空间过期行）",
     # ── 数据采集 › 抓取与限额 ──
     "crawl_allow_internal_targets": "允许采集指向内网 / 环回地址（默认拦截，SSRF 防护）",
     "crawl_domain_blacklist": "全局域名黑名单（逗号分隔，支持 *. 前缀；空=不启用）",

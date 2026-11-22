@@ -5,7 +5,8 @@ Utility tables — audit log, favorites, shares, boards, approvals, docs, annota
 import logging
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import (Boolean, DateTime, ForeignKey, Integer, JSON, String,
+                        Text, UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -95,6 +96,82 @@ class FileShare(Base):
     # 🔴 NULL = 永久。⚠️ 三态：NULL（永久）/ 未来（还没到）/ 过去（已失效）——
     # 判"过期"只能比时间，⛔ 不能把 NULL 当"过期"（那会让永久链接全打不开）。
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class EntityGraphMerge(Base):
+    """🆕 2026-11-20 实体归一（E7）—— **人工确认/驳回的留痕**。
+
+    研判图谱只出**候选对**（同一个人被两条数据各记了一次），⛔ 不自动合并节点：
+    归一错了比不做更糟。这张表记的是"人看过并做了判断"，**不改变图**。
+
+    🔴 `candidate_id` 是对 (节点对, 规则) 的 sha1（`resolve.candidate_id`），
+    跨次运行稳定 —— 同一个候选在下次研判里还能对上这次的决定。
+    🔴 唯一键 `(tenant_id, candidate_id)`：同一候选只保留**最新一次**判断，
+    撤消 = 删行（`undo`），⛔ 不再追加一条 "undone" 让人去猜哪条有效。
+    """
+    __tablename__ = "entity_graph_merges"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "candidate_id",
+                         name="uq_entity_graph_merges_tenant_cand"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    candidate_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    rule: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    node_a: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    node_b: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    #: `confirmed`（确认为同一人）| `rejected`（不是同一人）—— 只有这两档。
+    decision: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    username: Mapped[str] = mapped_column(String(64), default="")
+    note: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class EntityGraphRun(Base):
+    """🆕 2026-11-20 研判图谱运行台账（E8）—— 统计 + 步骤摘要。
+
+    🔴 **结果图不落库**：这里只回答运营口径问题（失败率 / 失败档 / 步数 / 耗时），
+    ⛔ 不存节点载荷、边、行样本、模型原文（见 `utils/entity_graph_run_store`）。
+    🔴 写台账 **fail-soft**（记 warning 继续）：旁路遥测，⛔ 不许把 SSE 流打断。
+    """
+    __tablename__ = "entity_graph_runs"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    #: 关联一次请求（HTTP 是 `request_id`，agent 工具为空串 ⇒ 不回填假 id）。
+    run_id: Mapped[str] = mapped_column(String(64), default="")
+    username: Mapped[str] = mapped_column(String(64), default="")
+    question: Mapped[str] = mapped_column(String(500), default="")
+    datasource_id: Mapped[str] = mapped_column(String(64), default="")
+    db_name: Mapped[str] = mapped_column(String(128), default="")
+    pack_id: Mapped[str] = mapped_column(String(64), default="")
+    #: 终止分支（`complete` / `max_steps` / `budget` / `model_error` …）。
+    termination: Mapped[str] = mapped_column(String(32), default="")
+    termination_message: Mapped[str] = mapped_column(String(255), default="")
+    #: E4 单主因；`""` = 这轮不是失败（⛔ 别补 "ok" 档）。
+    primary_cause: Mapped[str] = mapped_column(String(32), default="")
+    #: 归因分布 JSON（`{exec_error: 2, ...}`），供按档聚合。
+    failure_counts: Mapped[str] = mapped_column(Text, default="")
+    failed_steps: Mapped[int] = mapped_column(Integer, default=0)
+    denied_steps: Mapped[int] = mapped_column(Integer, default=0)
+    empty_steps: Mapped[int] = mapped_column(Integer, default=0)
+    steps_used: Mapped[int] = mapped_column(Integer, default=0)
+    steps_total: Mapped[int] = mapped_column(Integer, default=0)
+    steps_dropped: Mapped[int] = mapped_column(Integer, default=0)
+    nodes: Mapped[int] = mapped_column(Integer, default=0)
+    edges: Mapped[int] = mapped_column(Integer, default=0)
+    elapsed_ms: Mapped[int] = mapped_column(Integer, default=0)
+    llm_ms: Mapped[int] = mapped_column(Integer, default=0)
+    truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    prompt_version: Mapped[str] = mapped_column(String(16), default="")
+    #: 逐步骤摘要 JSON（step_id/purpose/state/row_count/elapsed_ms/llm_ms/truncated）。
+    steps_summary: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, default=None, index=True)
 
 
 class Board(Base):
@@ -371,6 +448,41 @@ def ensure_file_shares_table(engine) -> bool:
         return False
     FileShare.__table__.create(engine)
     logger.info("🔗 file_shares 表已创建（幂等兜底：匿名文件分享链接）")
+    return True
+
+
+# ── 幂等建表：实体归一留痕（E7） ──
+
+def ensure_entity_graph_merges_table(engine) -> bool:
+    """缺 `entity_graph_merges` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    🔴 与 `file_shares` 同一条教训：元库有 `alembic_version` ⇒ `create_all` 跳过，
+    迁移没跑 ⇒ 点「确认」当场 1146，而启动全绿。迁移 `c3e5a7b9d1f2` 是另一条腿。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "entity_graph_merges" in inspector.get_table_names():
+        return False
+    EntityGraphMerge.__table__.create(engine)
+    logger.info("🔗 entity_graph_merges 表已创建（幂等兜底：实体归一留痕）")
+    return True
+
+
+def ensure_entity_graph_runs_table(engine) -> bool:
+    """缺 `entity_graph_runs` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    🔴 同 `entity_graph_merges`：元库有 `alembic_version` ⇒ `create_all` 跳过。
+    缺表时**不会**当场 500（写台账是 fail-soft），但台账会一直是空的、
+    只能靠日志里的 `1146` 发现 —— 比报错更难查。迁移 `d4f6a8b0c2e3` 是另一条腿。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "entity_graph_runs" in inspector.get_table_names():
+        return False
+    EntityGraphRun.__table__.create(engine)
+    logger.info("🧾 entity_graph_runs 表已创建（幂等兜底：研判运行台账）")
     return True
 
 

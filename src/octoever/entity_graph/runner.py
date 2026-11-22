@@ -34,10 +34,14 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import attribution
 from . import brief as brief_mod
+from . import cluster as cluster_mod
 from . import prompt as prompt_mod
 from . import vocab
 from .gates import GateContext, SchemaSnapshot, StepOutcome, run_step
+from . import labels as labels_mod
+from . import resolve as resolve_mod
 from .graph import ResultGraph, merge_step
 from .step import Step, StepError, parse_step
 
@@ -99,6 +103,19 @@ class RunnerContext:
     breaker_enabled: bool = True
     audit_ip: str = ""
     request_id: str = ""
+    #: 提示词版本（E4 灰度）。路由/工具在**每次请求**读配置后填进来；
+    #: ⛔ 别在这里默认读 settings —— 单测与恢复路径拿不到租户上下文。
+    prompt_version: str = prompt_mod.PROMPT_VERSION
+    #: 本领域包的标签规则（E5）。由 `session.iter_events` 按**本次生效的包**填一次；
+    #: 空 ⇒ 不判（`done.labels.evaluated=false`）。
+    label_rules: tuple = ()
+    #: 租户/平台开关。关 ⇒ 不跑规则，`done.labels` 如实写「标签未启用」。
+    labels_enabled: bool = True
+    #: 实体归一（E7）：同样由 `session.iter_events` 按本次生效的包填一次。
+    #: 规则顺序 = 优先级（证件号 > 号码 > 姓名+生日）；空 ⇒ 不判。
+    merge_rules: tuple = ()
+    merge_sources: tuple = ()
+    merges_enabled: bool = True
     llm: Any = None
     cancel: Callable[[], bool] | None = None
 
@@ -368,7 +385,8 @@ async def run_entity_graph(ctx: RunnerContext) -> AsyncIterator[dict]:
         SystemMessage(content=prompt_mod.system_prompt(
             schema=ctx.schema, seeds=ctx.seeds, depth=depth_left,
             steps=steps_left, dialect=ctx.dialect or "", top_k=ctx.top_k,
-            relations=ctx.relations, max_parallel=max_parallel)),
+            relations=ctx.relations, max_parallel=max_parallel,
+            version=ctx.prompt_version)),
         HumanMessage(content=prompt_mod.initial_message(question=ctx.question)),
     ]
     breaker_key = f"{ctx.tenant_id}|{ctx.datasource_id}"
@@ -688,16 +706,52 @@ async def run_entity_graph(ctx: RunnerContext) -> AsyncIterator[dict]:
             reason, message = "depth", "跳数预算用尽"
             break
 
+    # 🔴 标签是**确定性**的逐节点判定（不调模型）；执行走 `gates.run_step` 那套闸，
+    #    所以放到线程里跑（executor 是同步阻塞的）。没规则 / 开关关 ⇒ 不跑但要如实上报。
+    if not ctx.labels_enabled:
+        labels_out = labels_mod.not_evaluated("标签未启用")
+    elif not ctx.label_rules:
+        labels_out = labels_mod.not_evaluated("本领域包没有标签规则")
+    else:
+        labels_out = await asyncio.to_thread(
+            labels_mod.evaluate, ctx.label_rules, list(graph.nodes.values()),
+            gate_ctx=ctx.gate_context())
+
+    # 🔴 归一候选同样是**确定性**的：只读本次图里的节点（IN 分批），走同一套闸；
+    #    只出候选，⛔ 不改图（合并/驳回由人工在 `entity_graph_merges` 留痕）。
+    if not ctx.merges_enabled:
+        merge_out = resolve_mod.not_evaluated("实体归一未启用")
+    elif not ctx.merge_rules:
+        merge_out = resolve_mod.not_evaluated("本领域包没有归一规则或已全部停用")
+    elif not ctx.merge_sources:
+        merge_out = resolve_mod.not_evaluated("本领域包没有归一数据源")
+    else:
+        merge_out = await asyncio.to_thread(
+            resolve_mod.evaluate, ctx.merge_rules, ctx.merge_sources,
+            list(graph.nodes.values()), gate_ctx=ctx.gate_context())
+
     yield _done(reason=reason, message=message, graph=graph, steps=steps,
                 step_id=step_id, elapsed=_elapsed_ms(), summary=summary,
-                ctx=ctx, scope=scope, negatives=negatives)
+                ctx=ctx, scope=scope, negatives=negatives, labels=labels_out,
+                merges=merge_out)
 
 
 def _done(*, reason: str, message: str, graph: ResultGraph, steps: list[dict],
           step_id: int, elapsed: int, summary: str,
           ctx: RunnerContext | None = None, scope: dict | None = None,
-          negatives: list[dict] | None = None) -> dict:
+          negatives: list[dict] | None = None, labels: dict | None = None,
+          merges: dict | None = None) -> dict:
     data = graph.to_dict()
+    # 节点带 `labels`（键列表，界面画徽标 / 筛选用）；汇总块 `labels` 带值、阈值、口径。
+    # 🔴 节点上加键而不是覆盖 `label`：`label` 是「这条数据的主称呼」，与标签无关。
+    label_block = labels or labels_mod.not_evaluated("本次未判标签")
+    by_node: dict[str, list[str]] = {}
+    for hit in label_block.get("hits") or []:
+        by_node.setdefault(hit["node_id"], []).append(hit["key"])
+    for node in data["nodes"]:
+        keys = by_node.get(node["id"])
+        if keys:
+            node["labels"] = keys
     counts = data["counts"]
     stats = {
         "nodes": counts["nodes"], "edges": counts["edges"],
@@ -707,20 +761,47 @@ def _done(*, reason: str, message: str, graph: ResultGraph, steps: list[dict],
     }
     # 🔴 取证摘要 = 确定性 Markdown（不调模型、不重放）；模型没给结论就如实写没给。
     brief = ""
+    schema_degraded = False
+    version = prompt_mod.PROMPT_VERSION
     if ctx is not None:
+        schema_degraded = bool(getattr(ctx.schema, "degraded", None))
+        version = prompt_mod.resolve_version(ctx.prompt_version)
         brief = brief_mod.brief_markdown(
             question=ctx.question, seeds=ctx.seeds, reason=reason, message=message,
             summary=summary, stats=stats, steps=steps, graph=data, scope=scope,
             negatives=negatives or [])
+    # 串并案分组：纯图算法（无 SQL、无模型），空图 ⇒ 空列表。
+    cluster_out = cluster_mod.find(graph) if graph.nodes else {"clusters": [],
+                                                                "truncated": 0}
+    # 🔴 归因同样是**确定性**的：只看步骤里的 gate/code/state，不重放、不调模型。
+    #    失败步各带 `cause`；整轮一条 `failure_buckets`（单主因，见 attribution）。
+    buckets = attribution.summarize(
+        steps, reason=reason, message=message, schema_degraded=schema_degraded)
     return _ev("done", {
         "termination": {"reason": reason, "message": message},
         "summary": summary,
         "stats": stats,
         "truncated": data["truncated"],
         "graph": data,
-        "steps": steps,
+        # 每步追加 `cause` / `cause_detail`（成功步为空串）；原键一个不动。
+        "steps": attribution.attach(steps, schema_degraded=schema_degraded),
+        # 🔴 本轮失败的**单主因**分布：评估/排期靠它定下一批修哪一档。
+        #    没有失败 ⇒ `primary: ""`、`total: 0`（⛔ 别补一个"正常"档）。
+        "failure_buckets": buckets,
+        # 真实生效的提示词版本（配置写错 ⇒ 回落 v1，这里也报 v1）。
+        "prompt_version": version,
+        # 🔴 标签三态：`evaluated=false` ≠ 0 命中。`skipped` 说明为什么没判，
+        #    `defs` 是口径（阈值/单位），`hits` 带每节点的实测值（可溯源）。
+        "labels": label_block,
         # 🔴 负证据单独一块：界面把它画成「已查无」，⛔ 别只埋在步骤表里
         #    （"查过了没有"和"没查"是两种结论）。
         "negatives": list(negatives or []),
+        # 🔴 串并案候选分组（E6）：只读结果图、确定性；节点可同属多组 ⇒ 分组只在这里下发，
+        #    ⛔ 不往节点上塞"所属组"（那会替前端挑一个，且合并顺序会改变归属）。
+        "clusters": cluster_out,
+        # 🔴 实体归一候选（E7）：只是候选对，⛔ 不改节点 id / 不合并 / 不改计数。
+        #    三态：`evaluated=false`（没跑）≠ 0 个候选；`guards` 是"号码相同但证件号
+        #    不同"被否决的次数（否决 ≠ 没判）。
+        "merges": merges or resolve_mod.not_evaluated("本次未判实体归一"),
         "brief": brief,
     })

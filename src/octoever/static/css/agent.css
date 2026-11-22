@@ -6196,6 +6196,10 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 /* 「已查无」= 查过了、0 行。⛔ 不用警告/危险色：它不是失败，也不是数据缺失。 */
 .eg-negchip{font-weight:600;color:var(--c-accent);background:var(--c-accent-light);
   border-radius:4px;padding:0 5px;font-size:10.5px}
+/* 失败归因（E4）：与「已查无」区分开 —— 它属于失败侧，用警告/危险墨色而非强调色。 */
+.eg-cause{font-weight:600;color:var(--c-warning-text);background:var(--c-warning-light);
+  border-radius:4px;padding:0 5px;font-size:10.5px;white-space:nowrap}
+.eg-row.st-failed .eg-cause{color:var(--c-danger-text);background:var(--c-danger-light)}
 .eg-negbox{margin:8px 10px 10px;border:1px solid var(--c-border-light);border-radius:6px;
   background:var(--c-surface-alt);padding:7px 9px}
 .eg-neg-h{font-size:11.5px;font-weight:600;color:var(--c-text-secondary);margin-bottom:4px}
@@ -6277,6 +6281,122 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 .eg-line.dashed{background:none!important;border-top:2px dashed var(--c-text-muted)}
 .eg-custombadge{font-size:11px;font-weight:600;color:var(--c-text-secondary);
   background:var(--c-surface-alt);border:1px dashed var(--c-border);border-radius:20px;padding:1px 8px}
+/* 标签图例（E5）：可勾选的胶囊。⚠️ 未勾 = 透明底 + 常规字色；勾上 = 警示浅底 + 深字，
+   🔴 两档必须能一眼分辨（只换边框的话，深浅两套主题下几乎看不出差别）。 */
+.eg-lg-pick{padding:1px 8px 1px 5px;border-radius:20px;border:1px solid var(--c-border-light);
+  background:transparent;color:var(--c-text-secondary);cursor:pointer;user-select:none}
+.eg-lg-pick:hover{border-color:var(--c-warning-text);color:var(--c-text)}
+.eg-lg-pick.on{background:var(--c-warning-light);
+  border-color:var(--c-warning-text);color:var(--c-warning-text);font-weight:600}
+.eg-lg-pick input{accent-color:var(--c-warning-text);cursor:pointer;margin:0}
+.eg-lg-count{font-variant-numeric:tabular-nums;color:var(--c-text-muted);font-weight:600}
+.eg-lg-pick.on .eg-lg-count{color:var(--c-warning-text)}
+.eg-lg-labels{padding-top:2px;border-top:1px dashed var(--c-border-light)}
+/* 串并案图例（E6）：胶囊 + 组色描边圆环。⚠️ 组色只画**环**（与画布上节点的描边同口径），
+   填充留底 —— 用实心色块会和实体类型图例的圆点混淆。 */
+.eg-lg-clusters{padding-top:2px;border-top:1px dashed var(--c-border-light)}
+.eg-cl-pick{padding:1px 8px 1px 6px;border-radius:20px;border:1px solid var(--c-border-light);
+  background:transparent;color:var(--c-text-secondary);cursor:pointer;font:inherit;
+  user-select:none}
+.eg-cl-pick:hover{border-color:var(--c-accent);color:var(--c-text)}
+.eg-cl-pick.on{background:var(--c-accent-light);
+  border-color:var(--c-accent);color:var(--c-accent);font-weight:600}
+.eg-cl-pick.on .eg-lg-count{color:var(--c-accent)}
+.eg-cl-swatch{width:11px;height:11px;border-radius:50%;display:inline-block;
+  box-sizing:border-box;border:2.5px solid var(--c-text-muted);background:transparent}
+/* 实体归一候选（E7）：面板在左栏图例下方。🔴 卡底/状态两档可辨：
+   行是「屏面底 + 细边框」，判断过的一行加左侧色条（不再加一层同色底，避免与标签胶囊混）。 */
+.eg-merges{margin-top:10px;padding:9px 10px;border-radius:10px;
+  background:var(--c-surface);border:1px solid var(--c-border-light);
+  display:flex;flex-direction:column;gap:7px}
+.eg-mg-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.eg-mg-t{font-size:11.5px;font-weight:700;color:var(--c-text);letter-spacing:.02em}
+.eg-mg-row{display:flex;align-items:flex-start;gap:8px;padding:6px 8px;border-radius:8px;
+  border:1px solid var(--c-border-light);background:var(--c-bg);cursor:pointer;
+  transition:border-color .12s,background .12s}
+.eg-mg-row:hover{border-color:var(--c-accent)}
+.eg-mg-row.on{border-color:var(--c-accent);background:var(--c-accent-light)}
+.eg-mg-row.done{border-left:3px solid var(--c-success-text)}
+.eg-mg-row.done.on{border-left-color:var(--c-accent)}
+.eg-mg-swatch{width:11px;height:11px;border-radius:50%;flex-shrink:0;margin-top:3px;
+  box-sizing:border-box;border:2px dashed var(--c-text-muted);background:transparent}
+.eg-mg-row.on .eg-mg-swatch{border-color:var(--c-accent)}
+.eg-mg-main{flex:1;min-width:0}
+.eg-mg-pair{font-size:12px;font-weight:600;color:var(--c-text);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.eg-mg-why{font-size:11px;color:var(--c-text-secondary);margin-top:1px}
+.eg-mg-done{font-size:11px;color:var(--c-success-text);font-weight:600;margin-top:2px}
+.eg-mg-acts{display:flex;gap:5px;flex-shrink:0;align-items:center}
+.eg-mg-btn{height:22px;padding:0 8px;border-radius:6px;font:inherit;font-size:11px;
+  font-weight:600;cursor:pointer;border:1px solid var(--c-border);
+  background:var(--c-surface);color:var(--c-text-secondary)}
+.eg-mg-btn:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
+.eg-mg-btn.ok:hover:not(:disabled){border-color:var(--c-success-text);
+  color:var(--c-success-text);background:var(--c-success-light)}
+.eg-mg-btn.no:hover:not(:disabled){border-color:var(--c-danger-text);
+  color:var(--c-danger-text);background:var(--c-danger-light)}
+.eg-mg-btn.undo:hover:not(:disabled){border-color:var(--c-warning-text);
+  color:var(--c-warning-text);background:var(--c-warning-light)}
+.eg-mg-btn:disabled{opacity:.45;cursor:not-allowed}
+.eg-mg-note{display:flex;flex-direction:column;gap:2px;font-size:11px;line-height:1.5}
+/* 运行台账（E8）：顶栏「运行记录」按钮 + 展开面板。
+   🔴 卡底走 surface、行底走 bg（两块底必须可辨）；状态三档颜色 + 文字都不同，
+   ⛔ 只靠颜色（"失败"和"策略拦截"是两种要分别处理的事）。 */
+.eg-runs-btn{height:28px;padding:0 11px;margin-left:6px;border-radius:7px;
+  border:1px solid var(--c-border);background:var(--c-surface);
+  color:var(--c-text-secondary);font:inherit;font-size:11.5px;font-weight:600;cursor:pointer}
+.eg-runs-btn:hover{border-color:var(--c-accent);color:var(--c-accent)}
+.eg-runs-btn.on{border-color:var(--c-accent);background:var(--c-accent-light);color:var(--c-accent)}
+.eg-runs{margin:0 0 12px;padding:10px 12px;border-radius:10px;
+  background:var(--c-surface);border:1px solid var(--c-border-light);
+  display:flex;flex-direction:column;gap:8px;max-height:340px;overflow:auto}
+.eg-runs-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.eg-runs-t{font-size:12px;font-weight:700;color:var(--c-text)}
+.eg-runs-x{width:22px;height:22px;border-radius:6px;border:1px solid var(--c-border-light);
+  background:var(--c-surface);color:var(--c-text-secondary);font:inherit;font-size:11px;
+  cursor:pointer;margin-left:auto;flex-shrink:0}
+.eg-runs-x:hover:not(:disabled){border-color:var(--c-accent);color:var(--c-accent)}
+.eg-runs-x:disabled{opacity:.45;cursor:not-allowed}
+.eg-runs-err{font-size:11.5px;color:var(--c-danger-text)}
+.eg-runs-empty{font-size:11.5px;color:var(--c-text-muted);padding:8px 2px}
+.eg-runs-list{display:flex;flex-direction:column;gap:5px}
+.eg-run-row{display:grid;grid-template-columns:84px minmax(0,1fr) 76px 64px 62px;
+  gap:8px;align-items:center;padding:6px 8px;border-radius:8px;
+  border:1px solid var(--c-border-light);background:var(--c-bg);cursor:pointer}
+.eg-run-row:hover{border-color:var(--c-accent)}
+.eg-run-row.open{border-color:var(--c-accent);background:var(--c-accent-light)}
+.eg-run-time{font-size:11px;color:var(--c-text-secondary);font-variant-numeric:tabular-nums}
+.eg-run-q{font-size:11.5px;color:var(--c-text);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.eg-run-state{font-size:11px;font-weight:600;text-align:center;padding:1px 4px;
+  border-radius:5px;border:1px solid var(--c-border-light)}
+.eg-run-state.ok{color:var(--c-success-text);background:var(--c-success-light);
+  border-color:var(--c-success-text)}
+.eg-run-state.warn{color:var(--c-warning-text);background:var(--c-warning-light);
+  border-color:var(--c-warning-text)}
+.eg-run-state.bad{color:var(--c-danger-text);background:var(--c-danger-light);
+  border-color:var(--c-danger-text)}
+.eg-run-n{font-size:10.5px;color:var(--c-text-muted);text-align:right;
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.eg-run-detail{grid-column:1/-1;display:flex;flex-direction:column;gap:5px;
+  padding:6px 2px 2px;border-top:1px dashed var(--c-border-light);cursor:default}
+.eg-run-meta{display:flex;gap:12px;flex-wrap:wrap;font-size:10.5px;
+  color:var(--c-text-secondary)}
+.eg-run-counts{display:flex;gap:10px;font-size:10.5px;color:var(--c-text-secondary)}
+.eg-run-counts .warn{color:var(--c-warning-text);font-weight:600}
+.eg-run-counts .bad{color:var(--c-danger-text);font-weight:600}
+.eg-run-steps{display:flex;flex-direction:column;gap:2px}
+.eg-run-step{display:grid;grid-template-columns:34px minmax(0,1fr) 58px 52px 56px;
+  gap:6px;align-items:center;font-size:10.5px;padding:2px 4px;border-radius:5px}
+.eg-run-step:nth-child(odd){background:var(--c-surface)}
+.eg-run-sid{color:var(--c-text-muted);font-variant-numeric:tabular-nums}
+.eg-run-sp{color:var(--c-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.eg-run-ss{text-align:center;color:var(--c-text-secondary)}
+.eg-run-ss.st-ok,.eg-run-ss.st-truncated{color:var(--c-success-text)}
+.eg-run-ss.st-empty{color:var(--c-text-muted)}
+.eg-run-ss.st-denied{color:var(--c-warning-text)}
+.eg-run-ss.st-failed{color:var(--c-danger-text)}
+.eg-run-step .eg-run-n{text-align:right}
 .eg-iso-l{display:inline-flex;align-items:center;gap:6px;cursor:pointer;
   color:var(--c-text-secondary);font-size:11.5px}
 .eg-iso-l input{accent-color:var(--c-accent);cursor:pointer;margin:0}

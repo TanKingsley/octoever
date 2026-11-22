@@ -24,11 +24,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 from ..config import settings
-from . import custom_vocab, domain_pack, vocab
+from . import custom_vocab, domain_pack, prompt, vocab
 from .gates import SchemaSnapshot
 from .runner import PARALLEL_HARD_CAP, RunnerContext, run_entity_graph
 
@@ -74,6 +75,16 @@ def limits() -> tuple[int, int, int]:
     return top_k, max_custom, max_parallel
 
 
+def prompt_version() -> str:
+    """本次**真正生效**的提示词版本（E4 灰度）。
+
+    🔴 在**每次请求**读一次配置（`platform-config-registry` 里是热键）；未知值回落 v1。
+    调用方把这个返回值原样填进 `RunnerContext.prompt_version`，`done.prompt_version`
+    再原样报出去 ⇒ 配置、实际用的、界面看到的，是同一个数。
+    """
+    return prompt.resolve_version(getattr(settings, "entity_graph_prompt_version", ""))
+
+
 def relations(tenant_id: str) -> list[dict]:
     """语义层已知的表关联（只读）。
 
@@ -93,6 +104,43 @@ def relations(tenant_id: str) -> list[dict]:
     except Exception as e:  # noqa: BLE001 —— 语义层的可用性不该决定研判能不能跑
         logger.warning("研判图谱：读取语义层表关联失败，本次不注入 JOIN 提示: %s", e)
         return []
+
+
+def labels_enabled() -> bool:
+    """标签开关（热键）。缺键 / 读失败 ⇒ **开**（与「缺键必须=开」同一条纪律）。
+
+    ⚠️ 关掉只是不判标签，研判本身照跑 —— 标签是增强面，⛔ 不是取数前提。
+    """
+    from ..config import settings
+
+    return bool(getattr(settings, "entity_graph_labels", True))
+
+
+#: 实体归一默认开的规则（与 `config.entity_graph_merge_rules` 同值）。
+#: ⚠️ 键缺失 / `None` ⇒ 用这份默认（=开）；**空串才是关**。
+DEFAULT_MERGE_RULES = "id_card,phone,name_birth"
+
+
+def merge_keys() -> tuple[str, ...]:
+    """平台键里启用的归一规则 key（逗号分隔）。空串 ⇒ 空元组（=关）。"""
+    from ..config import settings
+
+    raw = getattr(settings, "entity_graph_merge_rules", DEFAULT_MERGE_RULES)
+    raw = DEFAULT_MERGE_RULES if raw is None else str(raw)
+    return tuple(t.strip() for t in raw.split(",") if t.strip())
+
+
+def merge_rules_for(pack) -> tuple:
+    """按**领域包声明顺序**保留已启用的规则（包的顺序就是优先级）。
+
+    🔴 配置只决定"开哪些"，⛔ 不决定顺序 —— 管理员把 `phone,id_card` 写反了，
+    证件号仍然先判（否则强规则会被一串弱规则挤到后面，且不报错）。
+    """
+    keys = set(merge_keys())
+    if not keys:
+        return ()
+    return tuple(r for r in (getattr(pack, "merge_rules", ()) or ())
+                 if r.key in keys)
 
 
 def pack_for(tenant_id: str) -> domain_pack.DomainPack:
@@ -167,6 +215,34 @@ def snapshot(connector: Any, *, tenant_id: str, role: str,
                                         "tables": [], "error": str(e)[:200]})
 
 
+def _record_run(ctx: Any, pack: Any, done: dict) -> None:
+    """把一次跑完的 `done` 落到运行台账（E8）。
+
+    🔴 只从 `iter_events` 写（HTTP 路由与 agent 工具共用的唯一漏斗），
+    ⛔ **不从 `runner._done` 写**：那是纯构造函数，单测直接调它，写库会让
+    "算一遍图"变成"顺带写一条台账"。测试里的替身 ctx（`object()`）缺租户
+    ⇒ 自然跳过，不需要额外的测试开关。
+    """
+    tenant_id = str(getattr(ctx, "tenant_id", "") or "")
+    if not tenant_id:
+        return
+    try:
+        from ..utils.entity_graph_run_store import record
+
+        record(
+            tenant_id=tenant_id,
+            username=str(getattr(ctx, "username", "") or ""),
+            request_id=str(getattr(ctx, "request_id", "") or ""),
+            question=str(getattr(ctx, "question", "") or ""),
+            datasource_id=str(getattr(ctx, "datasource_id", "") or ""),
+            db_name=str(getattr(ctx, "db_name", "") or ""),
+            pack_id=str(getattr(pack, "id", "") or ""),
+            done=done,
+        )
+    except Exception:  # noqa: BLE001 —— 旁路遥测，⛔ 不许打断 SSE 流
+        logger.warning("研判图谱：运行台账写入失败（不影响本次结果）", exc_info=True)
+
+
 async def iter_events(ctx: RunnerContext, pack=None):
     """跑一次研判，逐帧产出（调用方决定推给谁）。
 
@@ -181,9 +257,27 @@ async def iter_events(ctx: RunnerContext, pack=None):
     """
     token_pack = vocab.set_pack(pack) if pack is not None else None
     token = vocab.set_extra(custom_vocab.load_edges())
+    # 🔴 标签规则**按本次生效的包**填一次（与词表同一个包，⛔ 别再按 tenant_id 查一遍）。
+    #    显式给过 `ctx.label_rules` 的调用方（测试）不被覆盖。
+    # ⚠️ 用 `hasattr` 而不是直接赋值：单测会用替身 ctx（只要 `gate_context`）。
+    if hasattr(ctx, "label_rules"):
+        ctx.labels_enabled = labels_enabled()
+        if not ctx.label_rules and pack is not None:
+            ctx.label_rules = tuple(getattr(pack, "label_rules", ()) or ())
+    # 🔴 实体归一同样是**按本次生效的包**填一次：规则与数据源必须来自同一个包，
+    #    ⛔ 别按 tenant_id 再解析一遍（半截口径不报错）。显式给过的测试 ctx 不覆盖。
+    if hasattr(ctx, "merge_rules"):
+        ctx.merges_enabled = bool(merge_keys())
+        if not ctx.merge_rules and pack is not None:
+            ctx.merge_rules = merge_rules_for(pack)
+            ctx.merge_sources = tuple(getattr(pack, "merge_sources", ()) or ())
     agen = run_entity_graph(ctx)
     try:
         async for event in agen:
+            # 🆕 E8：跑完落一条台账（统计 + 步骤摘要）。写库是同步的 ⇒ 放线程里，
+            #    ⛔ 别让一次 INSERT 卡住 SSE 心跳。失败 fail-soft（`_record_run` 内）。
+            if event.get("event") == "done":
+                await asyncio.to_thread(_record_run, ctx, pack, event.get("data") or {})
             yield event
     finally:
         await agen.aclose()

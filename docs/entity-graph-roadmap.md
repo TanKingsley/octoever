@@ -207,10 +207,10 @@
 | **E5** | **A5 涉诈/风险标签**（规则版，复用语义层指标） | 需业务判据 | 3~5 | 1.5~3 | 0.5 | **5~8.5** | 标签可追溯到指标与阈值；错标可复查 |
 | **E6** | **A6 串并案** | 不可替代性最强，最难评估 | 6~8 | 2~4 | 1 | **9~13** | 演示库造已知案件对，召回/误报可量化 |
 | **E7** | **A7 实体归一（候选 + 人工确认）** | 误合并不可逆，最后做 | 4~6 | 2~4 | 0.5 | **6.5~10.5** | 合并候选可撤销；人工确认留痕 |
-| **E8** | **B1 运行记录落库** | 题集稳定后才知道"存什么" | 2~3 | 1~2（历史列表） | 0.5 | **3.5~5.5** | 线上可按租户/时间查失败率与成本 |
+| **E8** | **B1 运行记录落库** ✅ 2026-11-20 落地 | 题集稳定后才知道"存什么" | 2~3 | 1~2（历史列表） | 0.5 | **3.5~5.5** | 线上可按租户/时间查失败率与成本 |
 | **E9** | A2 时间维度 / A8 交互 / A9 定时研判 | 见效慢或依赖多批；A9 在 E8 之后 | 各自 2~5 | 各自 2~4 | 0.5~1 | 按项定 | 按项定 |
 
-**合计（E0~E7）约 42~65 人日**（其中前端约 9~16）；E8/E9 视需要追加。
+**合计（E0~E8）约 45.5~70.5 人日**（其中前端约 10~18）；E9 视需要追加。
 **E1b 之后的每个新领域**按 ≈3~5 人日/域估算（填词表、关联、演示库、题集，不碰代码）。
 
 > 前端占比不到三成，但**没有一个前端项能独立验收**——它们都依赖后端的字段先到位 ⇒ 每批必须前后端同批交付，⛔ 拆成"后端先上、前端下批补"（那正是"后端发了前端看不见"的老坑）。
@@ -405,6 +405,7 @@
 | 改载荷 | `done` 增 `failure_buckets` |
 | 改提示词 | `PROMPT_VERSION` 进 `done`；灰度要真做 ⇒ `prompt.py` 拆两版 + 配置键 `entity_graph_prompt_version`（默认 v1 = 今天逐字节） |
 | 前端 | 步骤详情显示归因标签（低优先） |
+| ⏳ **进度（2026-11-19）** | ✅ 后端：`attribution.py` 五档单主因 + `unknown` 兜底（成功/0 行/截断**不归因**；schema 降级 ⇒ 表列判定落 `unknown`；RLS/成本/熔断/执行器未配 ⇒ `unknown`；并列按 `CAUSES` 固定顺序取舍）；`done` 增 `failure_buckets`（primary/counts/total/items）与逐步 `cause`/`cause_detail`；`prompt.py` 拆 `_system_prompt_v1` + `PROMPT_VERSION="v1"` 注册表（**v2 暂空**），`resolve_version()` 未知值回落 v1，`done.prompt_version` 报**生效**版本；配置键 `entity_graph_prompt_version`（`config.py` + `settings_registry.py` 三处），路由与 agent 工具**每次请求**读一次；用例 30 条（映射表 / 降级 / 并列 / 逐条 item / v1 逐字节 / 回落）。✅ 前端：过程栏归因徽标 + 详情「失败归因」块（警告/危险两档 token），`CAUSE_LABEL` 与后端逐字对应；结构检查 163→**167**、新变异 M92~M95（4/4 逐条实测如期红）、合计 **2207**；`npm run build` 已出包。⚠️ 生效需重启 :8000（`.py` 改动）。待办：浏览器验收（#493） |
 
 ### 9.6 E5 风险标签（需判据）
 
@@ -414,6 +415,7 @@
 | 新增 | `labels.py`：读指标 + 包内 `label_rules`（metric_id / threshold / applies_to） |
 | 改载荷 | 节点带 `labels[]`（含来源指标与阈值） |
 | 前端 | 节点角标 + 按标签筛选（深色两套 token） |
+| ⏳ **进度（2026-11-20）** | ✅ 数据先行：`scripts/seed_demo_case_rings.py` 幂等补 8 个团伙（1900 行；命中标记 `rings_v1`；`--dry-run` / `--verify`），真值落 `scripts/demo_ring_truth.json`；实测四条规则 **正样本 32/32 · 8/8 · 8/8 · 8/8**，反样本 0（大额流入另有 19 个存量账户因单笔大额命中 ⇒ 规则注释已写明这一点）。✅ 后端：`labels.py`（`LabelRule` / `evaluate` / `not_evaluated`）；判定**复用 `gates.run_step`**（只读闸 · ACL 列校验 · 成本闸 · RLS · 审计 · 熔断同一套，⛔ 自己 `execute`），逐节点 IN 聚合按 200 分块、8 块上限、超限**如实上报**「只判了前 N 个」；三态口径：`evaluated=false` ≠ 0 命中，`skipped[{key,reason,code}]`；出厂四规则（高频通话 ≥50 次 / 大额流入 ≥30 万元 / 夜间活跃 ≥3 笔 / 资金归集 ≥3 个付款方）挂在 `DomainPack.label_rules`（租户只能开关，⛔ 不能改阈值）；配置键 `entity_graph_labels`（缺键=开，`config.py` + `settings_registry.py` 三处）；`done.labels`（defs/hits/evaluated/skipped）+ 节点 `labels[]`（六个画图键之外的追加键，⛔ 不覆盖 `label`）；用例 19 条（阈值 `>=` 边界 / 拒绝⇒跳过非零命中 / 分块 / 超限 / 缺规则=未判 / 默认包四规则 / 金融包零规则 / `_done` 形状）。✅ 前端：节点名下方琥珀徽标（深色 `#fbbf24` / 浅色 `#b45309`）+ 悬浮「值 阈值 单位 口径」；图例「风险标签」可勾选，**只变暗不删点**，未勾/未判分区说明；结构检查 167→**170**、新变异 M96~M100（5/5 逐条实测如期红、逐字节还原、还原后复跑全绿）、全量 **2210**；`npm run build` 已出包。⚠️ 生效需重启 :8000（`.py` 改动）。待办：浏览器验收（#494）；✅ **金融口径已落**（E5b：`FINANCE_PACK.label_rules` 四条 + `scripts/seed_demo_finance_rings.py` + 真值；顺带修 `LabelRule.time_col` 让夜间口径不写死公安列名）；⚠️ 本轮**未**读语义层 `Metric`（规则直接写 SQL），指标执行器接线留待后续 —— 形态与本节原计划（metric_id）不同 |
 
 ### 9.7 E6 串并案
 
@@ -422,6 +424,7 @@
 | 新增 | `cluster.py`：跨案共享实体聚合 + 分组（复用 `shares_*` 边） |
 | 前端 | 分组着色/圈选，默认 120 点上限不变 |
 | 评估 | 演示库造**已知同伙对** ground truth，度量召回/误报 |
+| ✅ **进度（2026-11-20）** | **后端**：`cluster.py` —— 桥 = 身份节点（phone/account/device/card），挂靠成员只走**身份关系**（`ATTACH_KINDS`），🔴 **⛔ `transfers`/`calls`/`pays` 进连通性**（否则资金链把全图连成一个巨组）；案件集合 = 桥 ∪ 成员的直连 case 邻居，**≥2 起**才算；共享成员的桥按并查集合并；组 id = 成员集合的 sha1 前 8 位（稳定）；`MAX_CLUSTERS=20` 且 `truncated` 如实计数。`runner._done` 下发 `done.clusters`（⛔ 不改节点载荷：一个实体可同属多组，由前端决定怎么画）。**数据真值**：`scripts/seed_demo_case_links.py`（幂等标记 `links_v1`）在团伙 0/1 之间补共用号码 `1709000001`、团伙 0/1/2 之间补共用账户 `6222000000000001`；真值 `scripts/demo_case_link_truth.json`，`--verify` 按真值重建迷你图跑 `cluster.find` ⇒ 实测 **1 组 / 3 起案件 / 8 节点**。**前端**：`entity-graph-option.js` 组内节点描边取组色（填充仍按实体类型，⛔ 不把实体改色）+ 组内悬浮显示所属组（可多组）；`GraphView` 图例「串并案」胶囊，点一下只看该组（其余变暗、**⛔ 不从图上删**），超出上限的组数如实写「另有 N 组未显示」。**装置**：后端用例 7 条（共用号码/同案不算/转账边不参与/合并/稳定 id/`_done` 形状）；结构断言 171→**173**，变异 M103~M107（把转账边算进身份关系 / 同案共享也算 / 勾了组不聚焦 / 组色丢掉 / 截断被吞）5/5 逐条实测如期红；全量 **2213**。⚠️ 浏览器未验（#496）；⚠️ **模型侧召回未度量**（真值验证的是分组算法本身，模型会不会把共用实体查进图里留待评测）。
 
 ### 9.8 E7 实体归一（候选 + 人工确认）
 
@@ -430,16 +433,28 @@
 | 新增 | `resolve.py`：候选生成（手机/账户/设备）+ 判等规则，⛔ 不自动合并 |
 | 新增表 | `entity_graph_merges`（alembic 三腿：模型列 + 迁移 + `ensure_*`）+ 撤销留痕 |
 | 前端 | 合并候选面板（确认/撤销），撤销要连图与计数一起回 |
+| ✅ **进度（2026-11-20）** | **后端**：`resolve.py` —— 三条出厂判等规则（证件号相同 / 号码有交集且证件号不冲突 / 姓名+生日相同），**一对节点只出一个候选**（按包内规则顺序取第一条命中，⛔ 三条各报一次）；🔴 **空值⛔ 算相等**（任一侧缺字段 ⇒ `na`，不适用 ≠ 不相等）；🔴 **证件号冲突否决号码/姓名命中**（记 `guards`，降级为关联而不是候选）；🔴 取数**复用 `gates.run_step`**（只读闸 · ACL 列校验 · 成本闸 · RLS · 审计同一套，⛔ 自己 `execute`），按 200 分块、8 块上限、`MAX_CANDIDATES=50` 超出如实 `truncated`；三态 `evaluated=false`（开关关/无规则/无数据源）≠ 0 个候选；候选 id = 节点对 + 规则 sha1 前 8 位（跨次稳定）。配置键 `entity_graph_merge_rules`（逗号分隔，空串=关，缺键=开；租户只能开关，阈值/规则由领域包声明）。`runner._done` 下发 `done.merges`（defs / candidates / guards / skipped / evaluated / truncated / note）。**留痕**：新表 `entity_graph_merges`（模型 + 迁移 `c3e5a7b9d1f2` + `ensure_entity_graph_merges_table` 三腿；唯一键 `(tenant_id, candidate_id)` ⇒ 同候选只留**最新一次**判断；撤消=删行，⛔ 不写 `undone` 状态）；`POST /merges`（🔴 `candidate_id` 由服务端重算，伪造⇒400）、`GET /merges?candidate_ids=`、`DELETE /merges/{id}`（无行⇒404）；写路径**不 fail-soft**（落库失败当场 500）。**数据真值**：`scripts/seed_demo_case_merges.py`（幂等标记 `merges_v1`）补 4 组人 —— 同证件号 ⇒ 候选、证件号冲突 ⇒ guard、空证件号但姓名生日同 ⇒ 候选、姓名同生日不同 ⇒ 无候选；真值 `scripts/demo_case_merge_truth.json`，`--verify` 用与生产**同一份** `match_rows` 核对（2 候选 / 1 guard）。**前端**：左栏「实体归一」卡片（行=候选对+理由；确认/驳回/撤消三档，按钮区 `@click.stop`；已处理态就地显示；guards/skipped/未判/失败原因都留在原地）；图上**只把这两个点描紫色虚线并高亮、其余变暗**（⛔ 不合并节点、⛔ 不改节点 id/边/计数）；截断与未判如实写。**装置**：后端用例 21（resolve）+ 9（store/API）+ 5（迁移）；结构断言 173→**175**、变异 M108~M110（空值也算相等 / 证件号冲突不否决 / 未判被当成 0 个候选）3/3 逐条实测如期红、逐字节还原、还原后复跑全绿；全量 **2215**（29 份；变异 110）。⚠️ 生效需重启 :8000（`.py` 改动）；⚠️ **浏览器未验（#497）**；⚠️ 模型侧召回未度量（真值验证的是判等算法）。 |
 
-### 9.9 E8 运行记录落库（拍板后）
+### 9.9 E8 运行记录落库 —— ✅ 2026-11-20 落地（未提交；⚠️ 浏览器未验 #498）
+
+**存储口径（拍板：② 统计 + 步骤摘要，默认不存行样本）**
 
 | 类型 | 内容 |
 |---|---|
-| 新增表 | `entity_graph_runs` + 步骤摘要（alembic 三腿） |
-| 写入点 | `runner` 的 `done` 分支 |
-| 端点 | `GET /api/v1/entity-graph/runs`（权限门） |
-| 前端 | 研判历史列表（可选） |
-| 保留策略 | TTL / 定期清理 |
+| 新增表 | `entity_graph_runs`（模型 `EntityGraphRun` + 迁移 `d4f6a8b0c2e3` + `ensure_entity_graph_runs_table` 三腿） |
+| 存什么 | 终止原因 / E4 单主因与分布 / 步数（用/总/丢弃）/ 拦截·失败·空结果计数 / 节点·边 / 总耗时·模型耗时 / 提示词版本 / 逐步骤摘要 |
+| ⛔ 不存 | 节点/边载荷、行样本、列名、`brief` 全文、模型原文 |
+| SQL 原文 | 默认**不落**（`entity_graph_run_keep_sql`，默认 False）；台账受众比请求方广 |
+| 写入点 | 🔴 **`session.iter_events` 的 `done` 帧**（HTTP 路由与 agent 工具的唯一漏斗），⛔ 不是 `runner._done`（纯构造函数，单测直接调） |
+| 写入语义 | **fail-soft**（记 warning 后继续）—— 旁路遥测 ⛔ 不许打断 SSE 流；写库放 `asyncio.to_thread` |
+| 端点 | `GET /api/v1/entity-graph/runs?limit=&offset=`（`require_module("agent")` + 按租户过滤；`total` = 本空间总数） |
+| 前端 | `GraphView` 顶栏「运行记录」——列表 + 步骤摘要展开；三态「关了 ≠ 没跑过」 |
+| 保留策略 | `entity_graph_run_retention_days`（默认 30；0=不清理），写入时顺手清**本租户**过期行 |
+| 配置键 | `entity_graph_runs_enabled`（缺键=开）· `entity_graph_run_keep_sql`（默认关）· `entity_graph_run_retention_days`（默认 30） |
+
+**⚠️ 与本节原计划的差异**：原写「写入点 = `runner` 的 `done` 分支」，改到 `session.iter_events` ——
+`_done()` 是纯构造函数，单测直接调用它；在那里写库会让"算一遍图"变成"顺带写一条台账"。
+改后两条入口（网页 / 对话）共用同一漏斗，而测试里的替身 ctx（`object()`）缺租户 ⇒ 自然跳过。
 
 ### 9.10 跨批公共件
 

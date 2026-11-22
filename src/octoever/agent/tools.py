@@ -5383,6 +5383,7 @@ async def _entity_graph(args: dict, ctx: ToolCtx) -> str:
         question=question, seeds=seeds, depth=depth, steps=steps,
         top_k=top_k, max_custom_edges=max_custom, max_parallel_steps=max_parallel,
         relations=eg_session.relations(ctx.tenant_id),
+        prompt_version=eg_session.prompt_version(),
         time_budget=max(20.0, outer - 20.0),
         max_rows=int(ctx.max_rows or 500),
         request_id="",

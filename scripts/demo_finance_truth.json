@@ -1,0 +1,112 @@
+{
+  "generated": "2026-11-20",
+  "schema": "demo_finance",
+  "scenario": "三组结构性异常（归集+大额 / 夜间高频 / 高频转出）",
+  "accounts": {
+    "collector": 100000,
+    "payers_new": [
+      100001,
+      100002,
+      100003,
+      100004,
+      100005,
+      100006,
+      100007,
+      100008
+    ],
+    "payers_old": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ],
+    "payouts": [
+      100009,
+      100010,
+      100011
+    ],
+    "night": 100012,
+    "freq": 100013
+  },
+  "expected": {
+    "big_transfer": {
+      "positives": [
+        100000,
+        100001,
+        100002
+      ],
+      "negatives": [
+        100009,
+        100010,
+        100011,
+        100012,
+        100013
+      ]
+    },
+    "night_heavy": {
+      "positives": [
+        100012
+      ],
+      "negatives": [
+        100000,
+        100013
+      ]
+    },
+    "fund_aggregation": {
+      "positives": [
+        100000
+      ],
+      "negatives": [
+        100012,
+        100013
+      ]
+    },
+    "high_freq_out": {
+      "positives": [
+        100013
+      ],
+      "negatives": [
+        100000,
+        100012
+      ]
+    }
+  },
+  "rule_check": {
+    "thresholds": {
+      "big_transfer": 500000,
+      "night_heavy": 20,
+      "fund_aggregation": 16,
+      "high_freq_out": 30
+    },
+    "positive_covered": {
+      "big_transfer": "3/3",
+      "night_heavy": "1/1",
+      "fund_aggregation": "1/1",
+      "high_freq_out": "1/1"
+    },
+    "negative_hits": {
+      "big_transfer": 0,
+      "night_heavy": 0,
+      "fund_aggregation": 0,
+      "high_freq_out": 0
+    },
+    "baseline_hits": {
+      "big_transfer": 0,
+      "night_heavy": 0,
+      "fund_aggregation": 0,
+      "high_freq_out": 0
+    },
+    "missed": {
+      "big_transfer": [],
+      "night_heavy": [],
+      "fund_aggregation": [],
+      "high_freq_out": []
+    }
+  }
+}

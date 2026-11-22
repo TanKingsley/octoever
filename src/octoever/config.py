@@ -1046,6 +1046,27 @@ class Settings(BaseSettings):
     # 🔴 值必须是 `entity_graph.domain_pack.DOMAIN_PACKS` 里登记的 id；未知 id 只记
     #    warning 并回落默认包 —— ⛔ 不能让一个拼错的配置把研判图谱整体关掉。
     entity_graph_pack: str = "public-security"
+    # 🆕 E4 提示词灰度：**每次请求**读一次，未知值回落 `v1`（⛔ 不报错、不关模块）。
+    # v1 = 引入灰度前的提示词，逐字节不变 ⇒ 默认值与不配这个键等价。
+    # `done.prompt_version` 报的是**真正生效**的版本（回落后的值），不是这里写的值。
+    entity_graph_prompt_version: str = "v1"
+    # 🆕 E5 节点标签：按领域包自带规则给图上节点打「涉诈/风险」标（高频通话等）。
+    # 每次请求现读；关掉只是不判标签，研判本身照跑。缺键 = **开**。
+    # 🔴 阈值属于平台口径（随包下发），租户只能整体开关，⛔ 不能改数字。
+    entity_graph_labels: bool = True
+    # 🆕 E7 实体归一：启用哪几条判等规则（逗号分隔；规则本身与阈值由领域包声明）。
+    # 每次请求现读；**空串 = 关**（⛔ 缺键不要关：默认值就是三条全开）。
+    # 🔴 顺序由**领域包**决定（证件号 > 号码 > 姓名+生日），这里只决定"开哪些"，
+    #    写反顺序不会改变优先级 —— 免得管理员配一次顺序把强规则挤到后面。
+    entity_graph_merge_rules: str = "id_card,phone,name_birth"
+    # 🆕 E8 运行台账：每次研判跑完落一条「统计 + 步骤摘要」（结果图仍不落库）。
+    # 缺键 = **开**；写台账 fail-soft（旁路遥测，⛔ 不许打断 SSE 流）。
+    entity_graph_runs_enabled: bool = True
+    # 步骤摘要里是否落 SQL 原文。默认**关** —— 台账受众比请求方广，
+    # SQL 带业务表名与常量；要排查再临时打开。
+    entity_graph_run_keep_sql: bool = False
+    # 保留天数；0 = 不清理（历史是 feature）。写入时顺手清本租户过期行。
+    entity_graph_run_retention_days: int = 30
     upload_max_batch: int = 20          # 知识库上传单批最大文件数（文件/文件夹模式共用，.env UPLOAD_MAX_BATCH）
     sse_rows_cap: int = 500             # SSE 流式响应行数截断
     extraction_raw_response_limit: int = 5000  # 智能提取结果保存的模型原始输出最大字符数；空或 0 = 不截断（.env EXTRACTION_RAW_RESPONSE_LIMIT）

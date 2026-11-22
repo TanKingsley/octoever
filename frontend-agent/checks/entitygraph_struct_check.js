@@ -77,6 +77,9 @@ const stepPy = stripPy(read(STEP, REPO))
 const serdePy = read(SERDE, REPO)
 const routePy = stripPy(read(ROUTE, REPO))
 const sessionPy = stripPy(read(SESS, REPO))
+// 🆕 E8：运行台账（统计 + 步骤摘要；结果图不落库）。
+const RUNSTORE = 'src/octoever/utils/entity_graph_run_store.py'
+const runsPy = stripPy(read(RUNSTORE, REPO))
 const promptPy = stripPy(read(PROMPT, REPO))
 const briefPy = stripPy(read('src/octoever/entity_graph/brief.py', REPO))
 const customPy = stripPy(read(CUSTOM, REPO))
@@ -535,7 +538,8 @@ assert(/const rank = n =>/.test(egOpt)
 assert(/v-if="hiddenCount > 0 \|\| renderAll"/.test(gv) && /还有 \{\{ hiddenCount \}\} 个未画/.test(gv)
   && /@click="renderAll = true"/.test(gv),
   '🔴 没画完要如实写「还有 N 个未画」并给「画出全部」，⛔ 静默少画一块')
-assert(/watch\(\[showIsolated, renderAll\]/.test(gv) && /renderAll\.value = false/.test(gv)
+assert(/watch\(\[showIsolated, renderAll(, activeLabels)?(, activeCluster)?(, activeMerge)?\]/.test(gv)
+  && /renderAll\.value = false/.test(gv)
   && /\.eg-more-btn\{/.test(css),
   '🔴 重新查询要复位「画出全部」，切开关要重画；`eg-more-btn` 要有样式')
 
@@ -892,6 +896,87 @@ const MUTATIONS = [
   ['M91 manifest 把缺步骤写成完整', '../src/octoever/entity_graph/evidence.py',
     [['"steps_complete": not steps_missing,', '"steps_complete": True,']],
     'manifest 必须标记步骤明细缺失'],
+
+  /* 🆕 E4：归因 + 灰度。 */
+  ['M92 降级态仍判表列映射错', '../src/octoever/entity_graph/attribution.py',
+    [['if cause == CAUSE_SCHEMA and schema_degraded:', 'if False:']],
+    'schema 降级落 unknown'],
+  ['M93 `done` 不带 failure_buckets', '../src/octoever/entity_graph/runner.py',
+    [['"failure_buckets": buckets,', '"failure_buckets": {},']],
+    'failure_buckets'],
+  ['M94 未知提示词版本原样放行', '../src/octoever/entity_graph/prompt.py',
+    [['return v if v in _BUILDERS else PROMPT_VERSION', 'return v']],
+    '未知版本回落'],
+  ['M95 步骤行不画失败归因', 'src/views/GraphView.vue',
+    [['class="eg-cause"', 'class="eg-cause-x"']],
+    '失败归因'],
+
+  /* 🆕 E5：节点标签。五条各打一个静默面：阈值边界 / 出厂口径 / 载荷接线 /
+     「未判」被写成已判 / 勾选不聚焦。 */
+  ['M96 标签阈值边界写成 >', '../src/octoever/entity_graph/labels.py',
+    [['value < float(rule.threshold)', 'value <= float(rule.threshold)']],
+    '标签判定'],
+  ['M97 出厂规则阈值被改小', '../src/octoever/entity_graph/domain_pack.py',
+    [['threshold=300000', 'threshold=3000']],
+    '出厂四规则'],
+  ['M98 节点不带 labels 键', '../src/octoever/entity_graph/runner.py',
+    [['node["labels"] = keys', 'node["labels_x"] = keys']],
+    'done.labels'],
+  ['M99 「未判」被写成已判', 'src/views/GraphView.vue',
+    [['labelsEvaluated.value = lb.evaluated !== false',
+      'labelsEvaluated.value = true']],
+    '未判≠0 命中'],
+  ['M100 勾了标签也不聚焦', 'src/lib/entity-graph-option.js',
+    [['const labelDim = labelFocus.size > 0', 'const labelDim = false']],
+    '标签要画出来'],
+  ['M101 金融阈值抄公安', '../src/octoever/entity_graph/finance_pack.py',
+    [['threshold=500000', 'threshold=300000']],
+    '金融口径四规则'],
+  ['M102 金融夜间写死公安时间列', '../src/octoever/entity_graph/finance_pack.py',
+    [['time_col="txn_at"', 'time_col="transfer_time"']],
+    '金融口径四规则'],
+  ['M103 把转账边算进身份关系', '../src/octoever/entity_graph/cluster.py',
+    [['"account_card", "shares_account"', '"account_card", "transfers", "shares_account"']],
+    '串并案'],
+  ['M104 同案共享也算串并案', '../src/octoever/entity_graph/cluster.py',
+    [['len(cases) >= 2', 'len(cases) >= 1']],
+    '串并案'],
+  ['M105 勾了组也不聚焦', 'src/lib/entity-graph-option.js',
+    [['const clusterDim = clusterFocus && !(activeIds && activeIds.has(n.id))',
+      'const clusterDim = false']],
+    '串并案要画出来'],
+  ['M106 组色被丢掉（只画类型色）', 'src/lib/entity-graph-option.js',
+    [[': (cIdx >= 0 ? clusterColor(cIdx) : ink.surface),',
+      ': (cIdx >= 0 ? ink.surface : ink.surface),']],
+    '串并案要画出来'],
+  ['M107 超出的组被静默吞掉', 'src/views/GraphView.vue',
+    [['clustersTruncated.value = Number(cl.truncated) || 0',
+      'clustersTruncated.value = 0']],
+    '串并案要画出来'],
+  ['M108 空值也算相等（全库同姓成同一人）', '../src/octoever/entity_graph/resolve.py',
+    [['return bool(va) and bool(vb) and va == vb', 'return va == vb']],
+    '实体归一要能确认'],
+  ['M109 证件号冲突不否决号码命中', '../src/octoever/entity_graph/resolve.py',
+    [['return "conflict" if id_card_conflict(row_a, row_b) else "match"',
+      'return "match"']],
+    '实体归一要能确认'],
+  ['M110 未判被当成 0 个候选', 'src/views/GraphView.vue',
+    [['mergeEvaluated.value = mg.evaluated !== false',
+      'mergeEvaluated.value = true']],
+    '实体归一要画出来'],
+  ['M111 台账开关失效（SQL 原文永远落库）', '../src/octoever/utils/entity_graph_run_store.py',
+    [['    if keep_sql:', '    if True:']],
+    '运行台账要能落库'],
+  ['M112 台账不在唯一漏斗写（agent 那条路不记账）', '../src/octoever/entity_graph/session.py',
+    [['            if event.get("event") == "done":\n'
+      + '                await asyncio.to_thread(_record_run, ctx, pack, event.get("data") or {})',
+      '            if False:\n'
+      + '                await asyncio.to_thread(_record_run, ctx, pack, event.get("data") or {})']],
+    '运行台账要能落库'],
+  ['M113 台账关闭被画成「还没有运行记录」', 'src/views/GraphView.vue',
+    [["        {{ runsEnabled ? '还没有运行记录' : '运行台账已关闭（平台配置）' }}",
+      "        {{ '还没有运行记录' }}"]],
+    '运行台账要画出来'],
 ]
 
 
@@ -1169,6 +1254,201 @@ assert(/function _unmanageEdgeLabels\(inst\)/.test(chart)
 assert(/inst\.setOption\(\{ series: \[\{ zoom: next \}\] \}\)/.test(chart)
   && !/dispatchAction\(\{ type: 'graphRoam'/.test(chart),
   '🔴 缩放走 `series.zoom`：`graphRoam` 是 `update:"none"`，按钮点了不重画（等于没反应）')
+
+/* ── 🆕 E4：失败归因（五档单主因）+ 提示词灰度 ──────────────────────────────
+   三个静默失效面：
+   1. 成功步/0 行被归因 ⇒ 分布凭空变大；
+   2. schema 降级时仍判「表/列映射错」⇒ 指向去修表名；
+   3. 加了 `failure_buckets` 却没人看 ⇒ 算得对，屏幕上还是只有"失败"。 */
+const ATTRIB = 'src/octoever/entity_graph/attribution.py'
+const attribPy = stripPy(read(ATTRIB, REPO))
+assert(/CAUSE_SCHEMA = "schema_mapping"/.test(attribPy)
+  && /CAUSE_DRIFT = "drift"/.test(attribPy)
+  && /CAUSE_UNKNOWN = "unknown"/.test(attribPy)
+  && /if state not in _FAILED_STATES:\n\s+return "", ""/.test(attribPy)
+  && /if cause == CAUSE_SCHEMA and schema_degraded:/.test(attribPy)
+  && /for cause in CAUSES:/.test(attribPy),
+  '🔴 归因：五档 + 成功/空结果不归因 + schema 降级落 unknown + 并列按固定顺序')
+
+assert(/from \. import attribution/.test(runner)
+  && /attribution\.summarize\(\n?\s*steps, reason=reason, message=message, schema_degraded=schema_degraded\)/.test(runner)
+  && /"failure_buckets": buckets,/.test(runner)
+  && /"prompt_version": version,/.test(runner)
+  && /attribution\.attach\(steps, schema_degraded=schema_degraded\)/.test(runner),
+  '🔴 `done` 要带 `failure_buckets` / `prompt_version` / 逐步 `cause`（⛔ 只在内部算不报）')
+
+assert(/PROMPT_VERSION = "v1"/.test(promptPy)
+  && /_BUILDERS = \{"v1": _system_prompt_v1\}/.test(promptPy)
+  && /return v if v in _BUILDERS else PROMPT_VERSION/.test(promptPy)
+  && /def _system_prompt_v1\(/.test(promptPy)
+  && /version=ctx\.prompt_version/.test(runner)
+  && /def prompt_version\(\) -> str:/.test(sessionPy)
+  && /prompt_version=session\.prompt_version\(\)/.test(routePy)
+  && /prompt_version=eg_session\.prompt_version\(\)/.test(toolsPy)
+  && /entity_graph_prompt_version: str = "v1"/.test(configPy)
+  && (registryPy.match(/"entity_graph_prompt_version"/g) || []).length >= 3,
+  '🔴 提示词灰度：v1 逐字节不动 + 未知版本回落 v1 + 每次请求读配置（配置/生效/回报同一个数）')
+
+assert(/class="eg-cause"/.test(gv)
+  && /const CAUSE_LABEL = \{/.test(gv)
+  && /cause: s\.cause \|\| row\.cause \|\| ''/.test(gv)
+  && /\.eg-cause\{/.test(css)
+  && /\.eg-row\.st-failed \.eg-cause\{/.test(css),
+  '🔴 失败归因要画在步骤行（行上徽标 + 详情文案 + 深色可辨的两档配色）')
+
+/* ── 🆕 E5：节点标签（逐节点判定，四档静默失效面）────────────────────────────
+   1. 规则 SQL 自己拼 IN 列表（跳过闸门）⇒ 绕过只读 / 列权限 / RLS / 成本闸；
+   2. 「闸门拒了」被当成「0 命中」⇒ 把「没判」读成「干净」；
+   3. 大图节点超分批上限被静默截断 ⇒ 后半截永远不带标签；
+   4. 后端算了 `done.labels`，界面没接 ⇒ 屏幕上只有点，不知道哪个点被标了。 */
+const LABELS = 'src/octoever/entity_graph/labels.py'
+const FINANCE = 'src/octoever/entity_graph/finance_pack.py'
+const labelsPy = stripPy(read(LABELS, REPO))
+const financePy = stripPy(read(FINANCE, REPO))
+const CLUSTER = 'src/octoever/entity_graph/cluster.py'
+const clusterPy = stripPy(read(CLUSTER, REPO))
+// 🆕 E7：实体归一（候选引擎）—— 缺省「两侧都为空也算相等」会让全库同姓氏的人并成一堆。
+const RESOLVE = 'src/octoever/entity_graph/resolve.py'
+const resolvePy = stripPy(read(RESOLVE, REPO))
+assert(/def evaluate\(rules: tuple\[LabelRule, \.\.\.\], nodes: list\[dict\], \*/.test(labelsPy)
+  && /from \.gates import run_step/.test(labelsPy)
+  && /row\.get\("metric_value"\)/.test(labelsPy)
+  && /value < float\(rule\.threshold\)/.test(labelsPy)
+  && /MAX_CHUNKS/.test(labelsPy)
+  && /只判了前/.test(labelsPy)
+  && /def not_evaluated\(reason: str\) -> dict:/.test(labelsPy),
+  '🔴 标签判定：走 `gates.run_step` 那套闸（⛔ 自己 execute）+ 阈值 `>=` + 超分批如实上报 + 「未判」单独一档')
+
+assert(/label_rules: tuple\[Any, \.\.\.\] = \(\)/.test(domPackPy)
+  && /key="high_freq_call"/.test(domPackPy)
+  && /key="big_inflow"/.test(domPackPy)
+  && /key="night_active"/.test(domPackPy)
+  && /key="fund_aggregation"/.test(domPackPy)
+  && /threshold=300000/.test(domPackPy)
+  && /entity_graph_labels: bool = True/.test(configPy)
+  && /def labels_enabled\(\) -> bool:/.test(sessionPy)
+  && /ctx\.label_rules = tuple\(getattr\(pack, "label_rules", \(\)\) or \(\)\)/.test(sessionPy)
+  && /labels_mod\.evaluate/.test(runner)
+  && /"labels": label_block,/.test(runner)
+  && /node\["labels"\] = keys/.test(runner)
+  && (registryPy.match(/"entity_graph_labels"/g) || []).length >= 3,
+  '🔴 出厂四规则挂在领域包上 + 开关（缺键=开）+ 规则按**本次生效的包**填 + `done.labels` 与节点 `labels` 同批下发')
+
+/* 🆕 E5b：金融口径。三条静默面：① 阈值照抄公安（两库量级差一个量级 ⇒ 全中或全不中）；
+   ② 夜间表达式写死 `transfer_time`（金融表里没这列 ⇒ 每次被闸门拒、标签恒不亮）；
+   ③ 金融包一条规则都没有（图例只显示「本领域包没有标签规则」，像是功能坏了）。 */
+assert(/key="big_transfer"/.test(financePy)
+  && /key="night_heavy"/.test(financePy)
+  && /key="fund_aggregation"/.test(financePy)
+  && /key="high_freq_out"/.test(financePy)
+  && /threshold=500000/.test(financePy)
+  && /threshold=20,/.test(financePy)
+  && /threshold=16,/.test(financePy)
+  && /threshold=30,/.test(financePy)
+  && /time_col="txn_at"/.test(financePy)
+  && financePy.includes('{nodes}'),
+  '🔴 金融口径四规则：阈值按本库基线（⛔ 抄公安 30 万/50 次/3 个）+ 夜间按 `txn_at` 渲染 + 走同一套 {nodes} 模板')
+
+/* 🆕 E6：串并案（跨案共享实体）。三个静默面：
+   ① 行为边（`transfers` / `calls`）混进身份关系 ⇒ 资金链把全图连成一个巨组，"
+      人人都是同伙"且没有任何报错；
+   ② 同案共享被当成串并案（1 起案件不是"串"）；
+   ③ 后端算了 `done.clusters`，界面/调用方拿不到 ⇒ 功能等于不存在。 */
+const attachBlock = (clusterPy.match(/ATTACH_KINDS = frozenset\(\{[\s\S]*?\}\)/) || [''])[0]
+assert(attachBlock.length > 0
+  && !/transfers|calls|pays/.test(attachBlock)
+  && /len\(cases\) >= 2/.test(clusterPy)
+  && /cluster_mod\.find\(graph\)/.test(runner)
+  && /"clusters": cluster_out,/.test(runner),
+  '🔴 串并案：只走身份边（⛔ transfers/calls 不进连通性）+ 跨 ≥2 起案件才算 + `done.clusters` 下发')
+
+/* 🆕 E6b：串并案要**画出来**。后端算了不显示 = 功能等于不存在；三个静默面：
+   ① 组只在 `done` 里、界面没接 ⇒ 图上毫无变化且不报错；
+   ② 勾了组不聚焦（全亮）⇒ 用户以为「我的组没生效」；
+   ③ 超出上限的组被静默吞掉 ⇒ 用户以为「全库只有这么几组」。 */
+assert(/clusters = \[\], activeCluster = ''/.test(egOpt)
+  && /const clusterDim = clusterFocus && !\(activeIds && activeIds\.has\(n\.id\)\)/.test(egOpt)
+  && /clusterColor\(cIdx\)/.test(egOpt)
+  && /_clusters: groups/.test(egOpt)
+  && /clusters: clusters\.value, activeCluster: activeCluster\.value/.test(gv)
+  && /clusters\.value = Array\.isArray\(cl\.clusters\)/.test(gv)
+  && /clustersTruncated\.value = Number\(cl\.truncated\) \|\| 0/.test(gv)
+  && /@click="toggleCluster\(c\.id\)"/.test(gv)
+  && /\.eg-cl-pick\.on\{/.test(css),
+  '🔴 串并案要画出来：组色描边 + 图例聚焦（变暗不删点）+ 截断如实计数')
+
+assert(/labelHits = \{\}, activeLabels = \[\]/.test(egOpt)
+  && /const labelDim = labelFocus\.size > 0/.test(egOpt)
+  && /_labels: mine/.test(egOpt)
+  && /\{lg\|/.test(egOpt)
+  && /labelHits: labelHits\.value, activeLabels: activeLabels\.value/.test(gv)
+  && /lb\.evaluated !== false/.test(gv)
+  && /本次未判标签/.test(gv)
+  && /labelsNote\.value = labelsEvaluated\.value \? ''/.test(gv)
+  && /class="[^"]*eg-lg-pick/.test(gv)
+  && /\.eg-lg-pick\.on\{/.test(css)
+  && /\.eg-lg-count\{/.test(css),
+  '🔴 标签要画出来：节点徽标（值/阈值/口径在悬浮）+ 图例可勾选聚焦（变暗不删点）+ **未判≠0 命中**')
+
+/* 🆕 E7：实体归一（人工确认/驳回/撤消）。这一屏的失败几乎全是**静默**的：
+   ① 候选 id 不由服务端重算 ⇒ 伪造一个 id 就能把任意节点对写进留痕表；
+   ② 空值当"相等" ⇒ 全库没证件号的人都是同一个人，界面只说"疑似"；
+   ③ `evaluated=false` 被并成"0 个候选" ⇒ 屏幕上写「没有可疑的同一人」，而它根本没跑；
+   ④ 后端算了 `done.merges`、界面没接 / 接了但点「确认」不落库（点完像没事发生）；
+   ⑤ 候选被当成合并 ⇒ 图上的点、边、计数都变了，而人工判断本该只是留痕。 */
+assert(/from \.gates import run_step/.test(resolvePy)
+  && /def evaluate\(rules: tuple\[MergeRule, \.\.\.\], sources: tuple\[MergeSource, \.\.\.\],/.test(resolvePy)
+  && /return bool\(va\) and bool\(vb\) and va == vb/.test(resolvePy)
+  && /return "conflict" if id_card_conflict\(row_a, row_b\) else "match"/.test(resolvePy)
+  && /def candidate_id\(node_ids: list\[str\], rule_key: str\) -> str:/.test(resolvePy)
+  && /"evaluated": False/.test(resolvePy)
+  && /if resolve\.candidate_id\(pair, rule\) != candidate_id:/.test(routePy)
+  && /resolve_mod\.evaluate/.test(runner)
+  && /"merges": merges or resolve_mod\.not_evaluated/.test(runner),
+  '🔴 实体归一要能确认：候选全走 `gates.run_step`（⛔ 自己 execute）+ 空值⛔ 算相等 + 证件号冲突否决 + `candidate_id` 服务端重算（伪造 400）+ 未判≠0 候选')
+assert(/clusters = \[\], activeCluster = '', merges = \[\], activeMerge = ''/.test(egOpt)
+  && /const mergeDim = mergeFocus && !\(activeMergeIds && activeMergeIds\.has\(n\.id\)\)/.test(egOpt)
+  && /borderType: mine_m\.length \? 'dashed' : 'solid'/.test(egOpt)
+  && /_merges: mine_m/.test(egOpt)
+  && /merges: mergeCandidates\.value, activeMerge: activeMerge\.value/.test(gv)
+  && /mergeEvaluated\.value = mg\.evaluated !== false/.test(gv)
+  && /mergeTruncated\.value = Number\(mg\.truncated\) \|\| 0/.test(gv)
+  && /本次未判实体归一/.test(gv)
+  && /@click="toggleMerge\(m\.id\)"/.test(gv)
+  && /<div class="eg-mg-acts" @click\.stop>/.test(gv)
+  && /fetch\('\/api\/v1\/entity-graph\/merges'/.test(gv)
+  && /\.eg-mg-row\.on\{/.test(css)
+  && /\.eg-mg-btn\.ok:hover:not\(:disabled\)\{/.test(css),
+  '🔴 实体归一要画出来：面板（确认/驳回/撤消）+ 图上虚线描边只高亮不改图 + 截断如实计数 + 三态（未判≠0 候选）')
+
+/* 🆕 E8：运行台账（统计 + 步骤摘要）。这一屏的静默面：
+   ① 台账写进结果图 / 行样本 ⇒ 变成第二份结果库，还带着业务数据（没人知道它在泄）；
+   ② SQL 原文开关失效 ⇒ 台账受众比请求方广，表名与常量默认就该看不见；
+   ③ 写台账不在唯一漏斗（`iter_events`）⇒ agent 那条路的运行永远不进台账；
+   ④ 保留期清理不按租户 ⇒ 甲空间写一条，顺手删了乙空间的历史；
+   ⑤ 前端把 `enabled=false` 渲染成「还没有运行记录」⇒ 平台把它关了却像没人用过。 */
+assert(/def summarize_done\(done: dict, \*, keep_sql: bool = False\) -> dict:/.test(runsPy)
+  && /if keep_sql:/.test(runsPy)
+  && /"steps_summary": json\.dumps/.test(runsPy)
+  && !/"rows":/.test(runsPy)
+  && /EntityGraphRun\.tenant_id == tenant_id/.test(runsPy)
+  && /EntityGraphRun\.created_at < cutoff/.test(runsPy)
+  && /if event\.get\("event"\) == "done":/.test(sessionPy)
+  && /await asyncio\.to_thread\(_record_run, ctx, pack/.test(sessionPy)
+  && /"enabled": bool\(getattr\(settings, "entity_graph_runs_enabled"/.test(routePy),
+  '🔴 运行台账要能落库：只存统计+步骤摘要（⛔ 行样本）+ SQL 默认不落 + 唯一漏斗 `iter_events` + 按租户清理/读取')
+assert(/const runsOpen = ref\(false\)/.test(gv)
+  && /fetch\('\/api\/v1\/entity-graph\/runs\?limit=50'/.test(gv)
+  && /runsEnabled\.value = j\.enabled !== false/.test(gv)
+  && /运行台账已关闭（平台配置）/.test(gv)
+  && /r\.steps_used \}\} 步/.test(gv)
+  && /@click="openRun = openRun === r\.id \? '' : r\.id"/.test(gv)
+  && /<div v-if="openRun === r\.id" class="eg-run-detail" @click\.stop>/.test(gv)
+  && /if \(runsOpen\.value\) loadRuns\(\)/.test(gv)
+  && /\.eg-run-row\.open\{/.test(css)
+  && /\.eg-run-state\.bad\{/.test(css)
+  && /\.eg-runs-btn\.on\{/.test(css),
+  '🔴 运行台账要画出来：入口在顶栏、三态（关了≠没跑过）、步骤摘要可展开、卡底与行底可辨')
 
 console.log('研判图谱 P0-4 结构检查')
 // 🔴 行首必须是**两个空格**再上标记：`run_all.js::ASSERT_LINE` 按这个形状数断言，

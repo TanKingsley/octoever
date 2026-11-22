@@ -1,1 +1,0 @@
-import{i as o}from"./index.irp7cO9O.js";function m(t=4e3){const e=o(null);let r=null;function l(u){return e.value===u}function n(){clearTimeout(r),r=null,e.value=null}function i(u){return e.value===u?(n(),!0):(clearTimeout(r),e.value=u,r=setTimeout(n,t),!1)}return{armed:e,isArmed:l,press:i,disarm:n}}export{m as u};

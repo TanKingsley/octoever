@@ -24,6 +24,10 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, replace
+from typing import Any
+
+#: 规则类型在这里只做**声明**用：`labels.py` 顶层不 import 本模块 ⇒ 不会成环。
+from .labels import LabelRule
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +37,8 @@ __all__ = [
     "DOMAIN_PACKS",
     "DomainPack",
     "EdgeKind",
+    "MergeRule",
+    "MergeSource",
     "NodeType",
     "get_pack",
     "merge_pack",
@@ -61,6 +67,35 @@ class NodeType:
 
 #: 属性合并方式。⛔ 未声明的属性不聚合（取首个非空，冲突记 `attr_conflicts`）。
 ATTR_MODES = frozenset({"sum", "max", "min", "first"})
+
+
+@dataclass(frozen=True)
+class MergeSource:
+    """实体归一的数据来源（E7）：从哪些表把**本次图上节点的身份字段**读回来。
+
+    `sql` 里必须含 `{ids}`（由代码渲染成纯整数 IN 列表，⛔ 不做字符串转义游戏），
+    结果列必须叫 `node_id`（与图节点 id 的后半段对齐），其余列名与 `fields` 同名。
+    `fields` 是**该来源实际有的字段**：某条规则要的字段这里没有 ⇒ 该规则对这一对
+    记「不适用」，⛔ 不当成不相等（不适用 ≠ 不同）。
+    """
+
+    node_type: str
+    fields: tuple[str, ...]
+    sql: str
+
+
+@dataclass(frozen=True)
+class MergeRule:
+    """一条判等规则。顺序 = 优先级（先命中的那条生效）。
+
+    所有字段必须**两侧都非空**且归一后相等；空 vs 空**永不算命中**
+    （演示库里大量空证件号，算相等会把半张图连成一个人）。
+    """
+
+    key: str
+    label: str
+    fields: tuple[str, ...]
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -114,6 +149,13 @@ class DomainPack:
     primary_tables: tuple[str, ...] = ()
     #: 码表接线：`(表, 列, 码表, 码表键列)`，缺了类型口径就聚不出来
     dict_bindings: tuple[tuple[str, str, str, str], ...] = ()
+    #: 节点标签规则（E5）。阈值属于**平台口径**，租户只能整体开关，⛔ 不能改。
+    #: 规则 SQL 只认本次图里出现的节点值（`IN (...)`），见 `labels.py`。
+    label_rules: tuple[Any, ...] = ()
+    #: 实体归一（E7）：判等规则与数据来源。顺序 = 优先级。
+    #: 🔴 只出**候选**（人工确认），⛔ 不合并节点、不改图 —— 归一错了比不做更糟。
+    merge_rules: tuple[MergeRule, ...] = ()
+    merge_sources: tuple[MergeSource, ...] = ()
     notes: str = ""
 
 
@@ -178,6 +220,63 @@ DEFAULT_PACK = DomainPack(
     ),
     dict_bindings=(
         ("case_info", "case_type", "case_type_dict", "type_code"),
+    ),
+    # 🔴 标签阈值是**平台口径**（租户只能开/关，⛔ 不能改）；口径说明随标签一起下发，
+    #    免得界面上出现一个没人说得清的数字。演示库实测（`scripts/seed_demo_case_rings.py`）：
+    #    「大额资金流入」存量数据本身就有命中（单笔大额转账），另外三条才是团伙专属信号。
+    label_rules=(
+        LabelRule(
+            key="high_freq_call", label="高频通话", node_type="phone",
+            threshold=50, unit="次",
+            sql="""SELECT phone AS node_value, SUM(n) AS metric_value FROM (
+                SELECT caller_phone AS phone, COUNT(*) AS n FROM case_call_record
+                 WHERE caller_phone IN ({nodes}) GROUP BY caller_phone
+                UNION ALL
+                SELECT callee_phone AS phone, COUNT(*) AS n FROM case_call_record
+                 WHERE callee_phone IN ({nodes}) GROUP BY callee_phone) t
+                GROUP BY phone""",
+            note="同一号码的主叫 + 被叫合计 ≥50 次"),
+        LabelRule(
+            key="big_inflow", label="大额资金流入", node_type="account",
+            threshold=300000, unit="元",
+            sql="""SELECT receive_account AS node_value,
+                    SUM(transfer_money) AS metric_value FROM case_fund_flow
+                    WHERE receive_account IN ({nodes}) GROUP BY receive_account""",
+            note="累计入账 ≥30 万元（⚠️ 单笔大额转账也会命中，不专指团伙）"),
+        LabelRule(
+            key="night_active", label="夜间活跃", node_type="account",
+            threshold=3, unit="笔",
+            sql="""SELECT receive_account AS node_value, COUNT(*) AS metric_value
+                    FROM case_fund_flow WHERE receive_account IN ({nodes})
+                     AND ({night}) GROUP BY receive_account""",
+            note="22:00–05:59 的入账 ≥3 笔"),
+        LabelRule(
+            key="fund_aggregation", label="资金归集", node_type="account",
+            threshold=3, unit="个",
+            sql="""SELECT receive_account AS node_value,
+                    COUNT(DISTINCT pay_account) AS metric_value
+                    FROM case_fund_flow WHERE receive_account IN ({nodes})
+                    GROUP BY receive_account""",
+            note="同一账户收到 ≥3 个不同付款方的转账"),
+    ),
+    # 🔴 实体归一（E7）：只读**本次图里出现的节点**（IN 分批），⛔ 不扫全表。
+    #    受害人表没有出生日期 ⇒ `name_birth` 规则对受害人对记「不适用」
+    #    （⚠️ 不适用 ≠ 不相等，不能被当成反证）。
+    merge_rules=(
+        MergeRule("id_card", "证件号相同", ("id_card",),
+                  "两侧证件号归一后完全一致"),
+        MergeRule("phone", "号码相同", ("phone",),
+                  "两侧手机号有交集（号码列是逗号拼接的多值）"),
+        MergeRule("name_birth", "姓名 + 出生日期相同", ("name", "birth"),
+                  "两侧姓名与出生日期都一致（证件号缺失时的兜底）"),
+    ),
+    merge_sources=(
+        MergeSource("suspect", ("name", "id_card", "phone", "birth"), """SELECT
+                suspect_id AS node_id, name, id_card, phone, birth
+                FROM case_suspect WHERE delete_mark = 0 AND suspect_id IN ({ids})"""),
+        MergeSource("victim", ("name", "id_card", "phone"), """SELECT
+                victim_id AS node_id, name, id_card, phone
+                FROM case_victim WHERE delete_mark = 0 AND victim_id IN ({ids})"""),
     ),
     notes="表名为演示库口径；换成客户自己的公安库时缺表只是提示，不影响研判。",
 )

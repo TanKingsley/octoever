@@ -28,7 +28,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from ..entity_graph import doctor, evidence, session
+from ..entity_graph import doctor, evidence, resolve, session
 from ..entity_graph.runner import RunnerContext
 from ..entity_graph.serde import json_default
 from ..utils.module_gate import require_module
@@ -113,6 +113,8 @@ async def entity_graph_query(req: EntityGraphRequest, request: Request):
             question=req.question, seeds=seeds, depth=depth, steps=steps,
             top_k=top_k, max_custom_edges=max_custom,
             max_parallel_steps=max_parallel, relations=relations,
+            # 提示词版本每次请求读一次（热键）；未知值回落 v1。
+            prompt_version=session.prompt_version(),
             audit_ip=client_ip, request_id=request_id,
             cancel=lambda: disconnected["v"],
         )
@@ -219,3 +221,118 @@ async def export_evidence(request: Request, req: ExportRequest):
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+# ---------------------------------------------------------------- 实体归一留痕（E7）
+#
+# 🔴 候选**不改图**：这三个端点只回答「人看过这个候选，说了什么」。
+#    节点 id / 边 / 计数一个都不动 —— 归一错了比不做更糟（路线图 §6）。
+
+
+class MergeDecisionRequest(BaseModel):
+    """一次人工判断。`candidate_id` 由前端从 `done.merges` 原样回传。"""
+
+    candidate_id: str = Field(..., max_length=64)
+    rule: str = Field(..., max_length=32)
+    node_ids: list[str] = Field(..., min_length=2, max_length=2)
+    decision: str = Field(..., max_length=16)
+    note: str = Field(default="", max_length=200)
+
+
+def _checked_candidate(tenant_id: str, *, candidate_id: str, rule: str,
+                       node_ids: list[str]) -> list[str]:
+    """校验并归一候选（路由层的唯一入口）。非法 ⇒ 400，⛔ 不落库。
+
+    - 规则必须**在本次生效的领域包里**（防止前端换一套规则名把库写脏）；
+    - 节点 id 必须是 `类型前缀 + 整数主键`（与 `resolve.evaluate` 的取数口径一致）；
+    - 🔴 `candidate_id` **由服务端重算**：不一致说明请求被拼过 —— 400。
+    """
+    pack = session.pack_for(tenant_id)
+    keys = {r.key for r in (getattr(pack, "merge_rules", ()) or ())}
+    if rule not in keys:
+        raise HTTPException(status_code=400, detail=f"未知的归一规则：{rule}")
+    pair = sorted(str(x) for x in node_ids)
+    prefixes = tuple(n.id_prefix for n in pack.nodes)
+    for nid in pair:
+        tail = nid.split(":", 1)[1] if ":" in nid else ""
+        if not nid.startswith(prefixes) or not tail.isdigit():
+            raise HTTPException(status_code=400, detail=f"非法节点 id：{nid[:60]}")
+    if pair[0] == pair[1]:
+        raise HTTPException(status_code=400, detail="两个节点 id 不能相同")
+    if resolve.candidate_id(pair, rule) != candidate_id:
+        raise HTTPException(status_code=400, detail="候选 id 与节点对不匹配")
+    return pair
+
+
+@router.post("/merges", dependencies=_GATE)
+def save_merge_decision(request: Request, req: MergeDecisionRequest):
+    """确认 / 驳回一个归一候选（同一候选只留最新一次判断）。
+
+    `decision` 只有 `confirmed` / `rejected`。撤消走 `DELETE`。
+    """
+    from ..utils.entity_graph_merge_store import decide
+
+    tenant_id = get_tenant(request)
+    pair = _checked_candidate(tenant_id, candidate_id=req.candidate_id,
+                              rule=req.rule, node_ids=req.node_ids)
+    try:
+        row = decide(tenant_id, request.scope.get("username", ""),
+                     candidate_id=req.candidate_id, rule=req.rule, node_ids=pair,
+                     decision=req.decision, note=req.note)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"ok": True, "item": row}
+
+
+@router.get("/merges", dependencies=_GATE)
+def list_merge_decisions(request: Request, candidate_ids: str = "", limit: int = 200):
+    """`?candidate_ids=a,b` ⇒ 这批候选各自的判断（缺席 = 还没判）。
+
+    不带 `candidate_ids` ⇒ 本空间最近的判断清单（面板"已处理"用）。
+    """
+    from ..utils.entity_graph_merge_store import for_candidates, recent
+
+    tenant_id = get_tenant(request)
+    ids = [x.strip() for x in str(candidate_ids or "").split(",") if x.strip()]
+    if ids:
+        return {"evaluated": True, "items": for_candidates(tenant_id, ids)}
+    return {"evaluated": True, "items": {},
+            "recent": recent(tenant_id, limit=limit)}
+
+
+@router.delete("/merges/{candidate_id}", dependencies=_GATE)
+def undo_merge_decision(request: Request, candidate_id: str):
+    """撤消判断（删行）⇒ 界面回到"还没判"。没有这条记录 ⇒ 404。"""
+    from ..utils.entity_graph_merge_store import undo
+
+    if not undo(get_tenant(request), candidate_id):
+        raise HTTPException(status_code=404, detail="没有这条判断")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- 运行台账（E8）
+#
+# 🔴 只读端点：台账在 `session.iter_events` 的 `done` 帧写入（两条入口共用）。
+#    按租户过滤 —— 跨空间能看见别人的问题文本是不可接受的。
+
+
+@router.get("/runs", dependencies=_GATE)
+def list_runs(request: Request, limit: int = 50, offset: int = 0):
+    """本空间最近的研判运行台账（统计 + 步骤摘要；结果图不落库）。
+
+    🔴 `total` 是本空间**总条数**（分页用），不是本页条数。
+    `steps` 里默认没有 SQL 原文（`entity_graph_run_keep_sql` 打开才有）。
+    """
+    from ..config import settings
+    from ..utils.entity_graph_run_store import recent
+
+    tenant_id = get_tenant(request)
+    page = recent(tenant_id, limit=limit, offset=offset)
+    return {
+        "enabled": bool(getattr(settings, "entity_graph_runs_enabled", True)),
+        "retention_days": int(getattr(
+            settings, "entity_graph_run_retention_days", 30) or 0),
+        "keep_sql": bool(getattr(settings, "entity_graph_run_keep_sql", False)),
+        "total": page["total"],
+        "items": page["items"],
+    }

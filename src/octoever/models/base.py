@@ -111,6 +111,22 @@ def init_meta_db() -> None:
         logger.warning(
             f"⚠️ file_shares 建表失败（不影响启动；但**点「分享」直接 500**，"
             f"报错里只有表名、不指向升级未跑）: {e}")
+    # 🆕 实体归一留痕 `entity_graph_merges`（E7）：确认/驳回/撤消。
+    # 🔴 与 `file_shares` 同形状：缺表 ⇒ 点「确认」当场 500（1146），启动全绿。
+    try:
+        from .utilities import ensure_entity_graph_merges_table
+        ensure_entity_graph_merges_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ entity_graph_merges 建表失败（不影响启动；但点「确认同一人」会 500）: {e}")
+    # 🆕 研判运行台账 `entity_graph_runs`（E8）。
+    # 🔴 缺表**不报错**（写台账 fail-soft）⇒ 台账静默为空，只有日志里的 1146。
+    try:
+        from .utilities import ensure_entity_graph_runs_table
+        ensure_entity_graph_runs_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ entity_graph_runs 建表失败（研判照跑；但运行台账会是空的）: {e}")
     # conversation_turns / query_history 补 rag_meta（RAG 召回证据 + 片段持久化）
     try:
         from .utilities import ensure_rag_meta_columns

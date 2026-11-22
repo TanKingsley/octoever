@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 from .domain_pack import DomainPack, EdgeKind, NodeType
+from .labels import LabelRule
 
 __all__ = ["FINANCE_PACK"]
 
@@ -30,7 +31,7 @@ __all__ = ["FINANCE_PACK"]
 FINANCE_PACK = DomainPack(
     pack_id="finance",
     label="金融 · 客户资金研判",
-    version="1.0.0",
+    version="1.1.0",
     nodes=(
         NodeType("customer", "客户", "rose", "customer:", "raw"),
         NodeType("account", "账户", "violet", "account:", "text"),
@@ -75,6 +76,57 @@ FINANCE_PACK = DomainPack(
     #: 交易渠道码 → 中文口径。不 JOIN 码表就聚不出「手机银行/柜面」这类可读类别。
     dict_bindings=(
         ("fin_txn", "channel_code", "fin_channel_dict", "channel_code"),
+    ),
+    # 🔴 金融口径**不能抄公安的阈值**（≥50 次 / ≥30 万元 / ≥3 笔）：
+    # `demo_finance` 是 6000 行随机流水铺在 480 个账户上，量级与公安案卷完全不同 ——
+    # 抄过来要么全中（图上一片徽标、失去指向）要么全不中。下面四档阈值是**实测
+    # 基线**定的（每条 note 里写了基线）：随机数据的单笔上限约 20 万、夜间笔数最多 17、
+    # 转入方最多 14、转出最多 24 ⇒ 阈值取在基线之上，命中即结构性异常。
+    label_rules=(
+        LabelRule(
+            key="big_transfer", label="大额转账", node_type="account",
+            threshold=500000, unit="元",
+            sql="""SELECT account_id AS node_value, MAX(amount) AS metric_value FROM (
+                     SELECT from_account_id AS account_id, amount FROM fin_txn
+                      WHERE from_account_id IN ({nodes})
+                     UNION ALL
+                     SELECT to_account_id AS account_id, amount FROM fin_txn
+                      WHERE to_account_id IN ({nodes})
+                   ) t WHERE account_id > 0 GROUP BY account_id""",
+            note="单笔转账 ≥50 万元（转入或转出取较大一笔）；演示库随机流水单笔上限约 20 万",
+        ),
+        LabelRule(
+            key="night_heavy", label="夜间高频交易", node_type="account",
+            threshold=20, unit="笔",
+            sql="""SELECT account_id AS node_value, COUNT(*) AS metric_value FROM (
+                     SELECT from_account_id AS account_id, txn_at FROM fin_txn
+                      WHERE from_account_id IN ({nodes})
+                     UNION ALL
+                     SELECT to_account_id AS account_id, txn_at FROM fin_txn
+                      WHERE to_account_id IN ({nodes})
+                   ) t WHERE account_id > 0 AND ({night}) GROUP BY account_id""",
+            note="22:00–05:59 的交易笔数（转入+转出）；演示库单账户夜间最多 17 笔",
+            time_col="txn_at",
+        ),
+        LabelRule(
+            key="fund_aggregation", label="资金归集", node_type="account",
+            threshold=16, unit="个",
+            sql="""SELECT to_account_id AS node_value,
+                          COUNT(DISTINCT from_account_id) AS metric_value
+                     FROM fin_txn
+                    WHERE to_account_id IN ({nodes}) AND from_account_id > 0
+                    GROUP BY to_account_id""",
+            note="同一账户的转入方个数（不同账户）；演示库随机数据最多 14 个",
+        ),
+        LabelRule(
+            key="high_freq_out", label="高频转出", node_type="account",
+            threshold=30, unit="笔",
+            sql="""SELECT from_account_id AS node_value, COUNT(*) AS metric_value
+                     FROM fin_txn
+                    WHERE from_account_id IN ({nodes})
+                    GROUP BY from_account_id""",
+            note="转出笔数（不含消费/退款）；演示库随机数据单账户最多 24 笔",
+        ),
     ),
     notes="表名为演示库（demo_finance）口径；换成客户自己的核心系统时缺表只是提示，不影响研判。",
 )

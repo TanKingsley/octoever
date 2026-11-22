@@ -48,6 +48,12 @@ export const shortLabel = s => {
 export const tokenColor = t =>
   (isDarkTheme() ? TOKEN_COLOR_DARK : TOKEN_COLOR)[t] || '#94a3b8'
 
+/* 串并案（E6）组的描边色：**借用已有令牌**（不新造色档 —— 深浅两套已经各验过一遍）。
+   组数超过令牌数时循环取色：色只表示「哪几笔算一组」，跨组色相同不会误读（组名在图例里）。
+   🔴 只用于**描边**，节点填充仍是实体类型色 —— 否则同一个点属于两类时会被画成另一种实体。 */
+export const CLUSTER_TOKENS = ['amber', 'cyan', 'violet', 'green', 'rose', 'blue', 'teal', 'indigo']
+export const clusterColor = i => tokenColor(CLUSTER_TOKENS[i % CLUSTER_TOKENS.length])
+
 /** 大图一次最多画多少个节点（力导向在 200 点上会卡）。 */
 export const MAX_DRAWN = 120
 /** 虚根节点 id。⛔ 与实体 id 同形（`type:value`），否则会撞上真节点。 */
@@ -105,8 +111,10 @@ function provText(prov) {
   }).join('、')
 }
 
-/** 悬浮提示。`legend` 只用来把边 kind 翻成人话（⛔ 本模块不内置词表）。 */
-export function makeTips(legend) {
+/** 悬浮提示。`legend` 只用来把边 kind 翻成人话（⛔ 本模块不内置词表）。
+ *  节点标签（E5）：`_labels` 里带的是**实测值 + 阈值 + 单位 + 口径**，直接来自
+ *  `done.labels.hits`（⛔ 不在这里按名字反查、也不在这里另算）。 */
+export function makeTips(legend, clusterOf, mergeOf) {
   const nodeTip = n => {
     if (n._virtual) {
       return '<b>本次研判</b><br>这是一个<b>画图用的起点，不是实体</b>：'
@@ -119,9 +127,23 @@ export function makeTips(legend) {
       : n._depth === 0 ? '<br>层级：起点（种子）'
       : n._depth > 0 ? '<br>层级：第 ' + esc(n._depth) + ' 层'
       : '<br>层级：与起点不连通（图上没有连回种子的关系）'
+    const ls = (n._labels || []).map(l =>
+      '<br><b>' + esc(l.label) + '</b>：' + esc(l.value) + ' ' + esc(l.unit)
+      + '（阈值 ≥' + esc(l.threshold) + '）'
+      + (l.rule ? '<br><span style="opacity:.75">口径：' + esc(l.rule) + '</span>' : ''))
+      .join('')
+    // 串并案（E6）：一个实体可以同属多组 ⇒ 逐组列出，⛔ 只报「第一组」。
+    // 组的判据（跨 ≥2 起案件、只走身份关系）由后端 `cluster.py` 决定，这里只显示。
+    const cs = ((clusterOf && clusterOf.get(n.id)) || [])
+      .map(c => '<br><b>串并案</b>：' + esc(c.label) + '（与 ' + esc(c.others)
+        + ' 个实体同组）').join('')
+    // 实体归一（E7）：逐条列出候选规则，⛔ 不下发证件号/号码原文（后端也不下发）。
+    const ms = ((mergeOf && mergeOf.get(n.id)) || [])
+      .map(m => '<br><b>归一候选</b>：' + esc(m.label)
+        + '（与 ' + esc(m.other) + ' 疑似同一人）').join('')
     return '<b>' + esc(n.name) + '</b><br>类型：' + esc(n._type)
       + '<br>关系数：' + esc(n._degree) + depth
-      + (notes ? '<br>来源：' + esc(notes) : '')
+      + (ls || '') + cs + ms + (notes ? '<br>来源：' + esc(notes) : '')
   }
   const edgeTip = e => {
     if (e._virtual) {
@@ -155,12 +177,18 @@ export function makeTips(legend) {
  * @param {boolean} p.showIsolated 是否显示 0 度（没有边接回主图）的实体
  * @param {boolean} p.renderAll  是否无视 `maxDrawn` 画全量
  * @param {number} p.maxDrawn
+ * @param {array}  p.labelHits  `done.labels.hits` 按节点分组后的 `{node_id: [hit]}`，
+ *                              命中值/阈值/单位/口径全由后端给（⛔ 前端不算）
+ * @param {array}  p.activeLabels 勾选的标签 key（空 = 不按标签聚焦）
+ * @param {array}  p.clusters   `done.clusters.clusters`（串并案组；空 = 不画组）
+ * @param {string} p.activeCluster 选中的组 id（空 = 不按组聚焦）
  * @returns {{option:object, drawnCount:number, hiddenCount:number,
  *            hasRoot:boolean, hasLayer:boolean}}
  */
 export function buildGraphOption({
   graph, legend, selected = 0, hitSteps = [], showIsolated = false,
-  renderAll = false, maxDrawn = MAX_DRAWN,
+  renderAll = false, maxDrawn = MAX_DRAWN, labelHits = {}, activeLabels = [],
+  clusters = [], activeCluster = '', merges = [], activeMerge = '',
 }) {
   const lg = legend || { nodes: [], edges: [] }
   const allNodes = (graph && graph.nodes) || []
@@ -229,12 +257,69 @@ export function buildGraphOption({
         (Number(b.degree) || 0) - (Number(a.degree) || 0))[0]).filter(Boolean)
     : []
 
+  const labelFocus = new Set(activeLabels)
+  // 串并案（E6）：`done.clusters.clusters`。组与成员全由后端 `cluster.py` 判定
+  // （跨 ≥2 起案件、只走身份关系），⛔ 前端不在这里重算。
+  // 🔴 一个实体可以同时属于多组：着色取**第一组**（后端已按案件数降序排好），
+  //    悬浮与图例里列出**全部**所属组。
+  const clusterList = Array.isArray(clusters) ? clusters : []
+  const clusterOf = new Map()
+  clusterList.forEach((c, i) => {
+    const ids = c.nodes || []
+    for (const id of ids) {
+      if (!clusterOf.has(id)) clusterOf.set(id, [])
+      clusterOf.get(id).push({
+        idx: i, id: c.id, label: c.label, cases: (c.cases || []).length,
+        others: Math.max(0, ids.length - 1),
+      })
+    }
+  })
+  // 勾了组 ⇒ 不属于该组的点变暗（⛔ 不从图上删：消失的点没有解释）。
+  const activeIds = activeCluster
+    ? new Set((clusterList.find(c => c.id === activeCluster) || {}).nodes || [])
+    : null
+  const clusterFocus = !!activeCluster
+  // 实体归一（E7）：`done.merges.candidates`。🔴 只是候选，**⛔ 不改图**：
+  // 节点 id / 边 / 计数一个都不动，只描边 + 悬浮里说明（确认/驳回在面板里留痕）。
+  const mergeList = Array.isArray(merges) ? merges : []
+  const mergeOf = new Map()
+  for (const m of mergeList) {
+    const ids = m.node_ids || []
+    for (const id of ids) {
+      if (!mergeOf.has(id)) mergeOf.set(id, [])
+      mergeOf.get(id).push({ id: m.id, rule: m.rule, label: m.label || m.rule,
+                             other: Math.max(0, ids.length - 1) })
+    }
+  }
+  const activeMergeIds = activeMerge
+    ? new Set((mergeList.find(m => m.id === activeMerge) || {}).node_ids || [])
+    : null
+  const mergeFocus = !!activeMerge
+  // 标签徽标：命中值/阈值全由 `done.labels` 下发。🔴 徽标是**追加一行字**，
+  // ⛔ 不改节点名（名字是实体主称呼）、⛔ 不拿 emoji 当图标（深浅两套主题都得可读）。
+  const badgeRich = {
+    color: isDarkTheme() ? '#fbbf24' : '#b45309',
+    backgroundColor: isDarkTheme() ? 'rgba(251,191,36,0.16)' : 'rgba(245,158,11,0.16)',
+    fontSize: 9, lineHeight: 13, padding: [1, 3], borderRadius: 3,
+  }
   const data = nodes.map(n => {
     const prov = n.provenance || []
     const stepsOf = prov.map(p => p.step_id)
     const involved = sel > 0 && stepsOf.includes(sel)
     const hit = hits.size > 0 && stepsOf.some(id => hits.has(id))
+    const mine = labelHits[n.id] || []
+    // 勾了标签 ⇒ 没中这些标签的点变暗（⛔ 不从图上删：消失的点没有解释）。
+    const labelDim = labelFocus.size > 0
+      && !mine.some(l => labelFocus.has(l.key))
+    const groups = clusterOf.get(n.id) || []
+    const clusterDim = clusterFocus && !(activeIds && activeIds.has(n.id))
+    const mine_m = mergeOf.get(n.id) || []
+    const mergeDim = mergeFocus && !(activeMergeIds && activeMergeIds.has(n.id))
+    const focusesMerge = mergeFocus && activeMergeIds && activeMergeIds.has(n.id)
     const dim = (sel > 0 && !involved) || (hits.size > 0 && !hit)
+      || labelDim || clusterDim || mergeDim
+    // 有组时描边 = 组色（填充仍按实体类型）：一眼看出「这几笔是一组的」。
+    const cIdx = groups.length ? groups[0].idx : -1
     // 种子 = 用户给的起点：给一圈金边，进图第一眼就知道从哪儿长出来的。
     const seed = stepsOf.includes(0)
     // 层号：-1 = 与起点不连通（⛔ 别写成「第 99 层」，那是假话）
@@ -258,14 +343,25 @@ export function buildGraphOption({
       _type: n.type,
       _degree: n.degree,
       _depth: layer,
+      // 悬浮里展示的标签明细（值/阈值/单位/口径）。
+      _labels: mine,
+      // 悬浮里的串并案归属（可多组）。
+      _clusters: groups,
+      // 悬浮里的归一候选（可多条规则指向同一对）。
+      _merges: mine_m,
       itemStyle: {
         color: tokenColor((lg.nodes.find(t => t.key === n.type) || {}).token),
         opacity: dim ? 0.14 : 1,
         // 卡底色描边 + 轻投影：点从底上「浮起来」，而不是印在纸上的一个圆。
-        borderColor: involved || seed ? '#f59e0b' : ink.surface,
-        borderWidth: involved ? 2.5 : (seed ? 2 : 1.5),
+        // 高亮（选中步 / 种子）的金边优先于组色：那是「当前在看什么」，比分组更临时也更要紧。
+        borderColor: focusesMerge ? tokenColor('violet')
+          : involved || seed ? '#f59e0b'
+            : (cIdx >= 0 ? clusterColor(cIdx) : ink.surface),
+        borderWidth: focusesMerge ? 3 : (involved ? 2.5 : (seed ? 2 : (cIdx >= 0 ? 2.5 : 1.5))),
+        // 归一候选画**虚线描边**：与串并案的实线组色叠在一起也不混淆（那是两回事）。
+        borderType: mine_m.length ? 'dashed' : 'solid',
         shadowBlur: dim ? 0 : 10,
-        shadowColor: ink.shadow,
+        shadowColor: focusesMerge ? tokenColor('violet') : ink.shadow,
         shadowOffsetY: 2,
       },
       label: {
@@ -275,7 +371,11 @@ export function buildGraphOption({
         // 字底光晕 = 留白，线和点穿过文字时也读得清（⛔ 实心标签块：120 点上会糊成一墙）。
         textBorderColor: ink.halo,
         textBorderWidth: 2.5,
-        formatter: () => shortLabel(name),
+        // 标签徽标另起一行、小一号字：读得出「这个点被标了什么」，又不压住点本身。
+        formatter: () => (mine.length
+          ? shortLabel(name) + '\n{lg|' + mine.map(l => l.label).join('·') + '}'
+          : shortLabel(name)),
+        ...(mine.length ? { rich: { lg: badgeRich } } : {}),
       },
     }
   })
@@ -396,7 +496,7 @@ export function buildGraphOption({
     }
   }
 
-  const { nodeTip, edgeTip } = makeTips(lg)
+  const { nodeTip, edgeTip } = makeTips(lg, clusterOf, mergeOf)
   const option = {
     tooltip: {
       confine: true,
