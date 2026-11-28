@@ -348,16 +348,16 @@ def merge_pack(base: DomainPack, *, nodes=(), edges=(), pack_id: str = "",
         version=version or base.version)
 
 
-def resolve_pack_id(tenant_id: str | None) -> str:
-    """生效包 id：**租户覆盖 → 平台默认 → 默认包**。
+def tenant_pack_override(tenant_id: str | None) -> str:
+    """库里**显式**配的领域包 id；没配 / 读失败 ⇒ `""`。
 
-    ⚠️ 读失败一律回落平台默认（研判图谱不该因为元库抖动就换一套口径）。
+    🔴 与 `resolve_pack_id` 的差别正是「**没配**」与「显式配成默认包」：后者是
+    管理员创建空间时选过行业，研判入口要据此**直接进壳**；前者该看行业选择页。
+    两者都返回 `public-security` 的话，boot.js 只能猜 —— 猜错的方向是把一个
+    从没选过行业的空间当成公安空间，人再也找不到换行业的地方。
     """
-    from ..config import settings
-
-    platform_id = str(getattr(settings, "entity_graph_pack", "") or "").strip()
     if not tenant_id:
-        return platform_id or DEFAULT_PACK.pack_id
+        return ""
     try:
         from ..models.base import get_meta_session
         from ..models.core import Tenant as TenantModel
@@ -371,14 +371,68 @@ def resolve_pack_id(tenant_id: str | None) -> str:
             session.close()
         block = cfg.get("entity_graph")
         if isinstance(block, dict):
-            tenant_id_ = str(block.get("pack") or "").strip()
-            if tenant_id_:
-                return tenant_id_
-    except Exception as e:  # noqa: BLE001 —— 配置读不到按平台默认继续
-        logger.warning("研判图谱：读租户领域包配置失败，回落平台默认（tenant=%s）：%s",
-                       tenant_id, e)
+            return str(block.get("pack") or "").strip()
+    except Exception as e:  # noqa: BLE001 —— 配置读不到按"没配"处理
+        logger.warning("研判图谱：读租户领域包配置失败（tenant=%s）：%s", tenant_id, e)
+    return ""
+
+
+def resolve_pack_id(tenant_id: str | None) -> str:
+    """生效包 id：**租户覆盖 → 平台默认 → 默认包**。
+
+    ⚠️ 读失败一律回落平台默认（研判图谱不该因为元库抖动就换一套口径）。
+    """
+    from ..config import settings
+
+    platform_id = str(getattr(settings, "entity_graph_pack", "") or "").strip()
+    if not tenant_id:
+        return platform_id or DEFAULT_PACK.pack_id
+    pid = tenant_pack_override(tenant_id)
+    if pid:
+        return pid
     return platform_id or DEFAULT_PACK.pack_id
 
 
 def resolve_pack(tenant_id: str | None) -> DomainPack:
     return get_pack(resolve_pack_id(tenant_id))
+
+
+def set_tenant_pack(tenant_id: str, pack_id: str) -> str:
+    """写 `Tenant.config["entity_graph"]["pack"]`（**读-改-写**）。
+
+    🔴 只动这一个子键：`config` 里还住着数据源、采集等一堆内容，整块替换
+    （`row.config = {"entity_graph": ...}`）会把它们静默抹掉 —— 症状是「改了行业，
+    数据源没了」，而接口照样 200。
+    🔴 `""` = **删除覆盖**（回落平台默认），⛔ 不是写入空串：空串会让
+    `resolve_pack_id` 与 `tenant_pack_override` 对同一个库状态给出两种解释。
+    """
+    pid = str(pack_id or "").strip()
+    from ..models.base import get_meta_session
+    from ..models.core import Tenant as TenantModel
+
+    session = get_meta_session()
+    try:
+        row = session.query(TenantModel).filter(
+            TenantModel.tenant_id == tenant_id).first()
+        if row is None:
+            raise LookupError(f"空间 {tenant_id!r} 不存在")
+        cfg = dict(row.config) if row.config else {}
+        block = dict(cfg.get("entity_graph") or {})
+        if pid:
+            block["pack"] = pid
+        else:
+            block.pop("pack", None)
+        if block:
+            cfg["entity_graph"] = block
+        else:
+            cfg.pop("entity_graph", None)
+        # 🔴 必须整体赋值：JSON 列的原地修改不被 SQLAlchemy 跟踪（= 静默不落库）
+        row.config = cfg
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+    logger.info("研判图谱：租户领域包已写入 tenant=%s pack=%r", tenant_id, pid)
+    return pid

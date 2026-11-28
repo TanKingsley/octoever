@@ -441,8 +441,12 @@ assert(warnChipBad.length === 0,
 
 const explicitTrans = (css.match(
   /transition:color \.15s,background \.15s,border-color \.15s,box-shadow \.15s,opacity \.15s,transform \.15s/g) || []).length
-assert(!/transition:all/.test(css) && explicitTrans >= 8,
-  'Ⓟ34 全文件 **0 条 `transition:all`**（8 条已显式列出 color / background / border-color / '
+/* ⚠️ 门槛从 `>= 8` 收到 `>= 7`（2026-11-26）：`.sidebar-fold-btn` 那条改版时**只留下
+   `transition:color`** —— 它的悬停底色挪到了子元素那枚幽灵钮上（`.sidebar-fold-icon`，
+   自己列 `transform / background / color`）。这里改的是**抄数**，不是判据：
+   `transition:all` 仍然是零容忍，`.tk-btn` 的变异（P25）也原样钉着。 */
+assert(!/transition:all/.test(css) && explicitTrans >= 7,
+  'Ⓟ34 全文件 **0 条 `transition:all`**（7 条已显式列出 color / background / border-color / '
   + 'box-shadow / opacity / transform）—— `all` 会把宽高/边距一并动画，看起来像文字在跳；'
   + '而且多一行布局属性就悄悄开始动，没人会发现')
 

@@ -5,8 +5,8 @@ Utility tables — audit log, favorites, shares, boards, approvals, docs, annota
 import logging
 from datetime import datetime
 
-from sqlalchemy import (Boolean, DateTime, ForeignKey, Integer, JSON, String,
-                        Text, UniqueConstraint)
+from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Index, Integer,
+                        JSON, String, Text, UniqueConstraint)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -149,6 +149,19 @@ class EntityGraphRun(Base):
     datasource_id: Mapped[str] = mapped_column(String(64), default="")
     db_name: Mapped[str] = mapped_column(String(128), default="")
     pack_id: Mapped[str] = mapped_column(String(64), default="")
+    #: 写入这条台账时**生效的领域包版本**（驾驶舱按版本分组用；空串 = 老行/未解析）。
+    pack_version: Mapped[str] = mapped_column(String(32), default="")
+    #: 🆕 预警流三态：这次运行**有没有真的判标签**（`done.labels.evaluated`）。
+    #: 🔴 **可空**：老行没有这个信息 ⇒ `NULL` = 未知，⛔ 当成 `False`
+    #:    （那会把「升级前的运行」读成「没判标签」）。读面见 `inv_alert_store`。
+    labels_evaluated: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, default=None)
+    #: 没判标签的原因（`done.labels.skipped[].reason`，多条用「；」拼，截 200）。
+    labels_reason: Mapped[str] = mapped_column(String(200), default="")
+    #: 🆕 A9 来源：`manual`（人点的 / 对话里调的）/ `schedule`（定时计划）。
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")
+    #: 🆕 A9 计划 id（手工运行 = 空串）。每日上限按它数今天的台账行。
+    plan_id: Mapped[str] = mapped_column(String(32), default="", index=True)
     #: 终止分支（`complete` / `max_steps` / `budget` / `model_error` …）。
     termination: Mapped[str] = mapped_column(String(32), default="")
     termination_message: Mapped[str] = mapped_column(String(255), default="")
@@ -172,6 +185,137 @@ class EntityGraphRun(Base):
     steps_summary: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime, default=None, index=True)
+
+
+class EntityGraphClusterDecision(Base):
+    """🆕 2026-11-22 串并案处置（专题屏）—— 人工「确认并案 / 排除」的留痕。
+
+    🔴 **不落图**：这里只记「哪个簇、谁、判了什么」；簇本身每次运行由 E6 重算。
+    🔴 簇 id = `sha1(成员节点 id 排序)`（`entity_graph/cluster.py::_cluster_id`）⇒
+       成员集合不变时跨次运行 id 稳定，上一轮的处置下一轮还能对上。
+    🔴 唯一键 `(tenant_id, cluster_id)`：同簇覆盖；「转待核」= 删行（⛔ 不写 pending）。
+    """
+
+    __tablename__ = "entity_graph_cluster_decisions"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "cluster_id",
+                         name="uq_eg_cluster_dec_tenant_cluster"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    cluster_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    #: `confirmed`（确认并案）| `excluded`（排除）—— 只有这两档。
+    decision: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    username: Mapped[str] = mapped_column(String(64), default="")
+    note: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class InvAlert(Base):
+    """🆕 2026-11-29 研判**业务预警**（总览「实时预警流」的一行）。
+
+    🔴 **不是**平台告警（`models/alerts.py` 那套是通知投递流水：规则/渠道/历史）。
+    这里一行 = 一个「仍被命中」的业务对象（号码 / 账户 / 并案簇），按
+    `(tenant_id, dedupe_key)` 去重：重复命中只加 `hits` 与 `last_seen_at`，⛔ 不新建行。
+
+    🔴 **没有等级列**：标签规则是单档（`entity_graph/labels.py`：`value >= threshold`
+    才命中，⛔ 不分高/中/低）。界面上 ⛔ 编红/黄/绿三档 —— 那是假的严重度。
+
+    🔴 关闭只由三件事触发：用户 ack、保留期清理、人工把簇排除后**写入跳过**
+    （已有行不自动改状态：系统不替人下结论）。**⛔ 不因「本次图里没有这个节点」而关闭**。
+    """
+
+    __tablename__ = "inv_alerts"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "dedupe_key", name="uq_inv_alerts_dedupe"),
+        Index("ix_inv_alerts_feed", "tenant_id", "status", "last_seen_at"),
+        Index("ix_inv_alerts_entity", "tenant_id", "entity_id"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    #: `label`（标签命中）| `cluster`（串并簇）。⛔ 不放失败归因（那是运维口径）。
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    #: 规则 key（`high_freq_call` …）或 `cluster`。
+    category: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    #: 写入时的中文名（规则改名后老行不漂）。
+    category_label: Mapped[str] = mapped_column(String(64), default="")
+    title: Mapped[str] = mapped_column(String(200), default="")
+    entity_type: Mapped[str] = mapped_column(String(32), default="")
+    #: 号码 / 卡号（簇为空串）。载荷含业务值 ⇒ 读面闸门 ≥ analyst。
+    entity_value: Mapped[str] = mapped_column(String(128), default="")
+    #: 节点 id（`account:6220…`；簇为 `cluster:<sha1>`）—— 可回跳图谱。
+    entity_id: Mapped[str] = mapped_column(String(192), default="")
+    #: 簇成员 JSON（≤16 个），label 源为 NULL。
+    members: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    member_count: Mapped[int] = mapped_column(Integer, default=0)
+    #: 命中值 / 阈值。簇无值 ⇒ **NULL**（⛔ 写 0：0 是一个真实的数）。
+    value: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
+    threshold: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
+    unit: Mapped[str] = mapped_column(String(16), default="")
+    #: sha1(tenant|source|category|entity_id) —— 实体级去重，⛔ 不含运行 id
+    #: （否则每次重跑都变成新预警）。
+    dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    hits: Mapped[int] = mapped_column(Integer, default=1)
+    #: `open` | `ack`（确认后默认流里不再显示；后续命中只更新 hits/last_seen）。
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    acked_by: Mapped[str] = mapped_column(String(64), default="")
+    acked_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    run_id: Mapped[str] = mapped_column(String(32), default="")
+    plan_id: Mapped[str] = mapped_column(String(32), default="")
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class InvAlertHit(Base):
+    """一次触发一条 —— 回答「这条预警为什么现在弹」。
+
+    只存哪次运行、值/阈值/时间；⛔ 不存 SQL、行样本、模型原文。
+    """
+
+    __tablename__ = "inv_alert_hits"
+    __table_args__ = (
+        Index("ix_inv_alert_hits_alert", "tenant_id", "alert_id", "fired_at"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    alert_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    run_id: Mapped[str] = mapped_column(String(32), default="")
+    plan_id: Mapped[str] = mapped_column(String(32), default="")
+    source: Mapped[str] = mapped_column(String(16), default="")
+    value: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
+    threshold: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
+    fired_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class InvDsProbe(Base):
+    """🆕 数据源探测流水（总览「数据源接入」卡的 24h 可用率 / p50 延迟）。
+
+    🔴 旁路遥测：写入 fail-soft，⛔ 不许影响心跳循环。
+    🔴 只存 ok/延迟/错误文案 —— ⛔ 主机、账号、库名（凭据面在超管）。
+    """
+
+    __tablename__ = "inv_ds_probes"
+    __table_args__ = (
+        Index("ix_inv_ds_probes_ds", "tenant_id", "datasource_id", "checked_at"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    datasource_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    ok: Mapped[bool] = mapped_column(Boolean, default=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(String(200), default="")
 
 
 class Board(Base):
@@ -483,6 +627,152 @@ def ensure_entity_graph_runs_table(engine) -> bool:
         return False
     EntityGraphRun.__table__.create(engine)
     logger.info("🧾 entity_graph_runs 表已创建（幂等兜底：研判运行台账）")
+    return True
+
+
+def ensure_entity_graph_run_pack_version_column(engine) -> bool:
+    """给已有 `entity_graph_runs` 补 `pack_version` 列（幂等，跨 SQLite/MySQL）。
+
+    🔴 只加列的兜底腿：`create_all` 不碰已有表，线上元库又常常停在旧 alembic 版本
+    ⇒ 不加这一腿，重启后读 `pack_version` 会当场 500（总览与驾驶舱一起挂）。
+    迁移 `a4c8e2f6b9d1` 是另一条腿；老行的值保持空串（前端显示「—」，⛔ 不编一个版本）。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    if "entity_graph_runs" not in inspector.get_table_names():
+        return False
+    existing = {c["name"] for c in inspector.get_columns("entity_graph_runs")}
+    if "pack_version" in existing:
+        return False
+    with engine.connect() as conn:
+        conn.execute(sa_text(
+            "ALTER TABLE entity_graph_runs "
+            "ADD COLUMN pack_version VARCHAR(32) NOT NULL DEFAULT ''"))
+    logger.info("🧾 entity_graph_runs.pack_version 列已补（幂等兜底：驾驶舱按版本分组）")
+    return True
+
+
+def ensure_entity_graph_run_trigger_columns(engine) -> bool:
+    """给已有 `entity_graph_runs` 补 `trigger` / `plan_id` 列（幂等，跨 SQLite/MySQL）。
+
+    🔴 **两列同进同出**：`count_since` 只查 `plan_id`、驾驶舱分组只读 `trigger`，
+    少一列 ⇒ 定时计划的每日上限永远数到 0（计划可以无限跑）或总览分组当场 500。
+    迁移 `b7d9e1c3a5f2` 是另一条腿；老行按默认值算「手工」，语义上是对的
+    （A9 之前不存在自动运行）。
+
+    ⚠️ `trigger` 是 MySQL 保留字 ⇒ 裸 SQL 里必须反引号（ORM 路径会自动转义）。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    if "entity_graph_runs" not in inspector.get_table_names():
+        return False
+    existing = {c["name"] for c in inspector.get_columns("entity_graph_runs")}
+    pending = [name for name in ("trigger", "plan_id") if name not in existing]
+    if not pending:
+        return False
+    with engine.connect() as conn:
+        if "trigger" in pending:
+            conn.execute(sa_text(
+                "ALTER TABLE entity_graph_runs "
+                "ADD COLUMN `trigger` VARCHAR(16) NOT NULL DEFAULT 'manual'"))
+        if "plan_id" in pending:
+            conn.execute(sa_text(
+                "ALTER TABLE entity_graph_runs "
+                "ADD COLUMN plan_id VARCHAR(32) NOT NULL DEFAULT ''"))
+            conn.execute(sa_text(
+                "CREATE INDEX ix_entity_graph_runs_plan_id "
+                "ON entity_graph_runs (plan_id)"))
+    logger.info("🧾 entity_graph_runs.trigger / plan_id 列已补（幂等兜底：定时计划）")
+    return True
+
+
+def ensure_entity_graph_run_labels_columns(engine) -> bool:
+    """给已有 `entity_graph_runs` 补 `labels_evaluated` / `labels_reason`（幂等）。
+
+    🔴 预警流读面靠它回答「最近一次运行到底判没判标签」：
+    缺列 ⇒ 重启后总览读台账当场 `AttributeError`（500），
+    或把「没判」与「0 命中」混成同一档（界面读成「没有预警 = 平安」）。
+    老行两列留 `NULL` / 空串 = 未知，⛔ 回填成 `False`。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    if "entity_graph_runs" not in inspector.get_table_names():
+        return False
+    existing = {c["name"] for c in inspector.get_columns("entity_graph_runs")}
+    pending = [n for n in ("labels_evaluated", "labels_reason") if n not in existing]
+    if not pending:
+        return False
+    with engine.connect() as conn:
+        if "labels_evaluated" in pending:
+            conn.execute(sa_text(
+                "ALTER TABLE entity_graph_runs ADD COLUMN labels_evaluated BOOLEAN"))
+        if "labels_reason" in pending:
+            conn.execute(sa_text(
+                "ALTER TABLE entity_graph_runs "
+                "ADD COLUMN labels_reason VARCHAR(200) NOT NULL DEFAULT ''"))
+    logger.info("🧾 entity_graph_runs.labels_evaluated / labels_reason 列已补"
+                "（幂等兜底：预警流三态）")
+    return True
+
+
+def ensure_inv_alerts_table(engine) -> bool:
+    """缺 `inv_alerts` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    🔴 元库有 `alembic_version` ⇒ `create_all` 跳过 ⇒ 生产只有这条腿能建表。
+    缺表时写预警是 fail-soft（研判照跑），但预警流**永远是空的**、只有日志里的 1146
+    ⇒ 比报错更难查。迁移 `c2d4e6f8a0b1` 是另一条腿。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "inv_alerts" in inspector.get_table_names():
+        return False
+    InvAlert.__table__.create(engine)
+    logger.info("🚨 inv_alerts 表已创建（幂等兜底：研判预警流）")
+    return True
+
+
+def ensure_inv_alert_hits_table(engine) -> bool:
+    """缺 `inv_alert_hits` 表时建表（幂等）—— 缺它只丢「为什么现在弹」的明细。"""
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "inv_alert_hits" in inspector.get_table_names():
+        return False
+    InvAlertHit.__table__.create(engine)
+    logger.info("🚨 inv_alert_hits 表已创建（幂等兜底：预警触发明细）")
+    return True
+
+
+def ensure_inv_ds_probes_table(engine) -> bool:
+    """缺 `inv_ds_probes` 表时建表（幂等）—— 缺它只是没有 24h 可用率（读面给 `null`）。"""
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "inv_ds_probes" in inspector.get_table_names():
+        return False
+    InvDsProbe.__table__.create(engine)
+    logger.info("🩺 inv_ds_probes 表已创建（幂等兜底：数据源探测流水）")
+    return True
+
+
+def ensure_entity_graph_cluster_decisions_table(engine) -> bool:
+    """缺 `entity_graph_cluster_decisions` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    🔴 同 `entity_graph_merges`：元库有 `alembic_version` ⇒ `create_all` 跳过。
+    缺表时**不会**当场 500（读路径可降级），但点「确认并案」会 500、
+    而串并案屏永远显示「未处置」—— 迁移 `e6a1c3d5f7b9` 是另一条腿。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "entity_graph_cluster_decisions" in inspector.get_table_names():
+        return False
+    EntityGraphClusterDecision.__table__.create(engine)
+    logger.info("🧩 entity_graph_cluster_decisions 表已创建（幂等兜底：串并案处置）")
     return True
 
 

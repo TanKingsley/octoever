@@ -80,6 +80,32 @@ const sessionPy = stripPy(read(SESS, REPO))
 // 🆕 E8：运行台账（统计 + 步骤摘要；结果图不落库）。
 const RUNSTORE = 'src/octoever/utils/entity_graph_run_store.py'
 const runsPy = stripPy(read(RUNSTORE, REPO))
+// 🆕 研判产品壳（三条缝的第一步）：独立端点前缀 / 独立前端目录 / 成本标签可分离。
+const INVROUTE = 'src/octoever/api/routes_investigation.py'
+const INVVIEW = 'src/views/investigation/OverviewView.vue'
+const COSTSTORE = 'src/octoever/cost/store.py'
+const invRoutePy = stripPy(read(INVROUTE, REPO))
+const invViewRaw = read(INVVIEW)
+const invView = stripJs(invViewRaw)
+// 🆕 串并案专题屏（批 1）：只读本会话的簇 + 决策落库（不落图）。
+const CLVIEW = 'src/views/investigation/ClustersView.vue'
+const clView = stripJs(read(CLVIEW))
+// 🆕 研判驾驶舱（批 2）：窗口内聚合（趋势 / 归因 / 分位 / 领域包）。
+const CKVIEW = 'src/views/investigation/CockpitView.vue'
+const ckViewRaw = read(CKVIEW)
+const ckView = stripJs(ckViewRaw)
+// 🆕 资金链专题屏（批 3）：本会话的边 ⇒ 流向 / 过账 / 两跳链条。
+const FINVIEW = 'src/views/investigation/FinanceView.vue'
+const finViewRaw = read(FINVIEW)
+const finView = stripJs(finViewRaw)
+// 🆕 A9：自动研判计划（cron + 试跑）。计划存 `Tenant.config`，⛔ 新表。
+const PLANVIEW = 'src/views/investigation/PlansView.vue'
+const planViewRaw = read(PLANVIEW)
+const planView = stripJs(planViewRaw)
+const storeJs = stripJs(read('src/stores/app.js'))
+const chartJs = stripJs(read('src/lib/chart.js'))
+const basePy = stripPy(read('src/octoever/models/base.py', REPO))
+const costStorePy = stripPy(read(COSTSTORE, REPO))
 const promptPy = stripPy(read(PROMPT, REPO))
 const briefPy = stripPy(read('src/octoever/entity_graph/brief.py', REPO))
 const customPy = stripPy(read(CUSTOM, REPO))
@@ -144,6 +170,20 @@ assert(/"legend": vocab\.legend\(\)/.test(runner),
   '🔴 `runner` 把 `vocab.legend()` 放进 `query_started` —— 前端⛔ 抄第二份 kind 清单')
 assert(/if \(d\.legend\) legend\.value = d\.legend/.test(gv),
   '🔴 `GraphView` 从 `query_started.legend` 取图例')
+// 🔴 开屏也要有图例（2026-11-23 浏览器验证实测：类型下拉在第一次跑完之前是**空的**，
+//    界面写着"可空"其实是"没有可选项"，且不报错）。
+assert(/@router\.get\("\/legend", dependencies=_GATE\)/.test(routePy)
+  && /token = vocab\.set_pack\(session\.pack_for\(tenant_id\)\)/.test(routePy)
+  && /vocab\.reset_pack\(token\)/.test(routePy),
+  '🔴 图例有一个开屏端点 `/entity-graph/legend`，且按**本空间生效的领域包**取（⛔ 各取各的）')
+// 🔴 归一**幂等**：图上回填的节点 id（`suspect:1`）再归一一次必须原样 ——
+//    否则变成 `suspect:suspect:1`，起点是个不存在的实体，跑出空图且零报错。
+assert(/if nt\.id_prefix and s\.startswith\(nt\.id_prefix\):/.test(vocab),
+  '🔴 `normalize_id` 幂等：先剥本类型前缀（⛔ `suspect:suspect:1`）')
+assert(/await fetch\('\/api\/v1\/entity-graph\/legend', \{ credentials: 'include' \}\)/.test(gv)
+  && /onMounted\(loadLegend\)/.test(gv)
+  && /Array\.isArray\(j\.nodes\) && j\.nodes\.length/.test(gv),
+  '🔴 研判图谱开屏先取一次图例；取不到就保持空（⛔ 拿空表盖掉已有图例）')
 
 /* ── 案件类型是独立节点（2026-11-15：实测被画成「类型—受害人」两两连线）────
    🔴 类型名被写进 `case` ⇒ 多起案件合并成一个假案件，图看着正常、语义全错。
@@ -503,7 +543,9 @@ assert(/function provText\(prov\)/.test(egOpt) && /'（行 ' \+ shown/.test(egOp
   && /来源：' \+ esc\(notes\)/.test(egOpt),
   '🔴 悬浮提示的「来源」必须写出具体行（`#3（行 13600010001）`），⛔ 只报步号')
 assert(/pickedRefs\.value = prov\.map\(x => \(\{ step_id: Number\(x\.step_id\) \|\| 0, row_ref: x\.row_ref \}\)\)/.test(gv)
-  && /onGraphPick[\s\S]{0,900}?drawer\.value = first/.test(gv),
+  // ⚠️ 窗口 900→2000：A8 在 `onGraphPick` 开头插了「已选实体 / 路径模式」两支（2026-11-22），
+  //    判据仍是「点图最终把详情开到来源步」，⛔ 别因为中间多了几行就把这条删掉。
+  && /onGraphPick[\s\S]{0,2000}?drawer\.value = first/.test(gv),
   '🔴 点图上节点/边 ⇒ 详情直接开到来源步，并把 `row_ref` 带过去（⛔ 点了图却不开详情）')
 assert(/v-if="pickedRefsForStep\.length"[\s\S]{0,400}?eg-refchip/.test(gv)
   && /:class="\{ 'eg-hitrow': isPickedRow\(drawerRow\.step_id, i, r\) \}"/.test(gv)
@@ -977,6 +1019,124 @@ const MUTATIONS = [
     [["        {{ runsEnabled ? '还没有运行记录' : '运行台账已关闭（平台配置）' }}",
       "        {{ '还没有运行记录' }}"]],
     '运行台账要画出来'],
+  ['M114 研判总览越界 import 对话屏（缝 2 焊死）',
+    'src/views/investigation/OverviewView.vue',
+    [["import { Icons } from '../../components/icons.js'",
+      "import { Icons } from '../ChatView.vue'"]],
+    '研判总览要能画出来'],
+  ['M115 台账领域包 id 读错字段（列永远空串）', '../src/octoever/entity_graph/session.py',
+    [['getattr(pack, "pack_id", "")', 'getattr(pack, "id", "")']],
+    '研判总览后端缝'],
+  // 🔴 空态那颗按钮是**唯一的出路**：tab 键写错 ⇒ 点了什么都不发生、也不报错。
+  //    所以键必须逐字钉住（不是「有个按钮」就行）。
+  ['M116 空态「去研判图谱」按钮点不动（tab 键拼错）', 'src/views/investigation/OverviewView.vue',
+    [["@click=\"app.activeTab = 'graph'\"", "@click=\"app.activeTab = 'grpah'\""]],
+    '研判总览要能画出来'],
+  // 串并案（批 1）三个静默失效面：tab 键拼错 ⇒ 点了没反应；
+  // 转待核走 POST ⇒ 永远删不掉（只覆盖成 confirmed/excluded 之外的非法值或 400）；
+  // 两种空态合并 ⇒ 把「没跑过」说成「没有簇」。
+  ['M117 串并案 tab 键拼错（点了还是空白）', 'src/App.vue',
+    [["key: 'clusters'", "key: 'cluster'"]],
+    '串并案要能处置'],
+  ['M118 转待核用 POST 而不是 DELETE（永远删不掉）', 'src/views/investigation/ClustersView.vue',
+    [["{ method: 'DELETE' }", "{ method: 'POST' }"]],
+    '串并案要能处置'],
+  ['M119 没跑过与没簇合并（把"没查"说成"没有"）', 'src/views/investigation/ClustersView.vue',
+    [['这次没有跨案共享的实体组', '还没有可看的簇']],
+    '串并案要能处置'],
+  // 驾驶舱（批 2）三个静默失效面：成功运行混进归因 / 空窗口画一排 0 的砖 /
+  // 端点读全平台台账。三者都**不报错**，画出来还像模像样。
+  ['M120 成功运行被算进失败归因（每个 run 都「归不了因」）',
+    '../src/octoever/api/routes_investigation.py',
+    [['    failed = [r for r in rows if (r.get("primary_cause") or "")]',
+      '    failed = rows']],
+    '驾驶舱要能算对'],
+  ['M121 空窗口也画一排 0 的砖（把"没跑"说成"失败 0 次"）',
+    'src/views/investigation/CockpitView.vue',
+    [['v-else-if="sample === 0"', 'v-else-if="false"']],
+    '驾驶舱要能画出来'],
+  ['M122 驾驶舱读全平台台账（别人的失败率画成自己的）',
+    '../src/octoever/api/routes_investigation.py',
+    [['    tenant_id = get_tenant(request)\n    days = max(1, min(int(days or 30), 365))',
+      '    tenant_id = ""\n    days = max(1, min(int(days or 30), 365))']],
+    '驾驶舱要能算对'],
+  // 资金链（批 3）三个静默失效面：缺金额当 0 / 两种空态合并 / 重跑不清旧边。
+  ['M123 缺金额的边当 0 元（总额与过账凭空出现）',
+    'src/views/investigation/FinanceView.vue',
+    [['return Number.isFinite(n) ? n : null', 'return Number.isFinite(n) ? n : 0']],
+    '资金链要能算对'],
+  ['M124「没有资金边」与「有边没金额」合并（把不知道说成没有）',
+    'src/views/investigation/FinanceView.vue',
+    [['v-else-if="!flowEdges.length"', 'v-else-if="!moneyEdges.length"']],
+    '资金链要能画出来'],
+  ['M125 换一次运行不清空旧边（上一轮资金链画在新问题上）',
+    'src/views/GraphView.vue',
+    [['  app.graphNodesById = {}\n  app.graphEdges = []', '  app.graphNodesById = {}']],
+    '资金链要能算对'],
+  // A8 交互（2026-11-22）三个静默失效面：拿名字当种子取 / 路径按方向搜 / 换图不清旧路径。
+  ['M126「从节点继续」拿实体名字当种子值（查出一张空图且不报错）',
+    'src/views/GraphView.vue',
+    [['seeds.value = [{ type: n.type, id: n.id }]', 'seeds.value = [{ type: n.type, id: n.label }]']],
+    '从节点继续只预填'],
+  ['M127 路径按有向边搜（A→B 反着走判成不连通）',
+    'src/views/GraphView.vue',
+    [['    adj.get(e.target).push({ to: e.source, e })\n', '']],
+    '当前图内路径'],
+  ['M128 换一次运行不清旧路径（上一张图的路径画在新图上）',
+    'src/views/GraphView.vue',
+    [['  focusNode.value = null\n  pathPicks.value = []\n  lastResultId = 0',
+      '  focusNode.value = null\n  lastResultId = 0']],
+    '当前图内路径'],
+  // 🔴 A2 时间维度（2026-11-22）：三个都不报错，只是「看起来正常」。
+  ['M129 没时间的边被当成窗外（未知说成没有）',
+    'src/lib/entity-graph-option.js',
+    [['if (!sp) { timeStats.untimed++; continue }',
+      'if (!sp) { timeStats.outside++; continue }']],
+    '时间窗外只变暗'],
+  ['M130 时间窗只算统计、不改透明度（窗形同虚设）',
+    'src/lib/entity-graph-option.js',
+    [['opacity: (dim || outsideTime) ? 0.08 : (e.kind === \'custom\' ? 0.8 : 0.6),',
+      'opacity: dim ? 0.08 : (e.kind === \'custom\' ? 0.8 : 0.6),']],
+    '时间窗外只变暗'],
+  ['M131 换一次运行不清旧时间窗（新图被上一轮窗口静默变暗）',
+    'src/views/GraphView.vue',
+    [["  lastResultId = 0\n  // 🆕 A2：时间窗同理 —— 旧窗口套在新图上，会把新边静默变暗成「窗外」。\n  timeMode.value = false\n  timeLo.value = ''\n  timeHi.value = ''\n  timeStats.value = null",
+      "  lastResultId = 0"]],
+    '时间窗要接上'],
+  // A9 自动研判（2026-11-22）三个静默失效面：误点即毁 / 失败说成成功 / 试跑同步等。
+  ['M132 删除一键就删（误点即毁计划，没有第二次确认）',
+    'src/views/investigation/PlansView.vue',
+    [['  if (armedId.value !== p.id) {', '  if (false) {']],
+    '计划屏的失败面'],
+  ['M133 上次失败显示成「上次成功」（失败被静默粉饰）',
+    'src/views/investigation/PlansView.vue',
+    [["if (p.last_status === 'failed') return '上次失败'",
+      "if (p.last_status === 'failed') return '上次成功'"]],
+    '计划屏的四档状态与默认时刻'],
+  ['M134 试跑端点改回同步等（60s 反代必断，用户再点一次 = 双花）',
+    '../src/octoever/api/routes_investigation.py',
+    [['async def run_plan_now(request: Request, plan_id: str):',
+      'def run_plan_now(request: Request, plan_id: str):']],
+    '计划屏的四档状态与默认时刻'],
+  // A9 之后（2026-11-23 浏览器验证）补的三处「静默」：起点不存在的实体 / 类型下拉空着 / 路径入口藏起来。
+  ['M135 以它为起点把节点 id 当原始值（种子二次归一 ⇒ suspect:suspect:1，起点静默不存在）',
+    'src/views/GraphView.vue',
+    [["  const rawId = n.id.startsWith(prefix) ? n.id.slice(prefix.length) : n.id",
+      '  const rawId = n.id']],
+    '从节点继续只预填'],
+  ['M136 开屏不取图例（类型下拉在第一次跑完之前永远是空的）',
+    'src/views/GraphView.vue',
+    [['onMounted(loadLegend)', 'onMounted(() => {})']],
+    '研判图谱开屏先取一次图例'],
+  ['M137 「路径」钮点下去切了时间窗（钮在操作条、行为接错支）',
+    'src/views/GraphView.vue',
+    [[':class="{ on: pathMode }" @click="togglePathMode"',
+      ':class="{ on: pathMode }" @click="toggleTimeMode"']],
+    '当前图内路径：只在本图、无向'],
+  ['M138 归一不再剥前缀（节点 id 再归一一次就多一层前缀）',
+    '../src/octoever/entity_graph/vocab.py',
+    [['    if nt.id_prefix and s.startswith(nt.id_prefix):', '    if False:']],
+    'normalize_id` 幂等'],
 ]
 
 
@@ -1449,6 +1609,222 @@ assert(/const runsOpen = ref\(false\)/.test(gv)
   && /\.eg-run-state\.bad\{/.test(css)
   && /\.eg-runs-btn\.on\{/.test(css),
   '🔴 运行台账要画出来：入口在顶栏、三态（关了≠没跑过）、步骤摘要可展开、卡底与行底可辨')
+
+/* 🆕 研判产品壳 · 三条缝（第一步：总览 + 独立前缀）。守的静默面：
+   ① 新端点塞回 `routes_agent.py` ⇒ 将来单卖时从 1900 行循环旁一条条摘端点；
+   ② 闸门换了 / 忘了挂 ⇒ 关掉 agent 后总览还能读（或直接 500）；
+   ③ 台账 `pack_id` 读成 `pack.id`（DomainPack 只有 `pack_id`）⇒ 这一列永远空串；
+   ④ 前端新屏越界 import 对话屏 ⇒ 拆 SPA 时变成拆意大利面；
+   ⑤ `enabled=false` 画成「还没有运行记录」/ 未知耗时画成 0 ⇒ 读起来正好相反。 */
+const invImports = (invViewRaw.match(/^import .+$/gm) || [])
+const invImportsOk = invImports.length > 0 && invImports.every(l =>
+  /from '(vue|\.\.\/\.\.\/stores\/app\.js|\.\.\/\.\.\/components\/icons\.js|\.\.\/\.\.\/lib\/[^']+)'$/.test(l))
+assert(/APIRouter\(prefix="\/investigation"/.test(invRoutePy)
+  && /Depends\(require_module\("agent"\)\)/.test(invRoutePy)
+  && /"\/api\/v1\/investigation"/.test(costStorePy)
+  && /getattr\(pack, "pack_id", ""\)/.test(invRoutePy)
+  && /getattr\(pack, "pack_id", ""\)/.test(sessionPy)
+  && /if \(r\.get\("primary_cause"\) or ""\)/.test(invRoutePy)
+  && /"avg_elapsed_ms": \(round\(sum\(elapsed\) \/ len\(elapsed\)\) if elapsed else None\)/.test(invRoutePy),
+  '🔴 研判总览后端缝：独立前缀 + agent 闸门 + 领域包读 `pack_id` + 失败只认 `primary_cause`')
+assert(/defineAsyncComponent\(\(\) => import\('\.\/views\/investigation\/OverviewView\.vue'\)\)/.test(appSrc)
+  && /key: 'investigation'/.test(tabsBody)
+  && /<InvestigationOverview v-if="app\.activeTab === 'investigation'" \/>/.test(appSrc)
+  && /app\.api\('\/api\/v1\/investigation\/overview\?limit=50'\)/.test(invView)
+  && invImportsOk
+  && /运行台账已关闭/.test(invView)
+  && /还没有运行记录/.test(invView)
+  && /avg_elapsed_ms == null/.test(invView)
+  && /app\.activeTab = 'graph'/.test(invView)
+  && /key: 'graph'/.test(tabsBody)
+  && /\.inv-tile\{/.test(css)
+  && /\.inv-state\.bad\{/.test(css),
+  '🔴 研判总览要能画出来：独立目录 + 不越界 import + 三态 + 卡底与行底可辨')
+// 🔴 串并案（批 1）的四条静默失效面：
+//    ① tab 键拼错 ⇒ 点了没反应；② 转待核用 POST 而不是 DELETE ⇒ 永远删不掉；
+//    ③ 「没跑过」与「跑过但没簇」合并成一个空态 ⇒ 把"没查"说成"没有"；
+//    ④ 处置记录读失败画成「待确认」 ⇒ 未知说成未判。
+assert(/defineAsyncComponent\(\(\) => import\('\.\/views\/investigation\/ClustersView\.vue'\)\)/.test(appSrc)
+  && /key: 'clusters'/.test(tabsBody)
+  && /<InvestigationClusters v-if="app\.activeTab === 'clusters'" \/>/.test(appSrc)
+  && /app\.graphClusters/.test(clView)
+  && /\/api\/v1\/investigation\/clusters\/decisions\?cluster_ids=/.test(clView)
+  && /method: 'POST'/.test(clView)
+  && /clusters\/decisions\/' \+ encodeURIComponent\(c\.id\)/.test(clView)
+  && /method: 'DELETE'/.test(clView)
+  && /还没有可看的簇/.test(clView)
+  && /这次没有跨案共享的实体组/.test(clView)
+  && /decOk\.value = false/.test(clView)
+  && /\.cv-card\{/.test(css)
+  && /\.cv-state\.s-confirmed\{/.test(css),
+  '🔴 串并案要能处置：只读本会话的簇 + 决策落库 + 没跑过/没簇两种空态 + 处置读失败≠待确认')
+// 🔴 驾驶舱（批 2）的静默失效面：
+//    ① 未计时行（elapsed_ms=0）混进分位 ⇒ p50 被 0 拉低（未知当 0）；
+//    ② `primary_cause=""` 混进归因 ⇒ 每个成功 run 都被算成「归不了因」；
+//    ③ 端点丢 `get_tenant` ⇒ 读全平台台账，把别人的失败率画成自己的；
+//    ④ 覆盖写不截断 ⇒ 只统计了前 5000 行却说是全窗口。
+const aggBody = (invRoutePy.split('def _cockpit(')[1] || '').split('def cockpit(')[0]
+const cockpitBody = (invRoutePy.split('def cockpit(')[1] || '').split('\n@router')[0]
+const ckImports = (ckViewRaw.match(/^import .+$/gm) || [])
+const ckImportsOk = ckImports.length > 0 && ckImports.every(l =>
+  /from '(vue|\.\.\/\.\.\/stores\/app\.js|\.\.\/\.\.\/components\/icons\.js)'$/.test(l))
+assert(/@router\.get\("\/cockpit", dependencies=_GATE\)/.test(invRoutePy)
+  && /tenant_id = get_tenant\(request\)/.test(cockpitBody)
+  && /rows_since\(tenant_id, since, limit=5000\)/.test(cockpitBody)
+  && /"truncated": bool\(page\["truncated"\]\)/.test(cockpitBody)
+  && /if int\(r\.get\("elapsed_ms"\) or 0\) > 0\]/.test(aggBody)
+  && /failed = \[r for r in rows if \(r\.get\("primary_cause"\) or ""\)\]/.test(aggBody)
+  && /"by_run": dict\(by_run\)/.test(aggBody)
+  && /"by_step": dict\(by_step\)/.test(aggBody)
+  && /"p50_elapsed_ms": _pct\(elapsed, 0\.5\)/.test(aggBody)
+  && /"pack_version": str\(pack_version or ""\)\[:32\]/.test(runsPy)
+  && /"pack_version": row\.pack_version or ""/.test(runsPy)
+  && /pack_version=str\(getattr\(pack, "version", ""\) or ""\)/.test(sessionPy)
+  && /pack_version: Mapped\[str\] = mapped_column\(String\(32\)/.test(utilPy)
+  && /def ensure_entity_graph_run_pack_version_column/.test(utilPy)
+  && /ensure_entity_graph_run_pack_version_column/.test(basePy),
+  '🔴 驾驶舱要能算对：分位剔 0 + 空主因不进归因 + 只读本空间 + 截断如实 + 版本落库')
+assert(/defineAsyncComponent\(\(\) => import\('\.\/views\/investigation\/CockpitView\.vue'\)\)/.test(appSrc)
+  && /key: 'cockpit'/.test(tabsBody)
+  && /<InvestigationCockpit v-if="app\.activeTab === 'cockpit'" \/>/.test(appSrc)
+  && /app\.api\('\/api\/v1\/investigation\/cockpit\?days=' \+ days\.value\)/.test(ckView)
+  && ckImportsOk
+  && /v-else-if="sample === 0"/.test(ckView)
+  && /这个窗口内没有运行记录/.test(ckView)
+  && /读取失败：/.test(ckView)
+  && /没有可归因的失败/.test(ckView)
+  && /fmtMs\(data\.value\?\.summary\?\.p50_elapsed_ms\)/.test(ckView)
+  && /未计时的老行不进样本/.test(ckView)
+  && /\.ck-tile\{/.test(css)
+  && /\.ck-col-fail\{/.test(css)
+  && /\.ck-cause-fill\{/.test(css),
+  '🔴 驾驶舱要能画出来：独立目录 + 不越界 import + 空窗口不画 0 砖 + 失败不清屏 + 柱/条可辨')
+// 🔴 资金链（批 3）的静默失效面：
+//    ① 缺金额的边当 0 元求和 ⇒ 总额凭空变小、过账账户凭空出现；
+//    ② 「没有资金边」与「有边但没金额」合并成一个空态 ⇒ 把「不知道」说成「没有」；
+//    ③ 换一次运行不清空旧边 ⇒ 上一轮的资金链画在新问题上（看着完全正常）。
+const finImports = (finViewRaw.match(/^import .+$/gm) || [])
+const finImportsOk = finImports.length > 0 && finImports.every(l =>
+  /from '(vue|\.\.\/\.\.\/stores\/app\.js|\.\.\/\.\.\/components\/icons\.js)'$/.test(l))
+assert(/const graphEdges = ref\(\[\]\)/.test(storeJs)
+  && /graphNodesById, graphEdges, graphRunInfo/.test(storeJs)
+  && /app\.graphEdges = \(graph\.value\.edges \|\| \[\]\)\.slice\(\)/.test(gv)
+  && /app\.graphEdges = \[\]/.test(gv)
+  && /const FLOW_KINDS = new Set\(\['transfers', 'pays', 'refund'\]\)/.test(finView)
+  && /if \(!st \|\| st\.unit !== UNIT\) return null/.test(finView)
+  && /return Number\.isFinite\(n\) \? n : null/.test(finView)
+  && /a\.in > 0 && a\.out > 0/.test(finView)
+  && /if \(i\.e\.source === o\.e\.target\) continue/.test(finView),
+  '🔴 资金链要能算对：只认三类资金边 + 缺金额不补 0 + 过账须双向 + 回环不算链 + 重跑清旧边')
+assert(/defineAsyncComponent\(\(\) => import\('\.\/views\/investigation\/FinanceView\.vue'\)\)/.test(appSrc)
+  && /key: 'finance'/.test(tabsBody)
+  && /<InvestigationFinance v-if="app\.activeTab === 'finance'" \/>/.test(appSrc)
+  && finImportsOk
+  && /还没有可看的资金关系/.test(finView)
+  && /这次没有资金类关系/.test(finView)
+  && /没有带金额/.test(finView)
+  && /v-else-if="!flowEdges\.length"/.test(finView)
+  && /v-else-if="!moneyEdges\.length"/.test(finView)
+  && /Math\.min\(i\.amt, o\.amt\)/.test(finView)
+  && /\.fin-tile\{/.test(css)
+  && /\.fin-pass-net\.is-out\{/.test(css),
+  '🔴 资金链要能画出来：独立目录 + 不越界 import + 三种空态分开 + 过账净额两档可辨')
+// 🔴 A8 交互（2026-11-22）的两处静默失效面：
+//    ① 「从节点继续」自己顺手开跑 ⇒ 点一下图就花一次模型调用（用户没点「开始研判」）；
+//    ② 路径按**方向**搜 ⇒ A→B 的边上反着找判成"不连通"，而界面只说"没有路径"。
+const continueBody = (gv.split('function continueFromNode(')[1] || '').split('const pathResult = computed')[0]
+assert(/const focusNode = ref\(null\)/.test(gv)
+  && /if \(!n\.id \|\| !n\.type\)/.test(continueBody)
+  && /const prefix = n\.type \+ ':'/.test(continueBody)
+  && /n\.id\.startsWith\(prefix\) \? n\.id\.slice\(prefix\.length\) : n\.id/.test(continueBody)
+  && /seeds\.value = \[\{ type: n\.type, id: rawId \|\| n\.id \}\]/.test(continueBody)
+  && /focusNode\.value = null/.test(continueBody)
+  && !/[^a-zA-Z_$]run\s*\(/.test(continueBody)
+  && /const isNode = data\.id != null && data\.source === undefined/.test(gv)
+  && /_type: n\.type/.test(read('src/lib/entity-graph-option.js'))
+  && /@click="continueFromNode"/.test(gv)
+  && /只预填，⛔ 不自动开跑/.test(gv),
+  '🔴 从节点继续只预填，⛔ 点一下图就花一次模型调用')
+assert(/const pathMode = ref\(false\)/.test(gv)
+  && /const pathPicks = ref\(\[\]\)/.test(gv)
+  && /adj\.get\(e\.target\)\.push\(\{ to: e\.source, e \}\)/.test(gv)
+  && /const prev = new Map\(\[\[a, null\]\]\)/.test(gv)
+  && /这两个点在当前结果图里不连通 —— ⛔ 不代表数据库里没有路径/.test(gv)
+  && /graphHighlightIds\(graphEl\.value, r\.nodes\)/.test(gv)
+  && /graphClearFind, graphHighlightIds, graphPng/.test(gv)
+  && /export function graphHighlightIds/.test(chartJs)
+  && /focusNode\.value = null\n  pathPicks\.value = \[\]\n  lastResultId = 0/.test(gv)
+  && /class="eg-tools"[\s\S]{0,1200}?togglePathMode/.test(gv)
+  && !/class="eg-pickbar"[\s\S]{0,400}?togglePathMode/.test(gv)
+  && /\.eg-pickbar\{/.test(css)
+  && /\.eg-pathnote\{/.test(css),
+  '🔴 当前图内路径：只在本图、无向、找不到≠数据库没有；入口在右上操作条（⛔ 藏在选点浮条里）')
+// 🔴 A2 时间维度（2026-11-22）的三个静默失效面（都**不报错**）：
+//    ① 没有时间的关系被当成「窗外」⇒ 未知说成没有；
+//    ② 窗外的边/点被删 ⇒ 消失的东西没有解释；跨窗被当窗外 ⇒ 把可能有关的掐掉；
+//    ③ 换一次运行不清旧窗口 ⇒ 新图被上一轮的窗口静默变暗。
+const optJs = read('src/lib/entity-graph-option.js')
+assert(/export function graphTimeBounds/.test(optJs)
+  && /export function edgeTimeSpan/.test(optJs)
+  && /const outsideTime = !!\(win && sp && \(sp\.end < win\.lo \|\| sp\.start > win\.hi\)\)/.test(optJs)
+  && /if \(!sp\) \{ timeStats\.untimed\+\+; continue \}/.test(optJs)
+  && /opacity: \(dim \|\| outsideTime\) \? 0\.08/.test(optJs)
+  && /spans\.every\(sp => sp\.end < win\.lo \|\| sp\.start > win\.hi\)/.test(optJs)
+  && /else if \(sp\.start >= win\.lo && sp\.end <= win\.hi\) timeStats\.inside\+\+/.test(optJs),
+  '🔴 时间窗外只变暗⛔删点；无时间的边永不变暗（未知≠没有）；跨窗不算窗外')
+assert(/graphTimeBounds, isSeedNode/.test(gv)
+  && /timeBounds = computed\(\(\) => graphTimeBounds\(graph\.value\)\)/.test(gv)
+  && /只是区间重叠，不代表窗口内确有事件/.test(gv)
+  && /:min="timeMin"/.test(gv)
+  // 🔴 必须锚在 `run()` 的清空块里：`clearTime()` 里也有同一串赋值，
+  //    只匹配那四行 ⇒ 变异「run 不清窗口」照绿（本仓踩过的假绿）。
+  && /pathPicks\.value = \[\]\n  lastResultId = 0\n\n  timeMode\.value = false\n  timeLo\.value = ''\n  timeHi\.value = ''\n  timeStats\.value = null/.test(gv)
+  && /watch\(\[timeMode, timeLo, timeHi\]/.test(gv)
+  && /\.eg-timebar\{/.test(css)
+  && /\.eg-timenote\{/.test(css),
+  '🔴 时间窗要接上：换图必清旧窗、界面写明「只是区间重叠」')
+
+// 🔴 A9 自动研判（2026-11-22）的三个静默失效面：
+//    ① 试跑**同步等**跑完（≤180s）⇒ 反代超时后用户再点一次 = 同一条计划花两次模型钱；
+//    ② 保存失败顺手收起面板 ⇒ 用户填了半天的 cron / 种子全丢，界面只说一句红字；
+//    ③ 每日上限按 tick 数而不是台账数 ⇒ 计划在同一天无限触发（每次都真花钱）。
+const planImports = (planViewRaw.match(/^import .+$/gm) || [])
+const planImportsOk = planImports.length > 0 && planImports.every(l =>
+  /from '(vue|\.\.\/\.\.\/stores\/app\.js|\.\.\/\.\.\/components\/icons\.js)'$/.test(l))
+assert(/defineAsyncComponent\(\(\) => import\('\.\/views\/investigation\/PlansView\.vue'\)\)/.test(appSrc)
+  && /key: 'plans'/.test(tabsBody)
+  && /<InvestigationPlans v-if="app\.activeTab === 'plans'" \/>/.test(appSrc)
+  && planImportsOk
+  && /app\.api\('\/api\/v1\/investigation\/plans'\)/.test(planView)
+  && /app\.api\('\/api\/v1\/investigation\/plans', \{/.test(planView)
+  && /plans\/\$\{p\.id\}\/run/.test(planView)
+  && /plans\/\$\{p\.id\}`, \{ method: 'DELETE' \}\)/.test(planView),
+  '🔴 自动研判屏要接得上：独立目录 + 不越界 import + 独立前缀四个端点')
+assert(/if \(armedId\.value !== p\.id\) \{\n    armedId\.value = p\.id\n    return\n  \}/.test(planView)
+  && /planPayload\(p, \{ enabled: !p\.enabled \}\)/.test(planView)
+  && /j\.started/.test(planView)
+  && /这条计划上一次还在跑/.test(planView)
+  && /formErr\.value = '保存失败：'/.test(planView)
+  && !/formOpen/.test((planView.split("formErr.value = '保存失败：'")[1] || '').split('} finally')[0])
+  && /err\.value = '读取计划失败：'/.test(planView)
+  && !/plans\.value = \[\]/.test((planView.split("err.value = '读取计划失败：'")[1] || '').split('}')[0])
+  && !/JSON\.stringify/.test(planView),
+  '🔴 计划屏的失败面：删除两次点击 · 试跑看 started 而不是等跑完 · 保存失败不收面板 · 读取失败不清屏')
+// 🔴 试跑端点在**服务端**必须是 async 且只 `create_task` —— 前端说「已开始」而服务端在同步等，
+//    两边不一致时用户看不到任何报错，只会觉得"点了没反应又点了一次"。
+const planRunRoute = (stripPy(read(INVROUTE, REPO)).split('def run_plan_now(')[1] || '').split('@router.')[0]
+assert(/async def run_plan_now\(/.test(stripPy(read(INVROUTE, REPO)))
+  && /await get_investigation_scheduler\(tenant_id\)\.run_now\(plan\)/.test(planRunRoute)
+  && /if \(!p\.enabled\) return '已暂停'/.test(planView)
+  && /if \(p\.last_status === 'failed'\) return '上次失败'/.test(planView)
+  && /'30 7 \* \* \*'/.test(planView)
+  && /function cronText\(cron\)/.test(planView)
+  && /\.pl-card\{/.test(css)
+  && /\.pl-state\.ok\{/.test(css)
+  && /\.pl-state\.bad\{/.test(css)
+  && /\.pl-form\{/.test(css)
+  && /\.pl-preset\.on\{/.test(css),
+  '🔴 计划屏的四档状态与默认时刻：已暂停/等待/成功/失败文字可辨 + 默认每天 07:30 + 试跑端点异步')
 
 console.log('研判图谱 P0-4 结构检查')
 // 🔴 行首必须是**两个空格**再上标记：`run_all.js::ASSERT_LINE` 按这个形状数断言，

@@ -34,9 +34,11 @@ from typing import Any
 
 __all__ = [
     "count_for_tenant",
+    "count_since",
     "purge_expired",
     "recent",
     "record",
+    "rows_since",
     "summarize_done",
 ]
 
@@ -98,6 +100,13 @@ def summarize_done(done: dict, *, keep_sql: bool = False) -> dict:
     summary = [summarize_step(s, keep_sql=keep_sql) for s in steps[:MAX_SUMMARY_STEPS]]
     buckets = done.get("failure_buckets") or {}
     counts = {k: int(v or 0) for k, v in (buckets.get("counts") or {}).items()}
+    # 🆕 预警流三态：`labels` 块**有没有真的判**。`evaluated=False` 时把原因留下，
+    # 读面据此显示「最近一次没判标签」，⛔ 不把 0 命中画成平安。
+    labels_block = done.get("labels") or {}
+    labels_evaluated = bool(labels_block.get("evaluated"))
+    labels_reason = "；".join(
+        str(s.get("reason") or "") for s in (labels_block.get("skipped") or [])
+        if str(s.get("reason") or ""))[:200]
     return {
         "termination": str((done.get("termination") or {}).get("reason") or "")[:32],
         "termination_message": str(
@@ -119,6 +128,9 @@ def summarize_done(done: dict, *, keep_sql: bool = False) -> dict:
         "truncated": bool(done.get("truncated")),
         "prompt_version": str(done.get("prompt_version") or "")[:16],
         "steps_summary": json.dumps(summary, ensure_ascii=False),
+        # 🆕 预警流三态（列可空：老行没有这个信息 ⇒ NULL = 未知，⛔ 回填 False）。
+        "labels_evaluated": labels_evaluated,
+        "labels_reason": labels_reason,
     }
 
 
@@ -155,7 +167,9 @@ def purge_expired(tenant_id: str, *, days: int | None = None) -> int:
 
 def record(*, tenant_id: str, username: str = "", run_id: str = "",
            request_id: str = "", question: str = "", datasource_id: str = "",
-           db_name: str = "", pack_id: str = "", done: dict | None = None,
+           db_name: str = "", pack_id: str = "", pack_version: str = "",
+           trigger: str = "manual", plan_id: str = "",
+           done: dict | None = None,
            created_at: datetime | None = None) -> dict | None:
     """写一条运行台账。**fail-soft**：任何异常只记日志并返回 `None`。
 
@@ -180,6 +194,11 @@ def record(*, tenant_id: str, username: str = "", run_id: str = "",
             "datasource_id": str(datasource_id or "")[:64],
             "db_name": str(db_name or "")[:128],
             "pack_id": str(pack_id or "")[:64],
+            "pack_version": str(pack_version or "")[:32],
+            # 🆕 A9：来源三态口径 `manual` / `schedule`；空串回落 `manual`
+            # （⛔ 空串会让驾驶舱的"自动 vs 手工"分组多出一个无名档）。
+            "trigger": (str(trigger or "manual").strip() or "manual")[:16],
+            "plan_id": str(plan_id or "")[:32],
             "created_at": created_at or datetime.now(),  # noqa: DTZ005
             **summary,
         }
@@ -224,6 +243,34 @@ def recent(tenant_id: str, *, limit: int = 50,
         session.close()
 
 
+def rows_since(tenant_id: str, since: datetime, *, limit: int = 5000) -> dict:
+    """本空间**时间窗内**的台账行（按时间正序，供聚合/趋势）。
+
+    - `total` 是窗口内总条数；`truncated` = 超过 `limit` 被截（聚合要认真对待它，
+      ⛔ 把「只统计了一部分」说成「全窗口」）。
+    - 正序：趋势按日期从左到右画，调用方不必再排。
+    """
+    from ..models.utilities import EntityGraphRun
+
+    tenant_id = _tenant_of(tenant_id)
+    limit = max(1, int(limit or 5000))
+    if not tenant_id:
+        return {"items": [], "total": 0, "truncated": False}
+    session = _session()
+    try:
+        q = session.query(EntityGraphRun).filter(
+            EntityGraphRun.tenant_id == tenant_id,
+            EntityGraphRun.created_at >= since)
+        total = q.count()
+        rows = (q.order_by(EntityGraphRun.created_at.asc())
+                .limit(limit).all())
+        return {"items": [_row_dict(r) for r in rows],
+                "total": int(total or 0),
+                "truncated": int(total or 0) > len(rows)}
+    finally:
+        session.close()
+
+
 def count_for_tenant(tenant_id: str) -> int:
     """本空间台账条数（体检 / 用例用）。"""
     from ..models.utilities import EntityGraphRun
@@ -235,6 +282,29 @@ def count_for_tenant(tenant_id: str) -> int:
     try:
         return int(session.query(EntityGraphRun).filter(
             EntityGraphRun.tenant_id == tenant_id).count() or 0)
+    finally:
+        session.close()
+
+
+def count_since(tenant_id: str, plan_id: str, since: datetime) -> int:
+    """某个计划在 `since` 之后跑了多少次（每日上限用）。
+
+    🔴 按 `plan_id` 数，⛔ 不按 `trigger="schedule"` 数：手工「试跑一次」也写
+    台账且同样带 `plan_id` —— 它是真花了钱的模型调用，不该从成本闸里漏掉。
+    `plan_id` 为空 ⇒ `0`（⛔ 不要把"没有计划"当成"某个计划"）。
+    """
+    from ..models.utilities import EntityGraphRun
+
+    tenant_id = _tenant_of(tenant_id)
+    plan_id = str(plan_id or "").strip()
+    if not tenant_id or not plan_id:
+        return 0
+    session = _session()
+    try:
+        return int(session.query(EntityGraphRun).filter(
+            EntityGraphRun.tenant_id == tenant_id,
+            EntityGraphRun.plan_id == plan_id,
+            EntityGraphRun.created_at >= since).count() or 0)
     finally:
         session.close()
 
@@ -252,6 +322,12 @@ def _row_dict(row) -> dict:
         "datasource_id": row.datasource_id or "",
         "db_name": row.db_name or "",
         "pack_id": row.pack_id or "",
+        "pack_version": row.pack_version or "",
+        "trigger": getattr(row, "trigger", "") or "manual",
+        "plan_id": getattr(row, "plan_id", "") or "",
+        # 🆕 预警流三态：`None` = 升级前的老行（未知），⛔ 当 False。
+        "labels_evaluated": getattr(row, "labels_evaluated", None),
+        "labels_reason": getattr(row, "labels_reason", "") or "",
         "termination": row.termination or "",
         "termination_message": row.termination_message or "",
         "primary_cause": row.primary_cause or "",

@@ -251,6 +251,11 @@ input,select,textarea,button{font-family:inherit}
 .nav-item:hover{background:var(--c-accent-light);color:var(--c-accent)}
 .nav-item.active{background:var(--c-accent-light);color:var(--c-accent);font-weight:600}
 .nav-item.active::before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:2px;background:var(--c-accent);border-radius:0 2px 2px 0}
+/* 🆕 2026-11-26 侧栏分组小标题：`tabs` 里每组首项带 `group` 字段，模板渲染这一行。
+   收起态整块隐藏 —— 50px 图标栏放不下一个字，留空间给图标本身。 */
+.nav-group{margin:16px 2px 4px;padding:0 10px;font-size:11px;font-weight:600;line-height:1.4;color:var(--c-text-muted);letter-spacing:.08em;user-select:none;-webkit-user-select:none}
+.sidebar-nav > .nav-group:first-child{margin-top:2px}
+.sidebar.collapsed .nav-group{display:none}
 .nav-icon{width:18px;height:18px;display:inline-flex;flex-shrink:0}
 .nav-icon svg{width:18px;height:18px}
 /* 🆕 2026-10-07：「文件」那一项上的**未读角标**（模型导出的文件落在这一屏里）。
@@ -286,9 +291,21 @@ input,select,textarea,button{font-family:inherit}
   border-radius:var(--radius-sm);background:var(--c-danger);color:var(--c-on-accent);
   font-size:11px;font-weight:600;line-height:1;display:inline-flex;align-items:center;
   justify-content:center;font-variant-numeric:tabular-nums;pointer-events:none;box-sizing:border-box}
-.sidebar-fold-btn{display:flex;align-items:center;justify-content:flex-end;padding-right:10px;height:35px;margin-top:auto;cursor:pointer;color:var(--c-text-muted);border-top:1px solid color-mix(in srgb,var(--c-text-muted) 18%,transparent);transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s}
-.sidebar-fold-btn:hover{color:var(--c-accent);background:var(--c-accent-light)}
-.sidebar-fold-icon{width:24px;height:24px;display:block;transition:transform .2s}
+/* 侧栏底部「收起 / 展开」（2026-11-26 用户：「左下角那个展开折叠的 icon…有点突兀」）。
+   改之前的形状：35px 高的**通栏横杠** + `border-top`，里面 24px 方框图标顶到右边 ——
+   一条 1px 线横穿整个侧栏，加上图标自带的方框，两圈同样粗细的线挨在一起，
+   读起来像**分节符**而不是按钮。
+   现在：通栏**仍然整条可点**（点击区大好点），但视觉上只剩一枚 28px 的幽灵钮；
+   分隔线收成**内缩**的发丝线，不再从侧栏这头划到那头。
+   🔴 圆角 / 颜色全走 token（`test_border_radius_必须走_token`、`test_文字色只准走_token_或白`）。 */
+.sidebar-fold-btn{position:relative;margin-top:auto;display:flex;align-items:center;justify-content:flex-end;padding:6px 10px 10px;cursor:pointer;color:var(--c-text-muted);outline:none;transition:color .15s}
+.sidebar-fold-btn::before{content:"";position:absolute;top:0;left:18px;right:18px;height:1px;background:color-mix(in srgb,var(--c-text-muted) 14%,transparent)}
+.sidebar-fold-icon{width:28px;height:28px;padding:5px;box-sizing:border-box;border-radius:var(--radius-sm);display:block;transition:transform .2s,background .15s,color .15s}
+.sidebar-fold-btn:hover{color:var(--c-accent)}
+.sidebar-fold-btn:hover .sidebar-fold-icon{background:var(--c-accent-light)}
+/* 键盘可达：通栏现在有 `role=button`/`tabindex`，焦点圈画成和 hover 同一枚浅底 + 外环 */
+.sidebar-fold-btn:focus-visible .sidebar-fold-icon{background:var(--c-accent-light);box-shadow:0 0 0 2px color-mix(in srgb,var(--c-accent) 35%,transparent)}
+.sidebar.collapsed .sidebar-fold-btn{justify-content:center;padding-left:0;padding-right:0}
 .sidebar.collapsed .sidebar-fold-icon{transform:scaleX(-1)}
 
 /* ═══════════ 对话视图 ═══════════ */
@@ -775,8 +792,13 @@ input,select,textarea,button{font-family:inherit}
 
 /* ═══════════ 空态 ═══════════ */
 .empty-fill{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px;color:var(--c-text-muted);text-align:center}
-.empty-fill .eh{font-size:15px;font-weight:600;color:var(--c-text-secondary);margin-bottom:6px}
-.empty-fill .es{font-size:12px;line-height:1.75;max-width:460px}
+/* 🆕 2026-11-27（客户侧可用性批）：空态是 4 个屏的「首屏」（任务 / 文件 / 报告 / 技能管理），
+   原来 15px 灰标题 + 12px 灰正文，整块读起来像一段免责声明，没有"这屏在等你做什么"的分量。
+   ⇒ 标题升到 17px 走**主文字色**（它与正文的层级差一级，而不是同档灰），
+     正文 13px、行宽放到与 `.samples` 同一档 520（原来 460 与下方示例卡不等宽，右边凸出 60px）。
+   ⚠️ 字号 15/12 → 17/13 都在 `test_agent_css_scale.py` 的白名单里，不是新开档位。 */
+.empty-fill .eh{font-size:17px;font-weight:600;color:var(--c-text);margin-bottom:6px}
+.empty-fill .es{font-size:13px;line-height:1.75;max-width:520px}
 /* 🆕 2026-11-08（视觉批 A2）：空态的**垂直留白只有三档**，⛔ 不许再内联 `style="padding:…"`。
    改之前同一件事在七个视图里是六种值（14/18/20/24/30/40）—— 切屏时版面会跳，
    而"跳多少"没人量得出来。三档按**容器性质**分，不按像素分：
@@ -793,11 +815,26 @@ input,select,textarea,button{font-family:inherit}
    普通规则盖不过它（同 `.fl-ico svg` 那条的理由）。
    ⚠️ 只管**整屏**空态（`.empty-fill` 默认档）。`.tight` / `.mid` 是面板里的空态，
    上面本来就挨着标题与控件，再塞一枚 36px 图标会把版面撑得很空。 */
-.empty-fill .empty-ico{display:inline-flex;color:var(--c-text-muted);margin-bottom:12px}
+/* 🆕 2026-11-27：图标套一枚 64px 的浅色圆盘（`--c-accent-light`）—— 一枚裸线条图形浮在
+   一大片空白里，看着像"加载失败了"；圆盘给它一个视觉落点，也把这一屏的图标与正文分开。
+   ⚠️ 圆盘用 token，深色主题里自动变成深底浅蓝；⛔ 别写死浅色 hex（深色下就成一块白斑）。 */
+.empty-fill .empty-ico{display:inline-flex;align-items:center;justify-content:center;width:64px;height:64px;border-radius:50%;background:var(--c-accent-light);color:var(--c-accent);margin-bottom:14px}
 .empty-fill .empty-ico svg{width:36px!important;height:36px!important}
 .empty-fill .empty-act{margin-top:18px}
 .samples{display:flex;flex-direction:column;gap:var(--space-3);margin-top:22px;width:100%;max-width:520px}
 .sample{text-align:left;background:var(--c-surface);border:1px solid var(--c-border);border-radius:var(--radius-sm);padding:11px 14px;font-size:13px;color:var(--c-text-secondary);cursor:pointer;transition:color .15s,background .15s,border-color .15s,box-shadow .15s,opacity .15s,transform .15s;line-height:1.75}
+/* 🆕 2026-11-27：空态下方的「接下来会发生什么」三步。跟着 `.samples` 同一档宽；
+   窄屏靠 `flex-wrap` 折成竖排（⛔ 不写媒体查询：这一块在右栏展开时本来就窄）。 */
+.hero-steps{display:flex;flex-wrap:wrap;gap:var(--space-3);margin-top:var(--space-5);
+  width:100%;max-width:520px}
+.hero-steps .hs{flex:1 1 150px;min-width:0;display:flex;flex-direction:column;gap:2px;
+  text-align:left;background:var(--c-surface);border:1px solid var(--c-border-light);
+  border-radius:var(--radius-sm);padding:10px 12px}
+.hero-steps .hs-n{display:inline-flex;align-items:center;justify-content:center;
+  width:20px;height:20px;border-radius:50%;background:var(--c-accent-light);
+  color:var(--c-accent);font-size:11px;font-weight:600;margin-bottom:2px}
+.hero-steps .hs-k{font-size:13px;font-weight:600;color:var(--c-text);line-height:1.4}
+.hero-steps .hs-d{font-size:12px;color:var(--c-text-muted);line-height:1.6}
 .sample:hover{border-color:var(--c-accent);color:var(--c-accent);box-shadow:var(--shadow-sm)}
 .sample b{font-weight:600;color:var(--c-text);display:block;margin-bottom:2px;font-size:12px}
 
@@ -1073,6 +1110,10 @@ input,select,textarea,button{font-family:inherit}
   margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--c-border-light)}
 .tv-d-name{min-width:0;margin-right:auto;font-family:var(--font-mono);font-size:15px;font-weight:600;
   color:var(--c-text);overflow-wrap:anywhere}
+/* 🆕 2026-11-27（客户侧可用性批）：标题换成人话之后，工具 id 退到这一行。
+   ⛔ 不删 id：对接 / 排查 / 看执行过程时，只有它跟后端、跟 MCP 那边对得上号。 */
+.tv-d-id{margin:-8px 0 8px;font-family:var(--font-mono);font-size:11px;
+  color:var(--c-text-muted);line-height:1.6;overflow-wrap:anywhere}
 /* 🆕 介绍那两行：**列里短、右栏详**（2026-09-29）。这一行是**来源**（外部工具才有：
    `服务 / 远端工具 ·「包名」`，由前端从后端拼的机器头里拆出来），⛔ 不是内容 ⇒
    比正文小一档、走灰、等宽（里面全是标识符），并且要能断长名字（没有空格可断）。 */
@@ -2942,7 +2983,18 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 .tk-tr-snap-h{font-size:11px;font-weight:600;color:var(--c-warning-text);margin-bottom:4px}
 
 /* 「任务」屏：复用 `.ext-view` 的排版节奏（同样的标题层级与留白）。 */
-.tasks-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+/* 🆕 2026-11-27（客户侧可用性批）：加上竖排 flex，与 `.files-view` / `.ev-view` 同形。
+   两条实测得到的原因：
+     ① 空态 `.empty-fill{flex:1}` 在**块布局**里完全不生效 —— 空态一直贴着顶部工具条，
+        下面半屏空白；第 4 屏里只有这一屏是这样（文件/评估/对话都是 flex 列）。
+     ② `.tk-card` 之间**原本没有任何间距**（块布局下也没有 margin），两张任务卡直接贴边。
+   🔴 `flex:none` 必须有：列向 flex 的子项默认 `flex-shrink:1`，任务一多会先压卡高、
+     `overflow-y:auto` 永远等不到溢出（同 `.fl-row` 那条 2026-11-11 的教训）。
+   ⚠️ `h2` / `p` 仍按自然高度排，共用壳的 `margin-bottom` 照常生效（`files-view` 抬头有同样的记录）。 */
+.tasks-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px;
+  display:flex;flex-direction:column}
+.tasks-view > .tk-card{flex:none}
+.tasks-view > .tk-card + .tk-card{margin-top:var(--space-3)}
 /* 🆕 2026-11-07（全局 UI 批 1 · 页面壳归一）：七屏的**标题 / 一句话说明**从此只有一份。
    此前是逐屏抄的（任务 / 统计·技能·评估 / 文件各一份），下边距已经漂成两档
    （说明段 16 与 14）—— 抄两份的代价是"改一处要记得改三处"，漏的那一屏**没有红灯**。
@@ -4608,6 +4660,23 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
    每组标题行本身就是摘要：不展开也知道"几项已绑 / 什么周期 / 改没改结构"。
    ⛔ 折叠不是隐藏 —— 组内信息一个字不删，只是默认不铺在屏上。 */
 .rpt-groups{display:flex;flex-direction:column;gap:var(--space-3);margin:var(--space-3) 0}
+/* 🆕 2026-11-28：**本次试跑区间**（绑定组上方常驻一条）。
+   轻卡片形态：底走 surface、描边走 border-light，⛔ 不加阴影 —— 它不是一个"组"，
+   是给下面那一组用的一档参数；阴影会让它看起来和 ①②③ 平级。
+   ⚠️ 允许换行（`flex-wrap`）：窄屏上 2 个日期 + 4 颗按钮放不下时整行折到下一排。 */
+.rpt-trialrange{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);
+  padding:10px 12px;background:var(--c-surface);border:1px solid var(--c-border-light);
+  border-radius:var(--radius-sm)}
+.rpt-trialrange .rpt-tr-title{display:inline-flex;align-items:center;gap:6px;
+  font-size:13px;font-weight:600;color:var(--c-text);line-height:1.4}
+/* 🔴 `I()` 生成的 svg 自带**行内** `width:18px;height:18px` ⇒ 不带 `!important` 的选择器
+   一次都不会生效（老账见 `:571`、`:749` 两处）。这里要的 15px 只能这么写；
+   颜色走外层 span 的 `color`（svg 是 `stroke="currentColor"`），不必也加 `!important`。 */
+.rpt-trialrange .rpt-tr-title span[aria-hidden] svg{width:15px!important;height:15px!important}
+.rpt-trialrange .rpt-tr-title span[aria-hidden]{color:var(--c-text-muted);display:inline-flex}
+.rpt-trialrange .rpt-tr-date{width:150px;flex:0 0 auto;padding:5px 8px}
+/* 说明/告警那一句独占一整行（`flex-basis:100%`）：跟在按钮后面挤在半截宽里会折成三行。 */
+.rpt-trialrange .rpt-hint{flex:1 1 100%;margin:0;line-height:1.6}
 .rpt-group{border:1px solid var(--c-border);border-radius:var(--radius);
   overflow:hidden;background:var(--c-surface);box-shadow:var(--shadow-card);
   transition:box-shadow .25s ease}
@@ -6269,6 +6338,36 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 .eg-toolnote-x{padding:0 2px;border:0;background:transparent;color:var(--c-text-muted);
   font-size:13px;line-height:1;cursor:pointer}
 .eg-toolnote-x:hover{color:var(--c-text)}
+/* 🆕 A8 交互（2026-11-22）：从节点继续 / 当前图内路径。
+   钉在画布**左下角** —— 右上角已被工具条与即时反馈占着，再叠一层会互相盖住。 */
+.eg-pickbar{position:absolute;left:8px;bottom:8px;z-index:2;display:flex;gap:var(--space-1);
+  align-items:center;padding:4px 6px;border-radius:var(--radius-xs);background:var(--c-surface);
+  border:1px solid var(--c-border);box-shadow:0 6px 16px -12px rgba(15,23,42,.6)}
+.eg-pick-n{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:11px;line-height:1.4;color:var(--c-text-secondary)}
+.eg-pick-n b{color:var(--c-text);font-weight:600}
+.eg-tool-toggle.on{background:var(--c-surface-alt);color:var(--c-accent)}
+.eg-pathnote{position:absolute;left:8px;bottom:44px;z-index:2;max-width:64%;display:flex;
+  flex-direction:column;gap:var(--space-1);padding:4px 8px;border-radius:var(--radius-xs);
+  background:var(--c-surface);border:1px solid var(--c-border);font-size:11px;line-height:1.4}
+.eg-path-hint{color:var(--c-text-muted)}
+.eg-path-row{display:flex;gap:var(--space-2);align-items:flex-start}
+.eg-path-k{flex-shrink:0;color:var(--c-text-muted)}
+.eg-path-v{color:var(--c-text);font-weight:600;word-break:break-all}
+/* 🆕 A2 时间维度（2026-11-22）：时间窗工具条・右上工具条下方。
+   窗外变暗 ⛔ 删点；无时间的边永不变暗（未知 ≠ 没有）。 */
+.eg-timebar{position:absolute;top:76px;right:8px;z-index:2;display:flex;gap:var(--space-1);
+  align-items:center;padding:4px;border-radius:var(--radius-xs);background:var(--c-surface);
+  border:1px solid var(--c-border);box-shadow:0 6px 16px -12px rgba(15,23,42,.6)}
+.eg-time-input{height:24px;padding:0 6px;border-radius:var(--radius-xs);border:1px solid var(--c-border);
+  background:var(--c-surface);color:var(--c-text);font-size:11px}
+.eg-time-input:focus{outline:none;border-color:var(--c-accent)}
+[data-theme="dark"] .eg-time-input{color-scheme:dark}
+.eg-timenote{position:absolute;top:112px;right:8px;z-index:2;display:flex;flex-direction:column;
+  gap:var(--space-1);max-width:64%;padding:4px 8px;border-radius:var(--radius-xs);
+  background:var(--c-surface);border:1px solid var(--c-border);box-shadow:0 6px 16px -12px rgba(15,23,42,.6);
+  font-size:11px;line-height:1.4;color:var(--c-text-secondary)}
+.eg-time-hint{color:var(--c-text-muted)}
 .eg-legend{flex-shrink:0;border-top:1px solid var(--c-border-light);padding:8px 12px 10px;
   display:flex;flex-direction:column;gap:5px;max-height:132px;overflow-y:auto}
 .eg-lg-group{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--c-text-secondary)}
@@ -6397,6 +6496,123 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
 .eg-run-ss.st-denied{color:var(--c-warning-text)}
 .eg-run-ss.st-failed{color:var(--c-danger-text)}
 .eg-run-step .eg-run-n{text-align:right}
+/* 研判总览（产品壳第一步）：领域包 + 四块指标 + 最近运行。
+   版式借自产品原型（`frontend-agent/source`）的「档案台」：卡头/卡体分层、
+   指标块「标签 → 大数 → 一行注脚」、列表表格化（表头底 + 行底 + 悬停）。
+   🔴 卡底 `surface`、行底 `bg`（两块底必须可辨）；状态三档颜色 + 文字都不同，
+   ⛔ 只靠颜色（"失败"与"有拦截"是两种要分别处理的事）。 */
+.inv-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+.inv-head{display:flex;align-items:flex-start;gap:var(--space-5)}
+.inv-head .page-intro{margin-bottom:var(--space-4)}
+.inv-head .tk-btn{margin-left:auto;flex-shrink:0}
+.inv-note{margin:0 0 var(--space-4)}
+/* 「台账已关闭」是**降级提示**不是错误：警告底色 + 左侧一条色条。
+   ⛔ 别用红 —— 红会让用户以为这次读失败了，而历史行其实都在。 */
+.inv-concl{margin:0 0 var(--space-4);padding:9px 12px;border-radius:var(--radius-sm);
+  font-size:12px;line-height:1.75;color:var(--c-warning-text);
+  background:var(--c-warning-light);border-left:3px solid var(--c-warning)}
+.inv-pack{display:flex;align-items:baseline;gap:var(--space-3);flex-wrap:wrap;
+  padding:10px 12px;border-radius:var(--radius);background:var(--c-surface);
+  border:1px solid var(--c-border-light);margin-bottom:var(--space-4)}
+.inv-pack-k{font-size:11px;color:var(--c-text-muted);font-weight:600}
+.inv-pack strong{font-size:13px;color:var(--c-text)}
+.inv-pack-id{font-size:11px;color:var(--c-text-secondary);font-variant-numeric:tabular-nums}
+.inv-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-3);
+  margin-bottom:var(--space-4)}
+.inv-tile{display:flex;flex-direction:column;gap:var(--space-1);padding:12px 14px;
+  border-radius:var(--radius);background:var(--c-surface);
+  border:1px solid var(--c-border-light);min-width:0}
+.inv-tile-k{font-size:11px;color:var(--c-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.inv-tile-n{display:flex;align-items:baseline;gap:var(--space-1);color:var(--c-text)}
+.inv-tile-n strong{font-size:22px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.inv-tile-s{font-size:11px;color:var(--c-text-muted)}
+/* 注脚只写这份数据算得出来的事实（算不出 ⇒「—」/「无样本」），⛔ 拿 0 填。 */
+.inv-tile-sub{font-size:11px;color:var(--c-text-muted);font-variant-numeric:tabular-nums;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 列表装进卡里：卡头给上下文（共几次 / 保留期），表头给列名，行自带底与分隔。 */
+.inv-card{border-radius:var(--radius);background:var(--c-surface);
+  border:1px solid var(--c-border-light);padding:0 10px 2px}
+.inv-card-hd{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-4);
+  padding:10px 2px 8px;border-bottom:1px solid var(--c-border-light)}
+.inv-card-hd h3{margin:0;font-size:13px;font-weight:700;color:var(--c-text)}
+.inv-card-sub{font-size:11px;color:var(--c-text-muted);font-variant-numeric:tabular-nums}
+.inv-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:var(--space-2);padding:40px 16px;color:var(--c-text-muted);font-size:12px;text-align:center}
+.inv-empty-ico{color:var(--c-text-muted);opacity:.7;line-height:1}
+.inv-empty-ico svg{width:22px;height:22px}
+.inv-empty-t{font-size:13px;font-weight:600;color:var(--c-text-secondary)}
+.inv-empty-d{font-size:12px;color:var(--c-text-muted)}
+.inv-empty .tk-btn{margin-top:var(--space-2)}
+.inv-list-h,.inv-row{display:grid;grid-template-columns:88px minmax(0,1fr) 64px 76px 64px;
+  gap:var(--space-3);align-items:center;padding:7px 10px}
+.inv-list-h{font-size:11px;color:var(--c-text-muted);font-weight:600;
+  background:var(--c-surface-alt);border-radius:var(--radius-xs);margin-top:var(--space-2)}
+.inv-row{border-radius:var(--radius-xs);background:var(--c-bg);margin-top:var(--space-1);
+  border:1px solid transparent}
+.inv-row:hover{background:color-mix(in srgb,var(--c-accent) 5%,var(--c-bg));
+  border-color:var(--c-border-light)}
+.inv-time{font-size:11px;color:var(--c-text-secondary);font-variant-numeric:tabular-nums}
+.inv-q{font-size:12px;color:var(--c-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.inv-n{font-size:11px;color:var(--c-text-secondary);font-variant-numeric:tabular-nums;text-align:right}
+.inv-state{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1);
+  font-size:11px;font-weight:600;padding:1px 8px;border-radius:var(--radius-pill);
+  border:1px solid var(--c-border-light)}
+/* 小圆点让状态在扫读时先于文字被看见；文字仍保留（⛔ 只靠颜色）。 */
+.inv-state::before{content:"";width:5px;height:5px;border-radius:50%;
+  background:currentColor;opacity:.9}
+.inv-state.ok{color:var(--c-success-text);background:var(--c-success-light);border-color:var(--c-success-text)}
+.inv-state.warn{color:var(--c-warning-text);background:var(--c-warning-light);border-color:var(--c-warning-text)}
+.inv-state.bad{color:var(--c-danger-text);background:var(--c-danger-light);border-color:var(--c-danger-text)}
+.inv-foot{font-size:11px;color:var(--c-text-muted);padding:8px 2px 6px}
+/* ── 串并案（批 1）：簇卡 + 处置 + 成员明细 ───────────────────────────────
+   🔴 状态三档 + 一个「读取失败」档：待确认是灰、已确认是绿、已排除是红；
+      读不到处置记录时不许画成「待确认」（未知 ≠ 未判）。 */
+.cv-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+.cv-head{display:flex;align-items:flex-start;gap:var(--space-5)}
+.cv-head .page-intro{margin-bottom:var(--space-4)}
+.cv-head .tk-btn{margin-left:auto;flex-shrink:0;display:inline-flex;align-items:center;gap:var(--space-1)}
+.cv-note{margin:0 0 var(--space-4)}
+.cv-summary{display:flex;align-items:center;gap:var(--space-4);flex-wrap:wrap;
+  padding:9px 12px;margin-bottom:var(--space-3);border-radius:var(--radius-sm);
+  background:var(--c-surface-alt);border:1px solid var(--c-border-light);
+  font-size:12px;color:var(--c-text-secondary)}
+.cv-sum-q{font-weight:600;color:var(--c-text);max-width:420px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv-warn{color:var(--c-warning-text)}
+/* 卡底与屏面底可辨：卡用 --c-surface，屏面是 --c-bg（⛔ 同 token 会静默消失）。 */
+.cv-card{border-radius:var(--radius);background:var(--c-surface);
+  border:1px solid var(--c-border-light);padding:12px 14px;margin-bottom:var(--space-3)}
+.cv-card-hd{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-4)}
+.cv-card-t{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}
+.cv-name{font-size:13px;font-weight:700;color:var(--c-text)}
+.cv-id{font-size:11px;color:var(--c-text-muted);font-variant-numeric:tabular-nums}
+.cv-state{flex-shrink:0;display:inline-flex;align-items:center;gap:var(--space-1);
+  font-size:11px;font-weight:600;padding:1px 8px;border-radius:var(--radius-pill);
+  border:1px solid var(--c-border-light)}
+.cv-state::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+.cv-state.s-pending{color:var(--c-text-muted);background:var(--c-surface-alt)}
+.cv-state.s-confirmed{color:var(--c-success-text);background:var(--c-success-light)}
+.cv-state.s-excluded{color:var(--c-danger-text);background:var(--c-danger-light)}
+.cv-state.s-unknown{color:var(--c-warning-text);background:var(--c-warning-light)}
+.cv-meta{display:flex;gap:var(--space-4);flex-wrap:wrap;margin-top:var(--space-2);
+  font-size:12px;color:var(--c-text-secondary)}
+.cv-chips{display:flex;gap:var(--space-1);flex-wrap:wrap;margin-top:var(--space-2)}
+.cv-chip{font-size:11px;padding:1px 8px;border-radius:var(--radius-pill);
+  background:var(--c-accent-light);color:var(--c-accent)}
+.cv-acts{display:flex;gap:var(--space-2);flex-wrap:wrap;margin-top:var(--space-3);align-items:center}
+.cv-toggle{margin-left:auto;border:none;background:none;color:var(--c-accent);
+  font-size:11px;cursor:pointer;padding:0}
+.cv-members{margin-top:var(--space-3);padding-top:var(--space-3);
+  border-top:1px solid var(--c-border-light);display:flex;flex-direction:column;gap:var(--space-2)}
+.cv-m-row{display:flex;align-items:center;gap:var(--space-2);font-size:12px}
+.cv-m-type{flex-shrink:0;font-size:11px;padding:0 6px;border-radius:var(--radius-xs);
+  background:var(--c-surface-alt);color:var(--c-text-muted)}
+.cv-m-label{color:var(--c-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv-m-cases{display:flex;align-items:center;gap:var(--space-1);flex-wrap:wrap;margin-top:var(--space-1)}
+.cv-m-k{font-size:11px;color:var(--c-text-muted);font-weight:600}
+.cv-m-note{font-size:11px;color:var(--c-text-muted);line-height:1.6;margin-top:var(--space-1)}
+@media (max-width:900px){.cv-summary{flex-direction:column;align-items:flex-start}}
+@media (max-width:900px){.inv-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .eg-iso-l{display:inline-flex;align-items:center;gap:6px;cursor:pointer;
   color:var(--c-text-secondary);font-size:11.5px}
 .eg-iso-l input{accent-color:var(--c-accent);cursor:pointer;margin:0}
@@ -6442,4 +6658,164 @@ summary:focus-visible{outline:2px solid var(--c-accent);outline-offset:-2px}
   .eg-stepspane{width:auto;max-height:52vh}
   .eg-detailpane{position:static;width:auto;max-height:52vh;box-shadow:none;
     border-left:1px solid var(--c-border)}
+}
+
+/* ── 研判驾驶舱（批 2）──────────────────────────────────────────────────
+   四块：趋势 / 失败归因 / 耗时分位 / 领域包。柱与条都是纯 CSS（无图表库）：
+   驾驶舱的图不值得为它再拉一个渲染器；轴只有「次数」一条。 */
+.ck-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+.ck-head{display:flex;align-items:flex-start;gap:var(--space-5);margin-bottom:var(--space-4)}
+.ck-tools{display:flex;align-items:center;gap:var(--space-3);margin-left:auto}
+.ck-range{display:flex;align-items:center;gap:var(--space-1);padding:2px;border-radius:var(--radius-pill);background:var(--c-surface-alt)}
+.ck-chip{border:1px solid transparent;background:transparent;color:var(--c-text-muted);font-size:11px;line-height:1.6;padding:3px 9px;border-radius:var(--radius-pill);cursor:pointer}
+.ck-chip.on{background:var(--c-surface);border-color:var(--c-border-light);color:var(--c-text)}
+.ck-chip:disabled{opacity:.55;cursor:default}
+.ck-note{margin-bottom:var(--space-3)}
+.ck-mute{font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+.ck-empty{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2);padding:24px 0}
+.ck-empty-acts{display:flex;gap:var(--space-2);margin-top:var(--space-1)}
+.ck-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-3);margin-bottom:var(--space-4)}
+.ck-tile{border-radius:var(--radius);background:var(--c-surface);border:1px solid var(--c-border-light);padding:12px 14px;display:flex;flex-direction:column;gap:var(--space-1);min-width:0}
+.ck-tile-k{font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+.ck-tile-n{font-size:22px;line-height:1.2;color:var(--c-text);font-weight:600}
+.ck-tile-s{font-size:11px;line-height:1.2;color:var(--c-text-muted);margin-left:2px;font-weight:400}
+.ck-tile-sub{font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+.ck-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3)}
+.ck-card{border-radius:var(--radius);background:var(--c-surface);border:1px solid var(--c-border-light);padding:12px 14px;min-width:0;display:flex;flex-direction:column;gap:var(--space-1)}
+.ck-card-hd{display:flex;align-items:baseline;gap:var(--space-2);margin-bottom:var(--space-2)}
+.ck-card-t{font-size:13px;line-height:1.4;color:var(--c-text);font-weight:600}
+.ck-card-sub{font-size:11px;line-height:1.4;color:var(--c-text-muted)}
+.ck-cause{display:flex;align-items:center;gap:var(--space-2);margin-bottom:var(--space-2)}
+.ck-cause-k{width:96px;flex:none;font-size:11px;line-height:1.6;color:var(--c-text-muted);text-align:right}
+.ck-cause-bar{flex:1;height:8px;border-radius:var(--radius-xs);background:var(--c-surface-alt);overflow:hidden}
+.ck-cause-fill{display:block;height:100%;border-radius:var(--radius-xs);background:var(--c-danger)}
+.ck-cause-n{width:44px;flex:none;font-size:11px;line-height:1.6;color:var(--c-text);text-align:right}
+.ck-trend{display:flex;align-items:flex-end;gap:1px;height:120px;padding-top:var(--space-2)}
+.ck-col{flex:1;min-width:0;height:100%;display:flex;flex-direction:column;justify-content:flex-end}
+.ck-col-bar{width:100%;display:flex;flex-direction:column;justify-content:flex-end;border-radius:var(--radius-xs);overflow:hidden}
+.ck-col-ok{flex:1;background:var(--c-accent);min-height:0}
+.ck-col-fail{background:var(--c-danger);min-height:2px}
+.ck-x{display:flex;justify-content:space-between;margin-top:var(--space-1);font-size:11px;line-height:1.4;color:var(--c-text-muted)}
+.ck-pack-row{display:flex;align-items:center;gap:var(--space-2);padding:6px 0;border-bottom:1px solid var(--c-border-light);font-size:12px;line-height:1.6}
+.ck-pack-row:last-child{border-bottom:0}
+.ck-pack-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--c-text)}
+.ck-pack-v{font-size:11px;color:var(--c-text-muted);margin-left:2px}
+.ck-pack-m{flex:none;font-size:11px;line-height:1.6;color:var(--c-text-muted);text-align:right}
+.ck-foot{margin-top:var(--space-2);font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+@media (max-width:900px){
+  .ck-head{flex-direction:column}
+  .ck-tools{margin-left:0}
+  .ck-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ck-grid{grid-template-columns:minmax(0,1fr)}
+}
+
+/* ── 资金链专题屏（批 3）──────────────────────────────────────────────────
+   三块：流向 Top / 过账账户 / 两跳链条。数据只在**本会话**（结果图不落库）。
+   🔴 金额一律是「同一对实体间的累计」，卡里必须写清，⛔ 读成单笔。 */
+.fin-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+.fin-head{display:flex;align-items:flex-start;gap:var(--space-5);margin-bottom:var(--space-4)}
+.fin-mute{font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+.fin-summary{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-4);font-size:12px;line-height:1.6;color:var(--c-text-muted);margin-bottom:var(--space-3)}
+.fin-sum-q{color:var(--c-text);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fin-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-3);margin-bottom:var(--space-4)}
+.fin-tile{border-radius:var(--radius);background:var(--c-surface);border:1px solid var(--c-border-light);padding:12px 14px;display:flex;flex-direction:column;gap:var(--space-1);min-width:0}
+.fin-tile-k{font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+.fin-tile-n{font-size:22px;line-height:1.2;color:var(--c-text);font-weight:600}
+.fin-tile-s{font-size:11px;line-height:1.2;color:var(--c-text-muted);margin-left:2px;font-weight:400}
+.fin-tile-sub{font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+.fin-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3)}
+.fin-card{border-radius:var(--radius);background:var(--c-surface);border:1px solid var(--c-border-light);padding:12px 14px;min-width:0;display:flex;flex-direction:column;gap:var(--space-1)}
+.fin-card-hd{display:flex;align-items:baseline;gap:var(--space-2);margin-bottom:var(--space-2)}
+.fin-card-t{font-size:13px;line-height:1.4;color:var(--c-text);font-weight:600}
+.fin-card-sub{font-size:11px;line-height:1.4;color:var(--c-text-muted)}
+.fin-flow,.fin-pass,.fin-chain{display:flex;align-items:center;gap:var(--space-2);padding:6px 0;border-bottom:1px solid var(--c-border-light);font-size:12px;line-height:1.6}
+.fin-flow:last-child,.fin-pass:last-child,.fin-chain:last-child{border-bottom:0}
+.fin-kind{flex:none;font-size:11px;line-height:1.6;color:var(--c-text-muted);background:var(--c-surface-alt);border-radius:var(--radius-pill);padding:1px 7px}
+.fin-flow-path,.fin-chain-path{flex:1;min-width:0;display:flex;align-items:center;gap:var(--space-1);overflow:hidden}
+.fin-n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--c-text)}
+.fin-arrow{flex:none;color:var(--c-text-muted)}
+.fin-flow-amt{flex:none;color:var(--c-text);font-weight:600}
+.fin-flow-cnt{flex:none;width:44px;text-align:right;font-size:11px;color:var(--c-text-muted)}
+.fin-pass-n{flex:1;min-width:0}
+.fin-pass-m{flex:none;font-size:11px;color:var(--c-text-muted)}
+.fin-pass-net{flex:none;font-size:11px;line-height:1.6;border-radius:var(--radius-pill);padding:1px 7px}
+.fin-pass-net.is-in{color:var(--c-success-text);background:var(--c-success-light)}
+.fin-pass-net.is-out{color:var(--c-danger-text);background:var(--c-danger-light)}
+.fin-chain-m{flex:none;font-size:11px;color:var(--c-text-muted)}
+.fin-foot{margin-top:var(--space-2);font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+@media (max-width:900px){
+  .fin-head{flex-direction:column}
+  .fin-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .fin-grid{grid-template-columns:minmax(0,1fr)}
+}
+
+/* ═══ 🆕 A9 自动研判（计划列表 + 编辑面板）═══════════════════════════
+   🔴 只用 token 色（`--c-*`），⛔ 写死深浅两套：agent.css 的深色是 token 切换，
+   写死底色会在深色下变成"字和底一个亮"（深色缺口体检里最典型的一类）。
+   状态四档必须**文字可辨**（已暂停 / 等待首次 / 上次成功 / 上次失败），
+   ⛔ 只靠颜色区分 —— 色弱用户看到的是四颗一样的灰点。 */
+.pl-view{flex:1;min-height:0;overflow-y:auto;padding:20px 24px 32px}
+.pl-head{display:flex;align-items:flex-start;gap:var(--space-5);margin-bottom:var(--space-4)}
+.pl-tools{margin-left:auto;display:flex;gap:var(--space-2);flex:none}
+.pl-note{margin-bottom:var(--space-3)}
+.pl-note-ok{color:var(--c-success-text);background:var(--c-success-light)}
+.pl-mute{font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+.pl-empty{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-2);padding:24px 0}
+.pl-empty-t{font-size:13px;line-height:1.4;color:var(--c-text)}
+.pl-card{border-radius:var(--radius);background:var(--c-surface);border:1px solid var(--c-border-light);
+  padding:12px 14px;margin-bottom:var(--space-3);display:flex;flex-direction:column;gap:var(--space-2);min-width:0}
+.pl-card.off{opacity:.72}
+.pl-card-hd{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+.pl-name{font-size:13px;line-height:1.4;font-weight:600;color:var(--c-text)}
+.pl-cron{font-size:11px;line-height:1.6;color:var(--c-text-muted);background:var(--c-surface-alt);
+  border-radius:var(--radius-pill);padding:1px 8px}
+.pl-state{font-size:11px;line-height:1.6;border-radius:var(--radius-pill);padding:1px 8px;
+  border:1px solid var(--c-border-light);color:var(--c-text-muted)}
+.pl-state.ok{color:var(--c-success-text);background:var(--c-success-light);border-color:transparent}
+.pl-state.bad{color:var(--c-danger-text);background:var(--c-danger-light);border-color:transparent}
+.pl-switch{margin-left:auto;display:inline-flex;align-items:center;gap:var(--space-1);
+  font-size:11px;color:var(--c-text-muted);cursor:pointer;user-select:none}
+.pl-q{margin:0;font-size:12px;line-height:1.7;color:var(--c-text)}
+.pl-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.pl-seeds{display:inline-flex;flex-wrap:wrap;gap:var(--space-1);align-items:center}
+.pl-chip{font-size:11px;line-height:1.6;color:var(--c-text);background:var(--c-surface-alt);
+  border-radius:var(--radius-pill);padding:1px 8px}
+.pl-err{margin:0;font-size:11px;line-height:1.6;color:var(--c-danger-text);
+  background:var(--c-danger-light);border-radius:var(--radius);padding:6px 9px}
+.pl-acts{display:flex;gap:var(--space-2);flex-wrap:wrap}
+.pl-form{border-radius:var(--radius);background:var(--c-surface);border:1px solid var(--c-border);
+  padding:14px;display:flex;flex-direction:column;gap:var(--space-3);margin-top:var(--space-4)}
+.pl-form-hd{display:flex;align-items:center}
+.pl-form-t{font-size:13px;line-height:1.4;font-weight:600;color:var(--c-text)}
+.pl-x{margin-left:auto;width:24px;height:24px;flex:none;border:0;background:transparent;
+  color:var(--c-text-muted);font-size:15px;line-height:1;border-radius:var(--radius);cursor:pointer}
+.pl-x:hover{background:var(--c-danger-light);color:var(--c-danger-text)}
+.pl-field{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}
+.pl-lab{font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+.pl-input,.pl-textarea{width:100%;box-sizing:border-box;border:1px solid var(--c-border);
+  border-radius:var(--radius);background:var(--c-bg);color:var(--c-text);font:inherit;
+  font-size:12px;padding:6px 9px}
+.pl-input:focus,.pl-textarea:focus{outline:2px solid var(--c-accent);outline-offset:1px;border-color:var(--c-accent)}
+.pl-textarea{resize:vertical;line-height:1.6}
+.pl-cron-input{max-width:340px}
+.pl-presets{display:flex;flex-wrap:wrap;gap:var(--space-1)}
+.pl-preset{border:1px solid var(--c-border);background:var(--c-surface);color:var(--c-text-muted);
+  border-radius:var(--radius-pill);font-size:11px;line-height:1.6;padding:2px 9px;cursor:pointer}
+.pl-preset:hover{border-color:var(--c-accent);color:var(--c-accent)}
+.pl-preset.on{background:var(--c-accent-light);border-color:var(--c-accent);color:var(--c-accent)}
+.pl-hint{font-size:11px;line-height:1.6;color:var(--c-text-muted)}
+.pl-seedrow{display:flex;gap:var(--space-2);align-items:center}
+.pl-seed-type{max-width:160px;flex:none}
+.pl-add{align-self:flex-start;border:0;background:transparent;color:var(--c-accent);
+  font-size:12px;cursor:pointer;padding:2px 0}
+.pl-row2{flex-direction:row;align-items:flex-end;gap:var(--space-4)}
+.pl-half{max-width:180px}
+.pl-check{display:inline-flex;align-items:center;gap:var(--space-1);font-size:12px;
+  color:var(--c-text-muted);padding-bottom:7px;cursor:pointer}
+.pl-form-acts{display:flex;justify-content:flex-end;gap:var(--space-2)}
+@media (max-width:900px){
+  .pl-head{flex-direction:column}
+  .pl-tools{margin-left:0}
+  .pl-row2{flex-direction:column;align-items:stretch}
+  .pl-half{max-width:none}
 }

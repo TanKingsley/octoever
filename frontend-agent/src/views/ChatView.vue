@@ -87,6 +87,28 @@
               <b>{{ s.t }}</b>{{ s.q }}
             </div>
           </div>
+          <!-- 🆕 2026-11-27（客户侧可用性批）：新空间第一眼只有一句"丢一句话"和三个示例，
+               客户不知道接下来会**发生什么**（右栏是什么？结果去哪拿？）。三步写在这
+               用客户的话说一遍，⛔ 不出现 trace / 工具 / SQL 这类词。 -->
+          <div class="hero-steps">
+            <div class="hs">
+              <span class="hs-n">1</span>
+              <span class="hs-k">问一句</span>
+              <span class="hs-d">像跟同事说话那样问，不用管表名和字段。</span>
+            </div>
+            <div class="hs">
+              <span class="hs-n">2</span>
+              <span class="hs-k">边做边看</span>
+              <!-- 🔴 ⛔ 别写「右栏」：≤1080px 右栏默认收起（是整屏浮层），窄屏上那句话
+                   指的东西根本不在屏上。写成"点开就能看"，两种版式都成立。 -->
+              <span class="hs-d">它查了什么、结论从哪来，都留了痕迹，点开就能看。</span>
+            </div>
+            <div class="hs">
+              <span class="hs-n">3</span>
+              <span class="hs-k">结果落地</span>
+              <span class="hs-d">要表格就让它导出，成品在「文件」屏下载。</span>
+            </div>
+          </div>
         </div>
 
         <!-- `data-mi` = 这一条在 `messages` 里的下标，**只给右栏的「定位」用**

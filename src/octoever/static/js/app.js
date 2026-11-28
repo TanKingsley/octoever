@@ -88,6 +88,8 @@ const app = createApp({
   mounted() {
     const el = document.getElementById('app-loading'); if (el) { el.style.opacity = '0'; setTimeout(() => { if (el) el.style.display = 'none'; }, 300); }
     App.checkHealth(); App.loadRole();
+    // 注释列要先有标注（403 ⇒ 空表 ⇒ 回落库里原生注释，不报错）
+    Q.loadAnnotations();
     const schemaReady = Q.loadDatasources().then(()=>Q.loadDatabases(Q.opts.datasourceId).then(()=>Q.loadSchema(Q.opts.datasourceId||undefined, Q.opts.dbName||undefined)));
     // 深链：爬虫任务历史「落库表」/ 版本快照 跳入工作台，以指定表为上下文直接查询
     schemaReady.then(() => {
@@ -174,6 +176,11 @@ app.component('left-nav-bar', {
          而不是让入口整颗消失（那是「模块没开」与「无权查看」两种语义被合并）。 -->
     <a href="/bigscreen" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="全局大屏">${Icons.monitor}</a>
     <a v-if="App.featureOn('agent')" href="/agent" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能调度">${Icons.robot}</a>
+    <!-- 智能研判：与「智能调度」**平级**（用户 2026-11-28 拍板：「运行大屏、智能调度下方」）。
+         ⚠️ 它是 agent 模块里的产品面，不是第五个模块 ⇒ 同一道能力门 featureOn('agent')，
+         空间没开调度就不会有研判（研判的图与报告都跑在调度那条链路上）。
+         目标是独立静态壳（无构建，main.py::_PAGES 的 /investigation），进来就是整页。 -->
+    <a v-if="App.featureOn('agent')" href="/investigation" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能研判">${Icons.analysis}</a>
     <a v-if="App.featureOn('crawl')" href="/crawl" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="爬虫采集">${Icons.crawler}</a>
     <a v-if="App.featureOn('extraction')" href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
     <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>
@@ -510,11 +517,23 @@ app.component('schema-panel', {
           <div v-if="row.type==='hdr'" class="schema-db-hdr">{{ row.db }}</div>
           <template v-else>
             <div class="table-node" @click="toggle(row.idx)" @dblclick="previewTable(row.t)" :title="'单击展开列 / 双击预览数据'">{{ row.t.name }} <span class="col-count">({{ (row.t.columns||[]).length }})</span></div>
-            <div class="col-list" :class="{open:expanded[row.idx]}"><div v-for="c in (row.t.columns||[])" class="col-item" style="cursor:pointer" @click.stop="Q._fillInput('查询 '+row.t.name+' 的 '+c.name)" :title="'查询 '+row.t.name+' 的 '+c.name"><span class="pk" v-if="c.primary_key"><span v-html="Icons.key"></span></span> {{ c.name }} <span style="color:var(--text-dim)">{{ c.type }}</span></div></div>
+            <div class="col-list" :class="{open:expanded[row.idx]}"><div v-for="c in (row.t.columns||[])" class="col-item" style="cursor:pointer" @click.stop="Q._fillInput('查询 '+row.t.name+' 的 '+c.name)" :title="'查询 '+row.t.name+' 的 '+c.name"><span class="pk" v-if="c.primary_key"><span v-html="Icons.key"></span></span> <span class="col-name">{{ c.name }}</span> <span class="col-note" :class="{own: Q.colNoteOf(row.t,c).own, edit: App.can('masking_config')}" :title="Q.colNoteTitle(row.t,c)" @click.stop="App.can('masking_config') && Q.openColNote(row.t,c)">{{ Q.colNoteOf(row.t,c).text || '—' }}</span> <span class="col-type">{{ c.type }}</span></div></div>
           </template>
         </template>
       </div>
     </div>
+    <!-- 字段注释编辑器：就地改一句话。🔴 保存失败**留在弹层里**（写清原因）——
+         静默关闭等于告诉用户「存上了」。留空 = 清除自定义，回到库里原生注释。 -->
+    <!-- 🔴 从这个弹层里还能再开一个：modal-overlay 统一 z-index:100，DOM 里靠后的画在上面。
+         这一块排在「表数据预览」前面，所以必须抬 z-index，否则编辑器被预览层整个盖住（点了像没反应）。
+         ⛔ 这段注释里不许出现反引号：模板本身就是一段反引号串，一个反引号就把整串提前闭合。 -->
+    <div v-if="Q.colNoteEdit" class="modal-overlay colnote-ov open" @click.self="Q.closeColNote()"><div class="modal-box colnote-box">
+      <h2><span style="color:var(--primary)" v-html="Icons.edit"></span> 字段注释 <span class="colnote-ref">{{ Q.colNoteEdit.table }}.{{ Q.colNoteEdit.column }}</span><button class="modal-close" @click="Q.closeColNote()" v-html="Icons.close"></button></h2>
+      <textarea class="colnote-input" v-model="Q.colNoteEdit.draft" rows="3" maxlength="500" placeholder="一句话说明这列是什么（会随提示词下发给模型）" @keydown.ctrl.enter.prevent="Q.saveColNote()"></textarea>
+      <div class="colnote-db">{{ Q.colNoteEdit.db ? ('库里原生注释：' + Q.colNoteEdit.db) : '库里没有原生注释' }}</div>
+      <div class="colnote-err" v-if="Q.colNoteEdit.error">{{ Q.colNoteEdit.error }}</div>
+      <div class="colnote-acts"><span class="colnote-hint">留空并保存 = 清除自定义注释，回到库里那条</span><button class="btn btn-ghost" @click="Q.closeColNote()">取消</button><button class="btn btn-primary" :disabled="Q.colNoteEdit.saving" @click="Q.saveColNote()">{{ Q.colNoteEdit.saving ? '保存中…' : '保存' }}</button></div>
+    </div></div>
     <div v-if="previewOpen" class="modal-overlay open" @click.self="previewOpen=false"><div class="modal-box" style="max-width:680px;max-height:85vh;overflow-y:auto;padding:0">
       <!-- Header -->
       <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--border);background:var(--bg);position:sticky;top:0;z-index:1">
@@ -545,11 +564,13 @@ app.component('schema-panel', {
         <div style="margin-bottom:20px">
           <div style="font-weight:600;font-size:13px;margin-bottom:8px;display:flex;align-items:center;gap:6px"><span v-html="Icons.table" style="color:var(--primary)"></span> 列定义</div>
           <table style="width:100%;border-collapse:collapse;font-size:12px;border-radius:8px;overflow:hidden;border:1px solid var(--border)">
-            <thead><tr style="background:var(--bg)"><th style="padding:8px 12px;text-align:left;border-bottom:2px solid var(--border);font-weight:600">列名</th><th style="padding:8px 12px;text-align:left;border-bottom:2px solid var(--border);font-weight:600">类型</th><th style="padding:8px 12px;text-align:center;border-bottom:2px solid var(--border);font-weight:600;width:60px">必填</th><th style="padding:8px 12px;text-align:center;border-bottom:2px solid var(--border);font-weight:600;width:60px">主键</th></tr></thead>
+            <thead><tr style="background:var(--bg)"><th style="padding:8px 12px;text-align:left;border-bottom:2px solid var(--border);font-weight:600">列名</th><th style="padding:8px 12px;text-align:left;border-bottom:2px solid var(--border);font-weight:600">类型</th><!-- 注释：自定义标注优先，回落库里原生注释；点了就地改 -->
+              <th style="padding:8px 12px;text-align:left;border-bottom:2px solid var(--border);font-weight:600">注释</th><th style="padding:8px 12px;text-align:center;border-bottom:2px solid var(--border);font-weight:600;width:60px">必填</th><th style="padding:8px 12px;text-align:center;border-bottom:2px solid var(--border);font-weight:600;width:60px">主键</th></tr></thead>
             <tbody>
               <tr v-for="c in previewData.columns" :key="c.name" style="transition:background .1s" @mouseenter="$event.currentTarget.style.background='var(--bg)'" @mouseleave="$event.currentTarget.style.background=''">
                 <td style="padding:6px 12px;border-bottom:1px solid var(--border)"><code style="font-size:12px">{{ c.name }}</code></td>
                 <td style="padding:6px 12px;border-bottom:1px solid var(--border)"><span style="display:inline-block;padding:2px 8px;background:var(--bg);border-radius:4px;font-size:11px;color:var(--text-muted);font-family:var(--mono)">{{ c.type }}</span></td>
+                <td style="padding:6px 12px;border-bottom:1px solid var(--border);max-width:280px"><span class="colnote-cell" :class="{own: Q.colNoteOf({name:previewName},c).own, edit: App.can('masking_config')}" :title="Q.colNoteTitle({name:previewName},c)" @click.stop="App.can('masking_config') && Q.openColNote({name:previewName},c)">{{ Q.colNoteOf({name:previewName},c).text || '—' }}</span></td>
                 <td style="padding:6px 12px;border-bottom:1px solid var(--border);text-align:center"><span v-if="c.nullable === false" v-html="Icons.check" style="color:var(--success)"></span><span v-else style="color:var(--text-dim)">—</span></td>
                 <td style="padding:6px 12px;border-bottom:1px solid var(--border);text-align:center"><span v-if="c.primary_key" v-html="Icons.key" style="color:#eab308"></span><span v-else style="color:var(--text-dim)">—</span></td>
               </tr>

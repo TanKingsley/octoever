@@ -453,6 +453,22 @@ def _wire_runner(monkeypatch, *, attachment_id="att1"):
 
     monkeypatch.setattr(runner, "fetch_metric", _fetch)
 
+    # 🔴 叙述是这条链路上**唯一会出网**的一步 ⇒ 一律换替身：用例既不联网，
+    # 又能把"调用方传进来的时限"留在 `narr_seen` 里给下面的用例看。
+    # ⚠️ 换替身之后 `narrative_error` 必须为空 —— 这一条正是当年 `float(函数对象)`
+    # 遮蔽 bug 能在测试里留下痕迹的地方（见 `test_narrative_gets_a_numeric_timeout`）。
+    import octoever.report.narrative as narr_mod
+
+    narr_seen: dict = {}
+
+    async def _fake_write(payload, *, tenant_id, username, timeout=None, tone="",
+                          enrich=None):
+        narr_seen["timeout"] = timeout
+        narr_seen["tenant_id"] = tenant_id
+        return {p["章节"]: "写好了。" for p in payload}, ""
+
+    monkeypatch.setattr(narr_mod, "write_narrative", _fake_write)
+
     recorded: list = []
 
     def _record(**kw):
@@ -474,11 +490,11 @@ def _wire_runner(monkeypatch, *, attachment_id="att1"):
 
     import octoever.agent.attachments as att_mod
     monkeypatch.setattr(att_mod, "AgentAttachmentStore", _FakeAttachments)
-    return recorded, stored
+    return recorded, stored, narr_seen
 
 
 def test_scheduled_run_records_the_schedule_trigger_and_archives_the_file(monkeypatch):
-    recorded, stored = _wire_runner(monkeypatch)
+    recorded, stored, _narr = _wire_runner(monkeypatch)
     from octoever.report.runner import SYSTEM_CONVERSATION_TITLE, generate_report
 
     out = asyncio.run(generate_report(_spec(), tenant_id=_TID, username="alice",
@@ -499,7 +515,7 @@ def test_scheduled_run_records_the_schedule_trigger_and_archives_the_file(monkey
 
 def test_a_custom_structure_is_marked_on_the_run_record(monkeypatch):
     """🔴 两行同版本号、结构却不一样，看历史的人只能猜 ⇒ 自定义的必须带 `+custom`。"""
-    recorded, _stored = _wire_runner(monkeypatch)
+    recorded, _stored, _narr = _wire_runner(monkeypatch)
     from octoever.report.runner import generate_report
 
     base = asyncio.run(generate_report(_spec(), tenant_id=_TID, username="alice",
@@ -524,6 +540,36 @@ def test_generated_but_unanchored_is_not_reported_as_success(monkeypatch):
     assert out["ok"] is False, "附件没存下 ⇒ 用户拿不到文件，⛔ 不许回报成功"
     assert "归档" in out["error"]
     assert out["run_id"] == "run_fixture", "证据链仍然要留（报告字节确实生成过）"
+
+
+def test_narrative_gets_a_numeric_timeout(monkeypatch):
+    """🔴 叙述时限必须**是数**，不能是函数对象。
+
+    2026-11-28 发现：`generate_report` 的形参 `narrative_timeout`（None = 默认）
+    被同名 import `from .narrative import narrative_timeout` **在函数作用域里遮蔽** ⇒
+    `narrative_timeout is None` 恒 False，`float(narrative_timeout)` 拿到函数对象抛
+    `TypeError: float() argument must be ... not 'function'`。
+    后果是**静默**的：报告照常生成（`ok=true`）、叙述全空，只在回执里写一行
+    「叙述生成出错（TypeError）」—— 本文件下面三条真跑 `generate_report` 的用例
+    当时全是绿的，因为它们从不看 `narrative_error`。这条用例补上这个判据。
+    """
+    _recorded, _stored, narr = _wire_runner(monkeypatch)
+    from octoever.report.runner import generate_report
+
+    out = asyncio.run(generate_report(_spec(), tenant_id=_TID, username="alice",
+                                      bindings={"总览.起数": "起数"},
+                                      narrative_timeout=20.0, trigger="schedule"))
+    assert out["ok"] is True, out
+    assert out["narrative_error"] == "", \
+        f"叙述⛔ 不许带着引擎级错误回来：{out['narrative_error']}"
+    assert isinstance(narr["timeout"], float) and narr["timeout"] == 20.0, \
+        f"调用方给的时限要原样落到 write_narrative 上：{narr['timeout']!r}"
+
+    # `None` = 走默认档（`narrative.narrative_timeout()`），同样必须是**数**。
+    asyncio.run(generate_report(_spec("fixture2"), tenant_id=_TID, username="alice",
+                                bindings={"总览.起数": "起数"}, trigger="schedule"))
+    assert isinstance(narr["timeout"], float) and narr["timeout"] > 0, \
+        f"默认档也必须落成一个正数：{narr['timeout']!r}"
 
 
 def test_outgoing_mail_always_carries_date_and_message_id(monkeypatch):

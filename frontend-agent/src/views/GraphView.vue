@@ -1,10 +1,13 @@
 <template>
   <div class="eg-view">
     <h2 class="page-title">研判图谱</h2>
+    <!-- 🆕 2026-11-26（客户侧可用性批）：这段原来 133 字、满是内部口径（「过闸」
+         「可核实不承诺可复现」），客户第一眼读不到「这屏能干什么」。压成两句：
+         第一句说是什么，第二句说怎么点。细节（闸门记录 = 权限/成本/列权限三道）
+         留给点开那一步时屏上自己呈现的内容。 -->
     <p class="page-intro">
-      模型<strong>逐步写 SQL</strong>，程序逐步过闸、执行，再把结果按模型声明的映射画成关系图。
-      <span class="eg-dim">左边是本次研判的结果图谱（主视图），右边是执行过程；
-      点一步会在最右侧展开它的 SQL、参数与闸门记录，同时高亮它画出的点与边；点图上的点反查它是哪一步查出来的。→ 可核实，不承诺可复现。</span>
+      模型<strong>逐步写 SQL</strong>、程序逐步校验，结果按它声明的映射画成关系图。
+      <span class="eg-dim">左边是结果图谱，右边是执行过程：点一步看它的 SQL 与校验记录，点图上的点反查它是哪一步查出来的。</span>
     </p>
 
     <!-- 提问与预算。⛔ 不把 depth/steps 写成「必填」：留空走平台配置的默认值，
@@ -165,6 +168,49 @@
                    @keydown.enter="doFind" @keydown.esc="clearFind" />
             <button class="eg-tool" :disabled="!graph.nodes.length"
                     title="把当前视图下载为 PNG 图片" @click="savePng">存图</button>
+            <!-- 🆕 A8 · 路径：与缩放/查找/存图同一层（**有图就能点**）。
+                 ⚠️ 早先它藏在「选点浮条」里 ⇒ 不先点一个结点就看不见入口。 -->
+            <button class="eg-tool eg-tool-toggle" :disabled="!graph.nodes.length"
+                    :class="{ on: pathMode }" @click="togglePathMode"
+                    title="在当前结果图里找两个实体之间的最短关系链（⛔ 不查数据库）">路径</button>
+          </div>
+          <!-- 🆕 A2 时间维度：只按边的「首次 / 最近」粗筛。窗外**变暗 ⛔ 不从图上删**；
+               跨窗的边保留（只知首末，无法断言窗口内真有事件）。 -->
+          <div v-if="graph.nodes.length" class="eg-timebar">
+            <button class="eg-tool eg-tool-toggle" :class="{ on: timeMode }" @click="toggleTimeMode"
+                    title="按每条关系的「首次 / 最近」时间粗筛（⛔ 不查数据库、⛔ 不删点）">时间窗</button>
+            <template v-if="timeMode">
+              <input v-model="timeLo" class="eg-time-input" type="date"
+                     :min="timeMin" :max="timeMax" title="窗口起点（含当天）" />
+              <span class="eg-dim">至</span>
+              <input v-model="timeHi" class="eg-time-input" type="date"
+                     :min="timeMin" :max="timeMax" title="窗口终点（含当天）" />
+              <button class="eg-tool" @click="clearTime">清除</button>
+            </template>
+          </div>
+          <div v-if="timeMode && timeNote" class="eg-timenote">
+            <span>{{ timeNote }}</span>
+            <span v-if="timeWindow" class="eg-time-hint">只是区间重叠，不代表窗口内确有事件。</span>
+          </div>
+          <!-- 🆕 A8：从节点继续 / 路径计数。两者都是**视图级**操作，⛔ 不改图数据。
+               ⚠️ 「路径」开关在右上操作条里（有图就能点），这条浮条只管「已选了谁」。 -->
+          <div v-if="focusNode || pathMode" class="eg-pickbar">
+            <template v-if="focusNode">
+              <span class="eg-pick-n">已选：<b>{{ focusNode.label }}</b></span>
+              <button class="eg-tool" @click="continueFromNode"
+                      title="把这个实体设成下一次研判的起点（只预填，⛔ 不自动开跑）">以它为起点</button>
+            </template>
+            <template v-if="pathMode">
+              <span class="eg-dim">{{ pathPicks.length }} / 2 个端点</span>
+              <button v-if="pathPicks.length" class="eg-tool" @click="clearPath">清除</button>
+            </template>
+          </div>
+          <div v-if="pathMode && (pathNote || pathChain)" class="eg-pathnote">
+            <div v-if="pathNote" class="eg-path-hint">{{ pathNote }}</div>
+            <div v-if="pathChain" class="eg-path-row">
+              <span class="eg-path-k">当前图内路径</span>
+              <span class="eg-path-v">{{ pathChain }}</span>
+            </div>
           </div>
           <div v-if="toolNote || findNote" class="eg-toolnote">
             <span>{{ toolNote || findNote }}</span>
@@ -520,13 +566,13 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import { mountGraph, disposeGraph, graphZoom, graphResetView, graphFind,
-         graphClearFind, graphPng } from '../lib/chart.js'
+         graphClearFind, graphHighlightIds, graphPng } from '../lib/chart.js'
 import {
-  buildGraphOption, clusterColor, isSeedNode, MAX_DRAWN, tokenColor,
+  buildGraphOption, clusterColor, graphTimeBounds, isSeedNode, MAX_DRAWN, tokenColor,
 } from '../lib/entity-graph-option'
 import { exportEvidence } from '../lib/evidence-export.js'
 
@@ -635,6 +681,17 @@ const hasRoot = ref(false)
 const hasLayer = ref(false)
 // 图上最后点选的溯源条目（`{step_id, row_ref}`）：用来在详情里标出**具体行**。
 const pickedRefs = ref([])
+// 🆕 A8 交互（2026-11-22）：① 从节点继续 ② 当前图内路径。
+// 两者都只**预填**，⛔ 不自动开跑 —— 点一下图就花一次模型调用是不可接受的行为。
+const focusNode = ref(null)      // { id, label, type }
+const pathMode = ref(false)
+const pathPicks = ref([])        // [起点 id, 终点 id]
+// 🆕 A2 时间维度（2026-11-22）：只按**边自带的「首次 / 最近」**粗筛。
+// 🔴 区间重叠 ≠ 窗口内确有事件（边上没有逐笔明细）；⛔ 没时间的边当窗外。
+const timeMode = ref(false)
+const timeLo = ref('')           // 'YYYY-MM-DD'
+const timeHi = ref('')
+const timeStats = ref(null)      // { inside, crossing, outside, untimed }
 const runningNote = ref('')
 const graphEl = ref(null)
 // 画布操作条：查找框 + 两句即时反馈（"高亮 N 个" / "图还没画好"）。
@@ -1051,6 +1108,15 @@ function applyDone(d) {
   const cl = d.clusters || {}
   clusters.value = Array.isArray(cl.clusters) ? cl.clusters : []
   clustersTruncated.value = Number(cl.truncated) || 0
+  /* 🆕 让「串并案」tab 拿到本会话最近一次运行的簇（结果图不落库 ⇒ 只在内存里）。
+     ⛔ 别在这里顺手读决策：簇空/切换时那次读没有意义，交给专题屏自己按 id 拉。 */
+  app.graphClusters = clusters.value.slice()
+  app.graphClustersTruncated = clustersTruncated.value
+  app.graphNodesById = Object.fromEntries(
+    (graph.value.nodes || []).map(n => [n.id, { label: n.label || n.id, type: n.type || '' }]))
+  // 🔴 资金链专题屏读这份边（含 `strength` 金额）；⛔ 只存本会话，不落库。
+  app.graphEdges = (graph.value.edges || []).slice()
+  app.graphRunInfo = { question: question.value || '', at: Date.now() }
   if (activeCluster.value && !clusters.value.some(c => c.id === activeCluster.value)) {
     activeCluster.value = ''
   }
@@ -1095,9 +1161,11 @@ function drawGraph() {
     labelHits: labelHits.value, activeLabels: activeLabels.value,
     clusters: clusters.value, activeCluster: activeCluster.value,
     merges: mergeCandidates.value, activeMerge: activeMerge.value,
+    timeWindow: timeWindow.value,
   })
   drawnCount.value = r.drawnCount
   hiddenCount.value = r.hiddenCount
+  timeStats.value = r.timeStats
   hasRoot.value = r.hasRoot
   hasLayer.value = r.hasLayer
   mountGraph(graphEl.value, r.option, onGraphPick)
@@ -1113,6 +1181,25 @@ function onGraphPick(p) {
   const data = (p && p.data) || {}
   // 🔴 根是脚手架：点它不展开、不清空已选步骤（它没有 provenance，也没有来源行）。
   if (data._virtual) return
+  // 🆕 A8：实体点（不是边 —— 边带 source/target）先记下「已选」，供「以它为起点」。
+  const isNode = data.id != null && data.source === undefined && data.target === undefined
+  if (isNode) {
+    focusNode.value = {
+      id: String(data.id),
+      label: String(data.name || data.id),
+      type: String(data._type || ''),
+    }
+    // 路径模式：点图只选端点，⛔ 不打开步骤详情（否则左右两件事一起跳，用户跟不住）。
+    if (pathMode.value) {
+      const id = String(data.id)
+      const picks = pathPicks.value.filter(x => x !== id)
+      picks.push(id)
+      pathPicks.value = picks.slice(-2)
+      drawer.value = 0
+      nextTick(applyPath)
+      return
+    }
+  }
   const prov = data._prov || []
   const steps = prov.map(x => Number(x.step_id) || 0).filter(x => x > 0)
   if (!steps.length) {
@@ -1138,8 +1225,174 @@ function clearFocus() {
   hitSteps.value = []
   pickedRefs.value = []
   drawer.value = 0
+  if (pathPicks.value.length) {
+    pathPicks.value = []
+    graphClearFind(graphEl.value)
+  }
   if (graphEl.value) nextTick(drawGraph)
 }
+
+/* 🆕 A8 · ① 从节点继续：把选中的实体预填成下一次的起点。
+   🔴 只预填、⛔ 不自动开跑 —— 点一下图就花一次模型调用不可接受（与 `graphPrefill` 同一条纪律）。
+   🔴 种子是「类型 + 值」两条：ECharts 点上的 `_type` 就是词表里的实体类型键；
+      拿不到类型时**明说**不能当起点，⛔ 用 label 顶上去（那会查出一张空图且不报错）。 */
+function continueFromNode() {
+  const n = focusNode.value
+  if (!n) return
+  if (!n.id || !n.type) {
+    toolNote.value = '这个点没有实体类型，不能当起点（种子要「类型 + 值」两条）'
+    return
+  }
+  // 🔴 图上带的是**归一化节点 id**（`suspect:1` / `phone:136…`）；种子要的是**原始值**。
+  //    原样喂回去，服务端会再归一一次 ⇒ `suspect:suspect:1`，起点静默不存在（跑出空图也不报错）。
+  const prefix = n.type + ':'
+  const rawId = n.id.startsWith(prefix) ? n.id.slice(prefix.length) : n.id
+  seeds.value = [{ type: n.type, id: rawId || n.id }]
+  if (!question.value.trim()) {
+    question.value = '以「' + n.label + '」为中心，展开它直接相关的人和物'
+  }
+  toolNote.value = '已把起点设为「' + n.label + '」；问题可直接改，再点「开始研判」'
+  focusNode.value = null
+}
+
+/* 🆕 A8 · ② 当前图内路径：只在**这一张结果图**上做无向 BFS。
+   🔴 口径必须说死：找不到 ≠ 数据库里没有这条路 —— 结果图只是模型这轮取到的子图。
+   ⛔ 不发新请求、不查库：那需要另做一个「路径查询」后端能力，本批不含。 */
+const pathResult = computed(() => {
+  const picks = pathPicks.value
+  if (picks.length < 2) return null
+  const nodes = graph.value.nodes || []
+  const known = new Set(nodes.map(n => n.id))
+  const a = String(picks[0])
+  const b = String(picks[1])
+  if (!known.has(a) || !known.has(b)) return { ok: false, nodes: [], edges: [] }
+  const adj = new Map()
+  const edgeList = [...(graph.value.edges || []), ...(graph.value.custom_edges || [])]
+  for (const e of edgeList) {
+    if (!e || e.source === e.target) continue
+    if (!adj.has(e.source)) adj.set(e.source, [])
+    if (!adj.has(e.target)) adj.set(e.target, [])
+    adj.get(e.source).push({ to: e.target, e })
+    adj.get(e.target).push({ to: e.source, e })
+  }
+  // 🔴 **无向** BFS：转账/通话的方向不决定「这两个人能不能连上」。
+  //    按方向搜会把 A→B 的反向路径判成不连通，而界面上看着只是"没有路径"。
+  const prev = new Map([[a, null]])
+  const queue = [a]
+  for (let i = 0; i < queue.length && !prev.has(b); i++) {
+    for (const st of adj.get(queue[i]) || []) {
+      if (prev.has(st.to)) continue
+      prev.set(st.to, { from: queue[i], e: st.e })
+      queue.push(st.to)
+    }
+  }
+  if (!prev.has(b)) return { ok: false, nodes: [], edges: [] }
+  const ids = [b]
+  const edges = []
+  let cur = b
+  while (cur !== a) {
+    const step = prev.get(cur)
+    if (!step) break
+    edges.unshift(step.e)
+    ids.unshift(step.from)
+    cur = step.from
+  }
+  return { ok: true, nodes: ids, edges }
+})
+
+const pathNote = computed(() => {
+  if (!pathMode.value) return ''
+  if (pathPicks.value.length === 0) return '路径模式：点两个实体，在当前结果图里找最短关系链（⛔ 不查数据库）。'
+  if (pathPicks.value.length === 1) return '再点一个实体作为终点。'
+  const r = pathResult.value
+  if (r && !r.ok) return '这两个点在当前结果图里不连通 —— ⛔ 不代表数据库里没有路径。'
+  return ''
+})
+
+const pathChain = computed(() => {
+  const r = pathResult.value
+  if (!r || !r.ok || !r.nodes.length) return ''
+  const parts = []
+  r.nodes.forEach((id, i) => {
+    parts.push(nodeLabel(id))
+    if (i < r.edges.length) parts.push('—' + edgeKindLabel(r.edges[i].kind) + '—')
+  })
+  return parts.join(' ')
+})
+
+function applyPath() {
+  const r = pathResult.value
+  if (!r || !r.ok) {
+    graphClearFind(graphEl.value)
+    return
+  }
+  graphHighlightIds(graphEl.value, r.nodes)
+}
+
+function togglePathMode() {
+  pathMode.value = !pathMode.value
+  pathPicks.value = []
+  if (findNote.value) clearFind()
+  graphClearFind(graphEl.value)
+}
+
+function clearPath() {
+  pathPicks.value = []
+  graphClearFind(graphEl.value)
+}
+
+watch(pathPicks, () => nextTick(applyPath))
+
+/* ── 🆕 A2 时间维度（2026-11-22）──────────────────────────────────────────
+   时间只在**边上**（`attrs.first_t/last_t`，后端对同一对关系取 min/max）。
+   🔴 窗口按「区间重叠」粗筛：完全在窗外的变暗，**跨窗的仍保留** ——
+   边上没有逐笔明细，⛔ 不能说"窗口内一定发生过"。⛔ 没时间的边永不变暗。 */
+const timeBounds = computed(() => graphTimeBounds(graph.value))
+const ymd = ms => {
+  const d = new Date(ms)
+  const p = n => String(n).padStart(2, '0')
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+}
+const timeMin = computed(() => (timeBounds.value ? ymd(timeBounds.value.lo) : ''))
+const timeMax = computed(() => (timeBounds.value ? ymd(timeBounds.value.hi) : ''))
+const timeWindow = computed(() => {
+  if (!timeMode.value || !timeLo.value || !timeHi.value) return null
+  const lo = Date.parse(timeLo.value + 'T00:00:00')
+  const hi = Date.parse(timeHi.value + 'T23:59:59')
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo > hi) return null
+  return { lo, hi }
+})
+const timeNote = computed(() => {
+  if (!timeMode.value) return ''
+  if (!timeBounds.value) return '这批关系不带时间信息（边上没有「首次 / 最近」）—— 时间窗不适用。'
+  if (!timeWindow.value) return '起止日期不完整，或起点晚于终点 ⇒ 暂不筛。'
+  const st = timeStats.value || { inside: 0, crossing: 0, outside: 0, untimed: 0 }
+  // 🔴 计数只覆盖**已画出的边**（大图默认只画 120 点）⇒ 标题里写明，⛔ 让它读成全量。
+  return `已画出的边：窗内 ${st.inside} 条 · 跨窗 ${st.crossing} 条 · 窗外 ${st.outside} 条（变暗）`
+    + ` · 无时间 ${st.untimed} 条（始终显示）`
+})
+
+function resetTimeRange() {
+  timeLo.value = timeMin.value
+  timeHi.value = timeMax.value
+}
+
+function toggleTimeMode() {
+  timeMode.value = !timeMode.value
+  if (timeMode.value) resetTimeRange()
+  nextTick(drawGraph)
+}
+
+function clearTime() {
+  timeMode.value = false
+  timeLo.value = ''
+  timeHi.value = ''
+  timeStats.value = null
+  nextTick(drawGraph)
+}
+
+// 只改透明度（⛔ 不动 nodes/links 名单）⇒ `graphSig` 不变，力导向不重排。
+watch([timeMode, timeLo, timeHi], () => { if (graphEl.value) drawGraph() })
 
 /** 负证据行点一下 = 选中该步（详情栏同步打开）。 */
 function pickStep(id) {
@@ -1201,6 +1454,20 @@ function toggleRuns() {
   if (runsOpen.value) loadRuns()
 }
 
+/* 🔴 开屏先取一次图例：早先图例只随 `query_started` 下发 ⇒ 「起始实体」的类型下拉
+   在第一次跑完之前是空的（界面写着"可空"，实际是"没有可选项"），且 ⛔ 不报错。
+   取不到就保持空 —— 运行一开始 `query_started` 还会再下发一次，⛔ 拿空表盖掉已有图例。 */
+async function loadLegend() {
+  try {
+    const r = await fetch('/api/v1/entity-graph/legend', { credentials: 'include' })
+    if (r.status === 401) { app.forceLogin(); return }
+    if (!r.ok) return
+    const j = await r.json()
+    if (j && Array.isArray(j.nodes) && j.nodes.length) legend.value = j
+  } catch (e) { /* 静默：图例只影响下拉的选项，不影响已跑出的图 */ }
+}
+onMounted(loadLegend)
+
 /* ── 发起与中止 ─────────────────────────────────────────────────────── */
 
 function seedPayload() {
@@ -1228,6 +1495,12 @@ async function run() {
   clusters.value = []
   clustersTruncated.value = 0
   activeCluster.value = ''
+  // 专题屏跟着上一次结果走：新一次开跑先清空 + 清掉「跑过」的标记（否则空态判错）。
+  app.graphClusters = []
+  app.graphClustersTruncated = 0
+  app.graphNodesById = {}
+  app.graphEdges = []
+  app.graphRunInfo = null
   // 实体归一跟着上一次结果走：新一次开跑先清空（⛔ 别让上一轮的候选留在新图上）。
   mergeCandidates.value = []
   mergeTruncated.value = 0
@@ -1259,7 +1532,15 @@ async function run() {
   findQ.value = ''
   findNote.value = ''
   toolNote.value = ''
+  // 🆕 A8：路径与「已选实体」都是**上一张图**的东西，换图必须清（否则旧路径静默画在新图上）。
+  focusNode.value = null
+  pathPicks.value = []
   lastResultId = 0
+  // 🆕 A2：时间窗同理 —— 旧窗口套在新图上，会把新边静默变暗成「窗外」。
+  timeMode.value = false
+  timeLo.value = ''
+  timeHi.value = ''
+  timeStats.value = null
 
   abortCtl = new AbortController()
   try {

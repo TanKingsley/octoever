@@ -44,6 +44,13 @@ PACK_META: dict[str, dict] = {
              "description": "制造业术语与指标：生产、质量、设备、物料、供应链"},
     "法律": {"pack_id": "legal", "version": "1.0.0", "vendor": "内置",
              "description": "法律行业术语与指标：案件、合同、诉讼、争议解决、知识产权、合规"},
+    # 🆕 2026-11-28：港口/报关单行业包，对应 `entity_graph/port_pack.py`（同为 `port`）
+    #    与演示库 `demo_port` 的 7 张 `port_*` 表。
+    #    🔴 `pack_id` 必须与后端领域包 id 一致：前端 `packs/port/manifest.js` 的
+    #    `PACK.pack.id` 也是 `port`，三处对不上时开屏核对会红条（但不会报错）。
+    "港口": {"pack_id": "port", "version": "1.0.0", "vendor": "内置",
+             "description": "港口/报关单术语与指标：单证、申报企业、货物、船舶、航线、"
+                            "布控规则与命中（含 demo_port 的 port_* 表关联）"},
 }
 
 

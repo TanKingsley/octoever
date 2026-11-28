@@ -488,6 +488,26 @@ export function graphFind(el, q) {
   return { found: idx.length, total: data.length }
 }
 
+/** 按 **id 精确** 高亮一批点（路径查询用）。
+    ⚠️ 与 `graphFind` 分开：那个是名字/号码的**子串**匹配，用它找路径会把
+    「137…」的点连同所有含这串数字的点一起点亮。返回 `{found}` / `null`（未挂载）。
+    只高亮、⛔ 不删点：路径之外的点变暗但仍在图上（"少了一块"没有解释）。 */
+export function graphHighlightIds(el, ids) {
+  const inst = graphInst(el)
+  if (!inst) return null
+  const g = _graphs.get(el)
+  const data = (g && g.data) || []
+  inst.dispatchAction({ type: 'downplay', seriesIndex: 0 })
+  const want = new Set((ids || []).map(String))
+  const idx = []
+  data.forEach((d, i) => {
+    if (!d || d._virtual) return
+    if (want.has(String(d.id))) idx.push(i)
+  })
+  if (idx.length) inst.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: idx })
+  return { found: idx.length }
+}
+
 /** 收起查找高亮（复位视口不动 emphasis，两者是两个动作）。 */
 export function graphClearFind(el) {
   const inst = graphInst(el)

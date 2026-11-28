@@ -67,6 +67,11 @@ _PUBLIC_EXACT = {
     # 智能调度板块：页面壳匿名可达 —— 模块开关的**空态只能在 SPA 内渲染**
     # （壳里塞不进按租户的信息）。SPA 自己拉 /auth/me 判 features.agent。
     "/agent",
+    # 智能研判（研判静态壳，与调度平级）：页面壳匿名可达 —— 同 /agent，壳里塞不进按租户的
+    # 信息；数据面全在 /api/v1/entity-graph/* 与 /api/v1/reports/*，各自判登录。
+    # 🔴 漏加 = 匿名/过期会话打开是 **401 JSON**（不是白屏，也不是跳登录），
+    # 用户看到一屏 `{"detail":"Missing authentication token"}`。
+    "/investigation",
     # 成本管理的两代老地址（v0.90 的 /alerts、v0.97 的 /cost）：页面已并进用户中心
     # （`?tab=cost-models`），这两个路径只做 307 跳转。**必须保持公开** ——
     # 否则匿名访问会先被这里拦成 401，永远走不到那个跳转。

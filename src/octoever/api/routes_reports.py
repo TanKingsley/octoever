@@ -813,11 +813,27 @@ async def list_report_templates(request: Request):
             "themes": [{"name": t.name, "label": t.label} for t in THEMES.values()]}
 
 
+class BindingCheckRange(BaseModel):
+    """🆕 2026-11-28：预检时带上**试跑统计区间**的两端。
+
+    🔴 不带它，SQL 型指标的口径编译会在占位符那一步就失败（"调用方没有给"），
+    于是选择面板把**填了区间就能用**的指标一直画成禁用 —— 而用户没有任何地方能给。
+    `field` 不收：SQL 型指标的时间列写在语句里（同 `/metrics/sql/preview` 的理由）。
+    """
+
+    start: str = ""
+    end: str = ""
+
+
 class BindingCheckItem(BaseModel):
     """一条「指标 × 槽位维度」的预检。`metric` 收 id 或名字（与 `/metrics/query` 同口径）。"""
 
     metric: str = ""
     dimensions: list[str] = []
+    #: 🆕 试跑统计区间（可空）。只对 SQL 型指标生效：表型指标的窗口由报告那条链路
+    #: 按**每个指标自己的** `time_column` 下发（`builder._fetch_one`），预检这里拿不到
+    #: 那一列，硬塞一个 `field` 只会造出假的"时间列不在表里"。
+    time_range: BindingCheckRange | None = None
 
 
 class BindingCheckRequest(BaseModel):
@@ -846,8 +862,9 @@ async def check_bindings(req: BindingCheckRequest, request: Request):
     if len(req.items) > 500:
         raise HTTPException(status_code=400, detail="一次最多预检 500 条绑定")
 
-    from ..api.routes_metrics import (MetricQueryRequest, _metric_columns_visible,
-                                      _source_kind, build_metric_sql)
+    from ..api.routes_metrics import (MetricQueryRequest, TimeRange,
+                                      _metric_columns_visible, _source_kind,
+                                      build_metric_sql)
     from ..db.tenant_connector import get_connector
     from ..semantic.store import SemanticStore
 
@@ -868,17 +885,34 @@ async def check_bindings(req: BindingCheckRequest, request: Request):
             results.append({"metric": raw, "ok": False,
                             "reason": "指标不存在或当前角色不可见"})
             continue
+        # 🆕 2026-11-28：试跑区间只喂给 SQL 型指标（理由见 `BindingCheckItem.time_range`）。
+        # `field` 对 SQL 型指标是空概念（`_sql_metric_sql` 只用 `start`/`end`），
+        # 但模型要求它非空 ⇒ 给一个固定占位名，⛔ 别让这个名字进任何 SQL。
+        _rng = item.time_range
+        _tr = None
+        if (_rng is not None and _rng.start and _rng.end
+                and _source_kind(metric) == "sql"):
+            _tr = TimeRange(field="window", start=_rng.start, end=_rng.end)
         try:
             build_metric_sql(
                 metric,
                 MetricQueryRequest(metric=raw, dimensions=list(item.dimensions or []),
-                                   limit=1),
+                                   limit=1, time_range=_tr),
                 tables,
                 # 方言只影响 SQL 型指标的解析/校验，与 `/metrics/query` 同一口径。
                 dialect=(connector._get_dialect_name()
                          if _source_kind(metric) == "sql" else ""))
         except HTTPException as e:
-            results.append({"metric": raw, "ok": False, "reason": str(e.detail)})
+            _res = {"metric": raw, "ok": False, "reason": str(e.detail)}
+            # 🔴 「要时间窗口但没给」单独标出来：界面据此**允许选择**（填了区间就能用），
+            # 并把理由换成一句人能照做的话。判据是结构性的（口径里有占位符、这次没给），
+            # ⛔ 不去匹配异常文案 —— 文案改一个字，这条判据就会静默失效。
+            if (_tr is None and _source_kind(metric) == "sql"
+                    and "{{start}}" in str(getattr(metric, "sql_text", "") or "")):
+                _res["needs_window"] = True
+                _res["detail"] = str(e.detail)
+                _res["reason"] = "这条口径要一对起止日期：在「本次试跑区间」里填上就能挂到这个槽位。"
+            results.append(_res)
             continue
         except Exception as e:                  # noqa: BLE001 —— 预检自身不许 500
             results.append({"metric": raw, "ok": False,

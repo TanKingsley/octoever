@@ -136,6 +136,58 @@ def _parse_disabled_tools(raw) -> list[str]:
     return sorted(out)
 
 
+def _investigation_out(tenant_id: str) -> dict:
+    """回显空间默认配色（研判壳）。🔴 恒带 `source`：`invalid` 要让超管看见"配错了"，
+    ⛔ 只回一个生效值 —— 库里的 `neon` 与"没配过"在界面上长得一模一样。"""
+    from ..utils.investigation_config import get_investigation_config_store
+
+    palette, source = get_investigation_config_store().palette(tenant_id)
+    return {"palette": palette, "source": source}
+
+
+def _parse_industry(raw: str | None) -> str | None:
+    """校验行业 = 研判领域包 id，返回**归一后的显式值**（`""` = 清除覆盖）。
+
+    `None` = 这一次不动它（与 `TenantUpdateRequest` 其它字段同一套语义）。
+    🔴 未知 id **400**，⛔ 静默忽略：静默忽略的症状是「下拉保存成功，研判界面没变」，
+    而管理员没有任何理由再去检查第二次。
+    """
+    if raw is None:
+        return None
+    import octoever.entity_graph  # noqa: F401  —— 触发 finance/port 领域包登记
+    from ..entity_graph.domain_pack import pack_ids
+
+    pid = str(raw).strip()
+    if not pid:
+        return ""
+    ids = pack_ids()
+    if pid not in ids:
+        raise HTTPException(
+            status_code=400,
+            detail=f"未知行业包 '{pid}'；可选：{', '.join(ids)}")
+    return pid
+
+
+def _industry_out(tenant_id: str) -> dict:
+    """回显行业（研判领域包）。🔴 同时给**显式值**与 `source`：
+    「没选过行业」与「显式选了公安」在只给生效值时长得一模一样。"""
+    import octoever.entity_graph  # noqa: F401  —— 触发 finance/port 领域包登记
+    from ..entity_graph.domain_pack import (get_pack, resolve_pack_id,
+                                            tenant_pack_override)
+
+    raw = tenant_pack_override(tenant_id)
+    effective = resolve_pack_id(tenant_id)
+    pack = get_pack(effective)
+    if raw and raw == pack.pack_id:
+        source = "space"
+    elif raw:
+        source = "invalid"      # 库里存了已下线/不存在的 id，生效值已回落
+    else:
+        source = "default"
+    return {"pack": raw, "effective": pack.pack_id, "label": pack.label,
+            "source": source}
+
+
 @router.get("", response_model=list[TenantOut])
 async def list_tenants(request: Request):
     """列出所有空间（super_admin 专属）。"""
@@ -154,6 +206,8 @@ async def list_tenants(request: Request):
             mcp_ext=_mcp_ext_out(t.mcp_ext),
             run_python_on=get_agent_config_store().run_python_on(t.id),
             subagents_parallel_on=get_agent_config_store().subagents_parallel_on(t.id),
+            investigation=_investigation_out(t.id),
+            industry=_industry_out(t.id),
         )
         for t in tenants
     ]
@@ -162,11 +216,24 @@ async def list_tenants(request: Request):
 @router.post("", response_model=TenantOut)
 async def create_tenant(req: TenantCreateRequest, request: Request):
     """创建新空间（super_admin 专属）。"""
-    _require_super_admin(request)
+    username, _ = _require_super_admin(request)
+    # 先校验行业再建空间：未知 id 就不该留下一个半建好的空间（没有删除入口可退）
+    industry = _parse_industry(req.industry)
     store = get_tenant_store()
     t = store.create(req.id, req.name, req.description, database_url=req.database_url)
     if t is None:
         raise HTTPException(status_code=409, detail=f"空间 '{req.id}' 已存在")
+    if industry:
+        # 🔴 只写 `config.entity_graph.pack`（行业决定研判界面/图谱口径），
+        # ⛔ 不碰 `database_url` 与 `config.datasources` —— 行业 ≠ 数据源。
+        from ..entity_graph.domain_pack import set_tenant_pack
+
+        set_tenant_pack(t.id, industry)
+        from ..utils.audit_log import audit
+
+        audit(username, "创建空间指定行业",
+              f"空间={t.id} 研判行业={industry}（只决定研判界面与图谱领域包，未接数据源）",
+              request.client.host if request.client else "")
     return TenantOut(
         id=t.id,
         name=t.name,
@@ -182,7 +249,29 @@ async def create_tenant(req: TenantCreateRequest, request: Request):
         run_python_on=False,
         # 🆕 批 6a：并行派发同样默认关（缺键 = 关）。
         subagents_parallel_on=False,
+        investigation=_investigation_out(t.id),
+        industry=_industry_out(t.id),
     )
+
+
+@router.get("/industries")
+async def list_industries(request: Request):
+    """行业下拉的可选项（super_admin 专属）。
+
+    名单与中文名**全部来自后端领域包**（⛔ 门户不自己抄一份）：门户抄名单的
+    症状是「下拉里有、保存 400」，或反过来「后端加了行业、下拉里没有」。
+    `default` 是**没选行业**时的生效包，前端把它画成「跟随平台默认」。
+    """
+    _require_super_admin(request)
+    import octoever.entity_graph  # noqa: F401  —— 触发 finance/port 领域包登记
+    from ..entity_graph.domain_pack import DEFAULT_PACK, DOMAIN_PACKS, pack_ids
+
+    return {
+        "default": DEFAULT_PACK.pack_id,
+        "items": [{"id": pid, "label": DOMAIN_PACKS[pid].label,
+                   "version": DOMAIN_PACKS[pid].version}
+                  for pid in pack_ids()],
+    }
 
 
 @router.put("/{tenant_id}", response_model=TenantOut)
@@ -190,6 +279,9 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
     """更新空间名称/描述/能力开关（super_admin 专属）。"""
     username = _require_super_admin(request)[0]
     store = get_tenant_store()
+
+    # 🆕 行业（研判领域包）：未知 id 在**落库之前** 400；`None` = 这一次不动它。
+    industry = _parse_industry(req.industry)
 
     # ── 能力开关校验：未知键**拒绝**，不静默忽略 ──
     # 静默忽略的后果是「管理员以为关掉了，其实没关」—— 这是安全开关，不能猜。
@@ -244,6 +336,27 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
         if "disabled_tools" in req.mcp_ext:
             mcp_ext["disabled_tools"] = _parse_disabled_tools(
                 req.mcp_ext.get("disabled_tools"))
+
+    # ── 空间默认配色（研判壳）：未知键 / 未知值**拒绝** ──
+    # 🔴 与 features / mcp_ext 同一条纪律：这个值决定"所有人的开屏观感"，
+    # 静默收下一个拼错的值 ⇒ 管理员以为配上了、壳那边回落 archive，**两处都不报错**。
+    # ⚠️ 缺键（`investigation` 整个不传） = **这一次不动它**，⛔ 不是恢复档案台。
+    investigation = None
+    if req.investigation is not None:
+        from ..utils.investigation_config import PALETTES
+
+        unknown = sorted(set(req.investigation) - {"palette"})
+        if unknown:
+            raise HTTPException(
+                status_code=400,
+                detail=f"未知的配色配置键: {', '.join(unknown)}（可用: palette）")
+        if "palette" in req.investigation:
+            value = req.investigation["palette"]
+            if value not in PALETTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"未知的运行配色: {value}（可用: {'/'.join(PALETTES)}）")
+            investigation = value
 
     # ── 内容 CAS：这一列在编辑期间被别人改过 ⇒ 409，不静默覆盖 ──
     # 🔴 只在**本次真会写 mcp_ext** 时才判定（`mcp_ext is not None`）：只改名字 /
@@ -338,6 +451,28 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
               f"空间={tenant_id} {'已开通' if mcp_ext['enabled'] else '已关闭'}外部工具{packs}{tools}",
               request.client.host if request.client else "")
 
+    if investigation is not None:
+        from ..utils.audit_log import audit
+        from ..utils.investigation_config import get_investigation_config_store
+
+        get_investigation_config_store().set_palette(tenant_id, investigation)
+        audit(username, "修改空间默认配色",
+              f"空间={tenant_id} 浏览配色默认={investigation}（只影响没自己选过的用户）",
+              request.client.host if request.client else "")
+
+    if industry is not None:
+        # 🔴 **只**改 `config.entity_graph.pack`（读-改-写）：行业决定研判界面与
+        # 图谱/归一/标签的领域口径，⛔ 不碰数据源、不换语义包、不动在途任务。
+        # 语义包要另走「语义」屏安装 —— 在这条请求里顺手装，失败就没地方报。
+        from ..entity_graph.domain_pack import set_tenant_pack
+        from ..utils.audit_log import audit
+
+        set_tenant_pack(tenant_id, industry)
+        audit(username, "修改空间行业",
+              f"空间={tenant_id} 研判行业={industry or '跟随平台默认'}"
+              f"（只改研判界面与图谱领域包；数据源与业务语义不动）",
+              request.client.host if request.client else "")
+
     return TenantOut(
         id=t.id,
         name=t.name,
@@ -349,6 +484,8 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
         mcp_ext=_mcp_ext_out(t.mcp_ext),
         run_python_on=run_python_on,
         subagents_parallel_on=subagents_parallel_on,
+        investigation=_investigation_out(tenant_id),
+        industry=_industry_out(tenant_id),
     )
 
 

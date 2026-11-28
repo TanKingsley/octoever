@@ -44,10 +44,17 @@
              入口现在在门户左侧图标栏（`App.can('cost')` = analyst+）与用户中心「我的消耗」。
              ⚠️ 别再加回来。 -->
       </nav>
-      <div class="sidebar-fold-btn" @click="toggleSidebar" :title="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'">
-        <svg class="sidebar-fold-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/>
-          <polyline points="9 9,5 12,9 15"/>
+      <!-- 收起 / 展开：与智能调度侧栏同形（2026-11-26 用户要求各页同步）。
+           字形 = 短竖栏 + 单个折入箭头（18px），视觉上只是一枚 28px 幽灵钮；
+           🔴 通栏整条仍可点，⛔ 别把点击区缩到那 28px 里。样式在 extraction.css。 -->
+      <div class="sidebar-fold-btn" role="button" tabindex="0"
+           @click="toggleSidebar"
+           @keydown.enter.prevent="toggleSidebar" @keydown.space.prevent="toggleSidebar"
+           :title="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'"
+           :aria-label="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'">
+        <svg class="sidebar-fold-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 6v12"/>
+          <polyline points="15 8.5,11.5 12,15 15.5"/>
         </svg>
       </div>
     </aside>

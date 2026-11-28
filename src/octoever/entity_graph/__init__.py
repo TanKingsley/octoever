@@ -17,7 +17,9 @@ from __future__ import annotations
 # 包 `__init__` 一定先跑完，这里是唯一与导入顺序无关的位置。
 from . import domain_pack as _domain_pack
 from . import finance_pack as _finance_pack
+from . import port_pack as _port_pack
 
 _domain_pack.register_pack(_finance_pack.FINANCE_PACK)
+_domain_pack.register_pack(_port_pack.PORT_PACK)
 
 __all__ = ["step", "vocab"]

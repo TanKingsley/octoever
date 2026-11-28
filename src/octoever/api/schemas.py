@@ -759,11 +759,20 @@ class TenantCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     description: str = ""
     database_url: str = ""
+    # 🆕 行业类型 = 研判领域包 id（`domain_pack.pack_ids()` 里的一个）。
+    # 🔴 **只决定研判界面与图谱领域包**，⛔ 不碰数据源：建空间时选「港口」不会自动
+    # 接上海关库，也不写 `config["datasources"]` —— 行业 ≠ 数据源（后者要显式接线）。
+    # `""` = 跟随平台默认（⛔ 不是"没有行业"）。
+    industry: str = ""
 
 class TenantUpdateRequest(BaseModel):
     name: str | None = None
     description: str | None = None
     database_url: str | None = None
+    # 🆕 行业类型 = 研判领域包 id。`None` = 这一次不动它；`""` = **清除覆盖**
+    # （回落平台默认）；未知 id 由路由 **400** 拒绝（静默忽略会让人以为"换行业了"）。
+    # 🔴 只写 `config["entity_graph"]["pack"]`，⛔ 不碰数据源/语义包（那两件事各有各的入口）。
+    industry: str | None = None
     # 按租户能力开关（商业分层）。语义 = **按键合并**，不是整体替换：
     # 传 {"crawl": False} 只有爬虫被关，另外两个模块**不受影响**。
     # （反面教材：告警渠道的 config 是整体替换，少回传一个键就等于删掉它 —— 这里刻意不那样。）
@@ -811,6 +820,12 @@ class TenantUpdateRequest(BaseModel):
     # ⚠️ 它与单发 `run_subagent`（默认装）**方向相反**：并行 = 同时起 N 条子运行，
     # 是资源/成本闸门 ⇒ 必须显式开通。
     subagents_parallel_on: bool | None = None
+    # 🆕 研判壳的**空间默认配色**：`{"palette": "archive|command|gov"}`。
+    # 落在 `Tenant.config["investigation"]["palette"]`（缺键 = archive）。
+    # ⚠️ 语义同本端点全体：**缺键 = 这一次不动它**，⛔ 不是"恢复档案台"。
+    # 未知键 / 不在白名单的值 ⇒ 400（⛔ 静默回落 = 管理员以为配上了）。
+    # 🔴 与产品用户主题 `nl2sql-theme`（明/暗）是**两个键、两个维度**，⛔ 别合并。
+    investigation: dict | None = None
 
 class TenantOut(BaseModel):
     id: str
@@ -840,6 +855,19 @@ class TenantOut(BaseModel):
     # 🆕 批 6a：并行派发是否开通。**恒下发显式 bool**（同 `run_python_on` 的理由：
     # 缺键的语义是"关"，让前端靠"键不存在"去猜，猜错就是静默开了一个 N 倍资源的口子）。
     subagents_parallel_on: bool = False
+    # 🆕 研判壳的空间默认配色 —— **恒下发**（缺键语义是 archive，前端不该靠猜）。
+    # 形状 `{"palette": <生效值>, "source": space|invalid|default}`：
+    # `invalid` = 库里存了白名单外的值，生效值已回落 archive，但**要让超管看见配错了**。
+    investigation: dict = Field(default_factory=lambda: {"palette": "archive",
+                                                          "source": "default"})
+    # 🆕 行业类型（研判领域包）——**恒下发**，形状
+    # `{"pack": <库里显式配的值，没配则 "">, "effective": <生效 id>,
+    #   "label": <生效包中文名>, "source": space|default|invalid}`。
+    # 🔴 必须同时给 `pack`（显式值）与 `source`：只给生效值的话，「没选行业」与
+    # 「显式选了公安」长得一模一样，编辑下拉会把它画成已选。
+    # `invalid` = 库里存了已下线/不存在的包，生效值已回落默认包，但要让人看见配错了。
+    industry: dict = Field(default_factory=lambda: {"pack": "", "effective": "",
+                                                     "label": "", "source": "default"})
 
 class TenantSwitchRequest(BaseModel):
     tenant_id: str = Field(..., min_length=1, max_length=64)

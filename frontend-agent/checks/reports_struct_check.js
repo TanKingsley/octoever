@@ -1521,9 +1521,17 @@ assert(ovBody.length > 0 && !ovBody.includes('time_range'),
   + '而正文标题按计划周期写着"本周"（一份看起来完全正常的错报告）')
 assert(pvOvBody.includes('time_range') && /field:\s*r\.field/.test(pvOvBody),
   '🔴 试跑路（`previewOverride`）必须把起止时间叠成 `{field,start,end}` 进槽位')
-assert((script.match(/time_range/g) || []).length === 2
-  && (script.match(/time_range/g) || []).length === (pvOvBody.match(/time_range/g) || []).length,
-  '🔴🔴 `time_range` **只许**出现在 `previewOverride` 里（全仓计数=2，且都在这一份）')
+/* 🆕 2026-11-28：合法的携带点从「只有试跑路」放宽到三处 —— `previewOverride`（试跑 / 屏上预览）、
+   `checkBound`（槽位预检）、`checkPickOptions`（候选预检），后两条要带**同一对**日期，
+   否则预检判的是"没填日期"的另一种口径。🔴 判据本身不放松：保存路 `overrideOf` 逐字不许有（上一条），
+   这三个函数体外**任何**一处出现 ⇒ 计数对不上 ⇒ 红。 */
+const _trCarried = ['previewOverride', 'checkBound', 'checkPickOptions']
+  .reduce((n, f) => n + ((fnBody(f).match(/time_range/g) || []).length), 0)
+const _trTotal = (script.match(/time_range/g) || []).length
+assert(_trTotal > 0 && _trTotal === _trCarried,
+  '🔴🔴 `time_range` **只许**出现在试跑路与两条预检路里（实测全仓 ' + _trTotal
+  + ' 处、这三个函数内 ' + _trCarried + ' 处）—— 落进保存路 ⇒ 写死日期进定期计划；'
+  + '落进别处 ⇒ 又多一份没人维护的载荷形状')
 assert(/spec_override:\s*previewOverride\(\)/.test(fnBody('runNow'))
   && /spec_override:\s*previewOverride\(\)/.test(fnBody('previewNow')),
   '🔴 「先试一次」与屏上预览都要带起止时间（`previewOverride()`）')
@@ -1533,6 +1541,35 @@ assert(/const _rErr = wizRangeErr\.value \|\| planRangeErr\.value/.test(fnBody('
   && /const _rErr = wizRangeErr\.value \|\| planRangeErr\.value/.test(fnBody('previewNow')),
   '🔴 起止时间不自洽（缺一头 / 起晚于止）⇒ 当场拦，⛔ 静默按全量取数 —— '
   + '向导的起止时间与计划的统计区间**两处都要拦**（只拦一处 = 另一处填错了照样发出去）')
+/* 🆕 2026-11-28：右栏常驻「本次试跑区间」（以前这对日期只活在管理员的计划向导里 ⇒ 非管理员
+   遇到「要一对起止日期」的指标时**没有任何入口**能填，候选恒灰）。判据五件：两个日期框接到
+   同一对真值、快捷档按**本地日历日**拼、预检载荷同源、区间一变清缓存重检、图标真改得动。 */
+const trDates = nodes.filter((n) => n.tag === 'input' && hasCls(n, 'rpt-tr-date'))
+assert(trDates.length === 2 && attr(trDates[0], 'type') === 'date'
+  && attr(trDates[1], 'type') === 'date'
+  && exp(trDates[0], 'model') === 'form.range_start'
+  && exp(trDates[1], 'model') === 'form.range_end',
+  '🆕🔴 本次试跑区间是两个 `<input type="date">`，分别绑 `form.range_start` / `form.range_end` —— '
+  + '另存一份状态就与计划向导、与 `runNow` 发出去的载荷不是同一对日期了')
+/* ⚠️ 判**拼日期那一行**（`fmt`），⛔ 不是整段里「有没有 `getFullYear()`」—— 函数里
+   `start` 的计算也用 `end.getFullYear()`，按整段判的话把 `fmt` 换成 UTC 也照样绿。 */
+assert(fnBody('fillTrialRange')
+  .includes('const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1)')
+  && !/toISOString|getUTC/.test(fnBody('fillTrialRange')),
+  '🆕🔴 快捷档要按**本地日历日**拼日期（`getFullYear/getMonth/getDate`）—— `toISOString()` 走 UTC，'
+  + '东八区早上 8 点前点「近 7 天」会少一天，而屏上两个日期都看着正常')
+assert(/function trialRangeForCheck\(\)[\s\S]{0,400}?return \(st && en && !planRangeErr\.value\) \? \{ start: st, end: en \} : null/
+  .test(script),
+  '🆕🔴 预检要带的那对日期必须**成对且自洽**才发（否则发 `null`）：起的比止的晚还照发，'
+  + '等于让预检去判一个永远不会执行的区间，绿勾也是假的')
+assert(/watch\(\[\(\) => form\.value\.range_start, \(\) => form\.value\.range_end\][\s\S]{0,500}?pickCache\.clear\(\)[\s\S]{0,300}?checkAllBound\(\)/
+  .test(script),
+  '🆕🔴 区间一变就要**清预检缓存并重检** —— 缓存签名不含这对日期时，改了区间屏上还挂着上一段日期'
+  + '的红字/绿勾，而两种状态都看着不像坏')
+assert(/\.rpt-trialrange \.rpt-tr-title span\[aria-hidden\] svg\{[^}]*width:15px!important/.test(css),
+  '🆕🔴 `.rpt-trialrange` 的图标尺寸必须 `!important` —— `I()` 发的 svg 自带行内 18px，'
+  + '普通选择器一次都不生效（`agent.css:571` / `:749` 两处老账），且没有任何报错')
+
 /* 🆕 2026-11-04：区间没作用到的指标必须在屏上**点名**（屏上预览 + 生成回执两处）。
    🔴 以前 `range_unapplied` 只在「保存计划」时提示 ⇒ 试跑时一句话没有，而正文照写
    「数据区间：X ~ Y」，用户只能以为那条 SQL 没跑（实际跑了，跑的却是全量）。 */
@@ -2405,7 +2442,10 @@ assert(/\.rpt-gap-n\{font-weight:600;color:var\(--c-warning-text\)\}/.test(css)
    换成主仓原名的 `report`（闭合外框 + 页眉带 + 三条正文线）。这条只钉"挂的是哪一枚" ——
    像不像另外八枚属观感，已渲 50px 纯图标态并排看过。 */
 const navSrc = strip(read(path.join(ROOT, 'src/App.vue')))
-assert(/out\.push\(\{ key: 'reports', label: '报告', icon: Icons\.report \}\)/.test(navSrc),
+// ⚠️ 2026-11-26：`tabs` 那几行多了个 `group`（侧栏分组小标题）⇒ 判据从"整行逐字"放宽成
+// "这一项挂的图标是 Icons.report"。改的是**抄数**，不是判断：仍然钉死 key + icon 那一对，
+// 只是允许行尾多出别的键（`[^}]*` 不许跨过 `}`，换成另一项照样红）。
+assert(/out\.push\(\{ key: 'reports', label: '报告', icon: Icons\.report[^}]*\}\)/.test(navSrc),
   '🆕 10-30：侧栏「报告」那一项挂的必须是 `Icons.report` —— 退回 `Icons.doc` 就与'
   + '「文件」屏里兜底的文档字形撞成同一颗，"报告"在 50px 纯图标态下又没有自己的形状了')
 
@@ -2694,10 +2734,10 @@ assert(/Array\.isArray\(dims\[i\]\) \? dims\[i\]\.map\(String\) : \[\]/.test(scr
   '🆕🔴 槽位维度必须取**模板下发的 `dims`**（与 `metrics` 同序等长）——'
   + '前端自己猜维度，预检判的就是另一件事')
 
-assert(/const pickBad = \(m\) => pickChecks\.value\[m\.name\] && pickChecks\.value\[m\.name\]\.ok === false/
-  .test(script),
-  '🆕🔴 `pickBad` 只认 `ok === false` —— 预检**没读到**（键不存在）不是「不可用」，'
-  + '把未知读成坏等于凭一次没做成的检查劝退用户')
+assert(/const pickBad = \(m\) => \{[\s\S]{0,180}?ok === false && !c\.needs_window/.test(script),
+  '🆕🔴 `pickBad` 只认 `ok === false`，且要放过 `needs_window` —— 预检**没读到**（键不存在）不是「不可用」，'
+  + '把未知读成坏等于凭一次没做成的检查劝退用户；而「要一对起止日期」的候选一旦被禁点，'
+  + '就**永远选不上**，用户找不到任何入口知道要先填那段日期')
 
 assert(/:class="\{ on: i === pickIndex, bad: pickBad\(m\) \}"[\s\S]{0,160}:disabled="pickBad\(m\)"/
   .test(tplSrc) && /pickChecks\[m\.name\]\.reason/.test(tplSrc),
@@ -4514,8 +4554,8 @@ const MUTATIONS = [
 
   ['NAV1 🔴 侧栏「报告」那一项退回 `Icons.doc`（与「文件」屏兜底的文档字形撞成同一颗）',
    'src/App.vue',
-   [["out.push({ key: 'reports', label: '报告', icon: Icons.report })",
-     "out.push({ key: 'reports', label: '报告', icon: Icons.doc })"]],
+   [["out.push({ key: 'reports', label: '报告', icon: Icons.report, group: '产出' })",
+     "out.push({ key: 'reports', label: '报告', icon: Icons.doc, group: '产出' })"]],
    '`Icons.report`'],
 
   ['SR1 🔴 搜索框高度退回 30px（原型 `searchbox` 是 34px，回 30 整列又发紧）',
@@ -5026,8 +5066,43 @@ const MUTATIONS = [
 
   ['BC2 🆕🔴 `pickBad` 把「预检没读到」也当成坏（一次没做成的检查就能把候选全劝退）',
    'src/views/ReportsView.vue',
-   [['pickChecks.value[m.name].ok === false', 'pickChecks.value[m.name].ok !== true']],
+   [['return !!(c && c.ok === false && !c.needs_window)',
+     'return !!(c && c.ok !== true && !c.needs_window)']],
    '只认 `ok === false`'],
+
+  ['BC2b 🆕🔴 `pickBad` 把「要一对起止日期」的候选也禁点（用户永远选不上、也看不到该先填什么）',
+   'src/views/ReportsView.vue',
+   [['return !!(c && c.ok === false && !c.needs_window)',
+     'return !!(c && c.ok === false)']],
+   '放过 `needs_window`'],
+
+  ['TR1 🆕🔴 试跑区间不自洽（起晚于止）也照发给预检（预检判的是一个永远不会执行的区间）',
+   'src/views/ReportsView.vue',
+   [['!planRangeErr.value) ? { start: st, end: en }', 'true) ? { start: st, end: en }']],
+   '必须**成对且自洽**'],
+
+  ['TR2 🆕🔴 改了试跑区间不清预检缓存（屏上挂着上一段日期的红字/绿勾，两种状态都看着不像坏）',
+   'src/views/ReportsView.vue',
+   [['watch([() => form.value.range_start, () => form.value.range_end], () => {\n  pickCache.clear()\n',
+     'watch([() => form.value.range_start, () => form.value.range_end], () => {\n']],
+   '区间一变就要'],
+
+  ['TR3 🆕🔴 快捷档改用 UTC 拼日期（东八区早上 8 点前「近 7 天」少一天，屏上两个日期都看着正常）',
+   'src/views/ReportsView.vue',
+   [['const fmt = (d) => `${d.getFullYear()}-', 'const fmt = (d) => `${d.getUTCFullYear()}-']],
+   '本地日历日'],
+
+  ['TR4 🆕🔴 试跑区间的图标尺寸丢了 `!important`（行内 18px 压住选择器 ⇒ 规则一次都不生效）',
+   '../src/octoever/static/css/agent.css',
+   [['.rpt-trialrange .rpt-tr-title span[aria-hidden] svg{width:15px!important;height:15px!important}',
+     '.rpt-trialrange .rpt-tr-title span[aria-hidden] svg{width:15px;height:15px}']],
+   '图标尺寸必须'],
+
+  ['TR5 🆕🔴 试跑区间两个日期框接到同一个字段（止的日期动了，发出去的还是起的那一头）',
+   'src/views/ReportsView.vue',
+   [['v-model="form.range_end" type="date" class="rpt-in rpt-tr-date"',
+     'v-model="form.range_start" type="date" class="rpt-in rpt-tr-date"']],
+   '本次试跑区间是两个'],
 
   ['BC3 🆕🔴 选择面板里挂不上的候选只标红不禁点（选进去，生成后正文缺数据）',
    'src/components/ReportMetricPicker.vue',

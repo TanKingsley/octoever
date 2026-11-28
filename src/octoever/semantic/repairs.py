@@ -18,18 +18,60 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-#: 每条 = 一个指标的旧口径 → 新口径。`old_filter` 必须**逐字**等于旧版出厂值。
+#: 每条 = 一个指标的旧口径 → 新口径。
+#:
+#: 🔴 形状：`match` **每一列都必须逐字命中**（名字 + 表 + 表达式 + 过滤串），`set` 只写要改的列。
+#: 早期只有"改过滤串"一种修法（`old_filter`/`new_filter`），两个坏指标要改的是 `expr` 与
+#: `default_table` ⇒ 泛化成 `match`/`set`。**安全性质没变**：`match` 少写一个字段，
+#: 就等于放宽到"用户改过的行也会被冲掉"。
 KNOWN_FIXES: tuple[dict, ...] = (
     {
         "name": "冻结账户数",
-        "default_table": "case_account",
-        "expr": "COUNT(*)",
-        "old_filter": "freeze_status = '冻结'",
-        "new_filter": "freeze_status = 2",
+        "match": {
+            "default_table": "case_account",
+            "expr": "COUNT(*)",
+            "default_filter": "freeze_status = '冻结'",
+        },
+        "set": {"default_filter": "freeze_status = 2"},
         "why": ("freeze_status 是 tinyint（1止付 2冻结 3未登记含义），拿中文字面量比较"
                 "恒不成立 ⇒ 该指标一直是 0（真库实测有 46 个冻结账户）"),
     },
+    {
+        # 2026-11-28 实测：expr 只数 case_status=3，而过滤是 IN (2,3) ⇒ 两者取交集，
+        # 结果恒等于「已结案数」（真库 147，真破案应为 158+147=305）。出厂定义是 COUNT(*)。
+        "name": "破案数",
+        "match": {
+            "default_table": "case_info",
+            "expr": "SUM(CASE WHEN case_status = 3 THEN 1 ELSE 0 END)",
+            "default_filter": "case_status IN (2, 3)",
+        },
+        "set": {"expr": "COUNT(*)"},
+        "why": ("表达式只数 case_status=3 而过滤允许 2 或 3 ⇒ 两条件交集只有 3，"
+                "「破案数」与「已结案数」恒同值"),
+    },
+    {
+        # 2026-11-28 实测：default_table 里混进了别名 'case_info i' ⇒ build_metric_sql
+        # 直接 400「默认表名不合法」，这个指标**任何屏都取不到数**（模型也会撞）。
+        "name": "已结案数",
+        "match": {
+            "default_table": "case_info i",
+            "expr": "SUM(CASE WHEN i.case_status = 3 THEN 1 ELSE 0 END)",
+            "default_filter": "case_status = 3",
+        },
+        "set": {"default_table": "case_info", "expr": "COUNT(*)"},
+        "why": ("default_table 把表别名一起写进去了（'case_info i'）⇒ 取数 400；"
+                "表达式也退化成 SUM(CASE …)，出厂定义是 COUNT(*) + case_status = 3"),
+    },
 )
+
+#: `match` / `set` 只许动这三列。导入期对一次账：
+#: 写错列名时 `getattr(model, "typo")` **不报错**、比较结果恒假 ⇒ 修复静默不生效。
+_REPAIRABLE_COLS = frozenset({"default_table", "expr", "default_filter"})
+for _fx in KNOWN_FIXES:  # noqa: S101  —— 约束是代码自带的不变量，不是用户输入
+    assert _fx["set"] and set(_fx["set"]) <= _REPAIRABLE_COLS, \
+        f"repairs: 非法修复列 {sorted(_fx['set'])}"
+    assert _fx["match"] and set(_fx["match"]) <= _REPAIRABLE_COLS, \
+        f"repairs: {_fx['name']} 的 match 列不合法 {sorted(_fx['match'])}"
 
 
 #: 已下线的包 → 并入的包。2026-11-01 用户拍板：「不要既有公安，也有反诈吧。都归档到公安当中」。
@@ -115,22 +157,18 @@ def repair_known_metrics() -> list[tuple[str, int]]:
     session = get_meta_session()
     try:
         for fx in KNOWN_FIXES:
+            conds = [SemanticMetric.name == fx["name"]]
+            for col, val in fx["match"].items():
+                conds.append(getattr(SemanticMetric, col) == val)
             res = session.execute(
-                update(SemanticMetric)
-                .where(
-                    SemanticMetric.name == fx["name"],
-                    SemanticMetric.default_table == fx["default_table"],
-                    SemanticMetric.expr == fx["expr"],
-                    SemanticMetric.default_filter == fx["old_filter"],
-                )
-                .values(default_filter=fx["new_filter"])
+                update(SemanticMetric).where(*conds).values(**fx["set"])
             )
             session.commit()
             n = int(res.rowcount or 0)
             out.append((fx["name"], n))
             if n:
                 logger.info(
-                    f"🔧 语义指标口径修复: {fx['name']} → {fx['new_filter']!r}（{n} 行）。"
+                    f"🔧 语义指标口径修复: {fx['name']} → {fx['set']!r}（{n} 行）。"
                     f"原因：{fx['why']}"
                 )
     except Exception:

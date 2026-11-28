@@ -159,11 +159,62 @@ export function makeTips(legend, clusterOf, mergeOf) {
       s += '<br>强度：' + esc(e._strength.value) + ' ' + esc(e._strength.unit)
         + '（' + esc(e._strength.attr) + '）'
     }
-    if (attrs.length) s += '<br>' + attrs.map(k => esc(k) + '：' + esc(e._attrs[k])).join('；')
+    if (attrs.length) s += '<br>' + attrs.map(k => esc(TIME_ATTR_LABEL[k] || k) + '：'
+      + esc(k === 'first_t' || k === 'last_t' ? fmtGraphTime(e._attrs[k]) : e._attrs[k])).join('；')
     if (notes) s += '<br>来源：' + esc(notes)
     return s
   }
   return { nodeTip, edgeTip }
+}
+
+/* ── 🆕 A2 时间维度：边上的「首次 / 最近」时间 ─────────────────────────────
+   时间**只在边上**（`attrs.first_t` / `last_t`，后端对同一对关系取 min/max）。
+   🔴 区间重叠 ≠ 窗口内确有事件：边上只有首末两个时间，没有逐笔明细。
+   ⛔ 没有时间的关系不能被当成「窗外」——未知 ≠ 没有。 */
+const TIME_ATTR_LABEL = { first_t: '首次', last_t: '最近' }
+
+export function parseGraphTime(v) {
+  if (v == null || v === '') return null
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.getTime()
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null
+  // MySQL / 手写字符串多为 `2026-01-01 00:15:15`，部分浏览器只认 `T`。
+  const s = String(v).trim().replace(' ', 'T')
+  const t = Date.parse(s)
+  return Number.isFinite(t) ? t : null
+}
+
+/** 一条边的时间区间；只有一端时当**点**处理。没有任何时间 ⇒ `null`。 */
+export function edgeTimeSpan(e) {
+  const a = (e && e.attrs) || {}
+  const f = parseGraphTime(a.first_t)
+  const l = parseGraphTime(a.last_t)
+  if (f == null && l == null) return null
+  const start = f == null ? l : f
+  const end = l == null ? f : l
+  return start <= end ? { start, end } : { start: end, end: start }
+}
+
+/** 当前结果图里所有带时间边的总区间（毫秒）；一条都没有 ⇒ `null`。 */
+export function graphTimeBounds(graph) {
+  let lo = null
+  let hi = null
+  const all = ((graph && graph.edges) || []).concat((graph && graph.custom_edges) || [])
+  for (const e of all) {
+    const sp = edgeTimeSpan(e)
+    if (!sp) continue
+    if (lo == null || sp.start < lo) lo = sp.start
+    if (hi == null || sp.end > hi) hi = sp.end
+  }
+  return lo == null ? null : { lo, hi }
+}
+
+function fmtGraphTime(v) {
+  const t = parseGraphTime(v)
+  if (t == null) return v
+  const d = new Date(t)
+  const p = n => String(n).padStart(2, '0')
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate())
+    + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
 }
 
 /**
@@ -189,6 +240,7 @@ export function buildGraphOption({
   graph, legend, selected = 0, hitSteps = [], showIsolated = false,
   renderAll = false, maxDrawn = MAX_DRAWN, labelHits = {}, activeLabels = [],
   clusters = [], activeCluster = '', merges = [], activeMerge = '',
+  timeWindow = null,
 }) {
   const lg = legend || { nodes: [], edges: [] }
   const allNodes = (graph && graph.nodes) || []
@@ -216,6 +268,33 @@ export function buildGraphOption({
   const hiddenCount = ordered.length - nodes.length
   const ids = new Set(nodes.map(n => n.id))
   const edges = allEdges.filter(e => ids.has(e.source) && ids.has(e.target))
+  // 🆕 A2 时间窗：逐边判「完全在窗内 / 跨窗 / 窗外 / 无时间」。
+  // 🔴 只变暗 ⛔ 不删：删掉的点与线没有解释。⛔ 无时间的边当窗外（未知 ≠ 没有）。
+  const win = timeWindow && Number.isFinite(timeWindow.lo) && Number.isFinite(timeWindow.hi)
+    && timeWindow.lo <= timeWindow.hi ? timeWindow : null
+  const edgeSpan = new Map()
+  let timeStats = null
+  const nodeTimeSpans = new Map()
+  if (win) {
+    timeStats = { inside: 0, crossing: 0, outside: 0, untimed: 0 }
+    for (const e of edges) {
+      const sp = edgeTimeSpan(e)
+      edgeSpan.set(e, sp)
+      if (!sp) { timeStats.untimed++; continue }
+      if (sp.end < win.lo || sp.start > win.hi) timeStats.outside++
+      else if (sp.start >= win.lo && sp.end <= win.hi) timeStats.inside++
+      else timeStats.crossing++
+      for (const id of [e.source, e.target]) {
+        if (!nodeTimeSpans.has(id)) nodeTimeSpans.set(id, [])
+        nodeTimeSpans.get(id).push(sp)
+      }
+    }
+  }
+  const nodeOutsideTime = id => {
+    const spans = nodeTimeSpans.get(id)
+    if (!win || !spans || !spans.length) return false
+    return spans.every(sp => sp.end < win.lo || sp.start > win.hi)
+  }
   // 🔴 层级 = 从**起点（种子）**出发的最短跳数，只走**已经画出来的**边。
   //    用户要「一眼看出从哪开始读」⇒ 圆随层数递减，种子最大。
   //    ⛔ 别拿 `provenance.step_id` 当层号：模型一步可以同时产出第 1、2 层的点。
@@ -317,7 +396,7 @@ export function buildGraphOption({
     const mergeDim = mergeFocus && !(activeMergeIds && activeMergeIds.has(n.id))
     const focusesMerge = mergeFocus && activeMergeIds && activeMergeIds.has(n.id)
     const dim = (sel > 0 && !involved) || (hits.size > 0 && !hit)
-      || labelDim || clusterDim || mergeDim
+      || labelDim || clusterDim || mergeDim || nodeOutsideTime(n.id)
     // 有组时描边 = 组色（填充仍按实体类型）：一眼看出「这几笔是一组的」。
     const cIdx = groups.length ? groups[0].idx : -1
     // 种子 = 用户给的起点：给一圈金边，进图第一眼就知道从哪儿长出来的。
@@ -413,6 +492,8 @@ export function buildGraphOption({
     const involved = sel > 0 && stepsOf.includes(sel)
     const hit = hits.size > 0 && stepsOf.some(id => hits.has(id))
     const dim = (sel > 0 && !involved) || (hits.size > 0 && !hit)
+    const sp = edgeSpan.get(e)
+    const outsideTime = !!(win && sp && (sp.end < win.lo || sp.start > win.hi))
     const meta = kinds[e.kind] || {}
     return {
       source: e.source,          // 🔴 必须是节点 id，⛔ 名字（按名字连边会被静默丢弃）
@@ -428,7 +509,7 @@ export function buildGraphOption({
         color: tokenColor(meta.token),
         // 选中某步时该步的边再粗一档，但**仍以同种关系内的量级为底**。
         width: involved ? Math.max(2.6, edgeWidth(e) + 1.0) : edgeWidth(e),
-        opacity: dim ? 0.08 : (e.kind === 'custom' ? 0.8 : 0.6),
+        opacity: (dim || outsideTime) ? 0.08 : (e.kind === 'custom' ? 0.8 : 0.6),
         type: e.kind === 'custom' ? 'dashed' : 'solid',
         curveness: e.kind === 'calls' ? 0.14 : 0.02,
       },
@@ -524,5 +605,5 @@ export function buildGraphOption({
       label: { position: 'bottom', distance: 3 },
     }],
   }
-  return { option, drawnCount, hiddenCount, hasRoot: virtualRoot, hasLayer: layered }
+  return { option, drawnCount, hiddenCount, hasRoot: virtualRoot, hasLayer: layered, timeStats }
 }

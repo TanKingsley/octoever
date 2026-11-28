@@ -1971,6 +1971,17 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <label>描述</label>
               <input class="form-input" v-model="spCreateForm.description" placeholder="可选描述" style="width:100%">
             </div>
+            <!-- 🆕 行业类型 = 研判领域包。🔴 只决定研判界面与图谱/归一/标签的口径，
+                 ⛔ 不接数据源：选了港口也不会自动连上海关库（那要另走数据源接线）。
+                 名单来自 `GET /admin/tenants/industries`（后端领域包），门户不抄一份。 -->
+            <div class="form-group">
+              <label>行业类型</label>
+              <select class="form-input" v-model="spCreateForm.industry" style="width:150px"
+                      title="决定研判界面与图谱领域包；不改变数据源，也不自动装业务语义">
+                <option value="">跟随平台默认</option>
+                <option v-for="ind in spIndustries" :key="ind.id" :value="ind.id">{{ ind.label }}</option>
+              </select>
+            </div>
             <button class="btn btn-primary" @click="doCreateSpace" :disabled="spCreating"><span v-if="spCreating" v-html="Icons.radar"></span>{{ spCreating ? '创建中...' : '创建空间' }}</button>
           </div>
           <div v-if="spCreateMsg" class="msg msg-alert" :class="noticeCls(spCreateMsg)"
@@ -1986,6 +1997,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <th>空间名称</th>
               <th>ID</th>
               <th>描述</th>
+              <th style="width:104px">研判行业</th>
               <th style="width:180px">已开通能力 / 已停用工具与能力包</th>
               <th style="width:60px">用户数</th>
               <!-- 🆕 2026-11-08：「代码执行 / 并行子智能体」两列从孤儿页 `spaces.html`
@@ -1996,6 +2008,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                    迟早写错。语义与后端 `TenantOut.run_python_on` / `subagents_parallel_on` 对齐。 -->
               <th style="width:96px">代码执行</th>
               <th style="width:110px">并行子智能体</th>
+              <th style="width:104px">默认配色</th>
               <th style="width:130px">创建时间</th>
               <th style="width:150px">操作</th>
             </tr></thead>
@@ -2017,6 +2030,28 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     </div>
                   </template>
                   <template v-else><span style="font-size:11px;color:var(--text-dim)">{{ t.description || '—' }}</span></template>
+                </td>
+                <!-- 🆕 研判行业 = 领域包。只读态**恒画**（没选过也画「平台默认」）：
+                     "这一格空着"与"跟随默认"在扫一眼时要能分清。
+                     `invalid` = 库里存了已下线/不存在的包，生效值已回落 ⇒ 红框让人看见。 -->
+                <td style="text-align:center">
+                  <template v-if="spEditingId === t.id">
+                    <select v-model="spEditForm.industry" style="font-size:11px;padding:2px 4px"
+                            title="决定研判界面与图谱领域包；不改变数据源，也不自动装业务语义">
+                      <option value="">跟随平台默认</option>
+                      <option v-for="ind in spIndustries" :key="ind.id" :value="ind.id">{{ ind.label }}</option>
+                      <!-- 库里的值已不在名单里时也要能原样保留：否则下拉会静默显示"跟随默认"，
+                           用户保存一次就把它改掉了（而他什么都没动） -->
+                      <option v-if="spEditForm.industry && !spIndustryKnown(spEditForm.industry)"
+                              :value="spEditForm.industry">⚠️ 未知：{{ spEditForm.industry }}</option>
+                    </select>
+                  </template>
+                  <template v-else>
+                    <span class="badge" :style="(t.industry && t.industry.source === 'invalid')
+                      ? {background:'var(--bg-soft,#f8fafc)',border:'1px solid var(--danger,#dc2626)',color:'var(--danger,#dc2626)'}
+                      : {background:'var(--bg-soft,#f8fafc)',border:'1px solid var(--border)',color:'var(--text-dim)'}"
+                      :title="t.industry && t.industry.source === 'invalid' ? ('库里配的是 ' + t.industry.pack + '，后端不存在，已回落 ' + t.industry.label) : ''">{{ spIndustryLabel(t) }}</span>
+                  </template>
                 </td>
                 <td>
                   <!-- 能力开关（① 商业分层）：查看态只读展示，编辑态才可点。
@@ -2118,6 +2153,22 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     <span class="badge" :style="t.subagents_parallel_on
                       ? {background:'var(--primary-light)',color:'var(--primary)'}
                       : {background:'var(--bg-soft,#f8fafc)',border:'1px solid var(--border)',color:'var(--text-dim)'}">{{ t.subagents_parallel_on ? '已开通' : '未开通' }}</span>
+                  </template>
+                </td>
+                <!-- 🆕 默认配色 = 研判壳的**空间默认**（没自己选过的人的开屏观感）。
+                     恒画（缺键 = 档案台），⛔ 别改成"配过才画"：没配过才是这一列要让人看见的事。
+                     🔴 与产品用户主题 `nl2sql-theme`（明/暗）是**两个键、两个维度**，
+                     这里选的是「档案台 / 指挥中心 / 政务蓝白」那一维。 -->
+                <td style="text-align:center">
+                  <template v-if="spEditingId === t.id">
+                    <select v-model="spEditForm.investigation.palette" style="font-size:11px;padding:2px 4px">
+                      <option v-for="p in spPalettes" :key="p.id" :value="p.id">{{ p.label }}</option>
+                    </select>
+                  </template>
+                  <template v-else>
+                    <span class="badge" :style="(t.investigation && t.investigation.source === 'invalid')
+                      ? {background:'var(--bg-soft,#f8fafc)',border:'1px solid var(--danger,#dc2626)',color:'var(--danger,#dc2626)'}
+                      : {background:'var(--bg-soft,#f8fafc)',border:'1px solid var(--border)',color:'var(--text-dim)'}">{{ spPaletteLabel(t) }}</span>
                   </template>
                 </td>
                 <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(t.created_at) || '—' }}</td>
@@ -2763,7 +2814,10 @@ const app = Vue.createApp({
       // 空间管理 tab（super_admin）
       spLoading: false,
       spCreating: false,
-      spCreateForm: { id:'', name:'', description:'' },
+      // 🆕 industry = 研判领域包 id（`""` = 跟随平台默认）。只影响研判界面/图谱口径。
+      spCreateForm: { id:'', name:'', description:'', industry:'' },
+      // 行业下拉的选项（`GET /admin/tenants/industries`，来自后端领域包名单）
+      spIndustries: [],
       spCreateMsg: '',
       spNotice: '',            // 空间管理 tab 的页内反馈（成功=铃铛，失败=感叹号），⛔ 不走 toast
       noticeTimers: {},        // 页内提示的 3 秒自动消失定时器（键=字段名；见 `autoClearNotice`）
@@ -2817,8 +2871,14 @@ const app = Vue.createApp({
       // 它们是 `agent_config` 的子键、**缺键 = 关**；与上面 `features`（缺键=开）和
       // `mcp_ext` 的两张停用表（缺键=全开）**方向各不相同** ⇒ 各占独立字段，
       // ⛔ 不合并进任何一个 dict（合并写错的后果是"保存一次把别人的开通静默关掉"）。
+      // 🆕 研判壳的三套配色。🔴 与 `utils/investigation_config.PALETTES` 和壳的
+      // `FW.palettes` **逐字一致**（判据 `tests/test_user_html_space_palette.py` 三方比对）；
+      // 门户自己抄一份名单就是为了这里能渲染下拉 —— 漂移的症状是"选了保存、壳里不生效"。
+      spPalettes: [ { id:'archive', label:'档案台' }, { id:'command', label:'指挥中心' },
+                    { id:'gov', label:'政务蓝白' } ],
+      // ⚠️ 默认配色是**空间默认**，缺键 = 档案台；与用户侧 localStorage 无关。
       spEditForm: { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[], disabled_tools:[] },
-                    run_python_on:false, subagents_parallel_on:false },
+                    run_python_on:false, subagents_parallel_on:false, industry:'' },
       spDeletingId: null,
       // 能力包清单（⑥）：来自 `GET /api/v1/admin/mcp-ext` 的 `servers[].skills`，摊平成
       // `{key, label, tool, enabled}`。**零新端点**（H4）——那个 GET 本来就是
@@ -4098,6 +4158,18 @@ const app = Vue.createApp({
       } catch(e) { this.spNotice = '❌ 空间列表加载失败' }
       this.spLoading = false
       this.loadSkillCatalog()      // 不 await：清单取不到也不该让空间列表转不出来
+      this.loadIndustries()        // 同上：行业名单取不到只让下拉少选项（空串仍可保存）
+    },
+    // 行业下拉选项。名单**全部由后端领域包下发生成**（⛔ 门户不抄：抄一份的漂移症状
+    // 是"下拉里有、保存 400"，或反过来"后端加了行业、下拉里永远没有"）。
+    async loadIndustries() {
+      try {
+        const r = await fetch('/api/v1/admin/tenants/industries')
+        if (r.ok) {
+          const d = await r.json()
+          this.spIndustries = Array.isArray(d.items) ? d.items : []
+        }
+      } catch(e) { /* 下拉少选项，不影响其它列 */ }
     },
     // ---- 平台配置（super_admin）----
     // 试点空间勾选列表要用 `tenants`，与空间管理同源（`/admin/tenants`）。
@@ -4547,7 +4619,7 @@ const app = Vue.createApp({
         const d = await r.json()
         if (r.ok) {
           this.spCreateMsg = '✅ 空间 "'+d.name+'" 已创建'
-          this.spCreateForm = { id:'', name:'', description:'' }
+          this.spCreateForm = { id:'', name:'', description:'', industry:'' }
           await this.loadSpaces()
         } else {
           this.spCreateMsg = '❌ ' + (d.detail || '创建失败')
@@ -4577,7 +4649,13 @@ const app = Vue.createApp({
         // ⛔ 别写成 `undefined` 再指望后端"没表态就不动"：PUT 的载荷就是整个 form，
         // 缺这个键 = `None` = 这一次不动它 —— 那会让"我明明勾了却没生效"变成静默失败。
         run_python_on: !!t.run_python_on,
-        subagents_parallel_on: !!t.subagents_parallel_on }
+        subagents_parallel_on: !!t.subagents_parallel_on,
+        // 🆕 空间默认配色：从服务端下发的 `investigation.palette` 取（已归一，缺键=archive）。
+        // ⛔ 别写 undefined：PUT 的载荷是整个 form，缺键 = "这一次不动它" ⇒ 用户改了也不生效。
+        investigation: { palette: (t.investigation && t.investigation.palette) || 'archive' },
+        // 🆕 研判行业：取**显式值**（`industry.pack`），⛔ 不是生效值 ——
+        // 生效值永远有值（平台默认公安），拿它回填会让"没选过"显示成"已选公安"。
+        industry: (t.industry && t.industry.pack) || '' }
     },
     // 基线的**唯一**产地（`startEditSpace` 与 409 后的重取都用它）。
     // ⚠️ 三个子键都要带：只带停用表的话，「超管把外部工具开关关掉」这件事会被
@@ -4590,12 +4668,34 @@ const app = Vue.createApp({
     cancelEditSpace() {
       this.spEditingId = null
       this.spEditForm = { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[], disabled_tools:[] },
-                          run_python_on:false, subagents_parallel_on:false }
+                          run_python_on:false, subagents_parallel_on:false,
+                          investigation:{ palette:'archive' }, industry:'' }
     },
     // 能力开关的可读文案：`!== false` 与后端 features_of() 的「缺键=开」同一条不变式
     //（列刚加、老行 features 为空时，界面不能把三个模块都画成关闭）。
     spFeatureOn(t, key) { return ((t.features || {})[key]) !== false },
     spToggleFeature(key) { this.spEditForm.features = { ...this.spEditForm.features, [key]: !this.spEditForm.features[key] } },
+    // 空间默认配色的可读文案。`source==='invalid'` 必须写出来 —— 只画一个「档案台」
+    // 会和"没配过"长得一模一样，超管永远不会知道自己库里那个值已经失效了。
+    spPaletteLabel(t) {
+      const inv = (t && t.investigation) || {}
+      const p = (this.spPalettes || []).find(x => x.id === inv.palette)
+      const label = (p && p.label) || '档案台'
+      return inv.source === 'invalid' ? label + '（原值无效）' : label
+    },
+    // 🆕 研判行业（领域包）。`source` 三档必须分开画：
+    // `default` = **没选过**（跟随平台默认 · 公安）；`space` = 显式选了这个行业；
+    // `invalid` = 库里配的 id 后端不认，生效值已回落 —— ⛔ 别把它画成"跟随默认"，
+    // 那会让管理员以为保存生效了（与配色那格同一条理由）。
+    spIndustryKnown(id) {
+      return (this.spIndustries || []).some(x => x.id === id)
+    },
+    spIndustryLabel(t) {
+      const ind = (t && t.industry) || {}
+      if (ind.source === 'invalid') return '⚠️ ' + (ind.pack || '未知')
+      if (!ind.pack) return '平台默认'
+      return ind.label || ind.pack
+    },
     // 外部工具（⑤）：**默认关**（`=== true` 才亮），与上面那条 `!== false` 是同一条不变式的另一面。
     spExtOn(t) { return !!(t.mcp_ext && t.mcp_ext.enabled) },
     // 🔴 ⑥ 起这里**必须带上两张停用表**：老写法是整个对象换新（`{ enabled: ... }`），

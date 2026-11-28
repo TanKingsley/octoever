@@ -1429,6 +1429,36 @@ def test_bindings_check_catches_the_three_shapes(_users, monkeypatch):
     assert "不存在" in got[5]["reason"]
 
 
+def test_bindings_check_learns_the_trial_window(_users, monkeypatch):
+    """🆕 2026-11-28：预检必须知道「本次试跑区间」。
+
+    🔴 不带它时，SQL 型指标里要求 `{{start}}/{{end}}` 的口径**永远**编译失败 ⇒
+    候选面板把"填了区间就能用"的指标画成禁用，而界面上没有任何地方能填。
+    判据两条：没给 ⇒ `ok=False` **且** `needs_window=True`（界面据此仍允许选择）；
+    给了 ⇒ `ok=True`。
+    """
+    _check_env(monkeypatch, [
+        _m("m_win", "按区域看受害人分布", "", kind="sql", expr="",
+           # ⚠️ 占位符**不加引号**：`render`/预检探针自己会换成日期字面量，
+           #    多一层引号会渲染成 `''2000-01-01''`（解析失败，且报错在 34 行之外）。
+           sql_text=("SELECT COUNT(*) AS v FROM case_info "
+                     "WHERE police_unit BETWEEN {{start}} AND {{end}}")),
+    ])
+    client = _client()
+    res = client.post("/api/v1/reports/bindings/check", json={"items": [
+        {"metric": "按区域看受害人分布", "dimensions": []},
+        {"metric": "按区域看受害人分布", "dimensions": [],
+         "time_range": {"start": "2026-11-01", "end": "2026-11-28"}},
+    ]})
+    assert res.status_code == 200, res.text
+    got = res.json()["results"]
+    assert got[0]["ok"] is False, got[0]
+    assert got[0].get("needs_window") is True, \
+        f"缺窗口要**标出来**（界面据此仍允许选），⛔ 只给一句 ok=False：{got[0]}"
+    assert "本次试跑区间" in got[0]["reason"], "理由要指向用户真能操作的那一档"
+    assert got[1]["ok"] is True, f"填了区间就该判通过：{got[1]}"
+
+
 def test_template_payload_ships_slot_dimensions(_users, monkeypatch):
     """🔴 模板得把每个槽位的维度一起下发：不给，界面就判不了兼容性。"""
     _on(monkeypatch)

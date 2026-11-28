@@ -1,3 +1,1151 @@
+545. 🆕 **研判壳侧栏页脚 · 账号优先 + 只留一行数据源短标签（领域包名/版本号删除）（2026-11-29 用户三轮：「左下角个人信息怎么乱七八糟的信息这么多的？」→「『公安 · 涉诈研判 · v1.0.0』这个没必要的，删掉吧」→「数据源 2/2 这个还是加回来吧」；`packs/police/manifest.js` 的 `foot`、`packs/police/live.js` 的 `loadSourceHealth` / `paintSourceHealth` / `loadIdentity` / `loadPackIdentity`、`framework/framework.css`、`boot.js` 注释；判据 `tests/test_police_sources_runs_wiring.py` 改写 2 条 + SW1/SW10/SW11；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
+     · **乱在哪（改前）**：账号块底下紧跟着「数据源健康：在线 2 / 已探测 2」整句、「领域包：公安智能研判 · v0.3」整句、配色切换按钮 —— 三行同权重小字叠着，账号反而在中间，角色显示的还是原始码（`admin`/`viewer`）。
+     · **最终定稿**：页脚 = **账号块**（头像 + 用户名 + **中文角色**一行）→ 一条 `--side-rule` 细分隔线 → **一行**数据源短标签（`● 数据源 2/2`，完整口径「在线 N / 已探测 M · K 未探测」进 `title`）→ 配色按钮。中间试过的 `.src-meta` 分组行已撤（一行不需要容器）。
+     · **领域包那行整条删除**：`#packIdentity` 不再存在、`loadPackIdentity` 不再往侧栏写任何东西，只在**真不符 / 回落 / 缺 `pack_id`** 时往内容区顶端挂红条 `#packMismatch`；一致时零渲染，读取失败只进控制台。⇐ 用户口径的区别在这里：数据源回答「业务数据能不能取到」，版本号是运维信息。
+     · **角色文案**：`ROLE_TEXT` 把 `super_admin/admin/analyst/editor/viewer` 译成 超级管理员/管理员/分析师/编辑者/查看者；对不上就回落原码。原始码仍进 `box.title`（排查看得到）。
+     · **判据**：manifest 必须有 `#srcHealth`、不得有 `#packIdentity` / `.src-meta`；live.js 不得有 `packIdentity`；数据源只拉一次、`srcSummary` 恰好三处（定义 + 页脚 + 总览卡）；页脚必须是短标签 `short = "数据源 N/M"` 且全句落 `line.title`。SW1（总览卡把未探测画成离线）/ SW10（页脚糊回整句）/ SW11（领域包名又回侧栏）逐条如期红、逐字节还原、还原后复跑绿。
+     · **已做的验证**：页脚/总览/行业入口三份 **43 passed**；`node --check live.js` / `manifest.js` / `boot.js` 绿。
+     · ⚠️ **未验（浏览器）**：① 分隔线 + 一行小字与账号块、配色按钮的纵向间距（是否「上重下空」）；② 长用户名 + 长角色在 216px 下的截断/换行；③ 中文角色与 `--side-muted` 状态行在明/暗 × 三套配色下的对比度；④ 领域包**真错配**时（临时把 `Tenant.config["entity_graph"]["pack"]` 配成不存在的 id）红条是否出现、且侧栏此刻不多任何行；⑤ 页脚短标签与总览「数据源接入」卡的数字是否同时翻面（共用一份 Promise）。⛔ 别写成已验。
+     · ⚠️ **遗留**：`finance` / `port` 两个包的页脚还是**旧形状**（状态行在前、账号两行、领域包行仍在）—— 它们各有自己的 `live.js` 副本；`boot.js` 的 init 时序注释已注明那两个包 `#srcHealth` / `#packIdentity` 两个落点都还在。是否同样收口，等用户点名再做。
+
+544. 🆕 **研判壳顶栏 · 铃铛与「返回工作台」换位 + 按钮美化（2026-11-29 用户：「右上角铃铛和返回工作台换个位置吧，另外返回工作台这个按钮能不能美化下」；`index.html` 顶栏、`launcher.css` 的 `.industry-switch` / `.inv-back`；判据 `tests/test_investigation_industry_entry.py` 新增顺序断言 + M6、改写 M5；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
+     · **换位**：`topbar-right` 里由「返回工作台 → 铃铛」改为「**铃铛 → 返回工作台**」（回工作台现在最右）；总览页动态插入的「◧ 布局」「ⓘ 数据口径」仍是 `firstChild`，排在铃铛左侧。
+     · **美化**：「返回工作台」由纯文字药丸改为**左箭头 SVG + 文字**：`inline-flex`、gap 6px、`padding:6px 13px 6px 11px`、底 `--panel`；悬停换 `--accent` 描边 + `--accent-soft` 底，箭头 `opacity .7→1` 并向左顶 2px，`transition .15s`。行业选择页的 `.inv-back` 同步加悬停底色与过渡（仍然用 `←` 字符，不改 boot 生成逻辑）。
+     · **顺手改掉一句假话**：铃铛 `title` 原写「预警流未接入（线索不落库）」—— 预警自 #538 已落库并上了总览「实时预警流」；改为「预警在『研判总览 · 实时预警流』里；顶栏铃铛未接计数」，⛔ 不写死红点数字。
+     · **已做的验证**：`test_investigation_industry_entry.py` / `test_industry_entry_admin.py` / `test_investigation_shell_overview.py` 三份 **42 passed**；M6（铃铛又排到回工作台右边）/ M5（launcher.css 写裸色值，按新规则改写）逐条如期红、逐字节还原、还原后复跑绿。
+     · ⚠️ **未验（浏览器）**：① 换位后顶栏整体观感（尤其总览页布局按钮插到铃铛左边是否顺眼）；② 新按钮在明/暗 × 三套配色下的描边、`--accent-soft` 悬停底对比度；③ 窄屏（≤980px）顶栏右组是否挤压或换行；④ SVG 箭头与文字基线是否对齐；⑤ `.inv-back` 悬停底色在选择页是否与卡片底混同。⛔ 别写成已验。
+
+543. 🆕 **研判总览 · 两张横条卡行高放宽（2026-11-29 用户：「行密度过密了，看着很吃力……行高宽点，至少视觉上要好看点」；`packs/police/live.js::injectOverviewStyle`；判据 `tests/test_investigation_shell_overview.py` 改 1 条 + 新增 OV28；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
+     · **改的**：`.ov-bar` 行高 `min-height:18px` → **26px**、`padding:3px 7px`、字号 12 → 12.5px、行内 gap 8 → 10px；轨道 6 → **8px**；标签列 122 → **130px**（区县单独 96 → 100px，10 字类型名 ≈125px 必须留足）；数值列 50 → 54px；斑马底保留，新增行 `:hover` 底色与 `.12s` 过渡。
+     · **为什么**：上一轮按「行密度过小」把行压到 18px/22px，这次用户明确说「过密」⇒ 改回宽松档；标签列同时加宽，避免为省行高牺牲类型名。
+     · **已做的验证**：研判总览 **20 passed**；OV23（标签列缩回 96px）/ OV28（行高挤回 18px）逐条如期红、逐字节还原、还原后复跑绿；`node --check live.js` 绿。
+     · ⚠️ **未验（浏览器）**：① 13 个区县 × 26px 行高在 1440×900 / 1920×1080 下是否仍需卡内滚动、滚动条是否挡数值列；② 10 字类型名在 130px + 12.5px 下是否**恰好**不截断（字体回退时可能差 1~2px）；③ 斑马底与 `--hover` 在暗色 × 三套配色下是否分得清、hover 是否与斑马同色糊平；④ 类型卡 10 行是否刚好不滚。⛔ 别写成已验。
+
+542. 🆕 **研判总览 · 两张横条卡的常驻脚注改卡头 ⓘ（悬停才显）（2026-11-29 用户：「这种提示要么删掉，要么就表名后面加个 svg，悬停时才显示」；`packs/police/live.js` 的 `ovInfo` / `setOvTip` / `loadOverview` / `injectOverviewStyle`；判据 `tests/test_investigation_shell_overview.py` 新增 2 条 + OV25/OV26/OV27；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
+     · **删掉的**：「警情类型构成」卡下方的「分母 = 窗口内 N 起 · 码表来自业务库 case_type_dict（未登记的码如实显示，⛔ 不猜名字）」与「辖区警情分布」卡下方的「全部案件按案发地（crime_address）· 合计 N 起…· 截至 …」两条 `.ov-bar-foot` 整行（JS 拼接与 CSS 规则一并删除，判据钉住 `ov-bar-foot` 在两边都不存在 —— ⛔ 别再长回来）。
+     · **换成的**：两卡标题后各一颗 12px 线框 ⓘ（内联 SVG，`id=ovTypeInfo` / `ovDistInfo`）；说明放 `data-tip`，气泡靠 `.ov-info::after{content:attr(data-tip)}` 渲染，**默认 `opacity:0;visibility:hidden`，`:hover` / `:focus-visible` 才显**（键盘 Tab 也能读）。色彩全走 token（`--ink-3` → `--accent`、`--panel` / `--line` / `--shadow`），暗色与三套配色自动跟。
+     · **数字不丢**：图标只挂**静态基线口径**；取到真数后 `setOvTip()` 把「分母 = 窗口内 N 起」「合计 N 起 / 地址未匹配 M 起单列 / ⚠️ 不在区县名单的地址 / 截至 …」回填进 `data-tip` + `aria-label`，所以分母、单列口径、异常地址与数据截止时间仍可查，只是不再常驻占屏。卡头右侧 `.more`（「10 类」/「合计 1,008 起」）保持原样。
+     · **气泡宽度 214px**：三列布局下卡内宽 ≈330px、图标在 ≈100px 处；再宽会被 `.ov-card{overflow:hidden}` 裁掉右半句（下次改宽度先算这个）。
+     · 🔴 **本批自带一次真实事故（已修）**：`setOvTip` 第一版写的是 `const el = $(id);` —— 但 `$` 是 `loadOverview` **函数内**的 `const $ = id => container.querySelector(…)`，模块级函数拿不到 ⇒ 首次回填抛 `ReferenceError: $ is not defined`，`loadOverview` 后半段（辖区 / 数据源 / 预警流）全被带走，用户看到的是「卡片数据刷不出来」。已改为 `document.getElementById(id)`；新增判据 `test_set_ov_tip_resolves_globally` + OV27（用回 `$` 如期红）**钉住这一类「模块级函数碰容器局部量」**。⚠️ 字符串判据仍拦不住所有作用域错，下次改这里优先起真浏览器。
+     · **已做的验证**：研判总览 **20 passed**；OV25（悬停也不显）/ OV26（图标 id 改名 ⇒ 回填静默失效）/ OV27（`setOvTip` 用回 `$`）逐条如期红、逐字节还原、还原后复跑绿；`node --check live.js` 绿；`test_business_blocks_from_the_design_source` 的标题断言改为钉前缀（标题后现在跟图标）。
+     · ⚠️ **未验（浏览器）**：① 真实悬停下气泡是否出现在图标正下方、不被卡头或下一行横条遮挡；② 气泡 214px 在 1366 / 1440 / 1920 三档宽度下是否仍完整落在卡内（右边缘不裁）；③ 暗色 × 三套配色下图标（`--ink-3`）与气泡（`--panel` + `--line`）的对比度；④ 键盘 Tab 到图标时 `:focus-visible` 气泡是否出现、移开后消失；⑤ 触摸屏（无 hover）上口径是否完全够不着 —— 若是，需要改成点击展开（本批按用户「悬停」口径没做点击）。⛔ 别写成已验。
+
+541. 🆕 **研判总览 · 数据源接入卡 / 预警流卡停在骨架（`ds` 作用域 ReferenceError）（2026-11-29 用户：「公安数据源接入 为啥没数据？」；`packs/police/live.js::loadOverview`；判据 `tests/test_investigation_shell_overview.py` 新增 1 条 + OV22；**零 `.py` 改动 ⇒ 不用重启**）**：
+     · **根因**：`const ds = dsRes.ok ? srcSummary(dsRes.data) : null;` 写在 `if (kpiBox) { … }` **块内**，而下方「公安数据源接入」卡在**函数作用域**用 `ds.items` ⇒ 抛 `ReferenceError: ds is not defined`；`paintAlerts` 又排在这一段之后（`live.js` 约 :2393）⇒ **预警流也一起停在骨架**。KPI / 趋势 / 类型 / 辖区在报错点之前，所以只有下面两张卡「没数据」。
+     · **为什么以前没发现**：旧判据全是**字符串断言**（`node --check` 也不查作用域），后端 `/datasources` 实测对 `default` 空间返回 2 条（含心跳与 24h 探测史）⇒ 前后端各自都「绿」，只有真实浏览器里会炸。已补判据：`ds` 必须是**唯一的函数级声明**且排在 `const kpiBox` 之前；OV22（缩回 KPI 块）如期红。
+     · **修法**：把声明提到 `const kpiBox` 之前（函数作用域），KPI 块里删掉重复声明。
+     · **验证**：研判总览 **17 passed**（新增 1 条）；壳相关 16 份 **154 passed**；OV22 逐字节还原、还原后复跑绿；`node --check` 绿。
+     · ⚠️ **另有一条合法空态**：若浏览器当前空间是 `dbg`（`Tenant.config["datasources"] = []`），卡片会如实写「本空间还没有配置数据源」——那不是 bug；`default` 有 2 条、`huggingbe` / `port-demo` 各 1 条。⚠️ **未验（浏览器）**：刷新研判总览，数据源卡出现 2 行（在线 / 延迟 / 24h 可用率）、预警流不再停在骨架、控制台无 `ds is not defined`。⛔ 别写成已验。
+
+540. 🆕 **研判总览 · 删标题行 + 卡片外观过一遍（2026-11-29 用户：「统计卡片上方的研判总览删掉」「几张卡片可以再优化优化」；`packs/police/live.js` 的 `loadOverview` 外壳 / `injectOverviewStyle`；判据 `tests/test_investigation_shell_overview.py` 改根 grid + 新增标题行断言 + OV21；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
+     · **删标题行**：`.ov-root` 从三行（标题 / KPI / 主区）改为两行 —— `grid-template-rows:auto minmax(0,1fr)`；`.ov-hd` / `.ov-hd-t` 的标记与样式一并删除（页面标题由导航与顶栏承担，⛔ 再长回来）。
+     · **KPI 砖**：左侧 3px accent 竖条（坏值转红条 + 数字转红）、数字 26px/750、内边距与行高收紧；砖底仍是 `--panel`（⛔ 与屏面 `--bg` 同 token）。
+     · **卡头**：淡一档底 `--surface-2` + 标题前 3px accent 短杠 + 11.5px 上下文；四张卡同一套纹理。
+     · **横条（类型构成 / 辖区分布，用户第二轮：「行密度过小，看着很吃力」）**：标签列 **122px**（区县卡单独 96px）、字号 12px，能装下 10 字类型名（「虚假购物游戏交易诈骗」≈120px，⛔ 旧 96px 截成省略号只能悬停读）；行高收到 ~22px（`min-height:18px` + 1/3px 边距）并加斑马底 `--surface-2`；轨道 6px 两端 pill；数值列 12px/650 `--ink`；分母脚注虚线上边。类型构成 **TOP 12**（演示库 10 类全列，⛔ 旧 TOP=6 把 4 类塞进「其余」、右列写 6/10）；长尾超过 12 类才收口。
+     · **行**：`padding:8px 6px;margin:0 -6px` ⇒ 悬停底色圆角铺满一行，不再只在文字底下。
+     · **小卡空态**：`.ov-card .ov-scroll .empty` 收到 `18px 6px`（40px 是整页空态的量级）。
+     · **窄屏**：`@media (max-width:900px)` KPI 改 2×2（⛔ 缩字号硬塞）。
+     · **已做的验证**：研判总览 + 布局 + 数据源/辖区接线 **41 passed**；壳相关 16 份 **155 passed**；OV21（标题行加回来）/ OV23（标签列缩回 96px）/ OV24（TOP 回 6）逐条如期红、逐字节还原、还原后绿；`node --check`（`test_shell_scripts_parse`）绿。
+     · ⚠️ **未验（浏览器）**：① 明亮 × 四套配色下 KPI 竖条、卡头淡底、斑马行的对比度（尤其「政务蓝白」与深色）；② 卡头 `--surface-2` 与卡体 `--panel` 在暗色下是否仍分得开（同 token 会静默糊平）；③ 13 个区县在 ~22px 行高下是否一屏不滚、最后一行是否被脚注压住；④ 10 字类型名在 122px 列里是否**恰好**不截断（字体回退时可能仍缺 1~2px）；⑤ 行 hover 负边距在滚动区内是否出现横向滚动条；⑥ 900px 附近 KPI 2×2 与 ≤1180px 主区两列的叠合；⑦ 删标题后首屏纵向空间与趋势图高度是否更协调。⛔ 别写成已验。
+
+539. 🆕 **研判总览 · 布局自定义 v1（块集合 + 顺序 + 窗口天数）（2026-11-29；后端新模块 `utils/investigation_layout_store.py`、`api/routes_investigation.py` 的 `GET/PUT /overview/layout`；前端 `packs/police/live.js` 的 `loadOvLayout` / `ovSlots` / `openOvLayoutDrawer` / `loadOverview` 重构、`putSafe`、`injectOverviewStyle`；新判据 `tests/test_investigation_overview_layout.py`（7 条 + L1~L4）、`test_investigation_shell_overview.py` 新增布局用例 + OV15/OV16、根 grid 断言改 `auto auto minmax`；⚠️ **新增 `.py`（含新模块）⇒ 请重启 :8000**）**：
+     · **配置形状**：`Tenant.config["investigation_overview"] = {widgets: [...], window_days: 7|14|30}`。`widgets` 存在即可见、顺序 = 排布顺序；**没有尺寸**（槽位由目录的 `slot` 定：wide/tall/normal/footer，⛔ 拖拽像素）。目录 `WIDGETS` 六块：trend（必选）/ types / districts / sources / alerts / runs（= 预警卡 footer 一行）。
+     · 🔴 **读面 fail-open**：缺键 / 畸形 / 未知块 / 重复块 / 非法窗口 ⇒ 回落；`trend` 缺 ⇒ 补回首位（读面永不空屏）；库读失败也回落默认。**写面严格**：任何不合规 400（⛔ 尽量修好再存），隐藏主图、未知块、重复块、非法窗口天数都拒。
+     · 🔴 **角色门**：`GET` 对空间内登录用户（`can_edit` 只决定按钮显示）；`PUT` 服务端 `_require_role(..., "admin")` + 审计「更新总览布局：…（窗口 N 天）」。租户不存在 ⇒ 404。
+     · **前端**：**顶栏**「◧ 布局」（`#ovTopLayBtn`，仅 `can_edit`；插在 `.topbar-right` 最前 = 「返回工作台 / ⓘ 数据口径」原来的位置；用户 2026-11-29 第三轮：「布局这个放在顶部吧，替换掉数据口径」）。总览页 body 加 `ov-layout-on` 把「ⓘ 数据口径」顶掉（CSS `display:none`，⛔ 直接藏节点 —— `demo-banner.js` 可能后于挂载才建按钮）；换页 `FW.switch` 先 `clearTopLayoutBtn()` 摘按钮并去类名，数据口径在别的页恢复显示。开右抽屉：勾选块 + ↑↓ 排序 + 窗口天数药丸 + 保存；保存成功**重新 `loadOverview`**（⛔ 只改本地状态），失败留在抽屉里显示原因。块按 `widgets` 条件渲染；槽位由 `ovSlots` 内联下发。⚠️ **布局当天按用户口径改版**（2026-11-29 第二轮：「我需要下方三张卡片，然后这个警情趋势图需要占两列的」）：**3 列 × 2 行、三列等宽**（`repeat(3,minmax(0,1fr))`；用户第二轮：「左边这两列要宽一些呢，你试试等宽的三列」⇒ 旧 `1.5fr 1fr 1fr` 已否）—— 上排 trend 跨 1~2 列、alerts 占第 3 列（与趋势同高）；下排 types / districts / sources **三张并排**（旧版 types 占中间整列通高、下排只剩两张，已否）。缺预警流 ⇒ trend 独占上排整行，runs 改独立 `.ov-runbar`（⛔ 静默消失）；只剩主图 ⇒ 铺满。窄屏媒体查询用 `!important` 覆盖内联槽位（两列 + 趋势通栏）。
+     · **已做的验证**：布局判据 **7 passed**，L1（不补主图）/L2（允许隐藏主图）/L3（PUT 去管理员门）/L4（放过非法窗口）逐条如期红、逐字节还原、还原后复跑绿；研判壳总览 **16 passed**（含 OV15 窗口写死 / OV16 保存后不重画 / OV17 三列退回不等宽 / OV18 换页不摘顶栏按钮 / OV19 不藏数据口径 / OV20 类名没配套 CSS）；壳相关四份 **35 passed**；`node --check`（`test_shell_scripts_parse`）绿。
+     · ⚠️ **未验（浏览器）**：① 抽屉在真实数据下的勾选/上下移/保存往返，以及保存成功后整屏重画是否闪；② 隐藏 types/districts/sources 后的空槽观感（v1 槽位固定：只保留部分 normal 块时底行可能留白，这是预期还是该再排，需肉眼定）；③ 隐藏预警流后的 3 列版式与独立「最近运行」行；④ 窗口切 7/30 后 KPI、趋势、类型、辖区、驾驶舱是否**同一窗口**（判据只钉了变量来源）；⑤ 明/暗 × 三套配色下抽屉的对比度与遮罩层级（z-index 60/61）；⑥ ≤1180px 时内联槽位被 `!important` 覆盖后不再出现四列挤压；⑦ 顶栏「◧ 布局」在真实管理员会话里出现在「返回工作台」左侧、与 ⓘ 同一副药丸形，「ⓘ 数据口径」在总览页确实消失、切到别的页恢复（含首屏不是总览再切过来）；⑧ 非管理员会话总览页**没有**布局按钮且 ⓘ 仍在。⛔ 别写成已验。
+
+538. 🆕 **研判预警流落库 + 总览改 4 列（预警流占右整列、运行台账降级为卡 footer）（2026-11-29；后端 `models/utilities.py` 三表 + 台账两列、`utils/inv_alert_store.py`、`utils/inv_probe_store.py`、`entity_graph/session.py::_record_run` 接线、`api/routes_investigation.py` 的 `/alerts` + `/alerts/{id}/ack`、`alembic/versions/c2d4e6f8a0b1_*`；前端 `packs/police/live.js::loadOverview` / `paintAlerts` / `startAlertsPolling` / `injectOverviewStyle`、`index.html` 的 `data-live-text`；判据 `tests/{test_inv_alert_store,test_inv_ds_probe_store,test_alembic_inv_alerts_migration,test_investigation_alerts}.py` 新增 + `test_investigation_shell_overview.py` / `test_police_sources_runs_wiring.py` 改写；⚠️ **改了 `.py` ⇒ 请重启 :8000**）**：
+     · **为什么**：用户点名「中间右侧换成实时预警流」「数据源接入就是已经接入的数据库」。旧屏没有预警落库面，`/overview` 只是运行台账，卡片上还写着「线索/预警尚未落库」——那句话现在是假的，已随本批删除。
+     · **生成口径**：预警只从 `entity_graph/session.py::_record_run`（`iter_events` 唯一漏斗）在 `done` 上 fail-soft 生成 → `inv_alerts`（实体级去重键 `sha1(tenant|source|category|entity_id)`，重跑只 `hits+1`，⛔ 不重置 ack）+ `inv_alert_hits`（每次触发一行，每预警最多留 50 条）。v1 两个生成器：标签命中（`done.labels.hits`，单档、不造等级）与串并簇（`done.clusters`，人工排除的簇跳过）。失败归因**不进**预警流。
+     · 🔴 **三态**：「没判标签」≠「没有预警」——台账补 `labels_evaluated`/`labels_reason`（`NULL`=升级前老行，未知），读面回 `unknown_reason`，前端画横幅；从没跑过 ⇒「还没有来源」；读失败 ⇒ 说读取失败，⛔ 三种都画成 0 条。
+     · **前端**：`.ov-main` 4 列（`1.5fr 1fr 1fr 1.2fr`），大图跨 1~2 列、类型构成中间整列跨两行、预警流右整列跨两行、下排辖区/数据源；运行台账降级为预警卡 footer 一行（仍取 `/overview`）。确认按钮只藏不删（`status=all` 仍在）。30s 轮询（⛔ 推送），页面切走（容器内容被换掉）停表，后台标签页不发请求。
+     · **数据源卡（本批前端收尾）**：每个库一行 = 名称 + 状态灯（在线 / 离线 / **未探测** / 心跳关闭）+ `db_type · 延迟 · 24h 可用率`（探测史；`probe=null` 或窗口内 0 条 ⇒ `—`，⛔ 100%/0%）+「表清单」钮。表清单**惰性**（点开才打 `GET /datasources/{id}/tables`，开屏不拉）：`表 N / 列 M · 范围外 K 张 · 前 8 张名`；`status=unavailable/error` 写原因，⛔ 画成「0 张表」；读取失败不置 loaded，再点会重试。卡片 foot 的间隔取后端 `interval_s`（⛔ 前端写死 15 分钟）。判据新增 `test_sources_card_probe_is_tristate_and_tables_are_lazy` + OV13/OV14，`test_heartbeat_readable_and_never_probed_is_null` 的键集补 `probe`（仍逐个禁 `host/port/user/pass/db_name`）。
+     · **已做的验证**：本批相关 pytest（三表 store + 迁移 + 端点 + 台账 + 设置注册表 + 研判壳两份）全绿；`node --check live.js`（`test_shell_scripts_parse` 覆盖）。OV7/OV10/SW3 已改成新判据对应的变异。
+     · ⚠️ **未验（浏览器）**：① 4 列 × 2 行在 1440×900 / 1920×1080 下是否仍一屏不滚、类型构成与预警流「跨两行」是否真等高；② 预警卡在 0 条 / 有未判定横幅 / 有 10+ 条 / 长簇成员名单四种形态下的排版与内部滚动；③ 确认按钮点亮后行消失、「全部」里仍在（`status=all` 无入口，⛔ 本批没做筛选器）；④ 30s 轮询在切页后确实停表（Network 面板）、后台标签页不发请求；⑤ 未判定横幅的 `--amber-soft` 回落到 `--surface-2` 后在三套配色 × 明暗下的对比度；⑥ 「最近运行」footer 一行在长问句/长主因下的截断；⑦ 数据源卡展开「表清单」后的排版（前 8 张 + 「等共 N 张」）与长表名截断、`unavailable/error` 的灰字原因、收起/再展开不重复请求；⑧ 24h 可用率 `—` 与百分比在三套配色 × 明暗下的可读性；⑨ 数据源卡与辖区卡在下排的等高与内部滚动。⛔ 别写成已验。
+
+537. 🆕 **研判壳 · 「研判总览」整页重写 + 一屏不滚 + 当日二次改版补「图与特征」（2026-11-29 用户原话「我们这个可是研判啊，你去呈现案件数有何意义呢」「最好是可以一屏展示，而不是整体页面还上下滑动」「我要的是要有图，有特征，我觉得他要展示的几块才是我真正想要的啊」；`packs/police/live.js::loadOverview` / `injectOverviewStyle`（两轮重写）、`framework/inv-ops.js`（`CAUSE_LABEL` 改为导出）、`packs/police/{manifest,views,data}.js`、`index.html` 的 `data-live-text`；新判据 `tests/test_investigation_shell_overview.py`（12 条 + OV1~OV11）；`test_police_sources_runs_wiring.py` / `test_police_district_wiring.py` / `test_investigation_shell_theme.py` 改写；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
+     · **为什么**：旧总览是警情大屏的缩水版（案件总数/破案/结案/近 7 日趋势/类型构成/辖区分布），研判自己的「跑得怎么样、哪几件要处理」排在第三屏还要往下滑。研判员打开研判首页，第一眼需要的不是全市警情数。
+     · **首版结构（当日一轮）**：KPI 四个（近 N 次研判 / 失败运行 / 被权限挡下 / 平均耗时，取 `overview`）＋ 左栏「需要你处理的」与「最近处置」＋ 中栏「最近研判运行」＋ 右栏「自动研判」与「最近报告」。
+     · **二版结构（用户要「有图，有特征」）**：KPI 四个改为 **最近 14 天运行 / 失败运行 / 有拦截·有空结果 / 耗时 p50·p90**，与两张图**同取 `GET /api/v1/investigation/cockpit?days=14`**（⛔ 不与 `overview` 的「最近 50 行」混算）。上排：跨两列的「**研判趋势**」折线（`FW.lineChart`，运行/失败两条线，红=失败）＋ 右侧「**失败特征**」主因分布横条（`causes.by_run`，步口径另列）。下排三块照设计源码：处理队列（需要你处理 + 最近处置，上下两卡）/ 最近研判运行 / 自动研判 + 报告（上下两卡）。
+     · 🔴 **一屏做法**：根 `.ov-root{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto}`；`.ov-main` 三列两行（`1.6fr 1fr 1fr`，大图 `grid-column:1/3`）；卡片 `.ov-card{display:flex;min-height:0}`、卡体 `.ov-scroll{flex:1;min-height:0;overflow:auto}`、图表体 `.ov-card .ov-chart-bd{flex:1;min-height:0;display:flex}` ⇒ **页面不滚、卡片各自内部滚**。`min-height:0` 缺一处就按内容撑破父级、整页又回到上下滑（OV1/OV2）。≤1180px 主动退回整页滚动（列太窄字会竖排），⛔ 硬撑。
+     · 🔴 **顺手修掉一个静默死守卫**：`window.FW` 恒为 `undefined`（`framework.js` 是经典脚本里的 `const FW`，是全局词法绑定，不是 window 属性）⇒ 原先 `inv-ops.js` 驾驶舱空态里的「去研判工作台跑一次」**点了没反应且不报错**；改为裸 `FW`（OV11 钉住图表这条同一坑）。
+     · **底部长脚注已撤**（2026-11-29 用户：「这个底部的提示可以删掉吧」）：领域包名/台账保留 30 天/「不是实时预警」/口径端点那一长行整块删除，根 grid 从三行改两行。领域包本来就在**侧栏页脚**；实时预警那条说明改挂「最近研判运行」卡的 `title`（悬停可见，判据仍钉住）；台账写入关闭在趋势卡脚注与运行空态仍会说。
+     · **撤掉的东西（仍不上这一屏）**：案件总数/破案/结案/报案登记、类型构成、辖区分布（含 `renderDistricts`/`pctAll`/`geoWhy`）、总览里的数据源卡（心跳只剩侧栏页脚一处）—— 案件口径回 `/bigscreen`，脚注写明。二版补回的**只是研判口径的图**（14 天运行趋势、失败主因），⛔ 不是警情趋势/类型构成。`data.js` 六个演示键（今日警情 1,248 / 重复警情 286 / 待串并簇 17 / 重点人员触网 23 等）与 `views.js::overview` 的演示骨架、`afterRender.overview` 的演示趋势图同时删除（否则首屏先闪一帧假数字）。导航改名「警情态势总览」→「研判总览」。
+     · **诚实口径**：窗口内 `runs=0` ⇒ 失败/拦截/空结果画「—」并写「还没跑过 ⇒ 不是「失败 0 次」」；分位 `null` ⇒「—」；趋势仍画满窗口每一天（没跑=真的 0 次）；趋势读失败 ⇒ 卡内写「读取失败，⛔ 不画成 0」；主因分布只认 `by_run` 的非空主因，步口径另列且「不与次数相加」；处置清单必须判 `recent` 键在不在、读失败写「读不到不等于没处置」；报告空列表写明「`list_runs` 读失败也回空列表」；待处理三个来源有读失败 ⇒ 空态点名「不能据此说『没有待处理』」。
+     · **已做的验证**：总览 **13 passed**；研判壳 / 相关十份判据 **94 passed**；OV1~OV11 / SW1~SW9 / DW5 / D7 逐条如期红、逐字节还原、还原后复跑全绿（SW3 曾因注释里带同一句话假绿，已把注释改掉后复验变红）；`node --check live.js / views.js / data.js`、`inv-ops.js`（拷 `.mjs`）通过。
+     · ⚠️ **未验（浏览器）**：① 1440×900 与 1920×1080 下**是否真的一屏不滚**（CSS 判据钉的是形状，不是实测量）；② **趋势折线在真实 14 天台账下的样子**（14 个 x 标签是否挤、两条线重叠时是否看得清、`FW.lineChart` 的 720×230 viewBox 在宽卡里留白多少）；③ **失败特征横条**：主因中文标签按 `--ink-2` 的实际截断、长代码回落原名；④ 真有失败运行 / 计划失败 / 报告缺口时，下排三块与内部滚动与截断；⑤ 待处理行点击后 `hashchange` 跳页；⑥ 明/暗 × 三套配色（`--panel/--line/--rule-soft/--ink-3` 的对比度；SVG 不认 `var()` ⇒ **同页原地切主题图不重画**，切页才重画）；⑦ ≤1180px 退回整页滚动后的排版；⑧ KPI 标题四颗在窄列是否折行；⑨ 删掉脚注后根 grid 两行时，主区是否把腾出的高度真正吃掉（不再留一条空白）。⛔ 别写成已验。
+
+536. 🆕 **研判壳配色切换器：顶栏右上 → **侧栏底部**（与账号同一块），菜单改向上开，壳内撤掉「设为空间默认」（2026-11-28 用户拍板；`framework/framework.js` 的 `mountPaletteSwitch` / `paintPaletteSwitch` / `init` 挂载顺序、`framework/framework.css` 的 `.palette-side*` / `.palette-menu` / `.user{cursor:pointer}`；判据 `tests/test_investigation_shell_palette.py` 改 1 条 + 加 1 条 + PS5~PS8；**零 `.py` 改动 ⇒ 不用重启，静态壳无刷新构建**）**：
+     · **为什么**：顶栏右上是「返回工作台 / 预警」这类导航，塞一个配色按钮进去读起来像全局开关。配色是**我的显示**，该跟账号在一起。
+     · **保留**：三套配色 + 来源说明（`空间默认：X` / `（链接指定）` / 自己选的）+ **「跟随空间默认」** —— 用户自己选过之后 localStorage 写死，没这颗按钮就**永远回不到**空间默认（且零报错）。
+     · 🔴 **撤掉「把当前配色设为空间默认」**（连同 `saveSpacePalette` / `paletteError`）：空间政策的写面只有「空间管理」一处（空间列表的「默认配色」列）。壳里再放一颗管理员按钮，非管理员看不明白、管理员也会问「我点这个会不会影响别人」。菜单里改为一行「· 可在「空间管理」里改」（仅 `can_set` 时显示）。
+     · 🔴 **两个静默坑**：① 挂载必须排在 `sidebarFoot.innerHTML = PACK.foot` **之后**（先挂会被那行抹掉，零报错）—— 测试用 `index()` 比对顺序钉住；② 菜单必须**向上**开（`bottom:calc(100% + 6px)`）：这块贴视口最底边，向下开会被 `.app{overflow:hidden}` 裁掉，裁剪不报错、点了像没反应。
+     · 账号行也能点开同一张菜单：三个包的 `#sideUser` 都会被 `live.js::loadIdentity()` **重写 innerHTML** ⇒ 只做侧栏上的事件委托 + `cursor`/`title`，⛔ 不往里塞节点。
+     · **已做的验证**：palette 判据 **10 passed**（新 `test_palette_menu_opens_upward` + 改写挂载/动作两条）；关联五文件 **36 passed**；PS5（挂回顶栏）/ PS6（菜单向下）/ PS7（管理员按钮复活）/ PS8（挂载早于 foot 注入）逐条如期红、逐字节还原、还原后复跑全绿；`node --check framework.js`。
+     · ⚠️ **未验（浏览器）**：① 侧栏底部那颗小按钮在三套配色 × 明暗下的对比度（它用的是 `--side-rule` / `--side-muted`，不是卡片 token）；② 菜单向上展开后是否盖住「数据源健康 / 账号行」且不被裁；③ 点账号行开菜单、点空白处关闭、Esc 关闭；④ 216px 宽侧栏里「空间默认：指挥中心」是否折行；⑤ 换配色后当前页重画（含图谱 SVG）。⛔ 别写成已验。
+
+535. 🆕 **研判壳 · 研判图谱（智能调度 → 静态壳的第 3 页）+ 本次串并候选 / 资金链两张卡 + 边标签跟随拖拽（2026-11-28；`packs/police/live.js::loadGraphPage`（约 1300 行）；`packs/police/{manifest,views}.js`；`index.html` 的 `data-live-pages` / `data-live-text`；新判据 `tests/test_investigation_shell_graph.py`（18 条 + G1~G12）；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
+     · **为什么**：把 Vue「研判图谱」整页搬进壳 —— 起始实体（最多 5 条，`{type,id}`）/ 跳数步数、逐帧步骤与 SQL、图内查找（只高亮⛔过滤）、路径（**无向**、只在本图内）、时间窗（只变暗⛔删点、只统计已画出的边）、实体归一、历史运行。
+     · **两张新卡（不另开屏）**：① **本次串并候选** —— 确认并案 / 排除 / 转待核（=删行）+ 成员明细（实体 + 所属案件；行样本不落库，⛔ 不显时间/地点）；② **资金链** —— 只认 `transfers/pays/refund`、金额只认 `strength.unit==="元"`、缺金额单列计数⛔不补 0、总额是「同一对来源→去向」的**累计**（⛔ 单笔）。
+     · 🔴 **边标签拖拽跟随**：series 带 `labelLayout` 时 ECharts LabelManager 按全局坐标摆所有文字，节点标签每帧按 `position` 重算、**边标签没有 position** ⇒ 线动字不动。修法 = 逐个 `disableLabelLayout = true` 再 **merge** 渲染一帧（⛔ notMerge，力导向会重排）。**两条画图路径（工作台 `wbChart` / 图谱页 `gpChart`）都做**（G9 钉住）。
+     · **诚实口径**：`evaluated===false` = 没判（⛔ 0 个）；流断未收 `done` ⇒ 不完整（⛔ 成功）；换图/重跑清路径·时间窗·聚焦·簇处置；处置读取失败 ⇒「处置读取失败」（⛔ 画成「待确认」）；存图用页面底色 token（⛔ 透明）。
+     · **已做的验证**：图谱 **18 passed**；三份研判壳判据（驾驶舱 / 自动研判 / 图谱）**39 passed**；G1~G12 逐条如期红、逐字节还原、还原后复跑全绿；`node --check live.js`；主题闸门（pack JS 无裸 hex）绿。
+     · ⚠️ **未验（浏览器）**：① 真实一次研判从起始实体到出图的整条链（本批未登录有数据的会话）；② **拖拽/缩放时边文字确实跟线**（修法已进代码，肉眼没看过）；③ 资金链卡在「有资金边且带金额 / 有资金边全缺金额 / 无资金边」三态下的实际排版；④ 串并候选卡的处置按钮在真实簇上往返（确认 → 转待核 → 再确认）；⑤ 簇 id 随成员变化后旧判断消失的观感；⑥ 明/暗 × 三套配色 + ≤1080px 断点。⛔ 别写成已验。
+     · ⚠️ 已知重复：簇处置逻辑与工作台 `wb*` 那份是同语义两份实现（`#wbClusterActs` / `#gpClusters`），改口径要改两处。
+
+534. 🆕 **研判壳 · 自动研判计划（智能调度 → 静态壳的第 2 页；2026-11-28；`framework/inv-ops.js` 追加 `renderPlans` / `PLAN_PRESETS` / `syncForm` / `requestJSON`；`packs/police/{manifest,views,live}.js`；`index.html`；新判据 `tests/test_investigation_shell_plans.py`（11 条 + P1~P8）；**零 `.py` 改动 ⇒ 不用重启**）**：
+     · **语义**：`last_status === ""` = 等待首次触发（⛔ 上次成功）；`started:false` = 上一次还在跑（⛔ 已开始）；启停 POST **整条**计划（服务端整条 upsert）；删除两击武装；每天上限按台账计（试跑也算）；执行身份 = 创建者（离场即停用）；v1 只跑不推送。
+     · 🔴 **两个修过的真缺陷**：① 列表**读失败且 0 条**时原写「还没有自动研判计划」⇒ 改成「计划列表没读到 —— 这不等于『没有计划』」+ 重试（P8）；② 保存/校验失败整块重画表单，会把用户填的名称/问题/实体清空 ⇒ 加 `syncForm()` 先把 DOM 写回 `st.form`（半填的种子行也留着，提交前才过滤）（P7）。
+     · **已做的验证**：**11 passed**；P1~P8 逐条如期红、逐字节还原、还原后复跑全绿；`node --check`；假 DOM 烟测跑过「读失败空列表 / 保存失败保留输入」两条路径。
+     · ⚠️ **未验（浏览器）**：① 真实建/改/停用/试跑/删除一整轮（含两击武装的样式）；② cron 预设四颗药丸与自定义表达式的回显；③ `last_status` 空 / 成功 / 失败 / 未启用四档文案；④ 明/暗 × 三套配色 + ≤1080px 断点。⛔ 别写成已验。
+
+533. 🆕 **研判壳 · 研判驾驶舱（智能调度 → 静态壳的第 1 页；2026-11-28；`framework/inv-ops.js::renderCockpit`（ES module，由 `packs/police/live.js::loadCockpit` 动态 import）；`packs/police/{manifest,views}.js`；`index.html`；新判据 `tests/test_investigation_shell_cockpit.py`（10 条 + C1~C5）；**零 `.py` 改动 ⇒ 不用重启**）**：
+     · **口径**：只读运行台账；窗口内趋势 / 失败归因 / 耗时分位 / 领域包四块；🔴 三个分母别混（run / 失败 run / 步）；分位剔 0；空主因不进归因；`null` 三态 ⛔ 画成 0。
+     · **已做的验证**：**10 passed**；C1~C5 逐条如期红、逐字节还原、还原后复跑全绿。
+     · ⚠️ **未验（浏览器）**：① 有台账数据时的四块排版（本批看的是空态）；② 失败归因与耗时分位在「有失败 run」时的实际数字；③ 明/暗 × 三套配色 + ≤1080px 断点。⛔ 别写成已验。
+
+532. 🆕 **研判壳串并屏：撤掉指向「调度内才有的能力」的文案（2026-11-28；`packs/police/live.js` 三处串并屏空态/说明；`tests/test_police_sources_runs_wiring.py` 加 1 条 + SW9；**零 `.py` 改动 ⇒ 不用重启**）**：
+     · **为什么**：串并屏三处文案写着「去『研判工作台』跑一次，在图上看簇再处置」——但壳的工作台**既不画簇**（`buildGraphOption` 只收 `graph + legend`）、**也没有处置按钮**（壳从不调 `/clusters/decision`）。这句话是从 Vue 研判图谱搬过来的，用户照着做只会找不到入口。
+     · **改法**：三处统一指向真正能处置的入口「智能调度 → 研判图谱」，并写明本壳只读处置台账、工作台只列簇名。判据同时禁止「在图上看簇再处置」「图上就能看到簇」两句话复活。
+     · **已做的验证**：文件 **12 passed**；SW9 如期红、逐字节还原、还原后复跑 12 passed；`node --check` 通过。
+     · ⚠️ **未验（浏览器）**：三处空态在真实空数据下的排版长度（最长一句现在多了一行）。⛔ 别写成已验。
+
+531. 🆕 **公安包侧栏撤掉写死的编造身份「常青」，改接真实登录账号（2026-11-28；`packs/police/manifest.js` 用户块换 `id="sideUser"` 占位；`packs/police/live.js` 新 `loadIdentity()` 并挂 `__INV_AFTER_INIT__`；`tests/test_police_sources_runs_wiring.py` 加 1 条 + SW8；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
+     · **为什么**：核对「数据该接的都接完了吗」时发现的漏项 —— 金融/港口包侧栏账号早已读 `/api/v1/auth/me`，公安包的用户块却写死「常青 · 研判员 · 刑侦大队」，与真实登录账号无关，属于**编造身份**（和壳里「已无演示数字」的纪律冲突）。
+     · **口径**：`/auth/me` 读到的 `username` 转义后写入，`role` 空则显示「当前账号」；读失败（401/超时）保留「未登录 · 当前账号读取中…」占位，⛔ 编一个名字。必须挂在 `__INV_AFTER_INIT__`（`FW.init` 会用 `PACK.foot` 重写侧栏，提前写被静默抹掉）。
+     · **已做的验证**：`test_police_sources_runs_wiring.py` **11 passed**；SW1~SW8 逐条如期红、逐字节还原、还原后复跑全绿；`node --check` 两个文件通过。
+     · ⚠️ **未验（浏览器）**：① 登录态侧栏显示真实用户名与角色；② 未登录态保留占位。⛔ 别写成已验。
+
+530. 🆕 **研判壳 · 报告库改成「主从两栏运行档案」（公安/金融/港口三包同一份实现）（2026-11-28；`packs/{police,finance,port}/live.js` 的报告块；新判据 `tests/test_investigation_report_archive.py`（10 条 + R1~R7）；**零 `.py` 改动 ⇒ 本批不用重启，静态壳无构建**）**：
+     · **为什么**：右栏原来只有三行 `<p>`（状态 / 期次 / 缺口），信息量与设计稿差得远；用户 2026-11-28「先把每一个研报的前端再次好好设计下，我觉得有点丑」（设计源码 `frontend/智能研判平台前端源码 (1)` 的报告页 = 左列表 + 右文档卡）。
+     · **左列**：每条运行一张卡片行 —— 状态色左边条 + 标题 + 触发·时间·期次 + 状态/缺口/产物三颗 chip；最新一条**默认选中**。
+     · **右列 = 这一条的运行档案**：6 格 KPI（期次/触发/账号/模板版本/产物/缺口）→ 缺口清单 → 叙述自检提示 → 逐章节逐槽位证据（取到/缺数据、行数、首行快照 chip、脱敏列、行级权限、口径 SQL 可折叠）→ 脚注（生成时间 / 运行 id / 计划 id）。列表来自 `GET /api/v1/reports/runs?limit=30`，明细来自 `GET /api/v1/reports/runs/{id}`。
+     · 🔴 **右栏只放台账，不编正文**：无条件整块重画，连 `views.js` 那份写死的演示报告（含「结论可溯源」标签）一起换掉；明细读取失败写原因，⛔ 不补演示证据。
+     · 🔴 **缺口三态**：`null` ⇒「缺口未知」· `0` ⇒ 不显示 · `>0` ⇒「缺口 n 项」；状态三档文案 + 三色档；未知状态原样显示（⛔ 猜成成功）。
+     · 🔴 **证据坏 ≠ 没有证据**：`sections_error` / `sections_truncated` / `alerts_error` 各自如实转述。
+     · **已做的验证**：① 新判据 **10 条**全绿；② 关联五文件（报告档案 + 港口/金融/公安接线 + 入口）**48 passed**（`--no-cov`），全部静态壳相关 **11 文件 89 passed**；③ R1~R7 逐条如期红、逐字节还原、还原后复跑全绿；④ `node --check` 三个 `live.js` 通过；⑤ 渲染函数直跑烟测（真 JS 切片 + 假明细载荷）：状态行/KPI/缺口/证据/脱敏/行级权限/三态均按预期出字，无 `undefined`。
+     · 🔴 **踩过的一个坑**：报告块三包共用一份实现，第一版在 `loadReports` 里调了 `injectStyle()` —— 公安包**没有**这个函数（只有 `injectWorkbenchStyle`/`injectOverviewStyle`），`node --check` 全绿、报告页一开就 `ReferenceError`。现在报告 loader 只调三包都有的 `injectReportStyle()`，骨架样式自带（R7 钉住）。
+     · ⚠️ **未验（浏览器）**：① **有运行记录**时右栏的真实明细（本批没有登录任何有记录的会话）；② 明/暗 × 三套配色下的观感（KPI 卡底 `--surface-2` 与卡底 `--panel` 的对比、状态左边条）；③ ≤1080px 单列断点；④ `<details>` 折叠 SQL 的交互；⑤ 三个包切换后同一实现的观感。⛔ 别写成已验。
+
+529. 🆕 **空间「行业类型」下拉 + 干净入口按空间行业自动进壳（2026-11-28；`entity_graph/domain_pack.py` 加 `tenant_pack_override` / `set_tenant_pack`；`api/schemas.py` 三个模型加 `industry`；`admin/tenant_routes.py` 加 `GET /tenants/industries` + 创建/更新校验落库审计；`api/routes_entity_graph.py` 的 `/pack` 加 `configured`；`static/user.html` 加创建下拉 / 列表列 / 行内编辑；`boot.js` 加 `autoEnter()` + `?pick=1`；`index.html` 顶栏改「← 返回工作台」；新判据 `tests/test_industry_entry_admin.py`（11 条 + I1~I5），`tests/test_investigation_industry_entry.py` 加 3 条；**改了 `.py` ⇒ 需要重启 :8000**）**：
+     · **只写一个键**：行业只落 `Tenant.config["entity_graph"]["pack"]`（读-改-写，⛔ 不碰数据源 / 爬虫配置）；`""` = **删除**这个键；未知行业创建/更新都 400，且创建时**校验在落库之前**（不留半成品空间）。
+     · **一个字段三档**：`industry = {pack, effective, label, source: space|default|invalid}` —— 只给生效值的话，「没选过」与「显式选了公安」长得一样，`invalid` 也看不见。
+     · 🔴 **自动进壳的判据是 `configured`（库里显式配的值），⛔ 不是生效包**：生效包永远有值（平台默认公安），拿它判会让所有没选过行业的空间直接进公安壳、行业选择页从此不可达；读失败（401/403/超时）一律回选择页，⛔ 替用户猜一个行业。
+     · **顶栏**：只留「← 返回工作台」（行业是空间属性，换行业 = 换空间账号）；`?pick=1` 只给「包不可用」页的「← 返回行业选择」用。
+     · **已做的验证**：两文件 **22 passed**；I1~I5 逐条如期红、逐字节还原；`node --check boot.js`。
+     · ⚠️ **未验（浏览器）**：① 门户「新建空间」行业下拉与行内编辑（含库里存了已下线包时显示 `⚠️ 未知`）；② 选过行业的空间直接进壳 / 没选过的看到选择页 / 未登录回选择页；③ 重启 :8000 后以上两条。⛔ 别写成已验。
+     · ⚠️ 演示空间 `port-demo` 仍无登录账号（别替它造凭据）。
+
+528. 🆕 **品牌语去掉「昆吾」：只留行业名（2026-11-28；`packs/{finance,police,port}/manifest.js`、`boot.js`、`index{-finance,-port,}.html`、`packs/README.md`、`framework/framework.{js,css}` 抬头注释；**零 `.py` 改动，静态壳无构建**）**：
+     · **改了什么**：`昆吾 · 金融研判` → `金融研判`、`昆吾 · 公安研判` → `公安研判`、`昆吾 · 港口研判` → `港口研判`；入口页 `昆吾 · 智能研判` → `智能研判`。品牌方块统一为**单个汉字**（公安 `警`、金融 `金`、港口 `港`、入口页 `研`）——第一版金融用了 `¥`，同一排里混了符号与汉字，入口卡也改成 `金`；`registry.js` 三张卡的 `icon` 同步。
+     · **门户左栏「智能研判」图标**：`Icons.share`（三点连线，看着像「分享」）→ 新增 `Icons.analysis`（放大镜 + 镜内三根柱，`static/js/icons.js`；`app.js` 那颗链接改用它）。`share` 仍给真正的分享入口用。
+     · **已验**：38 passed（入口/金融真数据/门户入口/心跳接线/主题五文件）；headless 复核 —— 入口页「研 · 智能研判」+ 三卡「警/金/港」、金融壳「金 · 金融研判」、公安壳「警 · 公安研判」、门户左栏新图标可见，无 pageerror；900px 无横向滚动。
+     · ⚠️ **浏览器需强刷**（`icons.js`/`app.js` 是静态文件，普通刷新可能吃旧缓存）。
+     · ⚠️ **未验**：港口壳（`planned`，入口点不进去）的「港 · 港口研判」只做了字符串/单测级确认，没截图。
+
+527. 🆕 **金融行业包五页接真数据（`demo_finance`）（2026-11-28；新 `packs/finance/live.js`；`packs/finance/manifest.js` 加 `PACK.pack` + 页脚占位；`packs/finance/views.js` 三处裸色值换 token；`packs/registry.js` 金融 `status:"live"`；`framework/framework.js` 图例起点改为按组宽右对齐；新判据 `tests/test_finance_pack_live.py` 8 条 + F1~F6；`tests/test_investigation_industry_entry.py` M1 锚点改成金融包唯一串、期望名单加 `finance`；**零后端改动 ⇒ 不用重启，静态壳无构建）**：
+     · **为什么**：金融包此前只有原型数字（`data.js`）与编造的「数据源 5/6 在线」，后端领域包与 `demo_finance` 却已就绪 ⇒ 状态栏只能写「前端接入中」。本批把五个页全部换成对本空间业务库的**只读**查询，⛔ 没造新数据、⛔ 没调模型。
+     · **五个页各自取什么**：总览 ← 一张多子查询 KPI（客户/账户/流水/风险事件）+ 最近 7 日双线（交易笔数/风险事件）+ 规则构成 + 渠道分布 + 数据源心跳（与页脚**共用同一个 Promise**）；工作台 ← 按账号/客户号/姓名展开「命中账户 → 最近 40 笔对手方」关系图（`FW.graph`，⛔ 模型）；资金链路 ← 规则筛「进/出各 ≥3 笔」的账户（过渡指数=min/max，定义卡明说**不是定性结论**）；重点账户 ← 按最高风险分排序 + 最近事件/流水；报告库 ← `GET /api/v1/reports/runs` 台账（本空间 0 条 ⇒ 诚实空态）。页脚用户 ← `/auth/me`，领域包 ← `PACK.pack.id` 与 `/api/v1/entity-graph/pack` 核对。
+     · 🔴 **`/execute` 的陷阱（本批最贵的一处）**：数据库报错时仍回 **HTTP 200 + `executed=true` + 空 rows**（实测 `only_full_group_by` 1055：趋势卡的关联子查询 `GROUP BY` 报错 ⇒ 卡片空白但零报错）。`runSQL` 现在**同时**判 `executed` 与 `execution_error`（F6 变异），趋势 SQL 改成派生表 `LEFT JOIN`。
+     · **演示库的日期口径**：`fin_txn` 数据由 2025-01-01 + 0..540 天生成，**最新一笔 2026-06-25** ⇒ 「最近 7 日」必须锚 `MAX(txn_at)`，用 `CURDATE()` 会得到全零。
+     · **观感三处**：①「最近风险事件」容器必须带 `alert-list` —— 否则 `.alert-item` 退化成 block（106px/条），右卡被撑高、条目被裁；②命中卡窄列原单行 flex 会把等级挤成「中\n风\n险」竖排 ⇒ 改 `flex-wrap` + 类型·余额另起一行（暗色截图复核）；③`framework.js` 图例原按固定 120px 步进，第 2/3 条跑出画布 ⇒ 改按组宽右对齐（公安包同源，一并受益）。
+     · **已做的验证**：① `test_finance_pack_live.py`(8) + `test_investigation_industry_entry.py` + `test_police_sources_runs_wiring.py` + `test_investigation_shell_theme.py` 四文件合计 ⇒ **32 passed**；② F1~F6、M1 逐条如期红（F5 首版「finance→public-security」两边都是合法包号 ⇒ **不红**，改成后端不存在的 `finance-v2` 才红），还原逐字节一致；③ headless Chrome **真数据**：KPI 240/494/6,077/320、趋势 14 个点（06-19~06-25）、规则合计 320、渠道 6 行、心跳「在线 1/1」、领域包「金融 · 客户资金研判 · v1.1.0」、工作台「6228」命中 3 账户 + 15 节点、资金链路 10 个候选、重点账户真风险表、报告库诚实空态；④ 未登录态五页均可打开、接口全 401 且页面写明原因；⑤ 1440/900px 均无横向滚动，`PAGEERRORS=[]`。
+     · ⚠️ **验证方式的边界（⛔ 别当作已验登录）**：`huggingbe` 空间的 `cq` 密码未知 ⇒ 真数据截图用的是**本机临时铸的 JWT** 注入 cookie（`create_token("cq","huggingbe","admin")`，未改任何数据）。**真实密码登录路径、`analyst` 角色视角、手机真机均未走**。
+     · ⚠️ **仍未验**：① 报告库**有运行记录**时的分组/预览（本空间 0 条，只在测试夹具里见过形状）；② 总览事件卡固定只取 5 条，多于 5 条时的分页/滚动未做；③ 暗色只截了工作台与总览，资金链路/重点账户/报告库**深色未逐页看**；④ 公安包受 `framework.js` 图例修复影响的图表未回归。
+     · **明确不做**：冻结/限额等管控动作**没有后端接口**，页面如实写「无接口，不提供按钮」；⛔ 造了假按钮。港口包仍未接（`planned`）。
+
+526. 🆕 **研判入口 = 行业选择页 + 产品化外壳（2026-11-28；`packs/registry.js` 新 / `boot.js` 新 / `launcher.css` 新；`index.html` 去掉写死公安包、改 registry+boot、顶栏「← 返回工作台」（2026-11-28 改：原「⇄ 切换行业」在已选行业的空间里是死链，已撤）；`packs/{police,finance,port}/views.js` 去掉 `FW.init(PACK)`；`packs/police/live.js` 心跳/领域包核对改挂 `__INV_AFTER_INIT__` + 骨架占位；`framework/demo-banner.js` 从 30px 常驻条改成顶栏「ⓘ 数据口径」浮层；新判据 `tests/test_investigation_industry_entry.py`（8 条 + M1~M5）；**零 `.py` 改动 ⇒ 不用重启**）**：
+     · **为什么**：用户要的是「进研判先选行业，不同行业不同界面」。但行业在本仓是**空间属性**
+       （`Tenant.config["entity_graph"]["pack"]` + 数据源 + 语义层同一套口径）—— 页内硬切会
+       出现「界面写着金融、查的却是公安库」而两边都不报错。⇒ 本批按「一空间一行业」做
+       **入口 + 诚实状态**，不做页内切换。
+     · **三个状态（registry.js 是唯一名单）**：`live`（公安，前端包+后端包+真数据都在）、
+       `space`（金融，后端 `finance` 已注册、前端包还是原型示例数字）、`planned`（港口，
+       后端包与演示库都没有）。🔴 `live:false` 的包 **boot.js 一律拒绝加载**（加载 =
+       把编造数字端上屏，而横幅写着「壳内已无演示数字」）。未知 `?pack=` **报错，⛔ 不回落公安**。
+     · **动态注入顺序（本批的核心不变量）**：`manifest → data → views → live`，**然后**才
+       `FW.init(window.PACK)`；`__INV_AFTER_INIT__` 再补心跳与领域包核对（init 会把 `PACK.foot`
+       灌进侧栏，提前写会被**静默抹掉**）。判据同时钉住「任何 views.js 不得自己 init」（SW7）。
+     · **产品化**：入口页三张卡（当前空间可进入 / 前端接入中 / 规划中 / 需切换空间账号，未登录
+       诚实提示去登录）；壳顶栏「← 返回工作台」（2026-11-28 改：原「⇄ 切换行业」在已选行业的空间里是死链，已撤）；首屏取数用骨架条，不再是一句「正在读取…」；
+       顶上那条 30px 深色「演示条」改成「ⓘ 数据口径」按钮 + 浮层（文案一字未减，删掉的是常驻）。
+       `demo-banner.js` 文件名保留（`data-live-pages`/`data-live-text` 是 pytest 的抠文案入口）。
+     · **已做的验证**：① `test_investigation_industry_entry.py` 8 + `test_police_sources_runs_wiring.py`
+       10 + 其余壳 5 文件 29 passed（`--no-cov`）；② M1~M5、SW6、SW7 **逐条如期红**，还原逐字节一致；
+       ③ `node --check` 覆盖 index.html 引的脚本 + `packs/*/*.js` + boot/registry；④ headless Chrome
+       （未登录）：`/investigation` 入口页三卡与「未登录」提示、`?pack=public-security` 五导航页、
+       `/static/investigation-dist/index.html` 默认公安、`?pack=finance` 与 `?pack=nope` 的拒绝页、
+       「ⓘ 数据口径」浮层可开 —— **全程无 pageerror**，接口全 401 的诚实空态。
+     · ⚠️ **未验**：① **登录态**的入口页（应显示「当前空间生效领域包：公安」+「进入研判 →」；
+       金融空间 `huggingbe` 应显示「当前空间 · 前端接入中」）；② 真机（headless 已截图：深色入口页与
+       数据口径浮层可读、900px 单列无横向滚动，但 retina/手机浏览器未看）。
+     · ⚠️ **顺手发现（未改）**：`/static/investigation-dist/`（目录本身）一直是 **404** ——
+       FastAPI `StaticFiles` 没开 `html=True`，旧入口只有 `/static/investigation-dist/index.html` 可用。
+       本批未动它（是否要开目录索引是另一个决定）；boot.js 对两种 pathname 都能落到默认公安包。
+
+525. 🆕 **研判总览另外两栏接真数据：「数据源接入」← 心跳读端点（新 `GET /api/v1/investigation/datasources`）、「预警流」→ 改成「最近研判运行」（2026-11-28；`api/routes_investigation.py` 加端点；`packs/police/live.js` 加 `loadSourceHealth`/`srcSummary`/`paintSourceHealth`/`renderSources`/`renderRuns`；`manifest.js` 页脚加 `id="srcHealth"`；`index.html` 横幅改写；新判据 `tests/test_police_sources_runs_wiring.py` 8 条 + SW1~SW5；**改了 `.py` ⇒ 需要重启 :8000**）**：
+     · **为什么**：`police-wiring-map.md` §1.6 原写「没有逐数据源健康端点」，**过期了** ——
+       P1-3 的心跳（2026-10-24）一直在跑：每台库独立短连接 `SELECT 1`，`DatasourceStore.set_health`
+       把结果落进 `item["health"]`。缺的只是**给研判壳的读面**（超管面 `/admin/datasources`
+       带凭据、且 analyst 进不去）。
+     · **端点形状**：`{enabled, interval_s, items:[{id,name,db_type,health|null}]}`。
+       `analyst` 档（与提取的落库目标下拉同档）；⛔ 不回主机 / 账号 / 库名 / 密码；
+       `__generated__` 伪数据源跳过。`interval_s` 与后台循环同样 `max(300, …)`。
+     · **三态（这批的重点）**：① `health` 缺失 ⇒ `null`（**没探测过 ≠ 连不上**，
+       ⛔ `ok=false`）；② 心跳开关关着 ⇒ `enabled=false`（屏上写「心跳已关闭」，旧值由
+       `checked_at` 自己说）；③ 心跳 `checked_at` 是「探测于」，⛔ 不是「数据截至」——
+       它回答连接，不回答数据新鲜度（页脚/卡脚注都写了这句）。
+     · 🔴 **同一个数不能两处各算**：侧栏页脚与总览卡共用 `loadSourceHealth()` 的**同一个
+       Promise** + 同一个 `srcSummary()`。各 fetch 一遍的后果是两次之间心跳翻面 ⇒
+       「页脚 3/4 在线、卡片 2/4 在线」而零报错（SW2 钉住）。
+     · **「预警流」改名**：线索表仍不存在，这一栏改成「最近研判运行」（`/investigation/overview`，
+       问句 / 步数 / 节点·边 / 失败），卡片脚注写明「线索/预警尚未落库，⛔ 不是实时预警」；
+       总览脚注也同步说了。⚠️ 断言必须抠出 `renderRuns` 再判 —— 全文件判文本会被总览脚注里
+       同一句话喂饱（SW3 第一版就是这么假绿的）。
+     · **已做的验证**：① 新 8 条 + 辖区 5 条 + 总览端点 6 条 = 19 passed（`--no-cov`）；
+       ② SW1~SW5 **逐条如期红**，改完 SW3 的抠函数判据后只剩它复跑；③ `node --check` 过；
+       ④ `mutate.py` 还原逐字节一致。
+     · ⚠️ **未验（没开浏览器）**：① 三栏布局里数据源表的宽度（4 列，错误文案可能换行很高）；
+       ② 心跳刚启用时全部「尚未探测」的观感（灰点 + 每 15 分钟一轮的说明）；
+       ③ 侧栏页脚文案变长后在窄屏是否换行；④ 运行卡「有拦截」琥珀标签的对比度。
+     · 🔴 **重启**：改了 `api/routes_investigation.py` ⇒ **需要用户自己重启 :8000**；
+       未重启时 `GET /investigation/datasources` 404 ⇒ 两处都会显示「读取失败」
+       （⛔ 不会回落 mock）。**更新（11-28 晚）**：:8000 已在 19:35 重启过新代码
+       （`GET …/datasources` 回 **401** 而非 404）⇒ 路由已生效。
+     · 🆕🔴 **先修「整页全空」（用户实测）**：本批往 `manifest.js` 的 `foot:` **模板字符串**注释里
+       写了反引号 ⇒ **模板提前闭合** ⇒ `Unexpected identifier 'live'` ⇒ `FW` 未建 ⇒
+       data/views 连锁失败 ⇒ 页面只剩横幅。**本文件 8 条文本断言当时全绿**（文本在文件里 ≠
+       页面跑得起来）。修法：注释里不写反引号；新增 `test_shell_scripts_parse`
+       （对 `index.html` 引的每个经典脚本跑 `node --check`）+ SW6（塞回反引号 ⇒ 红）。
+     · 🆕🔴 **同批第二个真缺陷：首屏没走 live loader**：`views.js` 末尾就 `FW.init(PACK)`，
+       首屏那次 `FW.switch` 早于 live.js 的包装 ⇒ 只认 hash 时，**裸 `/investigation`**（主入口、
+       无 hash）停在 `views.js` 的演示卡（含「数据源接入 5/6」这种编出来的数），与横幅
+       「壳内已无演示数字」相矛盾且零报错。修法：`const startPage = FW.current || location.hash…`；
+       新增 `test_first_paint_runs_live_loader` + SW7。
+     · **headless Chrome 复验（未登录，故接口全 401）**：`/investigation` 五个导航页均无
+       `pageerror`；总览首屏已是 live 版（`ovSources`/`ovRuns` 存在、标题为「最近研判运行」）；
+       侧栏页脚显示「数据源健康：读取失败」（401，符合未登录预期）。
+       ⚠️ **登录态下的真实数字仍未验**（401 下全部是「读取失败」的诚实空态）。
+
+524. 🆕 **超管门户「空间列表」加「默认配色」列 + `PUT /admin/tenants/{id}` 收 `investigation`（2026-11-28；`api/schemas.py` 加 `TenantUpdateRequest.investigation` / `TenantOut.investigation`；`admin/tenant_routes.py` 校验 + 落库 + 审计 + 三处回显；`static/user.html` 加列 / 下拉 / `spPalettes` / `spPaletteLabel`；判据 `tests/test_investigation_ui_palette.py` +5 条 + IV1~IV3、新 `tests/test_user_html_space_palette.py` 3 条 + UT1~UT2；**改了 `.py` ⇒ 需要重启 :8000**）**：
+     · **为什么**：#523 把空间默认配色的写入面放在了壳的配色菜单里（= 只能设**自己所在空间**）。
+       本批把它搬到超管门户的空间配置面 —— 跨空间能设，且与 `mcp_ext` 的两个写面同形
+       （`PUT /agent/config` 自空间 / `PUT /admin/tenants/{id}` 跨空间，改同一列、互为镜像）。
+     · **形状**：`{"investigation": {"palette": "archive|command|gov"}}`。
+       ⚠️ 缺键 = **这一次不动它**（⛔ 不是恢复档案台——只改名字的脚本不该顺手抹掉配色，IV2）；
+       未知键 / 未知值 ⇒ **400**，库里不动（IV1）。
+       `TenantOut.investigation` 恒下发 `{"palette": 生效值, "source": space|invalid|default}`，
+       `invalid` 在门户里显示成「档案台（原值无效）」+ 红框（⛔ 只画档案台会与"没配过"同形）。
+     · 🔴 **第五处 id 名单**：门户下拉的 `spPalettes`（CSS / `FW.palettes` / 引导脚本 / 后端
+       `PALETTES` 之外的第五处）。漂移症状 =「超管选了保存成功、壳里静默回落档案台」；
+       判据直接 import 后端 `PALETTES` 逐字比对（UT1）。
+     · **已做的验证**：① 后端 11 passed（门户写→壳读回 / 未知值 400 且不动 / 未知键 400 /
+       缺键保持 / 列表回 `invalid`），IV1~IV3 全红；② 门户 3 passed（名单比对 / 下拉绑定与
+       草稿初始化 / invalid 可见），UT1~UT2 全红；③ `test_portal_templates_compile.py`
+       （`@vue/compiler-dom` 真编译 `user.html`）+ `test_tenant_features_api.py` +
+       `test_write_conflict_cas.py` 合计 94 passed；④ `mutate.py` 还原逐字节一致。
+     · ⚠️ **未验（没开浏览器）**：① 新列加上后表格在 1440/1280 宽度下是否显得挤
+       （表头总宽约 +104px）；② `<select>` 在本页原生样式下的观感（本仓没有 `type=number`
+       先例，同样也没有 select 先例——可能被 `.data-table` 样式接管）；③ 保存后列表徽章即时刷新
+       （走 `loadSpaces()`，逻辑上会）；④「原值无效」红框在深色门户主题下的对比度。
+     · 🔴 **重启**：改了 `api/schemas.py` 与 `admin/tenant_routes.py`
+       ⇒ **需要用户自己重启 :8000**；未重启时门户保存会 422/字段被忽略（Pydantic 丢未知字段），
+       而壳侧 `GET /ui` 仍是 404（#523 那条同样待重启）。
+
+523. 🆕 **研判壳 · 空间默认配色（B 批）+ 写面 `PUT /api/v1/investigation/ui`（2026-11-28；新 `utils/investigation_config.py`；`api/routes_investigation.py` 加 `/ui` 读写；`framework.js` 加 `loadSpacePalette`/`saveSpacePalette`/来源标签/两个动作；`framework.css` 加菜单底部样式；判据 `tests/test_investigation_ui_palette.py`（6 条 + UV1~UV3）+ `test_investigation_shell_palette.py` +3 条 + PS1~PS4；**改了 `.py` ⇒ 需要重启 :8000**）**：
+     · **为什么**：用户 2026-11-28 拍板的配色分两层 —— 用户侧（localStorage）已在 #521 落地，
+       本批补**空间默认**：一个空间默认「指挥中心」，没自己选过的人一开就是那套。
+     · **落点**：`Tenant.config["investigation"]["palette"]`（缺键 = `archive`）。
+       读 `GET /api/v1/investigation/ui`（轻、模块门 `agent`，与 `/entity-graph/pack` 同一类）；
+       写 `PUT` 同端点（**空间管理员**，角色门**引用** `routes_crud_stats._require_admin`）。
+       写内层块**读-改-写**（`{**block, **patch}`），⛔ 整块替换（UV2 判的就是这条）。
+     · 🔴 **开屏优先级**：URL `?palette=` > 用户 localStorage > 空间默认 > `archive`。
+       空间默认是**第二次画**（前端在 `FW.init` 后异步读，读不到就保持 archive），
+       ⛔ 不写 localStorage（写进去就变成"我的选择"，以后改默认/换空间都不跟）。
+       ⛔ **不轮询**：管理员改默认不推给已打开的页面（跟随会让全空间的屏当场集体重画）。
+     · **切换器**：按钮显示来源（「空间默认：X」/「X（链接指定）」），菜单底部列
+       「空间默认：X · 你是管理员，可改」+「跟随空间默认」（清掉自己的份）+「把当前配色设为空间默认」
+       （`can_set` 由服务端按角色算）。保存失败**写在菜单底部且菜单不关**（⛔ 静默失败）。
+     · **无效值**：库里存了白名单外的 id ⇒ 生效 `archive`，但 `source="invalid"`，界面明说
+       「空间默认配了无效值，已回落档案台」（⛔ 当成没配过，管理员会以为配上了）。
+     · 🔴 **偏离 worklist 原话**（据实记录）：原计划「写面走现有平台配置注册表」，
+       但那张注册表登记的是**全局 `.env` 字段**（超管、进程级），而本项是**按空间**的配置
+       ⇒ 走它会错层级。改为本壳端点族（`routes_investigation.py` 的 `/ui`）+ 管理员门，
+       与 `PUT /agent/config` 同一类空间写面。**没有新开界面**：入口就是壳的配色菜单。
+     · **已做的验证**：① 后端 6 passed（缺键 archive / 写读回 / 无效值 invalid / analyst 403 /
+       未知 400 且库不动 / 读-改-写保留 `future_key` 与 `agent_config`），变异 UV1~UV3 全红；
+       ② 前端 15 passed（新增：只对没选过的人生效 + 不落盘 + 不轮询 / 来源与两个动作 /
+       后端白名单与壳三处逐字一致），PS1~PS4 全红（含「后端白名单多一个 id ⇒ 空间默认永不生效、保存却 200」）；
+       ③ `mutate.py` 还原逐字节一致；④ `node --check` 过。
+     · ⚠️ **未验（没开浏览器）**：① 空间默认与新配色在**第二次画**之间的闪动
+       （用户没选过且空间默认 ≠ archive 时，会先画档案台再换 —— 预期 <300ms，没量过）；
+       ② 菜单底部两项在窄屏/深色三套配色下的观感；③ 「设为空间默认」的失败路径真实 UI；
+       ④ 管理员在壳里改默认后，**同一个人的其它标签页**不受影响（刻意，不算未验）；
+       ⑤ `can_set` 对 `super_admin` 跨空间的口径（当前：只能设**自己所在空间**的默认）。
+     · 🔴 **重启**：改了 `utils/investigation_config.py` 与 `api/routes_investigation.py`
+       ⇒ **需要用户自己重启 :8000**；未重启时 `GET /ui` 是 404，壳静默保持 archive（不报错）。
+
+522. 🆕 **研判总览 · 「辖区分布」接真数据（按案发地址 `case_info.crime_address`，未匹配单列）+ geo 端点加白名单 `source`（2026-11-28；`utils/victim_geo.py` 加 `SOURCES` 表；`api/routes_crud_stats.py` 的 `/stats/bigscreen/geo` 加 `source` 形参 + 400 白名单 + 缓存键；`packs/police/live.js` 换掉空态卡 + `renderDistricts()`/`fmtMoney`/`pctAll`/`geoWhy`；`index.html` 横幅改写；判据 `tests/test_victim_geo.py`（+5 条 + VG1~VG3）、新文件 `tests/test_police_district_wiring.py`（5 条 + DW1~DW4）；**改了 `.py` ⇒ 需要重启 :8000**）**：
+     · **为什么**：用户 2026-11-28 选了「辖区分布（案发地址）」这一项。此前这张卡是空态，
+       理由是 `crime_address` 是完整地址、直接 `GROUP BY` ≈ 一条一组。现成可复用的正是
+       大屏那条 `victim_geo` 归并口径（区县名单来自地图包、匹配不上单列）。
+     · 🔴 **口径**：`source=case` ⇒ `case_info.crime_address`（**案发地**，`total_loss_money`、`file_time`）；
+       `source=victim`（默认）⇒ `case_victim.address`（**常住地**）。**两列不同、问题不同**，
+       两组数字不可互相解释 —— 卡片下方 `.ov-hint`、`#ovNote`、横幅三处都写了这句话。
+     · **偏离原选项的地方**（据实记录）：选项原话是「用一个新端点按 `case_info.crime_address` 聚合」，
+       实际改成**复用 `/stats/bigscreen/geo` 加白名单 `source`** —— 因为那个端点已经有
+       模块闸门 / 列级 ACL / `guard_sql`+RLS / 四态（ok·disabled·denied·error）/ 60s 缓存整套机器，
+       新端点会把它们抄一份。代价是**缓存键必须加 `source`**（否则两种口径互相串数，`VG3` 判的就是这条）。
+       未知 `source` ⇒ **400**（表列名会被拼进 SQL，⛔ 不接受自由传参，`VG2`）。
+     · **前端口径细节**：未匹配**单列**且**进百分比分母**（并进某个区会让屏上看起来"覆盖全市"）；
+       百分比走**最大余数法**（各行各自取整会加起来 99/101）；三态文案分开
+       （`disabled`=模块/地图包未开通、`denied`=无权、`error`=取数失败）。
+     · **已做的验证**：① `tests/test_victim_geo.py` 20 passed（新增 5 条：case SQL 落对表列 /
+       默认 source 逐字不变 / 未知 source 400 / 端点用 case spec / 缓存键含 source），
+       变异 VG1（case 读成 victim 那列）/ VG2（去掉 400 白名单）/ VG3（缓存键漏 source）**逐条如期红**；
+       ② `tests/test_police_district_wiring.py` 5 passed，变异 DW1（请求漏 `source=case`）/
+       DW2（未匹配不进分母）/ DW3（不用最大余数法）/ DW4（横幅仍说未接）**逐条如期红**；
+       其中 DW3 是在 node 里**真跑**抠出来的 `pctAll`（1/1/1→34+33+33，2/1→67+33）；
+       ③ 四个判据文件合计 37 passed，`mutate.py` 还原后逐字节一致。
+     · ⚠️ **未验（没开浏览器、也没连真库）**：① 真数据下这张表的观感（区县多时是否要滚动）；
+       ② `crime_address` 的真实写法与地图包区名 `LIKE` 能不能对上（若大面积未匹配，屏上会看到很高的「未匹配」行 ——
+       那是**如实呈现**，不是 bug；要改的是地图包名单或地址归一，不是把未匹配并进某个区）；
+       ③ `total_loss_money` 单位（若不是元，`fmtMoney` 的 亿/万 档会显得离谱）；
+       ④ 三套配色 × 明暗下这张表的对比度；⑤ 卡片的 60s 缓存会不会让"刚录的案子"不出现（预期会，最多 60s）。
+     · 🔴 **重启**：本批改了 `src/octoever/utils/victim_geo.py` 与 `src/octoever/api/routes_crud_stats.py`
+       ⇒ **需要用户自己重启 :8000**（未重启时 `?source=case` 会按老代码忽略该参数，
+       即屏上仍是「受害人常住地」的数字，**不报错** —— 这正是本批新增判据 VG3/DW1 要防的那类静默错）。
+
+521. 🆕 **研判静态壳 · 多套配色（档案台 / 指挥中心 / 政务蓝白）+ 顶栏切换器 + 演示链接参数（2026-11-28；`framework/framework.css` 加 4 个配色块 + 切换器样式；`framework/framework.js` 加 `FW.palettes`/`setPalette`/`mountPaletteSwitch`；`index.html` 加配色引导脚本；新判据 `tests/test_investigation_shell_palette.py`；**零 `.py` 改动**）**：
+     · **为什么**：用户 2026-11-28 拍板「色彩至少多种可选，一个是为了平台主题，一种是用户侧主题」，
+       并确认**三套都要**。这三套是「配色」，与「明/暗」是**两个维度**（`data-palette` × `data-theme`），
+       ⛔ 不是三套各自维护一份明暗。
+     · **机制**：每套 × 每个明暗都写**完整一份 49 个 token**（⛔ 不靠继承 `:root`）。
+       漏一个 ⇒ 那一处保持档案台的暖褐/亮色，在另一套配色里是一块不搭的斑，**不报错**。
+       判据逐块比对 key 集合，另查「亮色底 > 0.6、暗色底 < 0.12、字色反向、面板 ≠ 页底」。
+     · 🔴 **三处 id 名单**：`index.html` 引导白名单 `P` / `FW.palettes` / CSS `[data-palette="…"]`，
+       逐字同一组同一序。选了 CSS 里没有的 id ⇒ 整页静默退回档案台，**看不出"配色没做"**。
+     · **开屏取值**：URL `?palette=` > localStorage `investigation-palette` > `archive`；
+       ⚠️ 从 URL 进来**不写** localStorage（看一次演示不该改掉用户偏好）。
+     · **切换器**：顶栏右侧，`aria-haspopup="listbox"`、ESC / 点外部关闭、选中项打勾；
+       `setPalette` 同值直接返回（⛔ 连点同一项会反复重跑 loader）；
+       跨标签用 `storage` 事件同步（`persist:false`，否则两页互相触发）。
+       图的颜色是**画的时候**取的 ⇒ 换配色必须重画当前页（CSS 自己会变，SVG 不会）。
+     · **已做的验证**：① 6 条判据 + 6 条变异（PL1 CSS 选择器错名 / PL2 少一个 token /
+       PL3 URL 那一支短路 / PL4 不重画 / PL5 切换器 id 漂移 / PL6 政务暗色底用亮色值）
+       **逐条如期红**，还原后逐字节一致；② 上一批的 6 条暗色变异也重跑过，
+       其中 D2 原先靠子串定位档案台暗色块 —— 加了配色块后 `[data-theme="dark"] {`
+       在 `[data-palette=…][data-theme="dark"] {` 里**也出现**，D2 一度变绿（假绿），
+       已把定位改成行首锚定后复红；③ Node 桩实测：`setPalette("command")` 生效并写盘、
+       `setPalette("nope")` 回落 `archive`；④ 三个 JS `node --check` 过；
+       ⑤ 三个判据文件合计 18 passed。
+     · ⚠️ **未验（没开浏览器）**：① 三套配色的整屏观感与对比度（数值算过，没看图）；
+       ② 切换器在 1080px 窄屏是否溢出顶栏；③ 菜单悬浮层在滚动容器里的定位；
+       ④ 切配色会**重跑 loader**（总览会再发一次指标查询）；⑤ URL 参数"不落盘"的实际手感。
+     · 本批**没有改 `.py`** ⇒ 不需要重启 :8000。
+
+520. 🆕 **研判静态壳 · 暗色主题（跟随产品的 `nl2sql-theme`）+ 规则体去裸色值 + 图表画时才取 token（2026-11-28；`investigation-dist/index.html` 加引导行；`framework/framework.css` 全面 token 化 + `[data-theme="dark"]` 块；`framework/framework.js` 加 `cvar()/paint()` + `lineChart`/`graph` 改取值 + `storage` 监听；`packs/police/live.js`、`views.js`、`manifest.js` 的裸色值换 token；新判据 `tests/test_investigation_shell_theme.py`；**零 `.py` 改动**）**：
+     · **为什么**：`dark-mode-adaptation-gaps` 那三类缺口这个壳**三条全中** ——
+       ① 不读 `nl2sql-theme`（门户翻黑、研判页仍亮）；② 没有暗色 token 块；
+       ③ **混白**：`framework.css` 规则体里有 **49 处**裸色值（表头 `#f8f5ef`、按钮/证据卡 `#fff`、
+       输入框 `#f6f3ee`、画布渐变、标签四色底…）。第 ③ 类最险：切暗色后是一块块白底 + 走 token 的字，
+       **不报错**，且"只看一处"永远发现不了。
+     · **引导行**：`index.html` 里一行 `<script>` 把 `localStorage['nl2sql-theme']` 写到 `<html data-theme>`，
+       **必须在样式表之前**（放到 `</body>` 前会先按亮色画一帧再翻黑＝闪白）。
+       与产品同一个钥匙（`src/octoever/static/index.html:4`），不另立一套。
+     · **token 化**：新增面/线/字三层 token（`--surface-2/3`、`--surface-raised`、`--hover`、`--rule-soft*`、
+       `--track`、`--canvas-a/b`、`--concl-bg`、`--timeline-line`、`--doc-ink`、`--on-accent`、`--accent-deep`、
+       标签四色底、`--chart-*`、`--graph-edge`）与侧栏/状态点 token（`--side-*`/`--dot-*`）。
+       暗色块是**另一套取值**（暖褐系，不是亮度反转）；`--on-accent` 在暗色里改成深色字
+       （亮锈底 + 白字对比度只有 2.4:1）。
+     · 🔴 **判据的核心是"规则体里零裸色值"**：以后往 `framework.css` 里写 `background:#fff` 直接红。
+       唯一白名单是 `--side-*`（侧栏亮暗本来就同色）与 `--dot-*`、`--radius`、`--font`。
+     · 🔴 **图表颜色不能写死**：SVG 的 `stroke="#eee7db"` 是**属性**，不认 `var()` ⇒
+       网格线/坐标轴/折线点在暗色下仍是浅色，而且浏览器里看不出"写死了"。
+       `lineChart` 改成画的时候 `getComputedStyle` 取 `--chart-grid/axis/dot/legend`；
+       线色允许传 token 名（`colors:["--accent"]`，`paint()` 当场解析）。
+     · **主题切换**：`storage` 监听（门户在另一个标签页切主题时跟上）+ `FW.current` ⇒
+       换主题后**重画当前页**（图才会变色；CSS 本来就会自动跟随）。
+     · **已做的验证**：① 6 条判据 + 6 条变异（D1 删引导行 / D2 暗色块失效 / D3 表头底色写死 /
+       D4 新 token 只加亮色值 / D5 折线图网格色写死 / D6 红条底色写死）**逐条实测如期红**，
+       还原后逐字节一致、复跑 6 passed；② 判据另含"每个 token 暗色块必须有值"与
+       "暗色底亮度 < 0.1 而亮色底 > 0.6、面板 ≠ 页底"（可算的不靠眼看）；
+       ③ Node 里用桩 `getComputedStyle` 回暗色值跑 `FW.lineChart`，实测输出 SVG 里
+       grid/axis/dot/line 四个颜色都是暗色 token 值；④ `node --check` 三个 JS 全过；
+       ⑤ `cvar`/`paint` 两个新全局名 grep 无重名（同名函数在后加载的脚本里会**静默遮蔽**）。
+     · ⚠️ **未验（没开浏览器）**：① 暗色下整屏观感（侧栏本来就深，暗色里几乎不变；卡片/表格/
+       标签/红条的对比度是"算过"不是"看过"）；② 门户里切主题后研判页的联动（`storage` 事件
+       只在**另一个标签页**改 `localStorage` 时触发，同页切换要刷新）；
+       ③ 换主题后重画那一跳会**重跑 loader**（总览会再发一次指标查询）—— 这是有意的，
+       否则图仍是旧色；④ `demo-banner` 的深色条两套主题下都不变（它是自带深底的提示条）。
+     · 本批**没有改 `.py`** ⇒ 不需要重启 :8000。
+
+519. 🆕 **领域包身份核对（前端行业标签 vs 后端领域包）：新增 `GET /api/v1/entity-graph/pack` + 侧栏页脚显示 + 不一致挂红条（2026-11-28；`api/routes_entity_graph.py` 加端点；`packs/police/manifest.js` 加 `pack:{id,version}`；`packs/police/live.js` 加 `loadPackIdentity()`；新判据 `tests/test_entity_graph_pack_identity.py`）**：
+     · **为什么**：`police-wiring-map.md` §4 验收项 3 —— 前端按**写死**的行业标签渲染，
+       后端按 `Tenant.config["entity_graph"]["pack"]` 解析领域包（图例/实体归一/标签规则全跟着它走）。
+       两边对不上时"界面写着公安、取数按金融"，**两边都不报错**。
+     · **端点**：只读包配置（轻），回 `{pack:{pack_id,label,version,nodes,edges}, requested_id}`。
+       ⚠️ 与 `/bindings`（要连数据源读 schema、可能 unknown）分工不同，页脚每次开屏都能拿。
+     · 🔴 **`requested_id` 是这一批的重点**：租户配了一个**不存在的包 id** 时，
+       `resolve_pack_id` 只 warning 就回落默认包（回落本身是对的，不该因配置抖动换口径）。
+       若端点把两个值都写成回落后的包，界面就只能显示"一致" —— 用户配错的 id **永远没人告诉他**。
+       ⇒ 两个值不相等 ⇒ 页脚红点 + 内容区顶上红条「本空间配置的领域包 id「x」不存在，已回落」。
+     · **前端**：`manifest.js` 声明 `pack:{id:"public-security", version:"1.0.0"}`；
+       `live.js` 开屏取一次真值（⛔ 不放 `LOADERS`，那是按页重跑的）：
+       一致 ⇒ 页脚「领域包：公安 · 涉诈研判 · v1.0.0」；不一致 ⇒ 红条说明"以服务端为准"；
+       读取失败 ⇒ 页脚写「读取失败（原因）」，⛔ 不静默当一致。
+     · **已做的验证**：① 3 条判据 + 3 条变异（PK1 前端换成不存在的包 id / PK2 版本号忘了跟 /
+       PK3 端点吞掉配置值）**逐条实测如期红**，还原后逐字节一致、复跑 3 passed；
+       ② 端点用 TestClient 实测：无覆盖时 `requested_id == pack_id`；给临时空间配
+       `entity_graph.pack="no-such-pack"` ⇒ 生效包回落 `public-security` 且
+       `requested_id` 原样保留；③ 临时空间用 `get_tenant_store().create/delete` 建删，
+       ⛔ 没往 `default` 空间写（写共用空间漏还原是别的用例莫名变红的源头）。
+     · ⚠️ **本次又改了一个 `.py` ⇒ 仍需重启 :8000**；重启后 `GET /api/v1/entity-graph/pack`
+       才存在，壳开屏也才拿得到领域包。
+     · ⚠️ **未验（没开浏览器）**：① 左栏页脚下多出一行「● 领域包：公安 · 涉诈研判 · v1.0.0」（绿点）；
+       ② 把某空间配置改成不存在的包 id ⇒ 内容区顶上出现红条、页脚红点（**这条最容易退化**：
+         红条只在 `.content` 前插一次，`id="packMismatch"` 已存在就跳过）；
+       ③ 服务端把 `version` 升到 1.1.0 而前端忘了跟 ⇒ 判据红（PK2），但**界面**只会显示
+          服务端版本，不会报错 —— 这是有意的：前端版本号只用于"两边同源比对"。
+
+518. 🆕 **研判静态壳 · 最后一页「重点人员与布控」改整页空态 + 明示条去掉「演示」（2026-11-28；`packs/police/views.js::persons()` 重写；`packs/police/data.js` 删 `persons`/`controlMeasures`；`index.html` 明示条 `data-flag="静态壳"`；`framework/demo-banner.js` 支持 `data-flag`；**零 `.py` 改动**）**：
+     · **为什么整页空态**：仓里**没有人员对象库**（没有人员表、没有布控措施表、没有卡口/基站
+       事件表，也没有 `/persons` 读端点）⇒ 这是**产品缺口**，不是接口欠账（`police-wiring-map.md` §1.11）。
+       原来那屏是"王某 风险分 87 · 车牌浙A·8K22 · 卡口 K2 命中 · 四条勾选的布控措施" ——
+       **名字和车牌都像真的**，是这个壳里最容易被当真的一类假数据。
+     · **空态写了三件事**（⛔ 不写"暂无数据"这种含糊话）：① 这一页没有数据来源，
+       刷新/换账号/重启都不会有；② 原型里那些人名车牌是编的、已撤下；③ 为什么不能替代 ——
+       风险分/前科/触网次数都**没有可算的列**。
+       ⇒ 空态里放了两条**真能走的路**：「先跑一次研判 →」`#workbench`、「看待处置的串并簇 →」`#clusters`。
+     · **连带删数据键**：`data.js` 的 `persons` / `controlMeasures` 两键已删 ——
+       留着就是下一次"顺手接回来"的入口（页面缺东西 → 有人接回去 → 界面上看不出是编的）。
+     · **明示条**：五页接完 ⇒ 壳里**一个编造数字都不剩**，还挂「演示」两个字就与事实相反。
+       `demo-banner.js` 加 `data-flag` 覆盖（默认仍是「演示」），本页传 `静态壳`；
+       正文改成"已接真实接口的四页 + 没有来源的一律空态并写明原因 · 壳内已无演示数字"。
+     · **已做的验证**：① 在 Node 里**真渲染** `PACK.pages.persons()`（stub `window`/`FW`）：
+       输出 1904 字符、4 张卡 4 个 `.empty`、**无** `<table>`／`type="checkbox"`／`timeline`
+       ⇒ 假交互确实没了；② `data.js` 顶层键里 `persons`/`controlMeasures` 已不在；
+       ③ 四份脚本 `node --check` 全过；④ 新增判据 2 条 + 变异 H1/H2 **实测如期红**，
+       还原后逐字节一致、复跑 6 passed（连同 517 的 4 条）。
+     · ⚠️ **未验（没开浏览器）**：① 左栏点「重点人员与布控」是一屏空态 + 两张卡 + 底部说明条，
+       ⛔ 没有表格/复选框/「提交布控」按钮；② 空态里两个按钮能跳到工作台/串并；
+       ③ 明示条左侧标签是「静态壳」（不是「演示」），正文是新句子；
+       ④ 深色模式下空态与说明条（用 `--accent`/`--accent-soft`/`--ink-2`）是否可读 ——
+          这页与整个壳一样**没有暗色块**，属已知缺口。
+
+517. 🆕 **研判静态壳进导航：门户左栏「智能研判」=「智能调度」下方那颗（2026-11-28；`static/js/app.js` 左栏加一 `<a>`；`main.py::_PAGES` 注册 `/investigation`；`investigation-dist/index.html` 资源改**绝对路径**；`framework/demo-banner.js` 右侧「不进导航」换成「← 返回工作台」）**：
+     · **为什么**：用户原话「不是说要平级嘛，我在对话页面，运行大屏、智能调度下方不就好了吗」
+       ⇒ 它不再是"要记住的 `/static/investigation-dist/`"，而是门户左栏里一颗与
+       「全局大屏」「智能调度」同排的图标（顺序：大屏 → **智能调度 → 智能研判** → 爬虫 → 提取 …）。
+     · **能力门**：与调度**同一道** `App.featureOn('agent')` —— 研判的图/报告都跑在调度那条链路上，
+       它是 agent 模块里的**产品面**，⛔ 不是第五个模块。空间没开调度 ⇒ 两颗一起不显示，这是对的。
+       ⛔ 别改成 `App.can(...)`：那会把 analyst/editor 一起误挡（`crawl` 键在 `can()` 里不存在，
+       未知键默认阈值 100）。
+     · 🔴 **本批的真坑：干净 URL 下相对资源路径会 404，且整页"只是没样式"不报错。**
+       壳里原来写的是 `framework/framework.css` / `packs/police/*.js`（相对当前目录）。
+       在 `/static/investigation-dist/` 下能解析对；改成 `/investigation` 后浏览器会去找
+       `/framework/framework.css` ⇒ **404、无样式、无脚本，控制台只有一串 404**。
+       ⇒ 七处 `<link>/<script>` 全部改成 `/static/investigation-dist/...` 绝对路径。
+       ⛔ **别改用 `<base href="/static/investigation-dist/">`**：框架的导航是
+       `<a href="#" data-page=…>`（`framework.js:81`），`<base>` 会把 `href="#"` 的解析目标
+       换成别的文档；虽然点击处有 `preventDefault()`，但中键/右键开新窗就会跳到
+       `/static/investigation-dist/#`。绝对路径没有这一类语义副作用。
+     · **旧地址仍然活着**：`/static/investigation-dist/` 没摘（书签/外部链接），两个入口同一份文件。
+     · 🔴 **还必须登记到公开路径**：`middleware/tenant.py::_PUBLIC_EXACT` 加了 `"/investigation"`。
+       页面壳一律匿名可达（同 `/agent`、`/bigscreen`）；漏加的表现不是白屏也不是跳登录，
+       而是一屏 **401 JSON**（`{"detail":"Missing authentication token"}`）——
+       所以**不能**靠"我本机有 cookie 能打开"来判这条接对了。
+     · **明示条**：右端原写「静态页 · **不进导航** · /static/investigation-dist/」—— 今天当场说反了，
+       改成 `← 返回工作台`（→ `/`）。本壳是**整页加载**，从门户点进来没有可退的 history 栈，
+       没这个出口用户会以为进了死胡同。
+     · **新增判据 `tests/test_investigation_shell_entry.py`（4 条 + 4 条变异，全红过）**：
+       ① `"/investigation" in _PUBLIC_EXACT`；② `TestClient(app).get("/investigation")` = **200**
+       且是这份壳（判 200 不判"非 401"：文件名写错时是 **500**）；③ 壳里所有 `src`/`href`
+       必须以 `/` 开头（⛔ 相对路径）；④ 左栏 `/investigation` 排在 `/agent` 之后、中间不夹别的模块。
+       变异 S1~S4 逐条实测**如期红**，还原后逐字节一致、复跑 4 passed。
+     · **已做的验证（不是浏览器，是编译/静态/HTTP 级）**：① 左栏模板用
+       `@vue/compiler-dom` **真编译**（门户无构建，`node --check` 拦不住模板错误）：0 error，
+       `href="/investigation"` 在、且排在 `href="/agent"` **之后**、模板内无多余反引号；
+       ② `node --check` 过 `app.js` 与 `demo-banner.js`；③ 七个资源路径逐个 `test -f` 存在；
+       ④ :8000 实测 `/static/investigation-dist/index.html` 与五份 js/css、`echarts.min.js`
+       全 **200**；⑤ `/investigation` 在**重启前**带 Bearer 打是 **404**（路由还没注册）、
+       `/agent` 同 token 是 **200** —— 说明 401/404 的差别确实来自这条 `_PAGES` 路由，
+       ⚠️ 不带 token 时全站未知路径都是 **401**（中间件先拦），⛔ 别拿 401 当"路由在"的证据。
+       ⇒ 真正证明"接线对了"的是上面那条 **TestClient 200**（它走的是新代码），:8000 的 404
+       只是"旧进程还没重启"。
+     · ⚠️ **本次改了两个 `.py`（`main.py::_PAGES` + `middleware/tenant.py::_PUBLIC_EXACT`）
+       ⇒ 要重启 :8000 才能访问 `/investigation`**（重启前那个地址是 404；带 token 也一样）。
+     · ⚠️ **未验（没开浏览器）**：
+       ① 左栏「智能调度」下方多出一颗（网络图标的 share glyph），悬停提示「智能研判」；
+       ② 点它整页进入 `/investigation`：左侧深色侧栏 + 锈红主色、总览是真数字（1,008/305/147/2,000）、
+          ⛔ 无样式丢失、无 404；③ 明示条右端是「← 返回工作台」，点回门户 `/`；
+       ④ 直接开 `/static/investigation-dist/` 与开 `/investigation` 两种入口**外观逐字一致**；
+       ⑤ 空间关掉 agent 能力后，两颗入口一起消失（不是只藏调度）。
+       ⑥ 未做：研判屏与 `/agent` 里那组「研判」tab 的关系（两套面并存，见 `docs/police-wiring-map.md` §4）。
+
+516. 🆕 **研判静态壳 · 接真数据第四批：「警情态势总览」只接已有指标 + 五块如实空态（2026-11-28；`packs/police/live.js` 加 `loadOverview/metricValue/pctInts`；`framework/framework.js::lineChart` 补零峰保底；`manifest.js` 页脚与 `index.html` 铃铛去编造数字；**零 `.py` 改动**）**：
+     · **接的四张卡**（只用 `semantic/presets.py` 公安包已有的口径，⛔ 没新造）：
+       案件总数=指标「案件数量」· 报案登记=指标「报案数」· 已破案/已结案=指标「案件数量」
+       加 `dimensions:["case_status"]` 后**相加**（2+3 / 3，与原定义逐字一致）。
+       ⚠️ 四张卡都**显式加** `filters:{delete_mark:[0]}` —— 指标定义本身**没带**软删过滤，
+       不加会把已删案件算进来；脚注里写明了这是本屏加的。
+     · 🔴🔴 **本批最重要的发现：语义层里「破案数」「已结案数」两个指标在库里是坏的**
+       （不是本页的 bug，是**存量数据**的问题，任何屏/模型取数都会中）：
+       「破案数」`expr = SUM(CASE WHEN case_status = 3 THEN 1 ELSE 0 END)` 而过滤写的是
+       `case_status IN (2,3)` ⇒ 两条件取交集，**结果等于「已结案」**（实测 147，
+       真破案应为 158+147=305）；「已结案数」`default_table = "case_info i"`（别名混进表名）
+       ⇒ `build_metric_sql` 直接 400「默认表名不合法」。
+       代码里的出厂定义（`presets.py`）这两条都是 `COUNT(*)` + 过滤，是对的；
+       ⇒ 这是**存量被改过、出厂修复没生效**（`semantic/repairs.py` 原来一条规则都没有）。
+       ✅ **已修（本批同做）**：`KNOWN_FIXES` 从"只改过滤串"泛化成 `match`/`set`
+       （`match` 每列逐字命中才动，安全性质不变），补了两条规则；已在本机真库执行一次：
+       `破案数 1 行 / 已结案数 1 行`，**第二次 0 行**（幂等）。
+       修后实测 `/metrics/query`：破案数 **305**、已结案数 **147**（均为 200），
+       与状态分布相加的结果逐字一致 ⇒ 两条路互证。
+       ⚠️ 实测 :8000 **不重启就读到了新值**（改完库后直接再查，305/147 都对）；
+       但 `repairs.py` 这段代码本身只在**启动**时跑 ⇒ 这次改的文件要下次重启才生效，
+       届时第二次执行本就是 0 行（幂等），无副作用。
+     · **空态五块（⛔ 一个演示数字都没留）**：重复警情（**"重复"没有定义**：同地点同手法
+       N 天？相似簇覆盖？）、辖区分布（未做地址归并，`crime_address` 直接分组≈每条一组）、
+       预警流（线索不落库）、数据源接入（无逐源健康端点）、重点人员/布控（无对象库，在另一页）。
+       页脚原来写死的「数据源 5/6 在线」与顶栏铃铛的「6」也一并撤掉 —— 编不出分子就别给分母。
+     · 🔴 **本批抓到的真坑：`time_range` 的上界对 datetime 列是「当天零点」。**
+       服务端 `_date_literal()` 把任何入参（含 ISO 时间）都截成日期，再拼
+       `BETWEEN 'D-6' AND 'D'`；`happen_time` 是 datetime ⇒ 上界实为 `D 00:00:00`，
+       **当天白天的案件全被排除，今天那根柱子恒 0 且零报错**。
+       ⇒ 前端 `end` 只能给**明天**，再在本地建轴时丢掉多出来的桶（已写进注释，⛔ 别"简化"回去）。
+       实测 SQL：`... AND happen_time BETWEEN '2026-11-22' AND '2026-11-29' GROUP BY DATE_FORMAT(...)`。
+     · **七天全 0 时换窗口并说明**：演示库 `happen_time` 最大到 **2026-11-16**（今天 11-28），
+       近 7 个日历日确实没有行。此时再查一次**不带时间范围**的日粒度（≤340 个桶，远小于
+       `MAX_LIMIT`），把图换成「数据里最后 7 天」，卡片标题改成「最近 7 天案件数（截至 11-16）」，
+       脚注同时写出日历窗口与「没有偷换」。⛔ 不是静默改窗口。
+     · **类型构成**：`dimensions:["case_type"]`，百分比用**最大余数法**凑满 100；
+       ⚠️ 只给**类型码**（10 类里第 7 类最多）—— `/metrics/query` 不能 JOIN `case_type_dict`，
+       界面上直接写「类型码→名称要走字典表，这个端点不能 JOIN」，⛔ 不去猜映射。
+     · 🔴 **第二个真坑：`/metrics/query` 的 `rows` 是位置数组，不是对象。**
+       实测 `{columns:["日期","metric_value"], rows:[["2026-11-10",3]]}`；
+       按对象写 `r["日期"]` / `r.metric_value` ⇒ 全 `undefined` ⇒ 图全 0、卡片全「无数据」，
+       **零报错**。已加 `rowObjs(out)`（按 `columns` 还原成对象）并在所有消费点统一走它；
+       Node 里用真实载荷形状验过：`case_status` 分布还原后破案 = 158+147 = **305**。
+       ⚠️ 前三个屏（报告库/串并/工作台）不走 `/metrics/query`，没受影响。
+     · **口径可核**：每个数字都能 `<details>` 展开看服务端返回的那条 `sql`（`/metrics/query` 的
+       `sql` 字段）；`executed=false`（成本防护/执行报错）**不是 0**，按失败显示原因。
+     · **已做的验证（这次真的端到端跑通了 API）**：① `node --check` 三份脚本通过；
+       ② 用 `create_token("changqing","default","admin")` 签了 JWT、**直打 :8000 的
+       `/api/v1/metrics/query`**（Bearer，本机临时 token，未落盘）：
+       案件数量 `[[1008]]`、报案数 `[[2000]]`、`case_status` 分布
+       `0:142 1:438 2:158 3:147 4:123`（合计 1008 = 案件总数，交叉校验对得上 ⇒ 不会触发那条警告）、
+       日粒度不带时间范围 309 个桶（< 10000，不会被 LIMIT 截断）；
+       ③ 「近 7 日」窗口 `2026-11-22~11-29` 实测 **0 行**（库中 `happen_time` 最大 2026-11-16）
+       ⇒ 会走「最后 7 天」回退：实测 11-10~11-16 = 3,1,0,1,0,0,1 合计 6；
+       ④ `case_report` **确实有** `delete_mark`（否则报案卡 400）；`case_type` 10 类；
+       ⑤ 用真正的 `build_metric_sql` 生成 SQL：日粒度别名 **`日期`**、月粒度 `月份`、
+       值别名 `metric_value`，`delete_mark`/`happen_time`/`case_type` 全过列白名单；
+       ⑥ 六个静态资源与 `echarts.min.js` 均 **200 application/javascript**。
+       🔴 顺带修了 `FW.lineChart` 的**零峰除零**：`max=0` 时所有 `v/max` 变 NaN ⇒ 整条线画成空、
+       **零报错**（新库/空数据必现）；已改成峰值 ≤0 时按 1 取分母。
+     · ⚠️ **未验（没开浏览器）**：
+       ① `#overview` 打开后是 4 张真数字卡（今天应显示 **1,008 / 305 / 147 / 2,000**）
+          + 有折线的趋势卡（应为 11-10~11-16，值 3,1,0,1,0,0,1，卡片标题会被改成
+          「最近 7 天案件数（截至 11-16）」）+ 类型构成 10 条，
+          ⛔ 没有「重复警情 286 / 22.9%」「重点人员 23」「5/6 在线」这类残留；
+       ② 切页往返不重复堆叠 `#ovKpi`（loader 每次整块重写 `innerHTML`）；
+       ③ `<details>` 展开的 SQL 与上面实测一致；④ 侧栏页脚与铃铛新文案；
+       ⑤ 深色模式下 SVG 折线仍是硬编码浅色（`#eee7db` 网格、`#9b9488` 轴字、白心点）—— 这页和
+          `framework.css` 一样**没有暗色块**，属已知缺口（`docs/police-wiring-map.md` §5 第 3 条）。
+
+515. 🆕 **研判静态壳 · 接真数据第三批：「研判工作台」改成真跑一次（SSE + 真图）（2026-11-28；`packs/police/live.js` 加 `loadWorkbench/startRun/drawGraph`；`framework/entity-graph-option.js` = 上游逐字节拷贝 + 抬头；`index.html` 加 echarts；**零 `.py` 改动**）**：
+     · **整页换骨**：`views.js` 的三栏（线索入池 5 条 / 手画 SVG / 「置信度 0.87」）全部撤掉，
+       换成同一套类名的新骨架：提问输入 + 步骤流 + echarts 图 + 结论。⛔ 不只换其中一栏 ——
+       留一栏假的会和真结果并排，读者分不清。
+     · **链路**：`POST /api/v1/entity-graph/query`（真调模型、真花额度；按钮与提示都写明）
+       → `fetch` + `ReadableStream` 手解 SSE（EventSource 不能 POST）→
+       `query_started`（图例/预算/`clamped`）· `step_started` / `step_result`（步骤行：
+       状态/行数/耗时）· `graph_delta`（**只数增量**）· `done`。
+     · 🔴 **图只在 `done` 时画一次**：增量合并语义在 `graph.py::merge_step`，前端再实现
+       一遍就是第二份真值；`done.graph` 与服务端那份逐字节相同。
+       ⚠️ 代价：运行中看不到图在长（画布写「图在运行结束时画」），不是 bug。
+     · 🔴 **option 来自 `entity-graph-option.js` 的逐字节拷贝**（上游
+       `frontend-agent/src/lib/entity-graph-option.js`，研判图谱页与对话内嵌卡共用）。
+       拷贝文件抬头写明「改口径要改上游再拷过来 · 静态壳退役就删掉」，防第二真值。
+       `:8000` 已实测该文件与 `echarts.min.js` 均 **200 + application/javascript**
+       ⇒ `import()` 不会被 MIME 拦。
+     · **诚实细节**：① `done.termination.message` 原话上屏；② `stats.unresolved > 0` 时
+       明写「这些悬挂边不在图上」；③ 本次现算的串并簇列出前 5 组并写明**不落库**；
+       ④ 负证据只给条数（「查过了没有」≠「没查」）；⑤ 流结束但没收到 `done` ⇒
+       明写「不完整，⛔ 别当成功」；⑥ 没画出来时区分「没数据」与「画布库没加载」。
+     · ⚠️ **未验（没开浏览器，也没真跑过一次）**：
+       ① `#workbench` 打开后是输入框 + 三栏，⛔ 没有「线索入池 / 0.87」残留；
+       ② 输入一句 → 点「开始研判」→ 步骤行逐条出现、`done` 后左栏有图、右栏有终止原因与
+          `brief` 摘要（`brief` 走极简 Markdown：`#` 标题 / `-` 列表 / `**粗体**`）；
+       ③ 未登录或数据源不可用 ⇒ 右栏「没跑起来」+ HTTP 原因，⛔ 不出现演示结论；
+       ④ 切走再切回工作台，旧画布被销毁（不叠加两张图）；⑤ 顶部明示条新文案；
+       ⑥ **真跑一次会消耗模型额度** —— 这一步只能用户自己点。
+     · **已做的离线验证**：`node --check` 通过；用一个 3 点 2 边的假图真跑了一遍
+       `buildGraphOption`（Node 里把 `document` 打桩）⇒ 返回 `{option, drawnCount:2…}`、
+       `series[0].data` 2 点 / `links` 1 条、option 里**没有** `var(--…)` 字面量。
+       🔴 这一步当场抓到一个真 bug：该函数返回的是 `{option, drawnCount, …}` **包装对象**，
+       直接把返回值喂 `setOption` ⇒ **画布全空、零报错**（已改成 `built.option`）。
+       ⚠️ echarts 真渲染这一步**没验**：Node 没有 canvas，SSR 在文字测量里就抛了
+       —— 所以「图在浏览器里长什么样」仍然只能真机看。
+
+514. 🆕 **研判静态壳 · 接真数据第二批：「重复警情与串并」页 → 只接「串并处置台账」（2026-11-28；`packs/police/live.js` 扩成 loader 表 + `loadClusters()`；`framework/demo-banner.js` 加 `data-live-text` 整句覆盖；`index.html` 两个 `<script>` 属性变更；**零 `.py` 改动**）**：
+     · 🔴 **本批最重要的发现：候选簇没有读端点，因为它不落库。**
+       `entity_graph/cluster.py::find()` 每次运行现算，随 SSE 结束帧 `done.clusters[]`
+       下发；`utils/entity_graph_cluster_store.py` 抬头写明"只落决策、⛔ 不存成员载荷"。
+       ⇒ **`/entity-graph/merges` 不是候选簇**，是**实体归一**候选（节点对 + rule +
+       confirmed/rejected，`routes_entity_graph.py:246-336`）。`docs/police-wiring-map.md`
+       §1.10 原来把两者当一回事，已就地订正。
+     · **所以这屏接真数据后长这样**（都是真数据，没有一块是编的）：
+       ① 左卡改成「**串并处置台账**」（`/investigation/clusters/decisions?limit=50`
+       的 `recent[]`：cluster_id / 已确认并案 | 已排除 / 处置人 / 时间 / 备注，无备注写
+       「（未填备注）」）；② 右上「候选簇从哪来」用 `/entity-graph/runs?limit=1` 的
+       `total` + 最近一次的 `created_at / question / nodes / edges` 说清候选来自运行；
+       ③ 右下「处置口径」写三态：确认/排除覆盖、**转待核=删行**、`sha1(节点id)前8位`
+       ⇒ 成员一变 id 就变。
+     · **撤掉两块虚构内容**（`views.js` clusters 页原样保留，只在运行时替换）：
+       「簇 C-021 成员明细」（5 行假案件）与「串并依据 · 四维权重」（35/25/20/20）。
+       `cluster.py` 里**没有四维权重**——它按"共用身份实体 ⇒ 案件集合 ≥ 2"连通分组。
+     · **两种空态分开**：一条处置行都没有 ⇒「本空间还没有处置过任何串并簇」；
+       运行台账 `total === 0` ⇒「还没跑过研判」。台账读取失败时**不猜**是哪种，
+       直接写「运行台账读取失败（HTTP xxx）」。
+     · **明示条**：这页只接了处置那一块，用页名说"已接真实数据"是过度声称 ⇒
+       `data-live-text` 整句覆盖：「已接本空间真实数据的只有「研判报告库」与
+       「重复警情与串并」页里的串并处置台账；警情数、重复警情、类型构成、辖区、
+       重点人员等数字均为虚构示例。」
+     · ⚠️ **本批只读不写**：确认并案 / 排除 / 转待核三个按钮**没接**——
+       它们要候选簇在手（即一次运行），属于「工作台接真数据」那一批。
+     · **已验证**：`node --check` 通过；`:8000` 上 `/api/v1/investigation/clusters/decisions`
+       与 `/api/v1/entity-graph/runs` 无 cookie 均 **401**（路由在、门生效），静态入口 200。
+     · ⚠️ **未验（没开浏览器）**：① `#clusters` 打开后左卡标题是「串并处置台账」、
+       右栏两块不再出现「C-021」和「四维权重」；② 有处置记录时左卡出真行（含处置人与
+       时间），没有时出上面那句；③ 台账无记录时右上说「还没跑过研判」而不是「0 次」；
+       ④ 顶部明示条是那句长文案（不是按页名拼的短句）。
+
+513. 🆕 **研判静态壳 · 接真数据第一批：只接「研判报告库」一页（2026-11-28；`src/octoever/static/investigation-dist/` 新增 `packs/police/live.js` + `framework/demo-banner.js`，三个入口 HTML 各加一行 `<script>`；**零 `.py` 改动**）**：
+     用户提供的前端源码（三行业包 + 一套框架）已整包拷进产品静态目录，**只有报告库一页
+     换成了真数据**，其余四页仍是写死的示例。
+     · **接法**：`live.js` 只包一层 `FW.switch`（`framework.js:97`），进 `reports` 页时
+       `GET /api/v1/reports/runs?limit=20`（同源 + httpOnly cookie，⛔ 不注入 Authorization），
+       用返回的 `runs[]` 重绘左栏；右栏改成「运行信息」（状态 / 触发 / 账号 / 期次 / 缺口 /
+       有无产物 / 运行 id）。`views.js` **一个字节没动**，删掉 `live.js` 即回到纯演示。
+     · **三条口径**：① `gap_count` 三态 —— `null` 显示「缺口未知」、`0` 不显示、`>0` 显示
+       「缺口 N 项」（`report/store.py::_gap_count_of` 特意分开，⛔ 别合成 0）；
+       ② 该接口**读失败也返回空列表**（`list_runs` 的 `except` 不抛）⇒ 空态写成
+       「可能是还没生成过，也可能是服务端读取失败」；③ 进页先把右栏那份**虚构报告正文**与
+       「结论可溯源」标签清掉 —— 不清就是"演示数据替我回答真实问题"。
+     · **明示条**：`framework/demo-banner.js` 在顶部插一条 30px 常驻条，`data-live-pages`
+       声明哪几页是真的（公安入口 = `reports`；金融/港口两个入口整包演示），并把 `.app`
+       的高度改成 `calc(100vh - 30px)`（`framework.css:29` 写死 `100vh`，否则整页多一条滚动）。
+       样式从 JS 注入、⛔ 不改 `framework.css` —— 那个文件要能跟设计源码逐字对比。
+     · **已验证**：`node --check` 两份 JS 通过；`:8000` 上 `/static/investigation-dist/index.html`、
+       `packs/police/live.js`、`framework/demo-banner.js` 均 200，`/api/v1/reports/runs`
+       无 cookie 时 401（⇒ 登录后同源带 cookie 才会通）。
+     · ⚠️ **未验（本轮没开浏览器）**：
+       ① 登录后打开 `http://127.0.0.1:8000/static/investigation-dist/index.html#reports`，
+         左栏应是**本空间真实的运行记录**（本空间若从没生成过报告 ⇒ 那句两可的空态）；
+       ② 点一条，右栏标题与正文换成该运行的台账，**不再出现**「关于滨江区入室盗窃串并案…」；
+       ③ 顶部明示条写着「已接本空间真实数据的只有「研判报告库」」，且页面**没有**竖向多余滚动条
+          （`.app` 高度减 30px 那条生效）；
+       ④ 未登录 / 会话过期时，左栏是「读取失败（HTTP 401）」而不是演示数据。
+     · 页面**未进导航**（`/static/...` 直链），四页里只有报告库是真数据这件事，别在演示时忘了说。
+
+512. 🆕 **报告屏：非管理员也有「本次试跑区间」（补上 511 那条「他没有任何地方能给」）（2026-11-28；`api/routes_reports.py` / `tests/test_reports_api.py` / `ReportsView.vue` / `agent.css` / `reports_struct_check.js`；`agent-dist` 已重出）**：
+     用户拍板形态 = **常驻一对日期 + 快捷 chip**（近 7 天 / 近 30 天 / 本月 / 清空），
+     放在右栏「绑定指标槽位」组**上方**、所有用户可见（以前这对日期只活在管理员的计划向导里）。
+     · **不新开机制**：`form.range_start/end` 本来就是唯一真值（向导 ④ 的「统计区间」、
+       `runNow()` / `previewNow()` 的批 3d 载荷都用它），这里只是给它一个**所有人看得见**的入口。
+     · **后端预检学会这对日期**：`POST /reports/bindings/check` 的 item 新增可选
+       `time_range: {start,end}` ⇒ **只对 SQL 型指标**转成 `TimeRange(field="window",…)` 传进
+       `build_metric_sql`（表型指标的窗口由报告链路按**每个指标自己的** `time_column` 下发，
+       这里塞会判成另一件事）。仍然只有「要时间窗口但没给」这一种形状回
+       `ok:false` + **`needs_window:true`** + 一句指向「本次试跑区间」的人话理由。
+     · **前端**：预检载荷（槽位 + 候选）都带同一对日期；`pickBad` 放过 `needs_window`
+       （⛔ 禁点 ⇒ 用户永远选不上、也看不到该先填什么）；候选预检缓存签名加区间、区间一变
+       `pickCache.clear()` + 重检；快捷档用**本地日历日**拼 `YYYY-MM-DD`（⛔ `toISOString()`，
+       东八区早 8 点前会少一天）。
+     · **装置**：`tests/test_reports_api.py::test_bindings_check_learns_the_trial_window`
+       （没给 ⇒ `ok=false` + `needs_window=true` 且理由含「本次试跑区间」；给了 ⇒ `ok=true`；
+       `-k bindings_check` 2 passed）。结构检查五条新判据 + 五条新变异
+       （TR1 区间不自洽也发 / TR2 不清缓存 / TR3 用 UTC 拼 / TR4 丢 `!important` /
+       TR5 两框同一字段），另有 BC2b（不放过 `needs_window`）；六条逐条 `--only` 如期红、
+       还原后复跑全绿。同批**放宽两条旧判据**（不是删）：`time_range` 合法携带点从
+       「只有 `previewOverride`」扩到 +两条预检路（保存路逐字不许有那条原样保留）；
+       `pickBad` 从「只认 `ok === false`」改成「且放过 `needs_window`」。
+       断言 **2234→2239**（四处已同步：`run_all.js:8` / `EXPECTED` / `README.md:8` / `ci.yml:103`；
+       `npm test` 29 份全绿）。
+     · ⚠️ **未验**：这轮**没开浏览器**。控件位置 / 三个快捷档的取值 / 填上区间后那 20 条
+       候选真的解禁——都还只是结构断言与源码判断。**必须**用户重启 :8000（本批 + 511 两处
+       `.py` 都改了：`report/runner.py`、`api/routes_reports.py`）后在真机上走一遍：
+       ①「先试一次」的回执里 `叙述生成出错` 应消失；② 不填区间时候选面板第一条仍是
+       「要一对起止日期」，填上「近 30 天」后它变成可选。
+     · **文案按「每句只说它所在的那个控件」收口**（用户拍板"删括号 + ④ 补来源"）：
+       ① 试跑区填好态删掉「（管理员保存计划时，这对日期会一起存下来）」—— 非管理员看到的
+       是一句**他做不到**的事，而计划侧那句本来就有 ④ 的卡在说；② ④（仅管理员可见）的
+       统计区间提示末尾补「与右栏「本次试跑区间」是同一对日期 —— 在那里填了又保存，这里就
+       变成每期都取这一段」。②是**必要的**：两处是同一份 `form.range_*`，④ 的右上角只显示
+       `2026-11-01 ~ 2026-11-28` 不说来源，管理员在试跑区填了日期又保存 ⇒ 计划从此每期取
+       这一段，而屏上完全正常（正是那张卡注释里点名要防的形状）。
+       ⚠️ 这两句文案同样**未在真机上看过**（结构检查绿、build 已重出）。
+
+511. 🆕 **报告屏第三轮（自己从零配一份）：找到并修掉「叙述全挂」的根因（2026-11-28；`report/runner.py` / `tests/test_report_schedule.py`）**：
+     按客户路径真走了一遍：新建空白模板 → 编辑模板结构 → 保存结构 → 当选指标 → 先试一次。
+     · **流程本身是通的**：建完自动选中、左栏落到「我的模板」、卡片底部出现「编辑模板结构」、
+       建模板那一刻的提示写着"建好去右侧改章节"；结构编辑器保存回执正常。
+     · 🔴🔴 **根因找到**：511 前那条「叙述生成出错（TypeError）」不是 0 绑定专属，
+       **带绑定也一样挂**，而且 `ok=true`（报告照出、叙述全空）。按 `report_runs.llm_calls_json`
+       拿到原文：`TypeError: float() argument must be a string or a real number, not 'function'`
+       （`elapsed_ms=0`、`prompt_chars` 很小 ⇒ 还没到模型那一步就抛了）。
+       形状：`generate_report(narrative_timeout: float | None = None)` 的**形参**被同名的
+       `from .narrative import narrative_timeout` **在函数作用域里遮蔽** ⇒ `is None` 恒 False ⇒
+       `float(<函数对象>)`。两遍式与单遍式都在 `narrative(...)` 这一层挂，所以两条路一致。
+       **已修**：import 改名 `_default_narrative_timeout`（形参语义不变：None=默认档）。
+       ⚠️ 这是**静默**的：`ok=true` 只靠回执里一行字暴露，而原有的三条真跑 `generate_report`
+       的用例从不看 `narrative_error` ⇒ 一直是绿的。
+     · **装置**：`tests/test_report_schedule.py` 新增 `test_narrative_gets_a_numeric_timeout`
+       （断言 `narrative_error == ""` + 时限落到 `write_narrative` 上是正数；显式 `20.0` 与
+       默认 `None` 两条路都钉）。`_wire_runner` 同批给 `write_narrative` 换替身（原本叙述是
+       链路上唯一出网的一步，替身化后这批用例离线且能留痕）。**变异**：把 import 改回同名 ⇒
+       该用例红，报错正是 `叙述生成出错（TypeError）`；还原后 31 passed。
+       邻接文件 `test_report_two_pass/enrich/layout/memo_snapshot/reports_api/preview` 159 passed。
+     · 🔴 **待产品决定（新发现，未修）**：非管理员**没有「统计区间」入口**（计划表单里那对
+       起止时间只有管理员能存；普通用户只有"向导"能临时带区间）。后果：指标候选面板 36 条里
+       **20 条直接禁用**，第一屏第一条就是「按照区域看下受害人的分布情况」，理由
+       「这个口径要求时间窗口（含 {{start}} / {{end}}），调用方没有给」—— **他没有任何地方能给**。
+     · ⚠️ 「我的模板」组**默认收起**（2026-10-31 的既有决定）：下次进来，刚建的那份模板藏在
+       折叠组里，得先点组头（搜索框也会全展开）。观感债，未动。
+     · ⚠️ **live 回归未做**：`runner.py` 是 `.py` 改动 ⇒ 需用户重启 :8000 后**重走一次**
+       「先试一次」，确认回执里那句 `叙述生成出错` 消失。截图：`/tmp/rpt_w1_new.png`、
+       `/tmp/rpt_w3_struct.png`、`/tmp/rpt_w4_picker.png`、`/tmp/rpt_w4_bad.png`、
+       `/tmp/rpt_w5_receipt.png`。走完已把临时模板 `TPL_DCD9530140AC` 删掉（DELETE 200）。
+
+510. 🆕 **报告屏第二轮（客户第一次配报告会卡在哪）：计划页空态补成可用空态（2026-11-27；`ReportPlansTable.vue` / `ReportsView.vue` / `agent-dist` 已重出）**：
+     用 Playwright 按客户路径走了一遍：模板库 → 选指标 → 先试一次（连点两次）→ 计划 / 运行记录。
+     · **已修**：「计划」页原来只有一行灰字「还没有定期计划。」—— 本空间 `canPlan=false`（「＋ 新建计划」
+       不渲染），这一页就是个**死胡同**：没有说明、没有回去的路。改成共用空态壳（日历图标 + 结论 +
+       两句分档解释 + 主按钮「去模板库」）。子件新增 `go-lib` 事件（薄壳 `goLibrary()` 转发，
+       `tab` 仍归父件）⇒ 非管理员读「定期计划由空间管理员创建…先在模板库里填好绑定点『先试一次』」，
+       管理员读「…点『保存为定期计划』，到点就会自动出一份」。
+     · **判据未动**：`npm test` 29 检查 / 2234 断言全绿（没加断言）。
+     · ⚠️ **发现两个问题，尚未修**（见下一条 511 待办，不是本批改的）：
+       ① 🔴 **真缺陷**：0 绑定直接「先试一次」，服务端回 `narrative_error: "叙述生成出错（TypeError）"`；
+          同一份 payload 在本机进程内（`write_narrative`，`tenant_id=""`，`enrich` 开/关各一次）**都正常返回**，
+          ⇒ 是这个空间/这条链路的运行时才有的事，**没拿到 traceback**（`builder.py:598/940` 只记
+          `type(e).__name__`）。要定位得在被吞的那两处加 `logger.exception`（**`.py` 改动 ⇒ 需重启 :8000**）。
+       ② 「先试一次」**第二次点击后的回执在首屏之外**（页面不滚动），客户看不到"生了没有" ⇒ 可能连点第三下。
+     本批**已在 Playwright 里跑过**（1440×900）：计划页空态渲染正常、点「去模板库」确实切回模板库 tab
+     （`.rpt-tab.on` = 模板库，`/tmp/rpt_plans_new.png`）。
+     ⚠️ **未验**：管理员身份下（`canPlan=true`）那一档文案与「＋ 新建计划」并存的观感。
+
+509. 🆕 **对话空态「接下来会发生什么」三步 + 可用能力右栏换人话名（2026-11-27；`ChatView.vue` / `ToolsView.vue` / `static/css/agent.css` / `agent-dist` 已重出）**：
+     接着 508 那条客户侧可用性批，补两处"第一次进来不知道怎么用"：
+     · **对话空态加 `.hero-steps` 三步**（问一句 → 边做边看 → 结果落地（导出后在「文件」屏下载）），
+       长在 `.samples` 下面、同宽 520；`flex-wrap` 折行，没写媒体查询。文案里⛔ 不出现 trace / 工具 / SQL 这类词。
+       🔴 第 2 步**刻意不写「右栏」**：≤1080px 右栏默认收起（整屏浮层），1024×768 实测那句话指的东西
+       根本不在屏上 ⇒ 写成「它查了什么、结论从哪来，都留了痕迹，点开就能看」，两种版式都成立。
+     · **「可用能力」右栏标题换成人话**：`ToolsView.vue` 新增 `TOOL_CN`（30 个内置工具）+ `cnOf()`，
+       `.tv-d-head` 的主标题渲染 `cnOf(cur.name) || cur.name`，工具 id 退到下面一行 `.tv-d-id`（等宽 11px 灰）。
+       ⚠️ **没收录的工具（含全部外部工具）回落显示 id**，⛔ 不会变空、不报错 —— 与 CockpitView 的 `CAUSE_LABEL` 同一种取舍。
+     · **列表那一列也换成人话**（同批续做）：`rows` 里 `nm` 只算一次，新增 `dn: cnOf(t.name) || nm.rest`，
+       格子正文由 `{{ t.nm.rest }}` → `{{ t.dn }}`。⇒ 内置行显示「查业务数据库」，**外部行原样显示
+       `mcp__…`**（没有中文名，`dn` 回落 `rest`，前缀那截 `.tv-name-p` 的弱化样式不变）；id 仍在
+       `:title="t.name"` 上（悬停看全）+ 右栏标题下面一整行。
+       ⚠️ **判据改了，不是删了**：`⑳` 那条从「可视文本 = `pre` + `t.nm.rest`」改成「= `pre` + `t.dn`」，
+       并**加严**成「`rows` 里 `nameOf(t)` 恰好一次、`dn` 由 `nm.rest` 派生」（拼接两处的漂移形态是
+       「列里中文、右栏 id，两边都像对的」）。配套变异 **T53b**（`dn` 改成就地 `nameOf(t).rest`）实测如期红。
+       · 顺带：`matchRow` 也搜 `r.dn`（`|| ''` 兜底给 `new Function` 那批只带 `name`/`description`
+         的夹具）—— 格子上写「查知识库」而照屏幕敲搜不到，是最费解的一种"没反应"。
+     🔴 无 `.py` 改动 ⇒ 不用重启；`agent.css` 直链，硬刷新即可。
+     本批**已在 Playwright 里跑过**（chrome headless，1440×900，明/暗各一张）：
+     · 对话空态：三步横排，三张卡等高、文字不溢出；暗色下卡底比屏面亮一档、编号圆点可辨（`/tmp/ui_hero_steps*.png`）。
+     · 可用能力：点第一行 → 右栏标题「查业务数据库」+ 内置 / 只读两颗 chip，下面一行 `sql_query`；控制台 0 error（`/tmp/ui_tools_cn*.png`）。
+     · 可用能力**列表**：首页整列已是中文（查业务数据库 / 查知识库 / 列知识库目录 …），行高没变、分页 3 页照旧；
+       搜索框敲「知识库」出 3 行（`/tmp/ui_tools_search_cn.png`）；翻到第 3 页，外部行原样显示
+       `mcp__yfinance_mcp__get_price_history__ge`（`/tmp/ui_tools_p3.png`）。
+     `npm test` 29 检查 / 2234 断言全绿（**断言数没变**：`⑳` 一条换一条 ⇒ 四处计数不用动）；
+     变异 `--only T53b` 如期红、逐字节还原后复跑全绿；`npm run build` 已重出 `agent-dist`。
+     ⚠️ **未验**：外部工具在**右栏**回落成 id 时的观感（列表已确认）；窄屏（<1080）三步折成竖排的实际间距。
+
+508. 🆕 **智能调度侧栏：默认展开 + 分组小标题 + 记住开合（2026-11-26；`frontend-agent/src/App.vue` / `static/css/agent.css` / `checks/reports_struct_check.js` / `agent-dist` 已重出）**：
+     用户：「这个智能调度页面的前端能不能好好优化下，我觉得作为客户侧，如果这么去使用，体验很差」。
+     本批只动**壳**（侧栏），不动任何一屏的业务布局：
+     · 初值 `sidebarCollapsed` 由 `true` → **`false`**（原来 11 屏只有 11 枚图标 + `title` 提示，
+       客户第一次进来认不出任何一屏）；窄窗（≤1020px）仍自动收起，手机底部标签栏逻辑未动。
+     · 侧栏加**分组小标题**：问答（对话 / 任务 / 可用能力）· 研判（六屏）· 产出（报告 / 文件）·
+       平台（外部工具起的超管四项，沿用原来那条 `nav-sep` 分界）。`tabs` 仍是**扁平数组**，
+       只是每组首项多一个 `group` 字段 —— 主区 / 离开守卫 / 结构检查都不受影响。
+     · 开合**持久化**到 `localStorage['octoever.agent.sidebarCollapsed']`；窄窗触发的自动收起
+       带 `remember=false`，不写偏好（否则把窗口拖窄一次就永久收起）。
+     🔴 无 `.py` 改动 ⇒ 不用重启；`agent.css` 是 `/css/agent.css` 直链，硬刷新即可。
+     本批**已在 Playwright（chrome headless，1440×900）里跑过**：
+       登录后进 `/agent` ⇒ 侧栏 188px、`collapsed=false`、分组标题实测 `['问答','研判','产出']`
+       （`test` 账号非超管，无「平台」组）；点底部折叠纽 ⇒ `collapsed=true` 且
+       `localStorage=1`；刷新后仍收起；切深色（`nl2sql-theme=dark`）后标题与文字可辨。
+     ⚠️ **仍未验的**（留给真机）：① 客户视角「11 项是不是还是一屏塞太满」——
+       分组标题够不够，属观感；② 超管账号下「平台」组与它上面那条 `nav-sep` 叠在一起的样子；
+       ③ ≤720px 手机底部标签栏（本批没碰，回归一眼即可）。
+     **同批第二批（术语白话 + 顶部长段压缩）**：
+       · 研判总览第三块砖「空结果步 / 拦截步」→「查空的步 / 被拦下的步」，`title` 各解释一句
+         （字段名 `empty_steps` / `denied_steps` 不变，台账口径不动）。
+       · `TracePanel` 收起态那行「5 条边界：args 从不脱敏 · 严禁外发」正文**一字未改**
+         （文档与检查都钉着），只在 `<summary>` 上补了一句白话 `title`。
+       · 四屏 `page-intro` 压短：研判图谱 133→60 字（去掉「过闸」「可核实，不承诺可复现」这类
+         内部口号）、任务 100→55、技能管理、文件各压到两句。**说明性内容没有丢**，
+         仍在那句 12px 的 dim 里；改的是"第一句话说不说得清这屏是什么"。
+     本批**已跑过**：`npm test` 29 检查 / 2234 断言全绿；`vite build` 重出；
+     Playwright 截图核对过「研判总览」（砖名新文案）与「文件」（一行 intro + 空态）。
+
+     **同批第三批（空态）**：
+       · `.empty-fill .eh` 15px 灰 → **17px 主文字色**；`.es` 12px/460 → **13px/520**
+         （行宽与下方 `.samples` 示例卡对齐）。字号都在 `test_agent_css_scale.py` 白名单内。
+       · `.empty-ico` 套一枚 **64px 浅色圆盘**（`--c-accent-light` 底 + `--c-accent` 字），
+         裸线条图形浮在大片空白里像"加载失败"，圆盘给它一个落点。深色下自动变深底浅蓝。
+       · `.tasks-view` 补 `display:flex;flex-direction:column`（与 `.files-view` / `.ev-view` 同形）：
+         原来空态 `.empty-fill{flex:1}` 在块布局里**完全不生效**，空态一直贴顶、下半屏全空。
+         同批给 `.tk-card` 加 `flex:none` 与卡间 `margin-top` —— 块布局下两张任务卡**原本贴边**，
+         且列向 flex 若不锁 `flex:none`，任务一多会先压卡高（同 `.fl-row` 2026-11-11 那条教训）。
+         ⚠️ 有任务时的卡间距**没在真数据下看过**（当前空间 0 条任务），只验了空态居中。
+     本批**已跑过**：`npm test` 29 检查 / 2234 断言全绿；`vite build` 重出；
+     Playwright 截图核对：任务（空态已垂直居中）、对话（hero 圆盘）、文件（浅色 + 深色）。
+
+     **同批第四批（研判五屏空态统一）**：
+       · 资金链 / 串并案 / 自动研判 / 研判总览（记录区，用 `.empty-fill.mid`）/ 研判驾驶舱
+         的五类自绘空态，全部改走**共用空态壳**（圆盘图标 + 17px 结论 + 13px 解释 + 主按钮）。
+         原来这五屏各写各的：`fin-empty` 两行左对齐小灰字、`cv-empty` 22px 裸图标、
+         `pl-empty` 连图标都没有 —— 同一件事五种长相，客户分不清"没数据"和"坏了"。
+       · 删掉随之失效的 `.cv-empty*` / `.fin-empty*` / `.ck-empty-t` 规则（`.fin-mute` 仍在用）。
+       · 已核：资金链（截图）、串并案（截图）、研判总览；**未核**：自动研判的空态
+         （这个空间已有一条计划，看不到空态）与研判驾驶舱的两档空态。
+       两处都只可能在「新空间 / 无样本」时出现，回归时留意即可。
+
+     ⚠️ 同批改了一条结构断言：`reports_struct_check.js` 的 NAV1 从「整行逐字相等」放宽成
+       `out.push({ key: 'reports', … icon: Icons.report[^}]*})`（多了 `group` 键）；
+       `[^}]*` 不跨 `}`，换成 `Icons.doc` 照样红 —— 改的是**抄数**，不是判据。
+
+507. 🆕 **侧栏底部「收起 / 展开」换了字形（智能调度 + 提取 + 采集三页，2026-11-26；`frontend-agent/src/App.vue` / `static/css/agent.css` / `frontend-extraction/src/App.vue` / `frontend-crawl/src/App.vue` / `static/css/extraction.css` / `checks/page_shell_check.js`）—— ⚠️ 未在真应用里看过**：
+     用户：「左下角那个展开折叠的 icon 能不能换个更为精致点的，现在有点突兀」，
+     随后：「把其他页面里面的按钮也同步换下吧」。
+     🔴 **一处改三页**：提取与采集共用 `static/css/extraction.css`（采集的 `crawl.css` 明写复用
+        那个壳），所以样式只改了那一个文件；两页的图标模板各自换形。
+     旧形状：35px 通栏横杠 + `border-top`，里面一枚 24px **方框**图标 —— 一条 1px 线横穿整个
+     侧栏、再叠一圈同样粗细的方框线，读起来像分节符。新形状：通栏仍整条可点，但视觉上只剩
+     一枚 28px 幽灵钮（`|‹` 细字形 18px，与导航图标同档）；分隔线收成左右各内缩 18px 的发丝线；
+     收起态整枚镜像成 `›|` 并居中；悬停 / 键盘 `:focus-visible` 同一枚浅蓝底 + 外环。
+     🔴 纯外观层，**没改 `.py`** ⇒ 硬刷新即可（`vite build` 产物已重出）。
+     判据：
+     ① 展开态：底部右侧一枚淡灰 `|‹`，悬停变主色、底出现浅蓝圆角块；点击整个 44px 高的条都行。
+     ② 收起态：图标居中、方向变 `›|`；再点回到展开。
+     ③ Tab 键能聚焦（焦点环与悬停同形），Enter / 空格都能切换。
+     ④ 深色：字形在深色侧栏上可辨，悬停浅底不是近白块。
+     ⑤ 智能调度页在 ≤720px 手机布局下仍**没有**这个钮（底部标签栏形态）；
+        提取 / 采集两页本来就不做手机布局，钮照旧在（本批未改该行为）。
+     ⑥ 三个页面底部那一枚**看起来是同一个控件**（同形状、同悬停、同深色表现）。
+     ⚠️ 本批同改了一条结构断言：`page_shell_check.js` 的 Ⓟ34 门槛 `explicitTrans >= 8 → 7`
+        （`.sidebar-fold-btn` 不再用那条六属性过渡串，它的悬停底色挪到了子元素上）；
+        `transition:all` 仍是零容忍，`.tk-btn` 的变异 P25 原样钉着。
+
+506. 🆕 **字段注释列（表结构左栏 + 表数据预览的「列定义」，2026-11-26；纯前端 `static/js/app.js` / `static/js/stores/query-schema.js` / `static/js/stores/query-store.js` / `static/css/app.css`）—— ⚠️ 浏览器未验**：
+     🔴 没改 `.py` ⇒ **不用重启**，**硬刷新**即可。后端是既有的字段标注（P0-4），
+        接口 `GET/POST /api/v1/column-annotations`（门 `masking_config`），本批只加了读它的一列。
+     🔴 口径先说死：注释列显示的是**自定义标注优先、回落库里 COLUMN_COMMENT**；两样都没有
+        画「—」。自定义与库里那条**分色**（否则用户分不出哪句是自己写的）。
+     判据：
+     ① 左栏「表结构」展开任意表 ⇒ 每行列名右边多一格灰字注释；库里写过注释的列显示那条，
+        没写的显示「—」。
+     ② 点那一格 ⇒ 弹「字段注释」小窗：标题带 `表.列`，输入框预填当前值（有自定义填自定义，
+        否则填库里那条），下面一行写「库里原生注释：…」或「库里没有原生注释」。
+     ③ 改一句话保存 ⇒ 小窗关闭、那格**立刻**变深色（= 自定义）且不用整份重拉；刷新后仍在；
+        Ctrl+Enter 也能保存。
+     ④ 「表数据预览」弹层的「列定义」表现在是**五列**（列名 / 类型 / **注释** / 必填 / 主键），
+        点注释那格能打开同一个编辑器，且编辑器**盖在预览层之上**（两个弹层都是 z-index:100，
+        本批把它抬到 110 —— 不抬就表现为「点了没反应」）；保存后预览里那格立即变。
+     ⑤ 留空保存 ⇒ 清掉自定义，回到库里那条（有则显示，无则「—」）。
+     ⑥ 无 `masking_config` 的角色：注释**照样显示**，但鼠标不是文本光标、点了不弹窗。
+     ⑦ 保存失败 ⇒ **留在小窗里**并把原因写出来（⛔ 静默关闭 = 看起来存上了）。
+     ⑧ 深色/浅色：自定义（深色字）与库里注释（灰字）**可辨**，悬停浅琥珀底 + 虚线下划线可读。
+     ⚠️ 已知未做（不是漏）：注释只写 `description`，同一条标注里的**枚举/值域/角色原样回传**
+        （接口是整条覆盖语义）；预填草稿里**看不出来**当前那句是自定义还是库里的。
+
+505. 🆕 **研判 A9 · 定时主动研判（自动研判屏，2026-11-22；`utils/investigation_plan_store.py` / `entity_graph/scheduler.py` / `routes_investigation.py` / `entity_graph/runner.py` / `entity_graph/session.py` / `utils/entity_graph_run_store.py` / `models/utilities.py` / `models/base.py` / `alembic/versions/b7d9e1c3a5f2_*.py` / `tenant.py` / `utils/cron.py` / `views/investigation/PlansView.vue` / `App.vue` / `agent.css` / `checks/entitygraph_struct_check.js`）—— ⚠️ 浏览器未验**：
+     🔴 本批**改了 `.py`** ⇒ 先重启 :8000（**自己别杀进程**），再**硬刷新**（新 `index.*.js`）；
+        另：旧元库启动时由 `ensure_entity_graph_run_trigger_columns` 补两列（迁移同批）。
+     🔴 口径先说死：计划存 `Tenant.config["investigation_plans"]`（⛔ 新表）；
+        **执行身份 = 计划的创建者**（列级权限 / 行级规则按 TA 裁）；创建者离场 ⇒ 计划被
+        停用并在行上写明原因（⛔ 回落系统身份）；**v1 只跑不推送**，**不补跑**错过的时刻。
+     判据：
+     ① 智能调度模块开启时，左栏出现「自动研判」tab（📅 图标，排在「资金链」之后）；
+        模块关闭 ⇒ tab 消失。
+     ② 空态：一句「还没有自动研判计划」+ 说明 + 「新建第一条计划」按钮。
+     ③ 新建：cron 预设（每天 07:30 / 09:00、工作日 08:30、每周一 08:00、自定义），
+        默认「每天 07:30」；保存后卡片上显示「每天 07:30」与「等待首次触发」。
+     ④ 表单里把 cron 改成 `0 9 * * 0`（周日写 0）⇒ 保存**当场红条**「触发时间…」，
+        面板**不收起**（填的其它内容还在）；改成 `0 9 * * 7` 可保存。
+     ⑤ 暂停开关：取消勾选 ⇒ 卡变暗、状态写「已暂停」；重新勾选恢复；刷新后状态保持。
+     ⑥ 试跑：点「试跑一次」⇒ 几秒内回「已开始试跑…」，**不等**研判跑完；稍后去
+        「研判驾驶舱」看这次运行（`trigger=manual`，`plan_id` 指回本计划）。
+        连续点两次 ⇒ 第二次回「上一次还在跑，等它跑完再试」。
+     ⑦ 删除要点两次：第一次变「确认删除？」，第二次才删；点别处 / 再点编辑不清除
+        武装态以外的状态；删除后列表立即少一条。
+     ⑧ 每日上限：设 `max_runs_per_day=1`，今天已有一次本计划运行（含试跑）⇒ 到点不再
+        触发（按**台账计数**，⛔ 按 tick 数）；把上限改 2 后可再跑一次。
+     ⑨ 创建者被删 / 移出本空间 ⇒ 下次 tick 计划自动停用，行上写「创建者已离开」
+        （或对应原因），⛔ 不报 500、不拿系统身份顶替。
+     ⑩ **深色 / 浅色**：卡片底与屏面底可辨、四档状态文字可辨（已暂停/等待首次/
+        上次成功/上次失败）、错误条红底红字可读；≤900px 表单不横向溢出。
+     ⚠️ 本批**不含**：主动推送 / 通知（v1.1 再说）、补跑、数据水位触发
+        （需领域包声明时间列 + 成本/RLS 口径，已显式推迟到 v1.1）、告警驱动触发。
+        设计见 `docs/entity-graph-roadmap.md` §11.12。
+     🆕 **2026-11-23 机器验证（Playwright + 系统 Chrome 157 · headless · 1440×900 · `test` 账号 ·
+        真实 `/agent` 页面）**：①③④⑤⑦⑩ 已走通 —— 左栏 tab 存在且紧跟在「资金链」后；
+        预设与「自定义」cron 渲染正常；cron 写 `0 9 * * 0` ⇒ 当场红条「触发时间格式不对…」、
+        **面板不收起且名称保留**；暂停 ⇒「已暂停」、恢复 ⇒「等待首次触发」；删除两击
+        （第一次「确认删除？」、第二次消失）；浅色 / 深色均截图核对，卡底与屏面底可辨。
+        🔴 顺带修掉一处：成功提示条原先只改了边框色 ⇒ 深色下仍是**琥珀底**（成功被画成警告）。
+        现在 `.pl-note-ok` 走 `--c-success-text` / `--c-success-light`（深色实测可读）。
+        **仍未验**：② 空态（本空间已有既有计划）、⑥ 试跑（要真模型，**未点**）、
+        ⑧ 每日上限与到点触发（要过分钟 + 真跑）、⑨ 创建者离场停用。
+     🆕 **2026-11-23 试跑已点（真模型）**：第一次点「试跑一次」**0.54s 就返回**并被写成
+        「…已开始试跑 —— 跑完去「研判驾驶舱」看这次的结果」；半秒后连点第二下 ⇒
+        「这条计划上一次还在跑，等它跑完再试」。台账多一行 `trigger=manual` /
+        `plan_id=pe2294c6aa2`（44 节点 / `termination=depth`）⇒「试跑算进台账、⛔ 不写
+        `last_status`」与设计一致（卡上仍是「等待首次触发」）。
+        **仍未验**：② 空态、⑧ 到点触发与每日上限的拦截侧（手工试跑那一行不计入
+        `last_fired_key`，这次只看到它落台账）、⑨ 创建者离场停用。
+
+504. 🆕 **研判 A2 · 时间维度（时间窗，2026-11-22；`lib/entity-graph-option.js` / `views/GraphView.vue` / `agent.css` / `checks/entitygraph_struct_check.js`）—— ⚠️ 浏览器未验**：
+     ⚠️ 本批**没有改 `.py`**；前端产物已重建 ⇒ **硬刷新**即可（新 `index.*.js`）。
+     🔴 口径先说死：时间**只在边上**（`attrs.first_t / last_t`，后端对同一对关系取 min/max）；
+     窗口按**区间重叠**粗筛 —— 完全在窗外的变暗，**跨窗的保留**（边上没有逐笔明细，
+     ⛔ 不能说"窗口内一定发生过"）；⛔ 没时间的边永不变暗（未知 ≠ 没有）。
+     判据：
+     ① 跑一次「转账」或「通话」类研判 ⇒ 画布右上（工具条下方）出现「时间窗」按钮。
+     ② 点「时间窗」⇒ 起止两个日期框，默认覆盖本图时间范围；出现一行统计
+        「窗内 X 条 · 跨窗 Y 条 · 窗外 Z 条（变暗）· 无时间 W 条（始终显示）」，
+        并有一句「只是区间重叠，不代表窗口内确有事件。」。
+     ③ 把起点调到最晚 ⇒ 大部分边与点变暗，但**一个都不消失**；统计里 X 变小 / Z 变大。
+     ④ **跨窗**的边（首次早于窗口、最近晚于窗口）**不变暗**（只变暗两端都在窗外的）。
+     ⑤ **无时间**的边（如「持有号码」「同案关系」）始终正常显示，⛔ 不因时间窗变暗。
+     ⑥ 一个点的**部分**边在窗内 ⇒ 点正常；**全部**带时间边都在窗外 ⇒ 点才变暗。
+     ⑦ 点「清除」⇒ 时间窗关闭、全部恢复；「显示全部」只清步骤高亮，不影响时间窗。
+     ⑧ **换一次运行** ⇒ 时间窗自动关闭并清空（⛔ 上一张图的窗口套在新图上）。
+     ⑨ 无任何时间边的图（如纯「案件类型」题）开时间窗 ⇒ 写「这批关系不带时间信息
+        （边上没有「首次 / 最近」）—— 时间窗不适用。」，⛔ 不报错、不画空图。
+     ⑩ 边悬浮提示里 `first_t / last_t` 显示为「首次：YYYY-MM-DD HH:mm；最近：…」。
+     ⑪ **深色 / 浅色**：时间条与统计条的底与画布可辨、字可读；原生日期控件的箭头
+        在深色下可见（`color-scheme:dark`）；≤900px 不横向溢出、不盖住下方操作条。
+     ⚠️ 本批**不含**：时间轴播放 / 框选、按事件逐笔重放、数据库级时间过滤
+        （边只有首末时间）、跨运行时间合并。体检结论见 `docs/entity-graph-roadmap.md` §11.10。
+     🆕 **2026-11-23 机器验证（仅空态）**：深色下研判图谱空态正常、无 console 错误；**有图时的时间窗判据（①~⑪）未验**（要一次带时间的关系）。
+     🆕 **2026-11-23 机器验证（有图，真模型跑完一次）**：开「时间窗」⇒ 统计条
+        「已画出的边：窗内 8 条 · 跨窗 0 条 · 窗外 0 条（变暗） · 无时间 20 条（始终显示）」
+        +「只是区间重叠，不代表窗口内确有事件」；把窗口压到最早一天 ⇒ 窗内 1 / 窗外 7，
+        而**画布点数 14 ⇒ 14 不变**（只变暗 ⛔ 不删点）；另一次跑（边全无时间）⇒
+        「这批关系不带时间信息…时间窗不适用」。**换图清旧窗**只做到代码复核
+        （`run()` 先 `timeMode=false` 并清起止；DOM 侧判不了 —— 新一次开跑已把图清空，
+        时间条随之卸载）。**未验**：深色下时间条观感、≤900px 排布、跨窗非 0 的样本、
+        「无时间边始终不变暗」的逐条比对（统计条有数，未逐条核）。
+
+503. 🆕 **研判 A8 · 交互增强（从节点继续 + 当前图内路径，2026-11-22；`views/GraphView.vue` / `lib/chart.js` / `agent.css` / `checks/entitygraph_struct_check.js`）—— ⚠️ 浏览器未验**：
+     ⚠️ 本批**没有改 `.py`**；前端产物已重建（`index.*.js` 变更）⇒ **硬刷新**即可。
+     🔴 口径先说死：**路径只在这一张结果图上找**（无向 BFS），⛔ 不发新请求、不查数据库；
+     找不到 ≠ 数据库里没有这条路。
+     判据：
+     ① 跑一次研判后点一个**实体点**（不是边）⇒ 画布左下出现「已选：<名字>」+「以它为起点」。
+     ② 点「以它为起点」⇒ 种子输入变成该实体的「类型 + 值」，问题框为空时自动填
+        「以「<名字>」为中心，展开它直接相关的人和物」，并出现提示
+        「已把起点设为…；问题可直接改，再点「开始研判」」。
+        🔴 **⛔ 不自动开跑**：不出现 running、不产生新运行记录（点一下图就花钱是不可接受的）。
+     ③ 点**虚根**（多组时那根虚线中心）⇒ 不出「已选」、不清已选步骤（它没有 provenance）。
+     ④ 点「路径」⇒ 进入路径模式，左下条出现「0 / 2 个端点」；点两个实体 ⇒ 两条端点记下，
+        左侧写出「A —转账— B」形式的链，图上的路径点被点亮、其余点变暗。
+        🔴 箭头/方向：链上写的是 `—关系—`（无方向），⛔ 不许写成 `→`（BFS 是无向的）。
+     ⑤ **不连通**：选两个确实没有关系的点 ⇒ 写
+        「这两个点在当前结果图里不连通 —— ⛔ 不代表数据库里没有路径」，⛔ 不画假路径。
+     ⑥ 路径模式再点第三个点 ⇒ 端点列表只保留最近两个（⛔ 越点越长）。
+     ⑦ **换一次运行**：重新跑 ⇒ 旧路径与「已选实体」一起清空，⛔ 上一张图的路径不许画在新图上。
+     ⑧ 路径模式点图**不打开步骤详情**（只选端点）；退出路径模式后点图恢复正常
+        （⟶ 详情开到来源步、来源行高亮）。
+     ⑨ 「显示全部」也清掉路径高亮；路径清掉后所有点恢复同样亮。
+     ⑩ **深色 / 浅色**：左下两条浮条（选点条 / 路径条）的底与画布可辨、字可读；
+        ≤900px 时两条不互相盖住、不横向溢出画布。
+     ⚠️ 本批**不含**：真正的数据库路径查询（需新后端能力）、有向路径、带权重的最短路、
+        跨运行/跨案件路径。图↔表联动是既有能力（点图 → 详情 → 结果行高亮），本批未改。
+     🆕 **2026-11-23 机器验证（仅空态）**：深色下研判图谱空态正常、无 console 错误；**有图时的「从节点继续」与路径判据未验**（要一次完成的研判）。
+     🆕 **2026-11-23 机器验证（有图，真模型跑完一次）**：点实体 ⇒「已选：王强」+
+        「以它为起点 / 路径」；点「以它为起点」⇒ 种子变 `suspect` + `suspect:1`、问题原样保留、
+        提示「已把起点设为「王强」…」、**`/entity-graph/query` 零增量**（没自动开跑）⇒
+        「只预填」成立。🔴 **同时发现一处真缺陷**：种子值取的是**归一化节点 id**
+        （`suspect:1` / `phone:13600010001`），后端再归一一次 ⇒ `suspect:suspect:1`
+        （本地 `normalize_seeds` 已复现），起点变成不存在的实体且**零报错**。
+        路径：进「路径」后点一个点 ⇒ 计数 **1 / 2** 并出现「清除」；
+        **两点成链 / 「不连通」文案未验**（自动化点第二个点时反复落到浮层按钮，端点被清掉）。
+        另：首次开屏时「起始实体」类型下拉**是空的**（`legend` 只随 `done` 帧下发）⇒
+        第一次用根本选不了种子类型。
+     🛠 **同日已修（未提交；⚠️ `.py` 动过 ⇒ 需重启 :8000）**：
+        ① `vocab.normalize_id` 先剥**本类型**前缀 ⇒ 归一幂等（`tests/test_agent_entity_graph.py::
+        test_种子值已经是节点_id_时归一幂等` · 9 个节点类型往返本地实测）；前端
+        `continueFromNode` 同时只喂**原始值**；② 新增 `GET /api/v1/entity-graph/legend`
+        （按本空间领域包取 `vocab.legend()`），`GraphView` 开屏 `loadLegend()` 取一次、
+        取不到就保持空；③ 「路径」钮挪到右上操作条（有图就能点），选点浮条只留「已选 / 计数 / 清除」。
+        变异 M135~M138 逐条 `--only` 如期红。**界面效果已于同日重启后逐条点过，见下条。**
+     🆕 **2026-11-23 机器验证（重启后复验 ①~③；真模型共 4 次运行）**：
+        ① **开屏就有图例**（一次研判都没跑）：「起始实体」类型下拉 **9 类齐全**
+        （suspect/victim/phone/account/card/case/case_type/device/police），
+        `GET /api/v1/entity-graph/legend` 返回 **200**。
+        ③ 「路径」钮在右上操作条、有图即 **enabled**；**不先点点**直接点它就能进路径模式
+        （提示「路径模式：点两个实体，在当前结果图里找最短关系链（⛔ 不查数据库）。」+「0 / 2 个端点」）。
+        ② 点实体 ⇒「以它为起点」⇒ 种子变成 `account` + `6215911902680097`（**原始值，无双前缀**），
+        提示「已把起点设为「6215911902680097」…」；随后点「开始研判」实测请求体
+        `"seeds": [{"type": "account", "id": "6215911902680097"}]` —— 上面缺陷的失效形态
+        `suspect:suspect:1` **已不复现**。
+        路径两条分支都验到：**连通** ⇒ 「当前图内路径 | 雷平霞 —涉案— 冒充公检法诈骗案」
+        （无向、`—` 不是 `→`）；**不连通** ⇒ 「这两个点在当前结果图里不连通 ——
+        ⛔ 不代表数据库里没有路径」。四次运行 `page_errors` 全空。
+        ⚠️ 仍未点过的细项：④ 的「路径点被点亮 / 其余变暗」（只核了文案与链，未逐点对色）、
+        ⑥ 路径模式点第三点只留最近两个、⑦ 换一次运行清旧路径、⑧ 路径模式不打开步骤详情、
+        ⑨「显示全部」清高亮、⑩ 深色与 ≤900px 两条浮条。
+
+502. 🆕 **资金链专题屏（研判产品壳批 3，2026-11-22；`views/investigation/FinanceView.vue` / `stores/app.js` / `GraphView.vue` / `App.vue` / `agent.css` / `checks/entitygraph_struct_check.js`）—— ⚠️ 浏览器未验**：
+     ⚠️ 本批**没有改 `.py`**（只在 `app.js` 新增 `graphEdges`，`GraphView` 写入/清空它），
+     但**前端产物已重建** ⇒ **硬刷新**即可（新 chunk `FinanceView.*.js`）。
+     判据：
+     ① 左栏出现**「资金链」**（在「研判驾驶舱」下方，`Icons.sync`）⇒ 点开**不是空白页**。
+     ② **没跑过**：从没在「研判图谱」跑过（或刷新过页面）⇒ 写「还没有可看的资金关系」+
+        「去研判图谱」按钮；点那颗按钮必须真的切过去（tab 键 `graph`）。
+     ③ **跑过但没有资金类边**：跑一次只出身份关系的研判（共用设备/同案）⇒ 写
+        「这次没有资金类关系」。🔴 与 ② **必须是两句不同的话**（「没查」≠「查了没有」）。
+     ④ **有资金边但没有金额**：用一条不产 `amt`/`strength` 的关系跑 ⇒ 写
+        「这次有 N 条资金关系，但没有带金额」，🔴 **⛔ 画成 0 元**、⛔ 总额写 `0 元`
+        （0 元与「不知道金额」在证据链上相反）。
+     ⑤ **金额口径如实**：卡片上写着「同一对来源→去向的累计」/「按来源→去向累计计」/
+        「⛔ 不是单笔」—— 因为 `graph.py` 对 `(source,target)` 的 `attrs` 按 `sum` 合并。
+        🔴 界面上任何一处 ⛔ 说成「单笔金额」或「一笔」。
+     ⑥ **四块砖**：资金类关系总额 / 涉及实体 / 最大一笔关系 / 无金额边；`无金额边` > 0 时
+        副标题写「不参与任何求和」，= 0 时写「没有缺失」（两档文案可辨，⛔ 都是 0 条就混）。
+     ⑦ **过账账户**：必须**既收又付**（`transfers` 且 in>0 且 out>0）；单边流向 ⛔ 进这张卡；
+        净额两档可辨（净流入 / 净流出），金额为 0 时不算过账。没有时写
+        「没有既收又付的账户 —— 单边流向不构成过账」。
+     ⑧ **两跳链条**：A → B → C，B 必须是过账账户；🔴 A → B → A 是回环，⛔ 不许出现；
+        卡底写「min(进,出) 只是过账规模的上限估计，⛔ 不表示同一笔钱」。
+     ⑨ **其他带金额的关系**：跑一条带 `frozen`（冻结，也带「元」）的研判 ⇒ 口径卡出现
+        「另有 N 条带金额的其他关系（如冻结），未计入上述流向」；🔴 冻结 ⛔ 混进总额。
+     ⑩ **换一次运行要换屏**：在「研判图谱」重新跑 ⇒ 回「资金链」看到的是**新的**边；
+        🔴 不许残留上一轮的资金链（`run()` 里清 `app.graphEdges`）。清空期间（运行中）
+        应回到「还没有可看的资金关系」而不是旧数字。
+     ⑪ **会话级**：刷新页面 ⇒ 回到 ② 的空态（结果图不落库）；「去研判图谱」再跑一次即恢复。
+     ⑫ **深色 / 浅色**：砖底（`--c-surface`）与屏面底（`--c-bg`）可辨，净流入/净流出两档可辨；
+        ≤900px 砖 2 列、三卡单列，不横向溢出。
+     ⚠️ 本批**不含**：跨运行汇总、按实体/案件筛选、资金链导出、按时间轴拆笔
+        （边上的金额是累计，逐笔要另存明细）。
+     🆕 **2026-11-23 机器验证（仅空态）**：深色下「还没有可看的资金关系」+「去研判图谱」正常、无 console 错误；**有数据时的流向 / 过账 / 链条未验**（要一次带金额的研判）。
+     🆕 **2026-11-23 机器验证（有数据，真模型跑完一次）**：8 条带金额 / 共 8 条资金关系、
+        总额 102.7 万、涉及实体 5、最大一笔 27.3 万；流向表 8 行「A → B / 27.3 万 / 2 笔」；
+        过账账户**进 / 出成对**（「进 62.7 万 | 出 23.5 万 | 净流入 39.2 万」）；
+        两跳链条「A → B → C：B 既收又付」按 `min(进,出)` 排序。**未验**：
+        「无金额边」那条提示（本次 0 条）、深色观感、≤900px 排布。
+
+501. 🆕 **研判驾驶舱（研判产品壳批 2，2026-11-22；`routes_investigation.py` / `utils/entity_graph_run_store.py` / `models/utilities.py` / `models/base.py` / `alembic/versions/a4c8e2f6b9d1_*.py` / `entity_graph/session.py` / `views/investigation/CockpitView.vue` / `App.vue` / `agent.css` / `checks/entitygraph_struct_check.js`）—— ⚠️ 浏览器未验**：
+     ⚠️ **先重启 :8000**（`.py` 改了：新端点 / 台账补 `pack_version` 列 / 新 store 函数）。
+     重启时 `init_meta_db` 的兜底腿会给已有的 `entity_graph_runs` 补列；若想让 alembic
+     版本号也对齐，本地再跑一次 `alembic upgrade a4c8e2f6b9d1`（迁移带列存在守卫，幂等）。
+     前端产物已重建（新 chunk `CockpitView.*.js`），硬刷新。
+     判据：
+     ① 左栏出现**「研判驾驶舱」**（在「研判总览」与「研判图谱」之间，`Icons.statistics`；
+       批 3 已从 `Icons.activity` 换走以免与「统计」撞图标）⇒
+        点开不是空白页；首行写「本空间最近 30 天的研判运营面」。
+     ② **窗口切换**：点「7 天 / 90 天」⇒ 请求参数与卡片副标题跟着变；同一窗口连点不重复发。
+     ③ **空窗口 ≠ 失败 0 次**：换一个没跑过研判的空间（或窗口内确实无运行）⇒ 写
+        「这个窗口内没有运行记录」+「去研判图谱」/「看最近 90 天」两颗按钮，
+        🔴 **⛔ 不画一排 0 的砖**；点「去研判图谱」必须真的切过去（tab 键 `graph`）。
+     ④ **四块砖**：窗口内运行 / 失败运行（带百分比）/ 有拦截·有空结果 / 耗时 p50·p90，
+        🔴 与「研判总览」同源数字应一致（总览按最近 50 次，驾驶舱按窗口；窗口内不足 50 次时应相等）。
+     ⑤ **趋势**：每个窗口日一根柱（空白日也有位置但没有柱），深色段 = 该日失败；
+        悬浮显示「日期 · N 次（失败 M）」；x 轴只有首/中/末三个日期。
+     ⑥ **失败归因**：只列有 `primary_cause` 的运行；成功运行 ⛔ 不许出现「归不了因」；
+        没有失败时写「窗口内没有可归因的失败」；步口径那行只是说明，⛔ 与次数相加。
+     ⑦ **分位三态**：窗口内全是未计时老行（`elapsed_ms=0`）⇒ p50/p90 写「—」+
+        「无耗时样本」，⛔ 不能写 0ms；混有计时行时只有计时行进样本（副标题写「样本 N 次」）。
+     ⑧ **台账关闭 ≠ 没跑过**：平台配置关掉 `entity_graph_runs_enabled` ⇒ 顶部出现
+        「运行台账已关闭（平台配置）—— 右侧窗口内的数字不会再更新」，历史行照常统计。
+     ⑨ **刷新失败不清屏**：把 `/cockpit` 改成 500 再点刷新 ⇒ 红条「读取失败：…」，
+        🔴 旧数字仍在（⛔ 清成一片空白或「没有运行记录」）。
+     ⑩ **领域包按版本分组**：跑过 1.2.0 与升级后的 1.3.0 ⇒ 两行分开；升级前的存量行
+        版本为空 ⇒ 显示 `v—`，⛔ 不能补成当前版本。
+     ⑪ **截断如实**：窗口内超过 5000 行 ⇒ 趋势卡底部写「只统计了前 5000 次 —— 数字是部分样本」。
+     ⑫ **只读本空间**：换一个空间账号 ⇒ 看不到别的空间的运行（⛔ 无超管全平台视图）。
+     ⑬ **深色 / 浅色**：砖底（`--c-surface`）与屏面底（`--c-bg`）可辨，柱的成功段/失败段两色可辨；
+        ≤900px 砖变 2 列、四卡变单列，不横向溢出。
+     ⚠️ 本批**不含**：跨空间/全平台视图、按数据源或用户筛选、耗时直方图、导出。
+     🆕 **2026-11-23 机器验证**：深色下用真实台账渲染（窗口 7 次 / 失败 6 / 归因「预算耗尽 5、表/列映射 1」/ 领域包两行），趋势柱与归因条可辨、无 console 错误；**数值逐条一致性未核对**，浅色未看。
+
+500. 🆕 **串并案专题屏（研判产品壳批 1，2026-11-22；`routes_investigation.py` / `utils/entity_graph_cluster_store.py` / `models/utilities.py` / `models/base.py` / `alembic/versions/e6a1c3d5f7b9_*.py` / `views/investigation/ClustersView.vue` / `App.vue` / `stores/app.js` / `GraphView.vue` / `agent.css` / `checks/entitygraph_struct_check.js`）—— ⚠️ 浏览器未验**：
+     ⚠️ **先重启 :8000**（`.py` 改了：新端点 / 新 store / 新模型 + `ensure_*` 腿）。重启时
+     `init_meta_db` 的兜底腿会建 `entity_graph_cluster_decisions`；若想让 alembic 版本号也对齐，
+     本地再跑一次 `alembic upgrade e6a1c3d5f7b9`（迁移带 `_has_table` 幂等守卫，表已在就不重跑）。
+     前端产物已重建（`npm run build`，新 chunk `ClustersView.*.js`），硬刷新。
+     🔴 **本屏只落决策、不落图**：结果图不落库，所以它读的是**本会话最近一次运行**的簇；
+     刷新页面 / 重开会话后若没再跑过，会回到空态，但**处置记录仍在**（按稳定簇 id 重新挂上）。
+     判据：
+     ① 左栏出现**「串并案」**（在「研判图谱」下方，`Icons.link`）⇒ 点开**不是空白页**。
+     ② **没跑过**：从没在「研判图谱」跑过（或刷新过页面）⇒ 写「还没有可看的簇」+
+        「去研判图谱」按钮；🔴 点那颗按钮必须真的切过去（tab 键 `graph`）。
+     ③ **跑过但没有簇**：跑一次只涉及 1 起案件的研判 ⇒ 写「这次没有跨案共享的实体组」。
+        🔴 这两句话**必须不同**（「没查」≠「查了没有」）。
+     ④ **有簇**：用演示案件库跑一次跨案研判 ⇒ 出现卡片；每张卡有组名 + `cluster:xxxxxxxx` +
+        状态胶囊（待确认）+ N 个实体 / N 起案件 / N 座桥；「成员明细」展开只显示
+        「实体 + 所属案件」，并写明「行样本不落库」。桥的胶囊按号码/账户/设备/银行卡分档。
+     ⑤ **处置**：点「确认并案」⇒ 胶囊变绿「已确认并案」；「排除」⇒ 红「已排除」；
+        已处置的卡出现「转待核」⇒ 点了删掉记录、胶囊回「待确认」。
+        🔴 刷新页面 + 重新跑同一次研判 ⇒ 处置**仍在**（簇 id 稳定）；换一个空间账号 ⇒ 一律待确认
+        （按租户隔离）。写失败（把后端停掉再点）⇒ 顶部红条「保存失败：…」，⛔ 不静默吞。
+     ⑥ **处置读取失败 ≠ 待确认**：把 `GET /clusters/decisions` 改成 500 ⇒ 胶囊写
+        「处置读取失败」（琥珀档），⛔ 不能把每张卡画成「待确认」。
+     ⑦ **截断**：簇数超单次上限时摘要行写「另有 N 组未显示（超出单次上限）」，⛔ 静默少画。
+     ⑧ **模块门**：把「智能调度」模块关掉 ⇒ 入口与端点一起消失/403（挂在 `agent` 模块门下）。
+     ⑨ **深色 / 浅色**：卡底（`--c-surface`）与屏面底（`--c-bg`）可辨；四种状态胶囊的
+        字色与底色都不同（⛔ 只靠颜色，文案必须同时变）；≤900px 摘要行改竖排，不横向溢出。
+     ⚠️ 本批**不含**：跨运行/跨会话的簇汇总（结果图不落库，做不到）、按簇筛选/导出、
+       资金链专题（那要边级聚合，另批）。
+     🆕 **2026-11-23 机器验证（仅空态）**：深色下「还没有可看的簇」+「去研判图谱」正常、无 console 错误；**有数据时的簇卡与处置按钮未验**（要一次完成的研判）。
+     🆕 **2026-11-23 机器验证（有数据）**：一次跑完（66 节点）后出 1 张簇卡
+        「共用号码 · 2 起案件 / `cluster:4988590a` / 待确认 / 3 个实体 / 2 起案件 / 1 座桥」；
+        点「确认并案」⇒ 卡头变「已确认并案」并多出「转待核」；点「刷新」后**仍是「已确认并案」**
+        ⇒ 处置确实落库。另一次 200 节点的大图（撞「结果图节点数已达上限」）也出过簇卡。
+        **未验**：多组簇的排序、排除 / 转待核两条反向路径、深色观感。
+
+499. 🆕 **研判总览（平台化三条缝，2026-11-22；`routes_investigation.py` / `routes.py` / `cost/store.py` / `entity_graph/session.py` / `views/investigation/OverviewView.vue` / `App.vue` / `agent.css` / `checks/entitygraph_struct_check.js`）—— ⚠️ 浏览器未验**：
+     ⚠️ **先重启 :8000**（`.py` 改了：新路由文件 / 新前缀 `/api/v1/investigation` / `MODULE_ROUTES`
+     扩了一行 / `session._record_run` 的 `pack_id` 修了字段名），再硬刷新（产物已重建：`npm run build`，
+     新 chunk `OverviewView.*.js`）。**不需要 seed、不需要迁移**。
+     判据：
+     ① 左栏出现**「研判总览」**（在「研判图谱」上方，`Icons.database`）⇒ 点开**不是空白页**；
+        首行写「本空间的研判运行概览」，右侧「刷新」按钮可用。
+     ② **三态**：刚进来先看到「正在读取…」；读到后进就绪态；把后端停掉（或把 `GET
+        /api/v1/investigation/overview` 改成 500）再点「刷新」⇒ 出现红条「读取失败：…」，
+        🔴 **旧数字仍在**（刷新失败不清屏，⛔ 不能变成一片空白）。
+     ③ **空台账**：换一个从没跑过研判的空间账号 ⇒ 写「还没有运行记录」+
+        「去「研判图谱」跑一次，回来这里就有统计了。」+ 一颗「去研判图谱」按钮，
+        ⛔ **不画四个 0 的砖**（没数据≠0）。🔴 **点那颗按钮必须真的切到研判图谱页**
+        （键是 `graph`；写错键 ⇒ 点了什么都不发生、也不报错）。
+     ④ **有台账**：在「研判图谱」跑一次后回来刷新 ⇒ 生效领域包卡片显示包名 + `pack_id` + 版本；
+        四块砖出现（本空间运行 / 最近 N 次里失败 / 空结果步/拦截步 / 平均耗时）；
+        列表出现一行，状态「完成」。🔴 旧数据里 `pack_id` 为空的（本修复之前写入的）应显示「—」，
+        ⛔ 不能把空串画成「生效包是空的」。
+     ⑤ **平均耗时三态**：台账里有行但全是 `elapsed_ms=0`（未计时的历史行）⇒ 平均耗时写
+        「—」+「无耗时样本」，⛔ **不能写 0 ms**。
+     ⑥ **台账关闭 ≠ 没跑过**：平台配置把 `entity_graph_runs_enabled` 关掉 ⇒ 顶部出现
+        「运行台账已关闭（平台配置）—— 下面的数字不会更新。」，历史行照常显示。
+     ⑦ **状态两档可辨**：一条带 `primary_cause` 的行写「失败」（红），一条 `denied_steps>0`
+        的行写「有拦截」（黄），正常行「完成」（绿）；🔴 颜色**和文字**都不同（⛔ 只靠颜色）。
+     ⑧ **模块门**：把「智能调度」模块关掉（租户能力）⇒ 这个入口应随之消失/403（它挂在 `agent`
+        模块门下，本批刻意不独立成模块）。超管与非超管都看一遍：内容一致（端点不带超管门）。
+     ⑨ **深色 / 浅色**：砖底（`--c-surface`）与屏面底（`--c-bg`）可辨，行底又与砖底不同；
+        窄屏 ≤900px 砖从 4 列变 2 列，≤1080px 整屏不横向溢出。
+     ⚠️ 本批是「壳的第一步」：只读统计，**没有**筛选/导出/钻取；⛔ 别把缺失读成 bug。
+     🆕 **2026-11-23 机器验证**：深色下用本空间真实台账渲染（7 次运行 / 6 次失败 / 33 步 / p50 21s），版式与数字位正常、无 console 错误；**数值与台账逐条一致性未核对**，浅色未看。
+
 498. 🆕 **研判图谱 · 运行台账（E8，2026-11-20；`models/utilities.py` / `models/base.py` / `alembic/versions/d4f6a8b0c2e3_add_entity_graph_runs.py` / `utils/entity_graph_run_store.py` / `entity_graph/session.py` / `routes_entity_graph.py` / `config.py` / `settings_registry.py` / `GraphView.vue` / `agent.css`）—— ⚠️ 浏览器未验**：
      ⚠️ **先重启 :8000**（`.py` 改了：新模型 / 写入接缝 / 新端点 / 三个配置键），再硬刷新
      （产物已重建：`npm run build`）。元库新表 `entity_graph_runs`：本地由启动时的

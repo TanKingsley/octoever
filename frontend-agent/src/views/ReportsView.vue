@@ -375,6 +375,42 @@
                🔴 二十二个只读判定也留本屏（`_bindingNames` / `bindingState` / `chartHint` …）：
                "这个名字认不认得"只有一个口径，拷进子件必然与父屏漂。
                ⚠️ 十三个动作是子件的同名薄壳 emit，这里按原函数名接回去。 -->
+          <!-- 🆕 2026-11-28（客户侧可用性批 · 报告屏第三轮）：**本次试跑区间**。
+               🔴 为什么必须有：SQL 型指标里带 `{{start}}`/`{{end}}` 的口径，不给窗口
+               就编不过；而这屏原来唯一能填它的是 ④ 运行设置里的「统计区间」，那组
+               `v-if="canPlan"` —— 普通用户看到的是"候选面板里一半指标是灰的，
+               而屏幕上没有任何地方能填"。
+               🔴 它**就是** `form.range_start/range_end` 那一对（管理员 ④ 里也是同一对，
+               同一份真值，⛔ 不新开第二份状态）；试跑与保存计划共用它 ——
+               `runNow()` / `previewNow()` 早就把它当 `range_start/end` 发出去（批 3d），
+               这里只是给它一个**所有人看得见**的入口。 -->
+          <div class="rpt-trialrange">
+            <span class="rpt-tr-title">
+              <span aria-hidden="true" v-html="Icons.calendar"></span>本次试跑区间
+            </span>
+            <input v-model="form.range_start" type="date" class="rpt-in rpt-tr-date"
+                   aria-label="试跑起始日期" />
+            <span class="tk-dim">~</span>
+            <input v-model="form.range_end" type="date" class="rpt-in rpt-tr-date"
+                   aria-label="试跑结束日期" />
+            <button type="button" class="tk-btn sm" @click="fillTrialRange(7)">近 7 天</button>
+            <button type="button" class="tk-btn sm" @click="fillTrialRange(30)">近 30 天</button>
+            <button type="button" class="tk-btn sm" @click="fillTrialRange(0)">本月</button>
+            <button type="button" class="tk-btn sm"
+                    :disabled="!form.range_start && !form.range_end"
+                    @click="clearPlanRange">清空</button>
+            <!-- 三态如实：填错 / 空 / 填好，各说各的那一句（⛔ 别用一句通用说明糊过去）。 -->
+            <span v-if="planRangeErr" class="rpt-hint warn">{{ planRangeErr }}</span>
+            <span v-else-if="!form.range_start && !form.range_end" class="rpt-hint">
+              留空 = 按指标自己的默认口径；候选里标「要一对起止日期」的指标，
+              要先在这里填上日期才能选。
+            </span>
+            <span v-else class="rpt-hint">
+              试跑按这一段取数 —— 只有声明了时间列的指标会按它过滤，
+              其余指标照原口径取数并在报告里标注。
+            </span>
+          </div>
+
           <ReportBindingsGroup :binds-open="openGroups.binds" :flash-key="flashKey"
                                :binds-state="bindsState" :bound-count="boundCount"
                                :slot-rows="slotRows" :gap-notice="gapNotice" :gap-warn="gapWarn"
@@ -621,7 +657,7 @@
                       :templates="templates"
                       @retry="loadPlans" @new="startNewPlan" @toggle-row="togglePlanRow"
                       @run="runPlanNow" @toggle="togglePlan" @edit="editPlan"
-                      @copy="copyPlan" @del="delPlan" />
+                      @copy="copyPlan" @del="delPlan" @go-lib="tab = 'lib'" />
 
     <!-- ══════════════════════════════════════════════════════════ 运行记录 -->
     <!-- 🧩 拆壳（2026-11-07）：这一节整体搬进 `components/ReportRunsTable.vue`。
@@ -1030,6 +1066,25 @@ const planRangeText = computed(() => {
 function clearPlanRange() {
   form.value.range_start = ''
   form.value.range_end = ''
+}
+/* 🆕 2026-11-28：试跑区间的快捷档（近 7 天 / 近 30 天 / 本月）。
+   🔴 用**本地日历日**拼 `YYYY-MM-DD`，⛔ 别用 `toISOString()` —— 那是 UTC，
+   北京时间早上八点前会差一天，用户看到的区间和报告上的差一天而屏上不报错。 */
+function fillTrialRange(days) {
+  const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    + `-${String(d.getDate()).padStart(2, '0')}`
+  const end = new Date()
+  const start = days
+    ? new Date(end.getFullYear(), end.getMonth(), end.getDate() - (days - 1))
+    : new Date(end.getFullYear(), end.getMonth(), 1)
+  form.value.range_start = fmt(start)
+  form.value.range_end = fmt(end)
+}
+/** 预检要带的那对日期：成对且顺序对才发；`null` = 与没有这一批之前逐字节一致。 */
+function trialRangeForCheck() {
+  const st = String(form.value.range_start || '')
+  const en = String(form.value.range_end || '')
+  return (st && en && !planRangeErr.value) ? { start: st, end: en } : null
 }
 /* 🔴 下次运行**永远不在这里推**（cron 推错一次就是"写着周一 9:00、实际跑的是别的点"，
    而这种错不会报错）：只有**编辑态且 cron 一个字都没改**时才敢用服务端算好的那个值。 */
@@ -2443,8 +2498,11 @@ async function checkBound(key) {
     return
   }
   try {
+    /* 🆕 2026-11-28：带上试跑区间 —— 不带的话，"要一对起止日期"的 SQL 型指标
+       在绑定之后会被画成「不可用」，而它其实已经可用了（假红）。 */
     const out = await app.checkReportBindings(
-      names.map(n => ({ metric: n, dimensions: slotDimsOf(key) })))
+      names.map(n => ({ metric: n, dimensions: slotDimsOf(key),
+                        time_range: trialRangeForCheck() })))
     const next = { ...bindChecks.value }
     for (const k of Object.keys(next)) if (k.startsWith(key + '｜')) delete next[k]
     for (const r of (out.results || [])) next[checkKey(key, r.metric)] = r
@@ -2459,23 +2517,43 @@ async function checkAllBound() {
   }
 }
 
+/* 🆕 2026-11-28：区间一改，**预检结论就过期了**。
+   🔴 不清缓存 = 填了日期之后面板还按旧结论画（禁用 / "要一对起止日期"），
+   而屏幕上一个错字都不报 —— 用户只会以为"填了也没用"。
+   ⇒ 清两张表 + 面板开着就重判 + 已绑定的槽位重跑一遍（假红同理要消掉）。 */
+watch([() => form.value.range_start, () => form.value.range_end], () => {
+  pickCache.clear()
+  pickChecks.value = {}
+  pickCheckSig.value = ''
+  if (pickKey.value) checkPickOptions(pickKey.value)
+  checkAllBound()
+})
+
 /** 打开选择面板时，把**当前槽位维度下**所有候选一次判完。 */
 async function checkPickOptions(key) {
   const dims = slotDimsOf(key)
-  const sig = JSON.stringify(dims)
+  /* 🆕 2026-11-28：区间必须进缓存键 —— 只按维度缓存的话，先开面板（没窗 ⇒ 禁用）、
+     再填区间、再开面板会**命中旧结论**，还是禁用，零报错。 */
+  const tr = trialRangeForCheck()
+  const sig = JSON.stringify([dims, tr])
   pickCheckSig.value = sig
   if (pickCache.has(sig)) { pickChecks.value = pickCache.get(sig); return }
   pickChecks.value = {}
   try {
     const out = await app.checkReportBindings(
-      metricOptions.value.map(m => ({ metric: m.name, dimensions: dims })))
+      metricOptions.value.map(m => ({ metric: m.name, dimensions: dims, time_range: tr })))
     const map = {}
     for (const r of (out.results || [])) map[r.metric] = r
     pickCache.set(sig, map)
     if (pickCheckSig.value === sig) pickChecks.value = map
   } catch (e) { /* 同 `checkBound`：读不到就不标 */ }
 }
-const pickBad = (m) => pickChecks.value[m.name] && pickChecks.value[m.name].ok === false
+/* 🆕 2026-11-28：`needs_window` **不是禁用** —— 那条指标填了试跑区间就能用，
+   面板要**允许选择**并把理由写成"先填日期"。`ok=False` 且不是缺窗口才是真的不能用。 */
+const pickBad = (m) => {
+  const c = pickChecks.value[m.name]
+  return !!(c && c.ok === false && !c.needs_window)
+}
 
 function metricLookup(value) {
   const v = String(value || '').trim()

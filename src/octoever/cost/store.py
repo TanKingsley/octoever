@@ -446,8 +446,12 @@ MODULE_ROUTES: dict[str, tuple[str, ...]] = {
     # 🆕 研判图谱（实体关系检索）：独立前缀 `/api/v1/entity-graph`，归 agent ——
     #    它是智能调度里的一个屏（「研判图谱」导航项），关掉智能调度时必须一起消失。
     #    ⚠️ 同前缀下的端点**全部**挂 `require_module("agent")`（routes_entity_graph.py）。
+    # 🆕 研判产品壳（`/api/v1/investigation`）：**独立前缀是给将来的模块拆分留缝**，
+    #    今天仍归 agent —— 它跑的是 agent 的运行时、读的是 agent 的运行时数据。
+    #    单卖那天把这一项拆成新模块即可；端点实现与前端不用动
+    #    （见 `api/routes_investigation.py` 抬头）。
     "agent": ("/api/v1/agent", "/api/v1/reports", "/api/v1/maps",
-              "/api/v1/entity-graph"),
+              "/api/v1/entity-graph", "/api/v1/investigation"),
 }
 
 # D2「已进入系统的工作要走完」的 HTTP 续跑入口 —— 必须放行。

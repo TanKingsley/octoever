@@ -1029,6 +1029,19 @@ async def _datasource_heartbeat_once() -> None:
             except Exception as e:  # noqa: BLE001
                 logger.warning("[datasource-heartbeat] 状态落库失败：tenant=%s ds=%s err=%s",
                                tenant_id, ds_id, e)
+            # 🆕 探测流水（`inv_ds_probes`）：总览数据源卡的「24h 可用率」。
+            # 🔴 旁路遥测：写入失败只记日志，⛔ 不许影响心跳循环本身
+            #    （`record()` 内部也是 fail-soft，这里再兜导入/进程级异常）。
+            try:
+                from octoever.utils.inv_probe_store import record as _record_probe
+
+                _record_probe(tenant_id=tenant_id, datasource_id=ds_id,
+                              ok=bool(health.get("ok")),
+                              latency_ms=int(health.get("latency_ms") or 0),
+                              error=str(health.get("error") or ""))
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[datasource-heartbeat] 探测流水写入失败（不影响心跳）："
+                               "tenant=%s ds=%s err=%s", tenant_id, ds_id, e)
             if health.get("ok"):
                 continue
             key = ledger_key(f"datasource_down:{ds_id}", tenant_id, today)

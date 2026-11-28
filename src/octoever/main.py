@@ -737,6 +737,11 @@ if static_dir.exists():
         ("/crawl",       "crawl-dist/index.html"),
         # 智能调度：页面壳**匿名可达**（与 /extraction、/crawl 同），空态只能在 SPA 内渲染
         ("/agent",       "agent-dist/index.html"),
+        # 智能研判：与调度**平级**的产品面（左栏紧挨在调度下方）。它是手写静态壳（无构建），
+        # 数据面全走 /api/v1/entity-graph/* 与 /api/v1/reports/*，那两处各自判登录、各自回 401/403。
+        # ⚠️ 这份 index.html 里的资源必须是**绝对路径**：它还挂在 /static/investigation-dist/ 下，
+        # 相对路径在这条干净 URL 下会去找 /framework/*.css（404、整页无样式且不报错）。
+        ("/investigation", "investigation-dist/index.html"),
         ("/docs",        "docs.html",  {"Cache-Control": "no-cache, no-store, must-revalidate"}),
     ]
     for _p in _PAGES:

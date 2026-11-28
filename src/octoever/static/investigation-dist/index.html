@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>智能研判</title>
+<!-- 🔴 资源一律写**绝对路径**：本页有两个入口 ——
+     · /investigation（门户左栏「智能研判」，main.py::_PAGES 读这份文件）
+     · /static/investigation-dist/（直接访问旧地址，仍要能用）
+     写相对路径（framework/…）时第一个入口会去 /framework/framework.css 找资源 ⇒ 整页无样式，
+     而且**不报错**（只是 404）。⛔ 别改回相对路径，也别加 <base>（hash 路由 + href="#" 会被它改掉解析）。 -->
+<!-- 🔴 配色引导（palette）：本壳自己的第二维，与「明/暗」正交。
+     取值优先级：URL `?palette=` > localStorage `investigation-palette` > `archive`。
+     · URL 优先是给**演示链接**用的（`?palette=command` 一开就是指挥中心那套）；
+       ⚠️ 从 URL 进来**不写** localStorage —— 看一次演示不该改掉用户自己的偏好。
+     · 白名单写在这里（`P`）：未知值一律回落 `archive`（⛔ 别让 attribute 变成任意串，
+       否则 CSS 全不匹配、整页退回 :root 的档案台，**不报错**，人会以为"配色没做"）。
+     ⚠️ `P` 与 framework.js 的 `FW.palettes` 必须同一组 id（判据逐字比对，漂移即红）。 -->
+<script>(function(){var P=['archive','command','gov'],pick='archive',q=null,saved=null;
+try{q=new URLSearchParams(location.search).get('palette')}catch(e){}
+try{saved=localStorage.getItem('investigation-palette')}catch(e){}
+if(P.indexOf(q)>=0){pick=q}else if(P.indexOf(saved)>=0){pick=saved}
+document.documentElement.setAttribute('data-palette',pick)})()</script>
+<!-- 🔴 主题引导：与产品同一套钥匙（`nl2sql-theme`，见 src/octoever/static/index.html 第 4 行）。
+     必须在样式表**之前**执行：放到 </body> 前会先按亮色画一帧再翻黑（闪白）。
+     ⛔ 别删这一行 —— 删了不报错，研判页就永远停在亮色，而门户里已经是暗的。 -->
+<script>document.documentElement.setAttribute('data-theme', localStorage.getItem('nl2sql-theme')||'light')</script>
+<link rel="stylesheet" href="/static/investigation-dist/framework/framework.css">
+<!-- 行业入口页 / 壳内「切换行业」—— 自己的一份，不混进 framework.css（那份要与设计源码逐字对比） -->
+<link rel="stylesheet" href="/static/investigation-dist/launcher.css">
+</head>
+<body>
+<!-- ============================================================
+  智能研判平台 —— 一套框架 + 多个行业包
+  · framework/  —— 外壳 / UI 原子 / 图表 / 设计语言（无任何行业词）
+  · packs/<dir> —— 行业包：manifest（品牌+导航IA+搜索文案）/ data / views / live
+  🔴 入口不再写死 packs/police：boot.js 按 `?pack=` 或空间默认包动态注入，
+     干净 `/investigation` 无参数时是「行业选择页」（packs/registry.js 是唯一名单）。
+  ============================================================ -->
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand" id="brand"></div>
+    <nav class="nav" id="nav"></nav>
+    <div class="sidebar-foot" id="sidebarFoot"></div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="search-box">
+        <span class="search-ico">⌕</span>
+        <input id="globalSearch" type="text" placeholder="统一搜索…">
+        <kbd>Ctrl K</kbd>
+      </div>
+      <div class="topbar-right">
+        <!-- 🔴 顶栏只回工作台，**不再给「切换行业」**（2026-11-28 拍板）：
+             行业是空间属性，换行业 = 换空间账号，不是壳里点一下。
+             在壳里点「切换行业」只会回到原行业（干净入口按空间配置直接进壳），
+             那个链接从来就是死链。改行业走「空间管理」的行业下拉。
+             ⚠️ `industry-switch` 类名是历史命名，只作 launcher.css 的样式钩子。
+             2026-11-29 用户：「铃铛和返回工作台换个位置」⇒ 铃铛在左、回工作台
+             在最右（之前是反的）。箭头改成 SVG，按钮样式见 launcher.css。 -->
+        <!-- 铃铛仍未接通知计数：预警已经落库（见研判总览的「实时预警流」），
+             ⛔ 不要再写死红点数字；title 也别再写「未落库」（那句现在是假的）。 -->
+        <span class="bell" title="预警在「研判总览 · 实时预警流」里；顶栏铃铛未接计数">🔔</span>
+        <a class="industry-switch" href="/" title="返回工作台；行业在「空间管理」里改"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M9.6 3.2 4.8 8l4.8 4.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>返回工作台</a>
+      </div>
+    </header>
+    <section class="content" id="pageContainer"></section>
+  </main>
+</div>
+
+<script src="/static/investigation-dist/framework/framework.js"></script>
+<!-- 图谱画布（研判工作台真跑一次要用；与产品内是同一份 echarts）。
+     🔴 必须排在 boot.js 之前：boot 动态注入的 live.js 一执行就会包 FW.switch，
+        那时 echarts 得已经在了。 -->
+<script src="/static/js/lib/echarts/echarts.min.js"></script>
+<!-- 行业名单（唯一真值，与后端 entity_graph/domain_pack.py 对齐）+ 启动器。
+     boot.js 决定：干净 /investigation ⇒ 行业入口页；?pack=<id> ⇒ 注入对应行业包。
+     ⚠️ 行业包脚本与 init 都由 boot 负责 —— views.js 里⛔ 不要再 `FW.init(PACK)`。 -->
+<script src="/static/investigation-dist/packs/registry.js"></script>
+<script src="/static/investigation-dist/boot.js"></script>
+<!-- 数据口径说明（顶栏 ⓘ 按钮 + 浮层；入口页模式自己跳过）。
+     属性留着是给 pytest 抠文案用的，别删 data-live-pages / data-live-text。 -->
+<script src="/static/investigation-dist/framework/demo-banner.js" data-live-pages="overview,cockpit,graph,reports,clusters,workbench,plans"
+        data-flag="静态壳"
+        data-live-text="本界面是无构建的静态壳（与门户里的 Vue 模块不是同一份代码）。已接本空间真实接口：研判总览（一屏 —— 近 14 天警情趋势折线、警情类型构成、辖区警情分布、公安数据源接入、实时预警流（研判命中标签/串并案后落库，30s 轮询；未判定标签时如实显示「未知」，⛔ 不画成平安），另加四个 KPI；警情类数字走语义层指标「案件数量 / 破案数」，窗口锚在业务库最后一天并写明截止日；运行台账降级为预警卡底部一行）；研判工作台（真跑一次研判）；研判驾驶舱（窗口内趋势/失败归因/耗时分位/领域包，只读运行台账）；研判图谱（起始实体/跳数步数、逐帧步骤、图内查找、路径、时间窗、实体归一、历史运行）；自动研判计划（建/改/停用/试跑/删除，执行身份是计划创建者）；研判报告库；「重复警情与串并」的处置台账；侧栏页脚的数据源心跳（每台库 SELECT 1，回答「连接」而非「数据新不新」）。没有数据来源的一律空态并写明原因：重复警情（口径未定）、线索入池（线索不落库）、重点人员与布控（无对象库）。壳内已无演示数字。"></script>
+</body>
+</html>

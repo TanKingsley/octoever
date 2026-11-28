@@ -75,7 +75,9 @@ def test_upgrade_creates_table_matching_the_model():
     with tempfile.TemporaryDirectory() as tmp:
         url = f"sqlite:///{Path(tmp) / 'meta.db'}"
         _stamp(url)
-        _run(url, "up")
+        # ⚠️ 升到**当前 head**（不是只升到本文件的新版本）：模型后来又加了
+        #    `pack_version`（`a4c8e2f6b9d1`），只升一格必然与模型分叉。
+        _run(url, "up", "heads")
 
         got = _cols(url)
         model_cols = {c.name for c in EntityGraphRun.__table__.columns}

@@ -62,7 +62,8 @@ def test_viewer_can_list_packs(client):
     r = client("pk_viewer").get("/api/v1/skill-packs")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert len(body["packs"]) == 6   # 2026-11-01 反诈并入公安，目录少一个包
+    # 2026-11-01 反诈并入公安（少一个包）；2026-11-28 新增港口包（多一个包）
+    assert len(body["packs"]) == 7
     assert all(p["installed"] is False for p in body["packs"])
     assert body["installed"] == {}
 
@@ -190,7 +191,7 @@ def test_presets_list_keeps_old_shape_and_adds_installed(client):
     c.post("/api/v1/skill-packs/finance/install")
 
     rows = c.get("/api/v1/semantic/presets").json()
-    assert len(rows) == 6   # 2026-11-01 反诈并入公安
+    assert len(rows) == 7   # 2026-11-01 反诈并入公安；2026-11-28 新增港口
     fin = next(r for r in rows if r["name"] == "金融")
     assert fin["terms"] == 16 and fin["metrics"] == 6      # 旧键仍在
     assert fin["pack_id"] == "finance"

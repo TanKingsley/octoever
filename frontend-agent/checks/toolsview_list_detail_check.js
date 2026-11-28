@@ -1358,15 +1358,23 @@ if (nmCell) {
   const nmText = (nmCell.children || []).filter(c => c.type === 2 || c.type === 5)
     .map(c => (typeof c.content === 'string' ? c.content : (c.content && c.content.content) || ''))
     .join('')
-  assert(/t\.nm\.rest/.test(nmText) && !/t\.name/.test(nmText),
-    '⑳ 🔴 名字格的可视文本是 `pre` ＋ `rest` 两截，⛔ 不再写一份 `t.name` —— 写整串的话'
+  /* 🆕 2026-11-27（客户侧可用性批）：正文那截由 `t.nm.rest` 换成 `t.dn`（人话名，
+     查不到回落 `rest`）。判据本身没变松 —— 仍是"只渲染 `rows` 算好的那一份、
+     ⛔ 不写整串 `t.name`"，只是那一份换成了显示名。 */
+  assert(/t\.dn/.test(nmText) && !/t\.name/.test(nmText),
+    '⑳ 🔴 名字格的可视文本是 `pre` ＋ `dn` 两截，⛔ 不再写一份 `t.name` —— 写整串的话'
     + '外部行会把前缀显示**两遍**（`mcp__mcp__demo__lorem`）；`:title="t.name"` 是属性、'
     + `不在文本里（实得 ${JSON.stringify(nmText)}）`)
 }
-assert(/nm:\s*nameOf\(t\)/.test(flat(varSource('rows'))),
-  '⑳ 🔴 名字那两截在 `rows` 里**算一次**（`nm: nameOf(t)`）—— 与 `kind` / `eff` / `intro`'
-  + ` 同一手法：模板里只渲染，⛔ 不就地调 \`nameOf(t)\`（那会变成第二处判据）`
-  + `（实得 ${JSON.stringify(flat(varSource('rows')).slice(0, 140))}）`)
+/* 🆕 2026-11-27：`nm` 与 `dn` **同出一处** —— `dn` 必须是 `cnOf(name)` 回落 `nm.rest`，
+   ⛔ 不是模板里再拼一次。拼两处的漂移形态：列里显示中文、右栏标题显示 id，两边都像对的。 */
+const rowsSrcFlat = flat(varSource('rows'))
+assert(/const nm = nameOf\(t\)/.test(rowsSrcFlat)
+  && /dn:\s*cnOf\(t\.name\) \|\| nm\.rest/.test(rowsSrcFlat)
+  && (rowsSrcFlat.match(/nameOf\(t\)/g) || []).length === 1,
+  '⑳ 🔴 `rows` 里 `nameOf(t)` **恰好一次**，`dn` 由它派生（`dn: cnOf(t.name) || nm.rest`）'
+  + ' —— 与 `kind` / `eff` / `intro` 同一手法：模板里只渲染，⛔ 不就地调 `nameOf(t)`'
+  + `（那会变成第二处判据）（实得 ${JSON.stringify(rowsSrcFlat.slice(0, 200))}）`)
 /* CSS */
 const prefRule = ruleBody(css, '.tv-name-p')
 assert(!!prefRule && /color:var\(--c-text-muted\)/.test(prefRule) && /font-weight:400/.test(prefRule),
@@ -2293,8 +2301,14 @@ const MUTATIONS = [
   // ── ⑳ 外部行的标识（2026-09-29）──────────────────────────────────────────────
   ['T53 名字格改回渲染整串（外部行把前缀显示两遍：mcp__mcp__demo__lorem）',
    'src/views/ToolsView.vue',
-   [['</span>{{ t.nm.rest }}</span>', '</span>{{ t.name }}</span>']],
+   [['</span>{{ t.dn }}</span>', '</span>{{ t.name }}</span>']],
    '显示**两遍**'],
+
+  /* 🆕 2026-11-27：`dn` 不再从 `nm` 派生（= 模板/别处再拼一份显示名）。 */
+  ['T53b `dn` 改成就地拼（显示名与名字两截各算一处，两边能各说各的）',
+   'src/views/ToolsView.vue',
+   [['    dn: cnOf(t.name) || nm.rest,', '    dn: cnOf(t.name) || nameOf(t).rest,']],
+   '恰好一次'],
 
   ['T54 `nameOf` 里丢掉 isExternal 判断（内置行名字被砍掉头几个字符）',
    'src/views/ToolsView.vue',

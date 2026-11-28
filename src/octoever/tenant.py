@@ -45,6 +45,12 @@ class TenantRegistry:
                 from octoever.report.scheduler import get_report_scheduler
                 await get_report_scheduler(tenant_id).start()
 
+                # ── 1d. 研判自动计划调度器（A9：消费 `investigation_plans`） ──
+                # 🔴 计划存 Tenant.config，执行身份 = 创建者；模块门在 tick 里自己判
+                # （调度器绕过 HTTP 门）。见 entity_graph/scheduler.py 模块 docstring。
+                from octoever.entity_graph.scheduler import get_investigation_scheduler
+                await get_investigation_scheduler(tenant_id).start()
+
                 # ── 2. 任务调度引擎 + 提取引擎 ──
                 from octoever.schedule.engine import get_schedule_engine
                 from octoever.extraction.engine import get_extraction_engine
@@ -88,6 +94,11 @@ class TenantRegistry:
                 await get_report_scheduler(tenant_id).stop()
             except Exception as e:
                 logger.warning(f"停止租户 [{tenant_id}] 报告调度器失败: {e}")
+            try:
+                from octoever.entity_graph.scheduler import get_investigation_scheduler
+                await get_investigation_scheduler(tenant_id).stop()
+            except Exception as e:
+                logger.warning(f"停止租户 [{tenant_id}] 研判调度器失败: {e}")
         self._active.clear()
         logger.info("🐙 所有租户后台任务已停止")
 

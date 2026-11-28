@@ -111,6 +111,23 @@ def test_种子按归一化后的_id_去重():
     assert len(got) == 1 and got[0]["id"] == "phone:13800138000"
 
 
+def test_种子值已经是节点_id_时归一幂等():
+    """🔴 图上给的是**归一化节点 id**（`suspect:1` / `phone:136…`）；再归一一次必须原样。
+
+    失效形态：`suspect:suspect:1` —— 起点是个**不存在的实体**，模型照着它查，
+    跑出来一张空图，而三处（前端回填、工具入参、服务端）谁都不报错。
+    （2026-11-23 浏览器验证 #503 实测：`continueFromNode` 正是这么喂的。）
+    """
+    got = session.normalize_seeds([
+        {"type": "suspect", "id": "suspect:1"},
+        {"type": "phone", "id": "phone:13800138000"},
+    ])
+    assert [s["id"] for s in got] == ["suspect:1", "phone:13800138000"]
+    # ⛔ 只剥**本类型**的前缀：类型对不上时不猜（`phone` 收到 `account:…` 照旧当值处理）
+    other = session.normalize_seeds([{"type": "phone", "id": "account:6222"}])
+    assert other[0]["id"] == "phone:account:6222"
+
+
 def test_空种子是合法的_纯条件题没有起点():
     """🔴 网页上「起始实体」可空：纯条件/统计题（"杭州有多少起杀猪盘"）没有"从哪开始"。
 

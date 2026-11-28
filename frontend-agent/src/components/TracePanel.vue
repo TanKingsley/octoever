@@ -46,7 +46,10 @@
          这两条读错是**把明文数据发出去**。措辞与 `docs/archive/agent-cockpit-plan.md`
          §1.5、§1.2 的边界表**同义**，改一处要回去看那两处。 -->
     <details class="tp-note">
-      <summary>
+      <!-- 🆕 2026-11-26：收起态那一行满是内部缩写（args / 脱敏 / 外发），客户读不懂。
+           正文一个字不改（它被文档与检查钉着），只在 summary 上补一句白话：悬停即得。
+           ⚠️ 别把 `title` 当成唯一说明 —— 手机上悬停不存在，展开后的正文照旧是全文。 -->
+      <summary title="使用执行轨迹前要知道的五件事：工具入参原文照录（只截断、不隐藏）、这些内容严禁外发、只显示你自己的线程等">
         <span>5 条边界：<strong>args 从不脱敏</strong> · <strong>严禁外发</strong></span>
       </summary>
       <div class="tp-note-body">

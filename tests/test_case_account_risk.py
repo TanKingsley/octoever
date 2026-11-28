@@ -161,18 +161,63 @@ def test_repair_requires_all_four_fields_to_match():
     assert _filter_of(mid) == "freeze_status = '冻结'"
 
 
+def _cols_of(mid: str) -> tuple[str, str, str]:
+    """`(default_table, expr, default_filter)` —— 这三项要一起看才判得出修没修对。"""
+    from octoever.models.base import get_meta_session
+    from octoever.models.semantic import SemanticMetric
+
+    session = get_meta_session()
+    try:
+        row = session.get(SemanticMetric, mid)
+        return row.default_table, row.expr, (row.default_filter or "")
+    finally:
+        session.close()
+
+
+def test_repair_fixes_police_case_metrics():
+    """2026-11-28 实测的两个坏指标：破案数算错档、已结案数表名带别名 ⇒ 400。
+
+    两条都要能被修到**与出厂定义一致**：`COUNT(*)` + 过滤不动。
+    """
+    from octoever.semantic.repairs import repair_known_metrics
+
+    solved = _add_metric(
+        "破案数", "case_info", "SUM(CASE WHEN case_status = 3 THEN 1 ELSE 0 END)",
+        "case_status IN (2, 3)", tenant="t_case_fix")
+    closed = _add_metric(
+        "已结案数", "case_info i", "SUM(CASE WHEN i.case_status = 3 THEN 1 ELSE 0 END)",
+        "case_status = 3", tenant="t_case_fix")
+
+    got = dict(repair_known_metrics())
+    assert got.get("破案数") == 1 and got.get("已结案数") == 1
+    # 破案数：只改表达式，过滤（2 或 3）**逐字不动** —— 改成三档就变成另一个口径了
+    assert _cols_of(solved) == ("case_info", "COUNT(*)", "case_status IN (2, 3)")
+    # 已结案数：表名去掉别名，表达式回到 COUNT(*)
+    assert _cols_of(closed) == ("case_info", "COUNT(*)", "case_status = 3")
+    # 幂等：第二次 0 行（否则每次启动都会把这两条当新增刷一遍）
+    again = dict(repair_known_metrics())
+    assert again.get("破案数") == 0 and again.get("已结案数") == 0
+
+
+def test_repair_leaves_user_edited_case_metric_alone():
+    """同名但过滤被用户改过 ⇒ 不是那条坏行，**表达式也不许动**。"""
+    from octoever.semantic.repairs import repair_known_metrics
+
+    mid = _add_metric(
+        "破案数", "case_info", "SUM(CASE WHEN case_status = 3 THEN 1 ELSE 0 END)",
+        "case_status = 3", tenant="t_case_fix")   # 过滤与坏行差一个字
+    repair_known_metrics()
+    assert _cols_of(mid) == (
+        "case_info", "SUM(CASE WHEN case_status = 3 THEN 1 ELSE 0 END)", "case_status = 3")
+
+
 MUTATIONS = [
     ("R1 口径修复只按名字匹配（用户改过的行被冲掉）",
      "src/octoever/semantic/repairs.py",
-     """                .where(
-                    SemanticMetric.name == fx["name"],
-                    SemanticMetric.default_table == fx["default_table"],
-                    SemanticMetric.expr == fx["expr"],
-                    SemanticMetric.default_filter == fx["old_filter"],
-                )""",
-     """                .where(
-                    SemanticMetric.name == fx["name"],
-                )""",
+     """            conds = [SemanticMetric.name == fx["name"]]
+            for col, val in fx["match"].items():
+                conds.append(getattr(SemanticMetric, col) == val)""",
+     """            conds = [SemanticMetric.name == fx["name"]]""",
      "tests/test_case_account_risk.py::test_repair_leaves_user_edited_row_alone"),
 
     ("R2 出厂冻结口径退回中文字面量（指标恒为 0）",

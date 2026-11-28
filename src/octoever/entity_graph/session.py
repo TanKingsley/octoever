@@ -226,21 +226,49 @@ def _record_run(ctx: Any, pack: Any, done: dict) -> None:
     tenant_id = str(getattr(ctx, "tenant_id", "") or "")
     if not tenant_id:
         return
+    trigger = str(getattr(ctx, "trigger", "manual") or "manual")
+    plan_id = str(getattr(ctx, "plan_id", "") or "")
+    ledger_row = None
     try:
         from ..utils.entity_graph_run_store import record
 
-        record(
+        ledger_row = record(
             tenant_id=tenant_id,
             username=str(getattr(ctx, "username", "") or ""),
             request_id=str(getattr(ctx, "request_id", "") or ""),
             question=str(getattr(ctx, "question", "") or ""),
             datasource_id=str(getattr(ctx, "datasource_id", "") or ""),
             db_name=str(getattr(ctx, "db_name", "") or ""),
-            pack_id=str(getattr(pack, "id", "") or ""),
+            # 🔴 DomainPack 的字段是 `pack_id`，⛔ 不是 `id`。写成 `id` 会静默空串
+            #    （`getattr(..., default)` 不报错）⇒ 台账按领域包分组永远分不出来。
+            pack_id=str(getattr(pack, "pack_id", "") or ""),
+            pack_version=str(getattr(pack, "version", "") or ""),
+            # 🆕 A9：来源与计划 —— 驾驶舱把"自动跑的"与"人点的"分开统计。
+            # ⚠️ 用 `getattr` 的默认值：测试里的替身 ctx 没有这两个字段，
+            #    缺省分别是 "manual" / ""，与 A9 之前的行为逐字节一致。
+            trigger=trigger,
+            plan_id=plan_id,
             done=done,
         )
     except Exception:  # noqa: BLE001 —— 旁路遥测，⛔ 不许打断 SSE 流
         logger.warning("研判图谱：运行台账写入失败（不影响本次结果）", exc_info=True)
+
+    # 🆕 预警流：同一漏斗写入（实体级去重 ⇒ 重跑只 hits+1）。
+    # 🔴 与台账**互不依赖**：台账关掉（`entity_graph_runs_enabled=false`）只影响
+    #    「最近一次判没判标签」的说明，⛔ 不该连带让业务预警断流。
+    #    `run_id` 用台账行 id（人能从预警跳到那次运行）；台账没写成 ⇒ 空串。
+    try:
+        from ..utils.inv_alert_store import record_from_done
+
+        record_from_done(
+            tenant_id=tenant_id,
+            done=done,
+            run_id=str((ledger_row or {}).get("id") or ""),
+            plan_id=plan_id,
+            trigger=trigger,
+        )
+    except Exception:  # noqa: BLE001 —— 旁路，⛔ 不许打断研判
+        logger.warning("研判图谱：预警流写入失败（不影响本次结果）", exc_info=True)
 
 
 async def iter_events(ctx: RunnerContext, pack=None):

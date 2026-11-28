@@ -1,0 +1,678 @@
+"""研判产品壳（investigation）的端点族 —— 一条**为将来单卖留的缝**。
+
+## 今天归 agent，明天可以独立
+
+研判现在跑在智能调度（`agent`）的运行时上：模型调用、图谱执行、报告、运行台账
+都是它的。所以**闸门必须仍是 `require_module("agent")`** —— 这不是犹豫：关掉
+agent 时研判没有任何数据可读、也没有运行时可跑。
+
+但「产品壳」自己的端点从此**只放这里**，前缀 `/api/v1/investigation`：
+
+- 单卖那天：① `MODULE_TYPES` 加键；② 本文件 `_GATE` 换成新模块（或
+  「agent 或新模块」的复合闸门）；③ `MODULE_ROUTES` 把这个前缀拆出去。
+  **端点实现一行不动。**
+- ⛔ 别把这个端点的实现写进 `routes_agent.py`：那会把这条缝焊死 —— 将来要从
+  1900 行循环旁边一条条摘端点，还会漏门。
+
+⚠️ 前端同理：新屏只放 `src/views/investigation/`，⛔ 不 import `ChatView` 或
+对话 store 的私有逻辑。判据是「删掉对话屏，这屏还能 build」。
+
+## 成本口径（缝 3）
+
+本文件今天不发模型调用。将来若在这里直接调模型，必须显式给
+`cost_label="investigation"`（`_build_llm` / `wrap_llm` 的 `label`），
+⛔ 复用 `"agent"` 或留空 —— 留空会**静默落进 `nl2sql`**（`CostTrackingLLM`
+的默认 record_type），单卖时就算不出这个产品花了多少钱。
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime, time, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from ..utils.module_gate import require_module
+from .deps import get_tenant
+
+#: ⚠️ 聚合器已带 `/api/v1` 前缀（`api/routes.py`）⇒ 这里只写业务前缀。
+router = APIRouter(prefix="/investigation", tags=["investigation"])
+
+#: 今天的闸门 = agent（研判跑在它的运行时上）。单卖那天只改这一行 + 归属表。
+_GATE = [Depends(require_module("agent"))]
+
+
+def _stats(rows: list[dict]) -> dict:
+    """把台账行聚合成总览卡片的数字。
+
+    🔴 三态：`sample = 0` 是合法的（本空间还没跑过），⛔ 别把它画成「失败 0 次」；
+    平均耗时只在**有耗时样本**时给数，否则 `None`（未知 ≠ 0）。
+    """
+    elapsed = [int(r.get("elapsed_ms") or 0) for r in rows
+               if int(r.get("elapsed_ms") or 0) > 0]
+    return {
+        "sample": len(rows),
+        # E4 契约：`primary_cause` 为空 = 这轮不算失败（成功 / 0 行 / 策略拦截另算）
+        "failed_runs": sum(1 for r in rows if (r.get("primary_cause") or "")),
+        "empty_steps": sum(int(r.get("empty_steps") or 0) for r in rows),
+        "denied_steps": sum(int(r.get("denied_steps") or 0) for r in rows),
+        "avg_elapsed_ms": (round(sum(elapsed) / len(elapsed)) if elapsed else None),
+        "elapsed_sample": len(elapsed),
+    }
+
+
+@router.get("/overview", dependencies=_GATE)
+def overview(request: Request, limit: int = 50):
+    """本空间的研判总览：生效领域包 + 运行台账聚合 + 最近几行。
+
+    - `total` 是**本空间总条数**（不是本页条数）；`stats` 只算本次读到的 `limit` 行，
+      所以前端必须把「最近 N 次」这句话说出来，⛔ 别当全量。
+    - `enabled=false` 表示平台关了台账（写入停了），不代表「没跑过」——
+      历史行仍照常返回。
+    """
+    from ..config import settings
+    from ..entity_graph import session
+    from ..utils.entity_graph_run_store import recent
+
+    tenant_id = get_tenant(request)
+    limit = max(1, min(int(limit or 50), 200))
+    page = recent(tenant_id, limit=limit)
+    pack = session.pack_for(tenant_id)
+    rows = page["items"]
+    return {
+        "enabled": bool(getattr(settings, "entity_graph_runs_enabled", True)),
+        "retention_days": int(getattr(
+            settings, "entity_graph_run_retention_days", 30) or 0),
+        "pack": {
+            # 🔴 DomainPack 的字段是 `pack_id`（⛔ 不是 `id`）。写错会静默空串 ——
+            #    台账按领域包分组时永远分不出来，且零报错。
+            "pack_id": str(getattr(pack, "pack_id", "") or ""),
+            "label": str(getattr(pack, "label", "") or ""),
+            "version": str(getattr(pack, "version", "") or ""),
+        },
+        "total": page["total"],
+        "stats": _stats(rows),
+        "items": rows[:10],
+    }
+
+
+@router.get("/overview/layout", dependencies=_GATE)
+def overview_layout(request: Request):
+    """本空间的**总览布局**（块集合 + 顺序 + 窗口天数）。
+
+    🔴 三条：① 目录由服务端下发（前端 ⛔ 抄名单）；② 读面 fail-open（缺键 /
+    畸形 / 库读失败 ⇒ 默认布局，⛔ 空屏）；③ 写面仅管理员（见下面的 PUT）。
+    `can_edit` 只用于前端显示入口，服务端仍会再判一次角色。
+    """
+    from ..utils.investigation_layout_store import (
+        load_layout, widget_catalog, window_days_options)
+
+    lay = load_layout(get_tenant(request))
+    return {
+        "widgets": lay["widgets"],
+        "window_days": lay["window_days"],
+        "can_edit": request.scope.get("role", "") in ("admin", "super_admin"),
+        "catalog": widget_catalog(),
+        "window_days_options": window_days_options(),
+    }
+
+
+@router.put("/overview/layout", dependencies=_GATE)
+def set_overview_layout(req: dict, request: Request):
+    """保存总览布局（**仅管理员**）。任何不合规 ⇒ 400，⛔「尽量修好再存」。"""
+    from ..utils.audit_log import audit
+    from ..utils.investigation_layout_store import save_layout
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "admin")
+    tenant_id = get_tenant(request)
+    try:
+        lay = save_layout(tenant_id, req)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if lay is None:
+        raise HTTPException(status_code=404, detail="空间不存在")
+    audit(request.scope.get("username", "") or "匿名", "研判总览",
+          "更新总览布局：" + "、".join(lay["widgets"]) +
+          f"（窗口 {lay['window_days']} 天）",
+          request.client.host if request.client else "")
+    return lay
+
+
+@router.get("/datasources", dependencies=_GATE)
+def datasource_health(request: Request):
+    """本空间数据源的**心跳状态**（P1-3 的 `DatasourceStore.item["health"]`）。
+
+    🔴 四个三态，少一个就会把「不知道」画成「坏」或「好」：
+    - 从没探测过 ⇒ `health = null`（⛔ `ok=false`：「没测过」≠「连不上」）；
+    - 心跳开关关着 ⇒ `enabled=false`，已有 `health` 可能是旧值（`checked_at` 自己会说）；
+    - 只回名字/类型/心跳 —— ⛔ 主机、账号、库名（那是超管面的凭据信息）；
+    - `interval_s` 与后台循环同样取 `max(300, …)`，⛔ 屏上写「每 15 分钟」而实际跑别的间隔。
+    """
+    from ..config import settings
+    from ..utils.datasource_store import get_datasource_store
+    from ..utils.generated_data import GENERATED_SENTINEL
+    from ..utils.inv_probe_store import summaries
+    from .routes_extraction_utils import _require_role
+
+    # 角色门与「落库目标数据源」同档（只读名字/类型/心跳，不含凭据）
+    _require_role(request, "analyst")
+    tenant_id = get_tenant(request)
+    # 24h 探测史（聚合）；没有史的数据源**不带 `probe` 这个键的值 ⇒ null**
+    # （⛔ 写 0/0 或 100%：那会把「刚接上还没测」画成「一直很稳」）。
+    probes = summaries(tenant_id)
+    items = []
+    for it in get_datasource_store().list(tenant_id):
+        ds_id = str(it.get("id") or "")
+        if not ds_id or ds_id == GENERATED_SENTINEL:
+            continue
+        h = it.get("health")
+        items.append({
+            "id": ds_id,
+            "name": it.get("name") or "",
+            "db_type": it.get("db_type") or "",
+            "health": (None if not isinstance(h, dict) else {
+                "ok": bool(h.get("ok")),
+                "checked_at": str(h.get("checked_at") or ""),
+                "latency_ms": int(h.get("latency_ms") or 0),
+                "error": str(h.get("error") or "")[:200],
+            }),
+            # 没有史 ⇒ None（界面画 `—`）；窗口内有史但 0 条 ⇒ 各数字为 null。
+            "probe": probes.get(ds_id),
+        })
+    return {
+        "enabled": bool(getattr(settings, "datasource_heartbeat_enabled", True)),
+        "interval_s": max(300, int(getattr(
+            settings, "datasource_heartbeat_interval_seconds", 900) or 900)),
+        "items": items,
+    }
+
+
+@router.get("/datasources/{ds_id}/tables", dependencies=_GATE)
+async def datasource_tables(request: Request, ds_id: str):
+    """**惰性**表清单（卡片里点开才请求；⛔ 开屏拉：每个库都要连一次）。
+
+    - 闸门：`agent`（`_GATE`）+ analyst + **问答模块开启**（表清单原本只在问答
+      模块暴露，同一口径）。模块关 ⇒ `{status:"unavailable"}`，⛔ 403：这张卡
+      的其余部分（心跳/可用率）与问答无关，不该被一起打掉。
+    - 逻辑：`get_connector(tenant, ds_id)`（连接器自带 30s 内省缓存）
+      + `get_table_scope`。只回 `{name, columns, is_view, in_scope}`，
+      ⛔ 列名/类型之外任何库内数据。
+    - 慢/失败：单库 5s 超时 ⇒ `{status:"error", reason}`；结果**不落库**。
+    """
+    import asyncio
+
+    from ..db.tenant_connector import get_connector
+    from ..utils.datasource_store import get_datasource_store
+    from ..utils.generated_data import GENERATED_SENTINEL
+    from ..utils.tenant_features import is_enabled
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    tenant_id = get_tenant(request)
+    if not is_enabled(tenant_id, "nl2sql"):
+        return {"status": "unavailable",
+                "reason": "问答模块未开通：表清单不可用"}
+    store = get_datasource_store()
+    item = store.get(tenant_id, ds_id)
+    if item is None or str(item.get("id") or "") != ds_id \
+            or ds_id == GENERATED_SENTINEL:
+        raise HTTPException(status_code=404, detail="数据源不存在")
+    scope = store.get_table_scope(tenant_id, ds_id,
+                                  str(item.get("db_name") or "") or None)
+
+    def _load() -> list[dict]:
+        # 同步阻塞（驱动是同步的）⇒ 放进线程，5s 上限兜住慢库。
+        tables = get_connector(tenant_id, ds_id).get_all_tables_info()
+        return [{
+            "name": t.name,
+            "columns": len(t.columns),
+            "is_view": bool(t.is_view),
+            "in_scope": (scope is None or t.name in scope),
+        } for t in tables]
+
+    try:
+        rows = await asyncio.wait_for(asyncio.to_thread(_load), timeout=5)
+    except asyncio.TimeoutError:
+        return {"status": "error",
+                "reason": "连库超过 5 秒（表清单现取，⛔ 不缓存结果）"}
+    except Exception as e:  # noqa: BLE001 —— 单库失败只影响这一张清单
+        return {"status": "error", "reason": f"{type(e).__name__}: {e}"[:200]}
+    outside = sum(1 for r in rows if not r["in_scope"])
+    return {
+        "status": "ok",
+        "db_name": str(item.get("db_name") or ""),
+        "total": len(rows),
+        "in_scope": len(rows) - outside,
+        "outside": outside,
+        "columns": sum(int(r["columns"] or 0) for r in rows),
+        "tables": rows[:200],
+        "truncated": max(0, len(rows) - 200),
+    }
+
+
+# ── 实时预警流（业务预警，⛔ 不是平台告警）───────────────────────────────
+# 🔴 这里的「0 条」有两种意思，读面必须替界面分开：
+#    ① 判过了、确实没命中（`labels_evaluated=true`）⇒ 平安；
+#    ② 最近一次**没判**标签（执行器缺 / 闸门拒 / 未启用）⇒ 未知，⛔ 平安。
+#    `unknown_reason` 非空 = 后者；前端据此把空流画成「未判定」而不是「无预警」。
+
+
+@router.get("/alerts", dependencies=_GATE)
+def list_alerts(request: Request, limit: int = 20, status: str = "open",
+                source: str = "", since: str = ""):
+    """本空间的预警流（按最后命中时间倒序）。
+
+    - `status` 缺省 `open`（已确认的不进默认流）；`all` 才全部；
+    - `since`（ISO 时间）用于前端增量轮询：只回**最后命中晚于它**的行；
+    - `unknown_reason` 非空 ⇒ 标签类预警**可能缺失**，⛔ 当 0 条。
+    """
+    from ..config import settings
+    from ..utils.inv_alert_store import last_run, recent
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    tenant_id = get_tenant(request)
+    since_dt = None
+    if str(since or "").strip():
+        try:
+            since_dt = datetime.fromisoformat(str(since).strip())
+        except ValueError as e:
+            raise HTTPException(status_code=400,
+                                detail="since 必须是 ISO 时间") from e
+    page = recent(tenant_id, limit=limit, status=status, source=source,
+                  since=since_dt)
+    run = last_run(tenant_id)
+    unknown_reason = ""
+    if run is not None:
+        evaluated = run.get("labels_evaluated")
+        if evaluated is False:
+            reason = str(run.get("labels_reason") or "").strip()
+            unknown_reason = ("最近一次运行未判定标签：%s；标签类预警可能缺失"
+                              % (reason or "原因未记录"))
+        elif evaluated is None:
+            unknown_reason = ("最近一次运行早于标签判定落库，无法确认已判；"
+                              "标签类预警可能缺失")
+    return {
+        "items": page["items"],
+        "total": page["total"],
+        "as_of": page["as_of"],
+        "last_run": run,
+        "unknown_reason": unknown_reason,
+        "retention_days": int(getattr(
+            settings, "entity_graph_alert_retention_days", 90) or 0),
+    }
+
+
+@router.post("/alerts/{alert_id}/ack", dependencies=_GATE)
+def ack_alert(request: Request, alert_id: str):
+    """确认一条预警（从默认流里消失，但**不删行**，`status=all` 仍可见）。
+
+    ⚠️ 确认只是「人看过了」，⛔ 不代表风险解除：没有自动关闭路径。
+    """
+    from ..utils.inv_alert_store import ack
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    row = ack(get_tenant(request), alert_id,
+              str(request.scope.get("username", "") or ""))
+    if row is None:
+        raise HTTPException(status_code=404, detail="预警不存在")
+    return {"ok": True, "item": row}
+
+
+def _pct(values: list[int], p: float) -> int | None:
+    """最近秩百分位（⛔ 不插值：毫秒是整数，插出来的小数没有意义）。
+
+    🔴 调用方**必须**先剔除 0 耗时的行（未计时的老行不是「耗时 0 ms」）；
+    空样本 ⇒ `None`（未知 ≠ 0）。
+    """
+    if not values:
+        return None
+    ordered = sorted(values)
+    k = max(1, min(len(ordered), math.ceil(p * len(ordered))))
+    return int(ordered[k - 1])
+
+
+def _cockpit(rows: list[dict], *, days: int) -> dict:
+    """窗口内台账 ⇒ 驾驶舱四块（纯函数，用例直接钉口径，⛔ 不碰库）。
+
+    🔴 三个分母必须分清，别混成一个「失败」：
+    - `summary.failed_runs` 按 **run**（E4 单主因，`primary_cause` 非空）；
+    - `causes.by_run` 的分布分母也是**失败 run**（⛔ 把空串算一档）；
+    - `causes.by_step` 是**步**口径（`failure_counts` 求和，同一轮可贡献多步）。
+    """
+    from collections import Counter
+
+    elapsed = [int(r.get("elapsed_ms") or 0) for r in rows
+               if int(r.get("elapsed_ms") or 0) > 0]
+    failed = [r for r in rows if (r.get("primary_cause") or "")]
+    by_run = Counter(str(r.get("primary_cause") or "") for r in failed)
+    by_step: Counter[str] = Counter()
+    for r in rows:
+        for k, v in (r.get("failure_counts") or {}).items():
+            by_step[str(k)] += int(v or 0)
+
+    # 趋势：窗口内**每一天都画**（那天没跑 = 真的 0 次，不是「未知」）。
+    day_runs: Counter[str] = Counter()
+    day_failed: Counter[str] = Counter()
+    for r in rows:
+        d = str(r.get("created_at") or "")[:10]
+        if not d:
+            continue
+        day_runs[d] += 1
+        if (r.get("primary_cause") or ""):
+            day_failed[d] += 1
+    today = datetime.now().date()  # noqa: DTZ005 —— 元库本地时间口径
+    start = today - timedelta(days=max(1, days) - 1)
+    trend = []
+    for i in range(max(1, days)):
+        d = (start + timedelta(days=i)).isoformat()
+        trend.append({"date": d, "runs": int(day_runs.get(d, 0)),
+                      "failed": int(day_failed.get(d, 0))})
+
+    packs: dict[str, dict] = {}
+    for r in rows:
+        pid = str(r.get("pack_id") or "")
+        ver = str(r.get("pack_version") or "")
+        key = f"{pid}@{ver}"
+        item = packs.setdefault(key, {"pack_id": pid, "version": ver,
+                                      "runs": 0, "failed": 0, "_elapsed": []})
+        item["runs"] += 1
+        if (r.get("primary_cause") or ""):
+            item["failed"] += 1
+        ms = int(r.get("elapsed_ms") or 0)
+        if ms > 0:
+            item["_elapsed"].append(ms)
+    pack_rows = []
+    for item in sorted(packs.values(), key=lambda x: (-x["runs"], x["pack_id"], x["version"])):
+        item = dict(item)
+        item["p50_elapsed_ms"] = _pct(item.pop("_elapsed"), 0.5)
+        pack_rows.append(item)
+
+    return {
+        "summary": {
+            "runs": len(rows),
+            "failed_runs": len(failed),
+            # 「有拦截」与「失败」是两件事：政策拦截不是失败（E4）。
+            "denied_runs": sum(1 for r in rows
+                               if int(r.get("denied_steps") or 0) > 0),
+            "empty_runs": sum(1 for r in rows
+                              if int(r.get("empty_steps") or 0) > 0),
+            "elapsed_sample": len(elapsed),
+            "p50_elapsed_ms": _pct(elapsed, 0.5),
+            "p90_elapsed_ms": _pct(elapsed, 0.9),
+        },
+        "trend": trend,
+        "causes": {"by_run": dict(by_run), "by_step": dict(by_step)},
+        "packs": pack_rows,
+    }
+
+
+@router.get("/cockpit", dependencies=_GATE)
+def cockpit(request: Request, days: int = 30):
+    """本空间的研判驾驶舱：窗口内趋势 / 失败归因 / 耗时分位 / 领域包分布。
+
+    🔴 三态口径（与 E8 / E4 一致）：
+    - 窗口内 0 条 ⇒ 分位为 `None`；`trend` 仍画满窗口的 0（「没跑」是真的 0 次）；
+    - 未计时的老行（`elapsed_ms = 0`）**不进分位样本**（⛔ 当 0 ms 算，会把 p50 拉低）；
+    - `primary_cause = ""` **不进归因分布**（空 = 这轮不是失败）；
+    - 窗口内行数超上限 ⇒ `truncated = true`，⛔ 把部分样本说成全窗口。
+
+    权限 = **本空间**：只读 `tenant_id` 自己的台账（⛔ 无超管全平台视图）。
+    """
+    from ..config import settings
+    from ..utils.entity_graph_run_store import rows_since
+
+    tenant_id = get_tenant(request)
+    days = max(1, min(int(days or 30), 365))
+    today = datetime.now().date()  # noqa: DTZ005 —— 与 `_cockpit` 同一时区口径
+    since = datetime.combine(today - timedelta(days=days - 1), time.min)
+    page = rows_since(tenant_id, since, limit=5000)
+    rows = page["items"]
+    out = _cockpit(rows, days=days)
+    return {
+        "enabled": bool(getattr(settings, "entity_graph_runs_enabled", True)),
+        "retention_days": int(getattr(
+            settings, "entity_graph_run_retention_days", 30) or 0),
+        "window": {
+            "days": days,
+            "since": since.isoformat(),
+            "sample": len(rows),
+            "total": page["total"],
+            "truncated": bool(page["truncated"]),
+        },
+        **out,
+    }
+
+
+# ── 串并案处置（专题屏）──────────────────────────────────────────────────
+# 🔴 这里**只落人的决策**，不落簇本身：簇由 E6 每次运行重算，结果图不落库。
+#    簇 id 由前端从 `done.clusters[].id` 原样回传；服务端手里没有图，
+#    只能校验形状（⛔ 假装能挡伪造成员）。取舍写在 `entity_graph_cluster_store`。
+
+
+class ClusterDecisionRequest(BaseModel):
+    """一次人工处置。`cluster_id` 必须逐字等于 `done.clusters[].id`。"""
+
+    cluster_id: str = Field(..., max_length=32)
+    decision: str = Field(..., max_length=16)
+    note: str = Field("", max_length=255)
+
+
+@router.post("/clusters/decision", dependencies=_GATE)
+def save_cluster_decision(request: Request, req: ClusterDecisionRequest):
+    """确认并案 / 排除。同簇覆盖；转待核走 `DELETE`。"""
+    from ..utils.entity_graph_cluster_store import decide
+
+    try:
+        row = decide(get_tenant(request), request.scope.get("username", ""),
+                     cluster_id=req.cluster_id, decision=req.decision,
+                     note=req.note)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"ok": True, "item": row}
+
+
+@router.get("/clusters/decisions", dependencies=_GATE)
+def list_cluster_decisions(request: Request, cluster_ids: str = "",
+                           limit: int = 200):
+    """`?cluster_ids=a,b` ⇒ 这批簇各自的判断（缺席 = 还没判）。
+
+    不带 `cluster_ids` ⇒ 本空间最近的处置清单（「已处理」用）。
+    🔴 缺席 ≠ 0：前端必须把「没行」画成「待确认」，⛔ 别画成 has decision。
+    """
+    from ..utils.entity_graph_cluster_store import for_clusters, recent
+
+    tenant_id = get_tenant(request)
+    ids = [x.strip() for x in str(cluster_ids or "").split(",") if x.strip()]
+    if ids:
+        return {"items": for_clusters(tenant_id, ids)}
+    return {"items": [], "recent": recent(tenant_id, limit=limit)}
+
+
+@router.delete("/clusters/decisions/{cluster_id}", dependencies=_GATE)
+def undo_cluster_decision(request: Request, cluster_id: str):
+    """转待核（删行）⇒ 界面回到「待确认」。没判过 ⇒ 404。"""
+    from ..utils.entity_graph_cluster_store import clear
+
+    try:
+        ok = clear(get_tenant(request), cluster_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if not ok:
+        raise HTTPException(status_code=404, detail="这个簇还没有处置记录")
+    return {"ok": True}
+
+
+# ── 自动研判计划（A9）────────────────────────────────────────────────────
+# 🔴 计划存 `Tenant.config["investigation_plans"]`（不新开表）：低频写、天然属于
+#    "本空间配置"，与 `agent_config` / 采集源同一条串行化路径。
+# 🔴 执行身份恒为**创建者**（`created_by`），⛔ 不允许编辑时改朝换代：
+#    改 `created_by` 等于换一个人的列级权限 / 行级规则去画图，而图长得一样。
+
+
+class PlanSeed(BaseModel):
+    """计划里的起始实体。`id` 是原始值（与 `/entity-graph/query` 同口径）。"""
+
+    type: str = Field(..., max_length=32)
+    id: str = Field(..., max_length=200)
+    label: str | None = Field(default=None, max_length=200)
+
+
+class PlanRequest(BaseModel):
+    """一条计划。`id` 在 = 更新，不在 = 新建（与能力包同一条）。"""
+
+    id: str | None = Field(default=None, max_length=32)
+    name: str = Field(..., min_length=1, max_length=40)
+    question: str = Field(..., min_length=1, max_length=2000)
+    #: 5 字段 cron（`30 7 * * *` = 每天 07:30）；星期写 1~7，周日 = 7。
+    cron: str = Field(..., min_length=1, max_length=64)
+    seeds: list[PlanSeed] = Field(default_factory=list, max_length=20)
+    depth: int | None = None
+    steps: int | None = None
+    datasource_id: str | None = Field(default=None, max_length=64)
+    db_name: str | None = Field(default=None, max_length=128)
+    #: 每天最多跑几次（1~24，默认 1）—— 成本闸，按台账数不按 tick 数。
+    max_runs_per_day: int | None = None
+    enabled: bool = True
+
+
+@router.get("/plans", dependencies=_GATE)
+def list_plans(request: Request):
+    """本空间的自动研判计划（含调度状态：上次触发 / 结果 / 原因）。
+
+    🔴 `last_status = ""` = **还没触发过**，⛔ 别画成「上次成功」。
+    """
+    from ..utils.investigation_plan_store import MAX_PLANS, get_plan_store
+
+    tenant_id = get_tenant(request)
+    return {
+        "max_plans": MAX_PLANS,
+        "items": get_plan_store(tenant_id).list_plans(tenant_id),
+    }
+
+
+@router.post("/plans", dependencies=_GATE)
+def upsert_plan(request: Request, req: PlanRequest):
+    """新建 / 更新一条计划。`enabled=false` = 暂停（⛔ 不删）。"""
+    from ..utils.investigation_plan_store import clean_plan, get_plan_store
+
+    tenant_id = get_tenant(request)
+    username = request.scope.get("username", "")
+    store = get_plan_store(tenant_id)
+    now = datetime.now().isoformat(timespec="seconds")  # noqa: DTZ005 —— 与台账同一时区口径
+
+    payload = req.model_dump()
+    existing = store.get_plan(tenant_id, req.id) if req.id else None
+    if req.id and existing is None:
+        raise HTTPException(status_code=404, detail="这条计划不存在（可能已被删除）")
+    if existing:
+        # 🔴 调度状态与创建者**一律沿用旧值**：编辑计划不该把它改回「没跑过」，
+        #    也不该换一个执行身份（见文件内注释）。
+        payload.update({
+            "id": existing["id"],
+            "created_by": existing.get("created_by", ""),
+            "created_at": existing.get("created_at", ""),
+            "last_fired_key": existing.get("last_fired_key", ""),
+            "last_status": existing.get("last_status", ""),
+            "last_error": existing.get("last_error", ""),
+            "last_run_at": existing.get("last_run_at", ""),
+        })
+    else:
+        payload["created_by"] = username
+        payload["created_at"] = now
+    payload["updated_at"] = now
+    try:
+        plan = clean_plan(payload)
+        saved = store.upsert_plan(tenant_id, plan)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if saved is None:
+        raise HTTPException(status_code=404, detail="本空间不存在")
+    return {"ok": True, "item": saved}
+
+
+@router.delete("/plans/{plan_id}", dependencies=_GATE)
+def delete_plan(request: Request, plan_id: str):
+    """删除计划。不存在 ⇒ 404（⛔ 静默成功会让前端以为删掉了）。"""
+    from ..utils.investigation_plan_store import get_plan_store
+
+    tenant_id = get_tenant(request)
+    if not get_plan_store(tenant_id).delete_plan(tenant_id, plan_id):
+        raise HTTPException(status_code=404, detail="这条计划不存在")
+    return {"ok": True}
+
+
+@router.post("/plans/{plan_id}/run", dependencies=_GATE)
+async def run_plan_now(request: Request, plan_id: str):
+    """「试跑一次」：**后台**跑一次，立即返回；结果落运行台账（不占计划状态）。
+
+    🔴 不同步等结果：一次研判最长 180s，反代 60s 就断 —— 等结果的写法在真库里
+    必然超时，而且超时的那次其实还在花钱跑（用户会再点一次）。
+    所以这个端点是 `async def`：只需要 `create_task`，不等结果。
+    """
+    from ..entity_graph.scheduler import get_investigation_scheduler
+    from ..utils.investigation_plan_store import get_plan_store
+
+    tenant_id = get_tenant(request)
+    plan = get_plan_store(tenant_id).get_plan(tenant_id, plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="这条计划不存在")
+    started = await get_investigation_scheduler(tenant_id).run_now(plan)
+    return {"ok": True, **started}
+
+
+# ── 空间默认配色（B 批）────────────────────────────────────────────────
+# 配色是**两个维度**里的「配色」那一维（与产品的明/暗 `nl2sql-theme` 正交）：
+#   用户侧 = 前端 localStorage（顶栏切换器自己写，服务端不参与）；
+#   空间侧 = 本端点，影响**没自己选过**的人（演示空间默认「指挥中心」那种用法）。
+# 开屏取值顺序（前端）：URL `?palette=` > 用户 localStorage > 本端点 > `archive`。
+# 🔴 改了**不推给已经打开的页面**：跟随会让全空间的屏在管理员保存的瞬间集体重画
+#    （还各自重跑一次 loader）。新值下一次开屏生效 —— 这是刻意的，别加轮询。
+
+class UiPaletteRequest(BaseModel):
+    palette: str = Field(..., max_length=32)
+
+
+@router.get("/ui", dependencies=_GATE)
+def investigation_ui(request: Request):
+    """轻读：本空间的默认配色 + 来源 + 当前用户能不能改。⛔ 不碰数据源。
+
+    `source` ∈ `space` / `invalid` / `default`。`invalid` = 库里存了个白名单外的值：
+    生效值回落 `archive`，但**必须说出来**（⛔ 静默当成没配过，管理员会以为配上了）。
+    """
+    from ..utils.investigation_config import PALETTES, get_investigation_config_store
+
+    tenant_id = get_tenant(request)
+    palette, source = get_investigation_config_store().palette(tenant_id)
+    return {
+        "palette": palette,
+        "source": source,
+        "palettes": list(PALETTES),
+        "can_set": request.scope.get("role", "") in ("admin", "super_admin"),
+    }
+
+
+@router.put("/ui", dependencies=_GATE)
+async def set_investigation_ui(req: UiPaletteRequest, request: Request):
+    """写空间默认配色（空间管理员）。未知值 ⇒ 400（⛔ 静默回落会让管理员以为配上了）。"""
+    from ..utils.audit_log import audit
+    from ..utils.investigation_config import PALETTES, get_investigation_config_store
+
+    # 角色门：**引用**唯一实现，⛔ 别在这里再写一份 `role in (...)` 判等
+    from .routes_crud_stats import _require_admin
+
+    username, tenant_id, _ = _require_admin(request)
+    if req.palette not in PALETTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"未知的运行配色：{req.palette}（可用：{'/'.join(PALETTES)}）")
+    stored = get_investigation_config_store().set_palette(tenant_id, req.palette)
+    if stored is None:
+        raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
+    audit(username, "修改空间默认配色",
+          f"空间={tenant_id} 默认配色={stored}（只影响没自己选过的人）",
+          request.client.host if request.client else "")
+    return {"palette": stored, "source": "space"}

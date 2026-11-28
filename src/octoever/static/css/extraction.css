@@ -151,9 +151,18 @@ input,select,textarea,button{font-family:inherit}
 .nav-item:hover{background:var(--c-hover-accent);color:var(--c-accent)}
 .nav-item.active{background:var(--c-accent-light);color:var(--c-accent);font-weight:600}.nav-item.active::before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:2px;background:linear-gradient(180deg,#4ade80,#facc15,#fb923c,#f87171,#a78bfa);border-radius:0 2px 2px 0}
 .nav-item .badge{font-size:10px;background:var(--c-accent);color:var(--c-on-accent);padding:1px 6px;border-radius:10px;margin-left:auto}
-.sidebar-fold-btn{display:flex;align-items:center;justify-content:flex-end;padding-right:10px;height:35px;margin-top:auto;cursor:pointer;color:var(--c-text-muted);border-top:1px solid color-mix(in srgb,var(--c-text-muted) 18%,transparent);transition:all .15s}
-.sidebar-fold-btn:hover{color:var(--c-accent);background:var(--c-accent-light)}
-.sidebar-fold-icon{width:24px;height:24px;display:block;transition:transform .2s}
+/* 侧栏底部「收起 / 展开」—— 与智能调度侧栏**同形**（2026-11-26 用户：「把其他页面里面的
+   按钮也同步换下吧」）。旧形状是 35px 通栏横杠 + `border-top` + 一枚 24px 方框图标：
+   一条 1px 线横穿整个侧栏、再叠一圈同样粗细的方框线，读起来像分节符。
+   现在：通栏整条仍可点，视觉上只剩一枚 28px 幽灵钮；分隔线收成左右各内缩的发丝线。
+   🔴 改这里会同时影响**提取**与**采集**两页 —— 采集页的 `crawl.css` 明写复用本文件的壳。 */
+.sidebar-fold-btn{position:relative;margin-top:auto;display:flex;align-items:center;justify-content:flex-end;padding:6px 10px 10px;cursor:pointer;color:var(--c-text-muted);outline:none;transition:color .15s}
+.sidebar-fold-btn::before{content:"";position:absolute;top:0;left:18px;right:18px;height:1px;background:color-mix(in srgb,var(--c-text-muted) 14%,transparent)}
+.sidebar-fold-icon{width:28px;height:28px;padding:5px;box-sizing:border-box;border-radius:var(--radius-sm);display:block;transition:transform .2s,background .15s,color .15s}
+.sidebar-fold-btn:hover{color:var(--c-accent)}
+.sidebar-fold-btn:hover .sidebar-fold-icon{background:var(--c-accent-light)}
+.sidebar-fold-btn:focus-visible .sidebar-fold-icon{background:var(--c-accent-light);box-shadow:0 0 0 2px color-mix(in srgb,var(--c-accent) 35%,transparent)}
+.sidebar.collapsed .sidebar-fold-btn{justify-content:center;padding-left:0;padding-right:0}
 .sidebar.collapsed .sidebar-fold-icon{transform:scaleX(-1)}
 
 .main-header{padding:20px 24px 0;display:flex;align-items:flex-start;justify-content:space-between;background:linear-gradient(180deg,var(--c-header-wash) 0%,transparent 100%)}

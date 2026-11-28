@@ -247,6 +247,12 @@ def normalize_id(node_key: str, raw) -> str | None:
 
     🔴 只做字符级归一，⛔ 不做模糊匹配：`13600010001` 与 `+86 136-0001-0001`
     归一后必须逐字相等；差一位就是两个节点（那才是真实的两个号码）。
+
+    🔴 **幂等**：已经带本类型前缀的完整节点 id（`suspect:1` / `phone:13600010001`）
+    先剥掉前缀再归一 —— 否则再归一一次会变成 `suspect:suspect:1`，起点静默不存在
+    （「以它为起点」把图上的节点 id 当原始值回填，Agent 工具那条路模型也可能回传节点 id）。
+    ⚠️ 只剥**本类型**的前缀：`type=phone` 传进来的 `account:123` 不剥 —— 那是类型对不上，
+    该被 `normalize_seeds` 当成一条**错值**处理，⛔ 不能顺手猜用户的意图。
     """
     nt = node_type(node_key)
     if nt is None or raw is None:
@@ -254,6 +260,10 @@ def normalize_id(node_key: str, raw) -> str | None:
     s = str(raw).strip()
     if not s:
         return None
+    if nt.id_prefix and s.startswith(nt.id_prefix):
+        s = s[len(nt.id_prefix):].strip()
+        if not s:
+            return None
     if nt.normalizer == "phone":
         s = _PHONE_STRIP.sub("", s)
         for p in _PHONE_CN_PREFIX:

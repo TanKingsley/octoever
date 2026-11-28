@@ -157,6 +157,8 @@ _HOT = {
     "entity_graph_prompt_version", "entity_graph_labels",
     "entity_graph_merge_rules", "entity_graph_runs_enabled",
     "entity_graph_run_keep_sql", "entity_graph_run_retention_days",
+    "entity_graph_alert_retention_days", "entity_graph_alert_hit_retention_days",
+    "entity_graph_ds_probe_retention_days",
     # 检索
     "fewshot_min_similarity", "schema_sample_rows", "rerank_min_count",
     "cache_enabled", "cache_similarity_threshold", "doc_retrieval_enabled",
@@ -279,6 +281,8 @@ _WRITABLE = {
     "entity_graph_prompt_version", "entity_graph_labels",
     "entity_graph_merge_rules", "entity_graph_runs_enabled",
     "entity_graph_run_keep_sql", "entity_graph_run_retention_days",
+    "entity_graph_alert_retention_days", "entity_graph_alert_hit_retention_days",
+    "entity_graph_ds_probe_retention_days",
     # 检索与缓存
     "schema_sample_rows", "fewshot_min_similarity", "rerank_min_count",
     "cache_enabled", "cache_similarity_threshold", "doc_retrieval_enabled",
@@ -534,6 +538,11 @@ _DESC: dict[str, str] = {
     "entity_graph_runs_enabled": "研判图谱：运行台账开关（每次跑完记一条统计+步骤摘要；结果图仍不落库；缺键=开）",
     "entity_graph_run_keep_sql": "研判图谱：台账步骤摘要是否落 SQL 原文（默认关：台账受众比请求方广，SQL 含业务表名与常量）",
     "entity_graph_run_retention_days": "研判图谱：运行台账保留天数（0=不清理；写入时顺手清本空间过期行）",
+    # ── 查询与执行 › 研判图谱 › 预警流 ──
+    # 读点：`utils/inv_alert_store` / `utils/inv_probe_store`（每次写入现读）⇒ 热生效。
+    "entity_graph_alert_retention_days": "研判预警流：预警保留天数（按最后命中时间算；0=不清理）",
+    "entity_graph_alert_hit_retention_days": "研判预警流：触发明细（inv_alert_hits）保留天数（0=不清理；每个预警另限最近 50 条）",
+    "entity_graph_ds_probe_retention_days": "研判数据源：探测流水（inv_ds_probes）保留天数（0=不清理；供 24h 可用率）",
     # ── 数据采集 › 抓取与限额 ──
     "crawl_allow_internal_targets": "允许采集指向内网 / 环回地址（默认拦截，SSRF 防护）",
     "crawl_domain_blacklist": "全局域名黑名单（逗号分隔，支持 *. 前缀；空=不启用）",

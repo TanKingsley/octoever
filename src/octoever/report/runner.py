@@ -285,7 +285,14 @@ async def generate_report(spec, *, tenant_id: str, username: str,
     """
     from ..agent.registry import ToolCtx
     from .builder import build_report
-    from .narrative import narrative_timeout, write_narrative
+    # 🔴 这个 import **必须改名**：本函数的形参也叫 `narrative_timeout`（None = 走默认），
+    # 同名 import 会在函数作用域里**遮蔽形参** ⇒ `narrative_timeout is None` 恒 False，
+    # 下一行 `float(narrative_timeout)` 把**函数对象**往 float 里塞 ⇒
+    # `TypeError: float() argument must be ... not 'function'`，所有带叙述章的模板
+    # 叙述**全挂**（`ok` 照样 true、报告照样出，只在回执里写一行「叙述生成出错」）。
+    # ⚠️ 这个遮蔽是静默的：判断语句本身写得很自然，一眼看不出 `narrative_timeout` 已不是形参。
+    from .narrative import narrative_timeout as _default_narrative_timeout
+    from .narrative import write_narrative
     from .store import record_run
 
     # 🆕 视觉层：模板声明 `visual="business"` ⇒ 表格/标题/图表统一上色。
@@ -369,7 +376,7 @@ async def generate_report(spec, *, tenant_id: str, username: str,
         # （⇒ 定期链路最坏是 N+1 个时限叠加，这是开关的代价，不是 bug）。
         narrative=lambda payload: write_narrative(
             payload, tenant_id=tenant_id, username=username,
-            timeout=(narrative_timeout() if narrative_timeout is None
+            timeout=(_default_narrative_timeout() if narrative_timeout is None
                      else float(narrative_timeout)),
             # 🔴 文风与口味都只在这**一次**调用里生效（`compose_system` 再拼 ① 红线）。
             tone=tone),

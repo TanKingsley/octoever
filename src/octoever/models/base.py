@@ -127,6 +127,56 @@ def init_meta_db() -> None:
     except Exception as e:
         logger.warning(
             f"⚠️ entity_graph_runs 建表失败（研判照跑；但运行台账会是空的）: {e}")
+    # 🆕 串并案处置 `entity_graph_cluster_decisions`（专题屏）。
+    # 🔴 缺表 ⇒ 点「确认并案」当场 500（1146），启动全绿 —— 与 E7 同形状。
+    try:
+        from .utilities import ensure_entity_graph_cluster_decisions_table
+        ensure_entity_graph_cluster_decisions_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ entity_graph_cluster_decisions 建表失败（研判照跑；但串并案处置点不动）: {e}")
+    # 🆕 台账补 `pack_version`（驾驶舱）：只加列，老行保持空串。
+    # 🔴 缺这一腿 ⇒ 重启后读台账当场 AttributeError（总览/驾驶舱一起 500）。
+    try:
+        from .utilities import ensure_entity_graph_run_pack_version_column
+        ensure_entity_graph_run_pack_version_column(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ entity_graph_runs.pack_version 补列失败（总览/驾驶舱读台账会报错）: {e}")
+    # 🆕 A9 台账补 `trigger` / `plan_id`（定时计划的来源 + 每日上限）。
+    # 🔴 缺这一腿 ⇒ 重启后 `count_since` / 总览读台账当场 AttributeError（500）。
+    try:
+        from .utilities import ensure_entity_graph_run_trigger_columns
+        ensure_entity_graph_run_trigger_columns(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ entity_graph_runs.trigger/plan_id 补列失败（定时计划与总览分组会报错）: {e}")
+    # 🆕 台账补 `labels_evaluated` / `labels_reason`（预警流三态）。
+    # 🔴 缺这一腿 ⇒ 重启后预警流读面读台账当场 AttributeError（总览 500）；
+    #    或者把「没判标签」读成「0 命中」⇒ 界面把未知画成平安。
+    try:
+        from .utilities import ensure_entity_graph_run_labels_columns
+        ensure_entity_graph_run_labels_columns(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ entity_graph_runs.labels_* 补列失败（预警流三态会报错）: {e}")
+    # 🆕 研判预警流 `inv_alerts` / `inv_alert_hits`（2026-11-29）。
+    # 🔴 缺表时写预警 fail-soft（研判照跑），但预警流永远是空的、只有日志里的 1146
+    #    ⇒ 必须靠这两条腿（生产不跑 alembic）。
+    try:
+        from .utilities import ensure_inv_alerts_table, ensure_inv_alert_hits_table
+        ensure_inv_alerts_table(engine)
+        ensure_inv_alert_hits_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ inv_alerts / inv_alert_hits 建表失败（研判照跑；但预警流会是空的）: {e}")
+    # 🆕 数据源探测流水 `inv_ds_probes`：缺表只是没有 24h 可用率（读面给 null）。
+    try:
+        from .utilities import ensure_inv_ds_probes_table
+        ensure_inv_ds_probes_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ inv_ds_probes 建表失败（数据源卡片没有可用率，可用率显示为 null）: {e}")
     # conversation_turns / query_history 补 rag_meta（RAG 召回证据 + 片段持久化）
     try:
         from .utilities import ensure_rag_meta_columns

@@ -51,6 +51,25 @@ DEFAULT_AMOUNT_COL = "loss_money"    # 本次被骗损失金额
 DEFAULT_DELETE_COL = "delete_mark"   # 0 正常 / 1 逻辑删除
 DEFAULT_TIME_COL = "report_time"
 
+#: 案件主表的「案发地」口径（研判总览用）。与大屏那张「受害人地域分布」**不是同一列**：
+#: 大屏看的是 `case_victim.address`（受害人**常住地址**），这里看的是案发地。
+#: ⛔ 两者不能互为替代，也不能拿一边的数字解释另一边。
+CASE_TABLE = "case_info"
+CASE_REGION_COL = "crime_address"
+CASE_AMOUNT_COL = "total_loss_money"
+CASE_TIME_COL = "file_time"
+
+#: `source` → 表/列。🔴 **唯一白名单**：端点只认这里的键，⛔ 不接受任意表名/列名 ——
+#: `build_sql` 是把表列名**拼进 SQL 字符串**的，自由传参就是注入面。
+SOURCES: dict[str, dict[str, str]] = {
+    "victim": {"table": DEFAULT_TABLE, "region": DEFAULT_REGION_COL,
+               "amount": DEFAULT_AMOUNT_COL, "delete": DEFAULT_DELETE_COL,
+               "time": DEFAULT_TIME_COL, "label": "受害人常住地址"},
+    "case": {"table": CASE_TABLE, "region": CASE_REGION_COL,
+             "amount": CASE_AMOUNT_COL, "delete": DEFAULT_DELETE_COL,
+             "time": CASE_TIME_COL, "label": "案发地址"},
+}
+
 
 def district_names(pack: dict | None) -> list[str]:
     """从地图包 payload 取区县名（保序、去重、过滤非法名）。

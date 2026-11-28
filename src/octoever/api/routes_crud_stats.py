@@ -753,7 +753,8 @@ _geo_cache: dict[tuple, tuple[float, dict]] = {}
 
 @router.get("/stats/bigscreen/geo")
 async def stats_bigscreen_geo(request: Request, city: str = "3301",
-                              days: int = 0, fresh: bool = False):
+                              days: int = 0, fresh: bool = False,
+                              source: str = "victim"):
     """大屏「受害人地域分布」—— 杭州市按区县聚合（人数 / 涉案金额）。
 
     ## 口径
@@ -771,13 +772,30 @@ async def stats_bigscreen_geo(request: Request, city: str = "3301",
     🔴 四者**结构上分开**，⛔ 不许把不可用画成 0 —— 那正是大屏最容易骗人的地方。
 
     `fresh=true` 跳服务端缓存（页面的手动刷新）。
+
+    ## `source`：两种口径，别互为替代
+
+    - `victim`（默认，大屏用）：`case_victim.address` = **受害人常住地址**；
+    - `case`（研判总览用）：`case_info.crime_address` = **案发地址**。
+
+    两者是**不同的列、不同的问题**（"受害者住哪" vs "案子发生在哪"），
+    ⛔ 不能拿一边的数字解释另一边。白名单在 `victim_geo.SOURCES`：
+    未知值直接 400（表列名会被拼进 SQL，⛔ 不接受自由传参）。缓存键含 `source` ——
+    漏了它就会把受害人那张图的数字端给案发地那张图，且**不报错**。
     """
+    from ..utils import victim_geo
+
+    spec = victim_geo.SOURCES.get(source)
+    if spec is None:
+        raise HTTPException(status_code=400,
+                            detail=f"未知的 source：{source}（只认 {'/'.join(sorted(victim_geo.SOURCES))}）")
+
     tenant_id = get_tenant(request)
     username = request.scope.get("username", "")
     role = request.scope.get("role", "")
 
     days = max(0, min(int(days or 0), 3650))
-    cache_key = (tenant_id, username, role, city, days)
+    cache_key = (tenant_id, username, role, city, days, source)  # 🔴 含 source，见 docstring
     if not fresh:
         hit = _geo_cache.get(cache_key)
         if hit and hit[0] > time.monotonic():
@@ -796,7 +814,7 @@ async def stats_bigscreen_geo(request: Request, city: str = "3301",
         return {"status": "disabled",
                 "detail": f"模块未开通：{MODULE_LABELS.get('agent', 'agent')}"}
 
-    from ..utils import curated_exec, map_registry, victim_geo
+    from ..utils import curated_exec, map_registry
 
     pack = map_registry.get_pack(city)
     if pack is None:
@@ -814,16 +832,17 @@ async def stats_bigscreen_geo(request: Request, city: str = "3301",
     from ..utils.column_acl import hidden_columns_any_table
 
     hidden = hidden_columns_any_table(tenant_id, role=role, datasource_id="", db_name="")
-    blocked_cols = [c for c in (victim_geo.DEFAULT_REGION_COL,
-                                victim_geo.DEFAULT_AMOUNT_COL) if c.lower() in hidden]
+    blocked_cols = [c for c in (spec["region"], spec["amount"]) if c.lower() in hidden]
     if blocked_cols:
         return {"status": "denied",
                 "detail": "列级权限不允许：" + "、".join(blocked_cols)}
 
-    sql = victim_geo.build_sql(names, days=days)
+    sql = victim_geo.build_sql(names, days=days, table=spec["table"],
+                              region_col=spec["region"], amount_col=spec["amount"],
+                              delete_col=spec["delete"], time_col=spec["time"])
     res = await curated_exec.run_sql(
         tenant_id, username, role, sql,
-        question="大屏受害人地域分布", source_label="bigscreen:geo",
+        question=f"地域分布（{spec['label']}）", source_label=f"bigscreen:geo:{source}",
         purpose="大屏统计",
     )
 
@@ -835,8 +854,8 @@ async def stats_bigscreen_geo(request: Request, city: str = "3301",
         if victim_geo.is_missing_object(err) or victim_geo.is_missing_object(detail):
             # 表/列不存在 = 这套数据还没有，⛔ 不是 0 人
             return {"status": "disabled",
-                    "detail": f"业务库没有 {victim_geo.DEFAULT_TABLE}."
-                              f"{victim_geo.DEFAULT_REGION_COL}（地域分布不可用）"}
+                    "detail": f"业务库没有 {spec['table']}."
+                              f"{spec['region']}（地域分布不可用）"}
         return {"status": "error", "detail": (err or detail or "取数失败")[:160]}
 
     data = victim_geo.summarize(res.get("rows") or [], names)
@@ -846,8 +865,8 @@ async def stats_bigscreen_geo(request: Request, city: str = "3301",
                  "city": pack.get("city") or "",
                  "province": pack.get("province") or ""},
         "window_days": days,
-        "source": {"table": victim_geo.DEFAULT_TABLE,
-                   "region": victim_geo.DEFAULT_REGION_COL},
+        "source": {"table": spec["table"], "region": spec["region"],
+                   "label": spec["label"]},
         **data,
     })
 

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>港口智能研判</title>
+<link rel="stylesheet" href="framework/framework.css">
+</head>
+<body>
+<!-- ============================================================
+  智能研判平台 —— 单行业版（港口）
+  架构：一套框架 + 一个行业包
+  · framework/  —— 外壳 / UI 原子 / 图表 / 设计语言（无任何行业词）
+  · packs/port —— 港口行业包：manifest（品牌+导航IA+搜索文案）/ data / views
+  与公安版（index.html）、金融版（index-finance.html）共用同一个框架，框架零改动。
+  ============================================================ -->
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand" id="brand"></div>
+    <nav class="nav" id="nav"></nav>
+    <div class="sidebar-foot" id="sidebarFoot"></div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="search-box">
+        <span class="search-ico">⌕</span>
+        <input id="globalSearch" type="text" placeholder="统一搜索…">
+        <kbd>Ctrl K</kbd>
+      </div>
+      <div class="topbar-right">
+        <span class="bell">🔔<i class="badge">6</i></span>
+      </div>
+    </header>
+    <section class="content" id="pageContainer"></section>
+  </main>
+</div>
+
+<script src="framework/framework.js"></script>
+<script src="packs/port/manifest.js"></script>
+<script src="packs/port/data.js"></script>
+<script src="packs/port/views.js"></script>
+<!-- 演示数据明示条（临时件；接完真数据连同这一行一起删）。本包整包尚未接真数据 -->
+<script src="framework/demo-banner.js"></script>
+</body>
+</html>

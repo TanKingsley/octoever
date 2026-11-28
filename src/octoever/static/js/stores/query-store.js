@@ -72,6 +72,12 @@ var QueryStore = reactive({
   schemaNotice: '',
   schemaNoticeOk: true,
   schemaProfiles: {},
+  // 🆕 字段标注（= 表结构面板「注释」列的自定义来源）：`{table: {column: {description, enum_values, range, role}}}`
+  // 🔴 与 `/api/v1/schema` 下发的 `c.comment`（**库里原生** COLUMN_COMMENT）是两回事：
+  //    自定义优先，没有才回落原生。没权限读标注（403）⇒ 空表 ⇒ 面板照常显示原生注释。
+  annotations: {},
+  // 注释编辑弹层（就地改一句话；有它 ⛔ 不去跳「数据源管理 → 目录」那条长路）
+  colNoteEdit: null,
   _hoveredTable: null,  // schema hover tooltip
   _schemaLoaded: false,  // schema 是否已成功加载过（区分"真实 0 表"与"尚未加载"）
 

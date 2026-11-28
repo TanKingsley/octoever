@@ -25,6 +25,12 @@
       </div>
       <nav class="sidebar-nav">
         <template v-for="t in tabs" :key="t.key">
+          <!-- 🆕 2026-11-26 分组小标题（用户：「作为客户侧…体验很差」）。
+               11 项平铺一列，客户看不出「对话/任务」「研判六屏」「报告/文件」是三类东西。
+               分组只是**标题**，不改任何 tab 的归属、顺序或准入 —— `tabs` 里给每组首项
+               一个 `group` 字段即可（⛔ 别改成嵌套数组：主区 / 守卫 / 检查都按扁平列表找项）。
+               收起态整块隐藏（`.sidebar.collapsed .nav-group`），此时只剩图标栏。 -->
+          <div v-if="t.group" class="nav-group">{{ t.group }}</div>
           <!-- 屏与屏之间的分界线。现在只有**一条**（`tabs` 里按顺序给 `sep`）：
                  业务屏（对话 / 任务 / 可用能力）│ 平台配置（外部工具）。
                平台配置**不是**本模块的业务功能 —— 这个区分在界面上要看得见
@@ -69,10 +75,20 @@
           </div>
         </template>
       </nav>
-      <div class="sidebar-fold-btn" @click="toggleSidebar" :title="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'">
-        <svg class="sidebar-fold-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/>
-          <polyline points="9 9,5 12,9 15"/>
+      <!-- 侧栏底部的收起 / 展开。2026-11-26（用户：「左下角那个展开折叠的 icon 能不能换个
+           更为精致点的，现在有点突兀」）—— 原来是一枚 24px 的**方框**图标，压在一条
+           通栏顶边线上，两个同样的 1px 横线叠在一起，看着像一条分节符，不像按钮。
+           现在：字形换成「短竖栏 + 单个折入箭头」（比方框轻一档，与导航图标同为 18px），
+           视觉上只剩一枚小幽灵钮（样式在 `agent.css` 的 `.sidebar-fold-btn` 那一段）。
+           🔴 通栏仍可点（点击区大、好点），⛔ 别把点击区缩到那 28px 里。 -->
+      <div class="sidebar-fold-btn" role="button" tabindex="0"
+           @click="toggleSidebar"
+           @keydown.enter.prevent="toggleSidebar" @keydown.space.prevent="toggleSidebar"
+           :title="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'"
+           :aria-label="sidebarCollapsed ? '展开侧栏' : '折叠侧栏'">
+        <svg class="sidebar-fold-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 6v12"/>
+          <polyline points="15 8.5,11.5 12,15 15.5"/>
         </svg>
       </div>
     </aside>
@@ -84,7 +100,12 @@
            但 `tabs` 与这里必须**逐一同步** —— 漏一个的症状是「点了没反应」，不是报错。 -->
       <TasksView v-if="app.activeTab === 'tasks'" />
       <ToolsView v-if="app.activeTab === 'tools'" />
+      <InvestigationOverview v-if="app.activeTab === 'investigation'" />
+      <InvestigationCockpit v-if="app.activeTab === 'cockpit'" />
       <GraphView v-if="app.activeTab === 'graph'" />
+      <InvestigationClusters v-if="app.activeTab === 'clusters'" />
+      <InvestigationFinance v-if="app.activeTab === 'finance'" />
+      <InvestigationPlans v-if="app.activeTab === 'plans'" />
       <FilesView v-if="app.activeTab === 'files'" />
       <ReportsView v-if="app.activeTab === 'reports'" />
       <ExtView v-if="app.activeTab === 'ext'" />
@@ -220,6 +241,16 @@ const SkillUploadView = defineAsyncComponent(() => import('./views/SkillUploadVi
 const AgentStatsView = defineAsyncComponent(() => import('./views/AgentStatsView.vue'))
 const EvalView = defineAsyncComponent(() => import('./views/EvalView.vue'))
 const GraphView = defineAsyncComponent(() => import('./views/GraphView.vue'))
+/* 🆕 研判产品壳（第一步）：独立目录 `views/investigation/`。
+   🔴 这是**为将来单卖留的缝**，不是第五个模块：闸门仍是 `moduleOn`，
+   端点仍归 agent（`/api/v1/investigation` 是独立前缀，见 routes_investigation.py）。
+   ⛔ 这一屏不许 import `ChatView` 或对话 store 的私有逻辑 —— 判据是
+   「删掉对话屏，这屏还能 build」（`entitygraph_struct_check.js` 有断言）。 */
+const InvestigationOverview = defineAsyncComponent(() => import('./views/investigation/OverviewView.vue'))
+const InvestigationCockpit = defineAsyncComponent(() => import('./views/investigation/CockpitView.vue'))
+const InvestigationClusters = defineAsyncComponent(() => import('./views/investigation/ClustersView.vue'))
+const InvestigationFinance = defineAsyncComponent(() => import('./views/investigation/FinanceView.vue'))
+const InvestigationPlans = defineAsyncComponent(() => import('./views/investigation/PlansView.vue'))
 import AgentConfigPanel from './components/AgentConfigPanel.vue'
 import { useColumnResize } from './lib/useColumnResize.js'
 
@@ -264,7 +295,7 @@ const tabs = computed(() => {
     // 「对话」现在**本身就是**那张三栏编排面（左配置 │ 中对话 │ 右轨迹），
     // 不再是"光板聊天"。旧名「调试工作台」已撤 —— 它意味着两个屏，而两屏已合一，
     // 且顶部那个「← 返回工作台」指的是**门户**，留着同名会让人以为是同一个地方。
-    out.push({ key: 'chat',  label: '对话',     icon: Icons.robot })
+    out.push({ key: 'chat',  label: '对话',     icon: Icons.robot, group: '问答' })
     /* 🆕 阶段 2：「任务」= 还没走完的那几次提问（暂停的、等你确认的）。
        🔴 它归**模块开关**（同「对话」）而不是平台配置权：读的是这个模块的运行时数据，
        模块关掉时根本没有数据可读 —— 与「外部工具」那一屏**方向相反**（见下面那段）。
@@ -281,7 +312,37 @@ const tabs = computed(() => {
        业务数据可读，这一屏必须一起消失。⛔ 别挂 `canConfigureExternal`。
        ⚠️ 图标 `Icons.graph`（三角相连）与「外部工具」的 `Icons.nodes`（Y 形）不同形 ——
        两枚在侧栏里会同时出现。 */
+    /* 🆕 研判总览（产品壳第一步）：先看本空间的运行概况，再进「研判图谱」。
+       🔴 归属同「研判图谱」= `moduleOn`：读的是本空间的运行台账，模块关掉时没有数据。
+       ⚠️ 它是**独立屏**而不是塞进图谱顶部的一条：总览回答"用得怎么样"，
+       图谱回答"这一次查什么"，两个问题的数据来源与刷新节奏都不同。 */
+    out.push({ key: 'investigation', label: '研判总览', icon: Icons.database, group: '研判' })
+    /* 🆕 研判驾驶舱（批 2）：窗口内的趋势 / 失败归因 / 耗时分位 / 领域包分布。
+       🔴 与总览的分工：总览回答「现在怎么样」（最近一次与生效包），驾驶舱回答
+       「一段时间里怎么变的」（趋势与分布）。数据同源（运行台账），⛔ 不新增采集。
+       ⚠️ 图标 `Icons.statistics`（柱形）：侧栏「统计」已占 `activity`（波形），
+       同一颗字形在两个入口会串意思；柱形与总览的 `database` 也不同形。 */
+    out.push({ key: 'cockpit', label: '研判驾驶舱', icon: Icons.statistics })
     out.push({ key: 'graph', label: '研判图谱', icon: Icons.graph })
+    /* 🆕 串并案（批 1）：把 E6 算出的跨案共享簇做成可处置的对象（确认并案 / 排除）。
+       🔴 数据只在**本会话**：结果图不落库 ⇒ 进 tab 没跑过就是空态；
+       处置（决策）落库，簇 id 跨次运行稳定 ⇒ 下次同一个簇自动带出上次的判断。
+       ⚠️ 图标 `Icons.link`（相扣的环）与图谱的三角、外部工具的 Y 形都不同形。 */
+    out.push({ key: 'clusters', label: '串并案', icon: Icons.link })
+    /* 🆕 资金链（批 3）：把本次研判里带金额的资金类边做成「流向 / 过账 / 链条」三块。
+       🔴 数据只在**本会话**（结果图不落库，与串并案同命运）：没跑过就是空态。
+       🔴 金额是「一对来源→去向」的**累计**（attrs 合并方式 `sum`），⛔ 说成单笔。
+       ⚠️ 图标 `Icons.sync`（两段回环箭头 = 流转）：与 link（相扣环）、
+       activity（波形）、statistics（柱）都不同形。 */
+    out.push({ key: 'finance', label: '资金链', icon: Icons.sync })
+    /* 🆕 自动研判（A9）：按 cron 在后台定时跑研判，结果进运行台账 / 驾驶舱。
+       🔴 与「资金链」「串并案」的区别：那两屏读的是**本会话**的结果图（不落库），
+       这一屏读的是**落库的计划**（`Tenant.config`），关掉页面照样跑。
+       🔴 归属 = `moduleOn`（同研判其余屏）：计划跑的就是 agent 运行时与业务数据，
+       模块关掉时既没有数据可读、调度器也自己停（`entity_graph/scheduler.py::module_ok`）。
+       ⚠️ 图标 `Icons.calendar`（带日期的方框）：侧栏其余项没有日历形；
+       history（时钟）已被「历史版本」用掉，别拿来表示"定时"。 */
+    out.push({ key: 'plans', label: '自动研判', icon: Icons.calendar })
     /* 🆕 报告（B1d）：定期报告的配置面 —— 选模板 / 绑指标 / 填周期 / 看运行记录。
        🔴 归属判据同「对话」「任务」「文件」，⛔ **不是**「外部工具」那一类：这一屏读的是
        **这个空间的运行时数据**（本空间的模板清单、本空间的计划与运行记录），
@@ -302,7 +363,7 @@ const tabs = computed(() => {
        是按 `indexOf` 取**第一次出现的位置**判先后 —— 注释里出现一次，它量到的就是
        注释而非代码，于是"文件项在模块门里"这条会因为**注释的位置**变红。
        （我刚踩过一次：`项@2077 / 超管门@1240` ⇒ Ⓐ0 红，而代码完全是对的。） */
-    out.push({ key: 'reports', label: '报告', icon: Icons.report })
+    out.push({ key: 'reports', label: '报告', icon: Icons.report, group: '产出' })
     /* 🆕 2026-10-06：会话附件 + 导出产物的**下载面**（设计稿 §10 的文件板块）。
        🔴 **归属判据同「对话」「任务」，⛔ 不是「外部工具」那一类**：这一屏读的是
        **这个模块的运行时数据**（我的附件行），模块关掉时根本没有数据可读。
@@ -320,7 +381,7 @@ const tabs = computed(() => {
     out.push({ key: 'files', label: '文件', icon: Icons.folder })
   }
   if (app.canConfigureExternal) {
-    out.push({ key: 'ext', label: '外部工具', icon: Icons.nodes, sep: out.length > 0 })
+    out.push({ key: 'ext', label: '外部工具', icon: Icons.nodes, sep: out.length > 0, group: '平台' })
     /* 🆕 2026-10-02（用户拍板）：「上传技能」从**门户的用户中心**搬到这里，
        位置是「外部工具」**正下方**。原话：「这个上传技能的放在智能调度页面，放在外部工具下方」。
        🔴 是**搬不是抄** —— 门户 `user.html` 那条 `agent-skills` tab（连同它的
@@ -443,9 +504,19 @@ function switchTab(key, label) {
    ✅ 10-05 顺手解掉一处**勉强放行**的撞形：原来那枚是 `upload`（托盘 + 上箭头），
    与 `restore` 几乎同形，当时靠"同形但同义"过关；改名之后这一屏的主语是"一包一包的
    技能"，于是换成 `cube`（主仓已有、本模块从未用过）—— 撞形的理由随之消失。
-   ⚠️ 代价是**首次进入少一层可发现性**（面板默认图标态、无文字标注）。
-   如果这一点在真实使用中碍事，就把这个初值改回 `false` —— **只需要改这一行**。 */
-const sidebarCollapsed = ref(true)
+   🔴 **2026-11-26 初值翻成「展开」**（用户：「作为客户侧，如果这么去使用，体验很差」）。
+   原注释里那句「如果首次进入少一层可发现性碍事，就把初值改回 false」正是今天这一步：
+   11 个屏在收起态下只剩 11 枚图标，只有 `title` 提示 —— 客户第一次进来**认不出任何一屏**，
+   这不是"少一层可发现性"，是"没有可发现性"。窄窗仍会自动收起（`onMounted` /
+   `onViewportResize`，见下面 `NARROW_MQ`），所以翻初值只影响 ≥1021px。
+   🆕 同批补上**本机偏好持久化**：用户明确点过收起就记住，刷新不再弹回展开。
+   ⚠️ 自动收起（窄窗触发的那些调用）**不写偏好** —— 那反映的是窗口宽度，不是用户的意愿；
+   写进去的话，一次把窗口拖窄就永久收起了。 */
+const SIDEBAR_COLLAPSED_KEY = 'octoever.agent.sidebarCollapsed'
+function readSidebarCollapsed() {
+  try { return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1' } catch (e) { return false }
+}
+const sidebarCollapsed = ref(readSidebarCollapsed())
 
 /* ── 工作台三栏的开合与宽度（`docs/archive/agent-workbench-design.md` §3 / §9 步 1）──
    左栏（Agent 配置）默认**展开** —— 这一屏的用途就是编排，"配置"是主内容。
@@ -567,10 +638,14 @@ const { width: cfgW, start: startCfgResize } = useColumnResize(
   425, { min: 300, max: 530, dir: 1, reserve: 50 + 380 + 2 + 300 })
 
 // 统一收/展写宽路径（防 .collapsed 被残留内联 width 顶掉）—— 与 extraction/crawl 同形。
-function setCollapsed(v) {
+// `remember=false` 给窄窗自动收起用：那只反映窗口宽度，不该变成"用户偏好收起"。
+function setCollapsed(v, remember = true) {
   const el = document.querySelector('.sidebar')
   sidebarCollapsed.value = v
   if (el) el.style.width = v ? '50px' : '188px'
+  if (remember) {
+    try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, v ? '1' : '0') } catch (e) { /* 隐私模式下存不了，忽略 */ }
+  }
 }
 function toggleSidebar() { setCollapsed(!sidebarCollapsed.value) }
 
@@ -588,14 +663,14 @@ function onPhoneChange(e) { isPhone.value = e.matches }
 let _rszTimer = null
 function onViewportResize() {
   clearTimeout(_rszTimer)
-  _rszTimer = setTimeout(() => { if (NARROW_MQ.matches && !sidebarCollapsed.value) setCollapsed(true) }, 120)
+  _rszTimer = setTimeout(() => { if (NARROW_MQ.matches && !sidebarCollapsed.value) setCollapsed(true, false) }, 120)
 }
 
 onMounted(async () => {
   await app.bootstrap()
   // ⚠️ 响应式侧栏**不跟着模块开关早退**：超管在未开通的空间里仍会看到「外部工具」那一屏
   // （见 `tabs` 的注释），窄窗下同样要收成图标栏。
-  if (NARROW_MQ.matches) setCollapsed(true)
+  if (NARROW_MQ.matches) setCollapsed(true, false)
   window.addEventListener('resize', onViewportResize)
   PHONE_MQ.addEventListener('change', onPhoneChange)
 })

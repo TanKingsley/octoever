@@ -351,6 +351,9 @@
 | 两种模式 | `--mode fake`（机制题，进 CI）/ `--mode live`（真库 + 真模型，人工触发） |
 | 指标 | 直接吃 `done.stats / steps / truncated / denied`，**不新增埋点** |
 
+> **状态（2026-11-22）**：离线跑批 + 归因已落地，见 §11.11；`--mode live` **仍未实现**，
+> 现在显式报错退出（⛔ 静默退回 offline —— 那会让人以为基线来自真模型）。
+
 ### 9.2 E1 可维护性（领域包 + 体检 + 闸门）
 
 | 类型 | 内容 |
@@ -479,3 +482,317 @@
 - §9 的每一项都有具体落点（文件/端点/组件），且**没有一项同时出现在两个批里**——同批交付，⛔ 拆前后端两批。
 
 **⛔ 本批不做**：不改代码、不跑 pytest/变异/build、不提交工作区既有改动。
+
+---
+
+## 11. 产品壳：研判总览与三条「可单独售卖」的缝（2026-11-22）
+
+### 11.1 判定：先做产品壳，**不**拆成第五个模块
+
+用户问的是两件事：① 研判要不要脱离「调度」页面、在左栏与调度平级；② 将来若要单独售卖，
+这套东西好不好维护。两问的答案不同层：
+
+- **产品壳（IA 层）**：做。研判有自己的屏与用户动作，在导航上平级是正确形态。
+- **能力模块（计费 / 门控 / 配额层）**：**不拆**。模块的判据是「有没有自己的屏与用户动作」，
+  研判今天挂在 `agent` 模块下（`require_module("agent")`），拆开会让同一次模型调用在两个模块
+  下各有一套开关与配额，而收益是零 —— 真要单独售卖/独立配额时再拆。
+
+⇒ 结论：**壳先行，模块后拆**。拆模块的代价被压到「三处改动」，见 §11.3。
+
+### 11.2 三条缝（已落地，2026-11-22）
+
+| 缝 | 落点 | 今天的样子 | 判据（结构检查钉着） |
+|---|---|---|---|
+| **① 后端缝** | `api/routes_investigation.py`，前缀 `/api/v1/investigation` | `_GATE = [Depends(require_module("agent"))]`；`GET /overview` 返回生效领域包 + 台账聚合 + 最近 10 行 | 前缀独立（⛔ 不塞进 `routes_agent.py`）、闸门是 `agent`、`pack_id` 读对字段、失败只认 `primary_cause`、平均耗时无样本 ⇒ `None`（⛔ 不写 0） |
+| **② 前端缝** | `frontend-agent/src/views/investigation/OverviewView.vue` + `App.vue` 的「研判总览」tab | 只 import `vue` / `stores/app.js` / `components/icons.js` | **import 白名单逐行判**（M114：改成 import 对话屏 ⇒ 立刻红）。判据一句话：「删掉对话屏，这一屏还能 build」 |
+| **③ 成本缝** | `cost/store.py` 的 `MODULE_ROUTES["agent"]` 扩 `/api/v1/investigation`；路由模块头写清 `cost_label="investigation"` | 本批没有直连模型的调用点 | 前缀归属被 `test_module_routes_coverage.py` 钉住（每个 `/api/v1/*` 必须有归属、前缀互不重叠、声明的闸门必须真装上） |
+
+**⚠️ 成本缝的坑（写在这里，别等踩）**：`wrap_llm(..., record_type=...)` 传**空串**会被静默
+改记成 `nl2sql`（`cost/store.py` 的回落），于是「研判花的钱」会出现在问数账上，数字不报错。
+研判这边今天走 `entity_graph/runner.py` 的 `cost_label="entity_graph"`；将来若在
+`routes_investigation.py` 里加直连模型的调用（例如总览的自动摘要），**必须**显式传
+`cost_label="investigation"`，⛔ 不许留空、⛔ 不许抄 `"agent"`。
+
+### 11.3 真要单独售卖时的拆分清单（三步，端点实现不动）
+
+1. `MODULE_TYPES` 加一个键（`cost/store.py` 与租户能力开关的缺省表）；
+2. `_GATE` 换成新模块名（`routes_investigation.py` 顶部一行）+ `MODULE_ROUTES` 里把这一个前缀
+   从 `agent` 挪到新键；
+3. 前端 `App.vue` 的 `moduleOn('investigation')` 与左栏分组。
+
+⚠️ 第 1 步会动 `tests/test_module_routes_coverage.py` 与 `DEFAULT_FEATURES`；
+⚠️ 新键**缺键必须=开**这条纪律不变（老租户的行里没有这个键）。
+
+### 11.4 同批修掉的真缺陷：`pack_id` 静默空串
+
+`entity_graph/session.py::_record_run` 原来写 `getattr(pack, "id", "")`，而 `DomainPack` 的字段是
+`pack_id` ⇒ `entity_graph_runs.pack_id` **永远是空串、零报错**，台账按领域包分组永远分不出来。
+`getattr(..., default)` 在这类**字段改名/写错字段**面前完全不设防 —— 这也是 §11.2 的结构检查
+要把 `pack_id` 三个字钉在源码里的原因。回归用例走真实接缝（`test_record_run_落真实领域包id`），
+变异 M115 把它改回 `id` 即红。
+
+⚠️ **存量行不会被回填**：修复前写入的台账行 `pack_id` 仍是空串；总览屏对空值显示「—」，
+⛔ 不许把它读成「生效领域包是空的」。
+
+### 11.5 验证账
+
+- 定向 pytest：`tests/test_investigation_overview.py`（6 条，含模块关闭 403 / 未登录 401 /
+  失败口径只认 `primary_cause` / 无耗时样本不给假的平均值 / `pack_id` 走真实接缝）+
+  `test_entity_graph_runs.py` + `test_module_routes_coverage.py` ⇒ 31 passed。
+- 结构检查：`entitygraph_struct_check.js` **179 条全绿**；M114 / M115 逐条 `--only` 实测如期红，
+  逐字节还原后复跑全绿；全量 **2219 条**（29 份；变异 115）。
+- `npm run build` 已跑，`agent-dist` 已重建（新 chunk `OverviewView.*.js`）。
+- ⚠️ 界面**浏览器未验** ⇒ `docs/pending-browser-verification.md` **#499**。
+- ⚠️ `.py` 改动 ⇒ 需重启 :8000。
+
+**⛔ 本批不做**：不做筛选 / 导出 / 钻取；不把研判拆成新模块；不新增平台配置键。
+
+### 11.6 批 1：串并案专题屏（已落地，2026-11-22，未提交）
+
+**产品口径**：一个**决策面**，不是第二张图 —— 「只落决策、不落图」。E8 已定结果图不落库，
+所以本屏读的是**本会话最近一次运行**的簇（`GraphView` 跑完写进 app store），
+人做的处置（确认并案 / 排除 / 转待核）才落库。
+
+**为什么能跨运行挂回去**：`cluster_id = "cluster:" + sha1("|".join(sorted(node_ids)))[:8]`，
+节点 id 是归一化后的值（`phone:136…` 这类），**同一次研判重跑、或隔天再跑得到同一组时，
+簇 id 逐字节相同** ⇒ 处置记录按 id 重新贴上。⚠️ 它只在「这一组的成员完全一样」时稳定；
+成员增减一次就是另一个簇（这是有意的：处置的是**那一组人**，不是「某个大致相似的人」）。
+
+| 面 | 落点 |
+|---|---|
+| 数据（只落决策） | `entity_graph_cluster_decisions`：`(tenant_id, cluster_id)` 唯一；再判=覆盖成一行；转待核=**删行**（⛔ 写 `undone`/`pending`）；缺席=待确认 |
+| 迁移 | `e6a1c3d5f7b9`（接 `d4f6a8b0c2e3`，带 `_has_table` 幂等守卫）+ `models/base.py` 的 `ensure_*` 腿 |
+| 端点 | `POST /api/v1/investigation/clusters/decision`、`GET .../clusters/decisions?cluster_ids=`、`DELETE .../clusters/decisions/{id}`（均挂 `agent` 模块门） |
+| 屏 | `views/investigation/ClustersView.vue`（左栏新 tab「串并案」，独立目录 + import 白名单） |
+| 联动 | `GraphView.applyDone` 把簇 / 节点索引 / 本次问题写进 app store；重跑开始即清空 |
+
+**三条三态纪律（本批的结构判据钉的就是它们）**：
+1. **没跑过 ≠ 查了没有**：两种空态两句话（「还没有可看的簇」/「这次没有跨案共享的实体组」），
+   ⛔ 合并成一个 —— 合并就是把「没查」说成「没有」。
+2. **处置读取失败 ≠ 未判**：GET 失败时胶囊写「处置读取失败」（琥珀档），
+   ⛔ 把每张卡画成「待确认」（把未知说成未判）。
+3. **写路径不 fail-soft**：POST/DELETE 失败必须让用户看见（顶部红条），⛔ 静默吞。
+
+**验证账**：定向 pytest `test_investigation_clusters.py`（4 条：覆盖/删除、租户隔离、
+非法 id、真实端点 400/404）+ `test_alembic_entity_graph_cluster_decisions_migration.py`（6 条）
++ `test_module_routes_coverage.py` ⇒ **23 passed**。结构检查 **180 条全绿**，
+M117/M118/M119 逐条 `--only` 如期红、还原后复跑全绿；全量 **2220 条 / 29 份 / 变异 119**。
+`npm run build` 已跑（新 chunk `ClustersView.*.js`）。
+⚠️ 界面浏览器未验 ⇒ #500；`.py` 改过 ⇒ 需重启 :8000。
+
+**⛔ 本批不做**：跨运行 / 跨会话的簇汇总（图表不落库，做不到）；按簇筛选/导出；
+金融资金链专题（要边级聚合，另批）。
+
+### 11.7 批 2：研判驾驶舱（已落地，2026-11-22，未提交）
+
+**与总览的分工**：总览回答「现在怎么样」（生效包 + 最近 50 次），驾驶舱回答
+「一段时间里怎么变的」（窗口内趋势 / 归因 / 分位 / 包分布）。同源（运行台账），
+⛔ 不新增采集、不做全平台视图（权限 = **本空间**）。
+
+**四块与三个分母**（最容易混的地方，代码里各算各的）：
+
+| 块 | 口径 | 三态 |
+|---|---|---|
+| 趋势 | 窗口内**每一天都画**；那天没跑 = 真的 0 次 | 0 条样本 ⇒ 整屏空态，⛔ 不画一排 0 的砖 |
+| 失败归因 | `by_run`：按 E4 单主因数**运行**；`by_step`：`failure_counts` 求和（步口径） | `primary_cause=""` ⛔ 进分布；两个分母 ⛔ 相加 |
+| 耗时分位 | p50 / p90 走**最近秩**（⛔ 插值）；只收 `elapsed_ms > 0` 的行 | 无计时样本 ⇒ `None`（前端「—」） |
+| 领域包 | 按 `(pack_id, pack_version)` 分组；行数降序 | 老行版本空 = `v—`，⛔ 补成当前版本 |
+
+**新增列 `pack_version` 的三条腿**（这是本批最容易漏的工程面）：
+1. 模型 `EntityGraphRun.pack_version`；
+2. 迁移 `a4c8e2f6b9d1`（列存在守卫；downgrade 用 batch 兼容 SQLite）；
+3. **`ensure_entity_graph_run_pack_version_column` 并接进 `init_meta_db`** ——
+   `create_all` 不碰已有表，线上元库又常停在旧 alembic 版本；漏这条腿 ⇒ 重启后
+   读台账 `AttributeError`，**总览与驾驶舱一起 500**（不是驾驶舱单独坏）。
+
+**验证账**：定向 pytest `test_investigation_cockpit.py`（8 条：分位剔 0 / 空样本 None /
+空主因不进归因 / 趋势满窗口 / 包按版本分组 / 端点空台账 / 租户隔离 / 窗口过滤 /
+`pack_version` 走真实接缝）+ `test_alembic_entity_graph_run_pack_version_migration.py`（5 条）
++ 既有总览/台账/路由用例 ⇒ **44 passed**。结构检查 **182 条全绿**，M120/M121/M122
+逐条 `--only` 如期红、还原后复跑全绿；全量 **2222 条 / 29 份 / 变异 122**。
+`npm run build` 已跑（新 chunk `CockpitView.*.js`）。⚠️ 界面浏览器未验 ⇒ #501；
+`.py` 改过 ⇒ 需重启 :8000。
+
+**⛔ 本批不做**：跨空间视图、按数据源/用户筛选、耗时直方图、导出。
+
+### 11.8 批 3：资金链专题屏（已落地，2026-11-22，未提交）
+
+**为什么是「会话级」屏**：E8 台账只存统计与步骤摘要，结果图不落库 ⇒ 资金链只能读
+**本会话最近一次运行**的边。刷新即空态，处置/导出都无从谈起 —— 这是账本口径决定的，
+不是界面偷懒。为了让这屏拿得到边，`stores/app.js` 新增 `graphEdges`（边带 `attrs` /
+`strength`），由 `GraphView.applyDone` 写入、`run()` 开头清空。
+
+**金额的三条硬约束**（都来自 `entity_graph/graph.py` 的真实形状）：
+1. 🔴 **金额是「一对来源→去向」的累计**（`attrs` 合并方式 `sum`），⛔ 说成单笔；
+2. 🔴 **缺金额 = 未知，⛔ 补 0** —— `amountOf()` 返回 `null`，不参与任何求和，
+   只进「无金额边」计数；
+3. 🔴 **只认 `transfers` / `pays` / `refund` 三类资金流动边**（两个出厂包都声明
+   `("amt","元")`）；`frozen` 也带「元」但不是流向 ⇒ 只按「其他带金额的关系」如实提示，
+   ⛔ 并入总额。
+
+**三种空态必须分开**：没跑过 / 跑过但没有资金类边 / 有资金边但没有金额。
+把后两者合并，等于把「不知道」说成「没有」。
+
+**过账与链条只走 `transfers`**：消费与退款是终端支出，不构成账户过账。
+过账 = `in > 0 && out > 0`；两跳链 A→B→C 的 B 必须是过账账户，且排除 A→B→A 回环
+（回环是同一账户的周转，不是链条）。排序用 `min(进,出)` 作过账规模上限，界面上写明
+「⛔ 不表示同一笔钱」。
+
+**验证账**：本批**不动 `.py`** ⇒ 无新增 pytest。结构检查 `entitygraph_struct_check.js`
+182 → **184**（资金链要能算对 / 要能画出来），新变异 **M123/M124/M125**（缺金额当 0 /
+两种空态合并 / 重跑不清旧边）逐条 `--only` 如期红、逐字节还原、还原后复跑全绿；
+全量 **2224 条 / 29 份 / 变异 125**。`npm run build` 已跑（新 chunk
+`FinanceView.*.js`）。CSS 规模门只报 HEAD 既有的 6 条 `.eg-*` 红，`.fin-*` 零命中。
+⚠️ 界面浏览器未验 ⇒ #502。
+
+**⛔ 本批不做**：跨运行汇总、按实体/案件筛选、逐笔明细（要另存明细）、导出。
+
+### 11.9 A8 交互增强：从节点继续 + 当前图内路径（已落地，2026-11-22，未提交）
+
+**为什么只做「预填」不做「自动开跑」**：点图是一个**浏览**动作，点一下就跑一次模型调用
+既花钱又会把屏幕内容换掉。⇒「以它为起点」只把种子改成该实体（类型 + 值）、问题框为空时
+填一句可编辑的模板，**由用户自己按「开始研判」**。这与 `graphPrefill` 的既有纪律同一口径。
+
+**路径查询的诚实边界**：本批是**客户端无向 BFS**，只在当前结果图（`done.graph`）内找链。
+- 🔴 **无向**：转账/通话的方向不决定「两个实体能不能连上」；按方向搜会把 A→B 的反向
+  判成不连通，而界面只会说「没有路径」。
+- 🔴 **找不到 ≠ 数据库里没有**：结果图只是模型这一轮取到的子图。界面上必须写出这句，
+  否则用户会把「当前轮没取到」读成「客观不存在」。
+- 🔴 高亮走新加的 `graphHighlightIds(el, ids)`（按 **id 精确**匹配），⛔ 不能复用
+  `graphFind`（那是名字/号码子串匹配，路径会把一堆相似号码一起点亮）。
+- 🔴 换一次运行必须清掉 `pathPicks` / `focusNode`：旧图的路径画在新图上完全正常，
+  但它说的是上一轮的子图 —— 这是最容易被漏掉的一类静默错误。
+
+**图↔表联动**：既有能力（点图 → 打开来源步详情 → 结果表按 `row_ref` 高亮），本批未改。
+
+**验证账**：本批不动 `.py` ⇒ 无新增 pytest。结构检查 184 → **186**，新变异
+**M126/M127/M128**（拿名字当种子值 / 路径按方向搜 / 换图不清旧路径）逐条 `--only`
+如期红、逐字节还原、还原后复跑全绿；全量 **2226 条 / 29 份 / 变异 128**。
+`npm run build` 已跑。CSS 规模门只报 HEAD 既有的 6 条 `.eg-*` 红，新类零命中。
+⚠️ 界面浏览器未验 ⇒ #503。
+
+**⛔ 本批不做**：数据库级路径查询、有向路径、带权重最短路、跨运行路径。
+
+
+
+### 11.10 A2 时间维度：先体检、再做时间窗（已落地，2026-11-22，未提交）
+
+**先回答路线图 §3.1 的闸门：数据里到底有没有可信时间？** 2026-11-22 对演示库
+`anti_fraud_case` 做了一次只读体检（`INFORMATION_SCHEMA` + 聚合查询，未改任何数据）：
+
+| 表.列 | 行数 | NULL | 区间 | 分布天数 |
+|---|---:|---:|---|---:|
+| `case_call_record.call_time` | 37,327 | 0 | 2025-11-26 ~ 2026-11-17 | 353 |
+| `case_fund_flow.transfer_time` | 50,171 | 0 | 2026-01-01 ~ 2026-11-17 | 321 |
+| `case_transfer_chain.transfer_time` | 8,072 | 0 | 2026-01-01 ~ 2026-11-17 | 321 |
+| `case_report.report_time` | 2,000 | 0 | 2026-01-01 ~ 2026-11-17 | 320 |
+| `case_info.happen_time / file_time` | 1,008 | 0 | 2025-12-13 ~ 2026-11-17 | 309 / 310 |
+| `case_info.close_time` | 1,008 | 616 | 2026-02 ~ 2027-04 | 246 |
+
+**结论（决定本批边界的三条）**：
+
+1. ✅ **边上真正用到的两列（`call_time` / `transfer_time`）零空值、行内有序**：
+   `case_device.first_seen > last_seen`、`happen > file > close`、`freeze > unfreeze`
+   全部 **0 行** ⇒ 「首次 / 最近」可算、可展示。
+2. 🔴 **跨表因果在演示库里是断的**：报案时间早于案发 **990/2000（49.5%）**、
+   早于立案 **1047/2000**；受害人报案早于案发 **954** —— 因为 `report_time` 独立随机生成。
+   ⇒ **⛔ 不能做"案发→报案→立案"这类事件时序叙事**，否则讲的是合成噪声。
+3. 🔴 **分布是均匀的**：通话 24 个整点各 ~1.5k 条（无白天聚集）；另有
+   `case_device.last_seen` **449 行晚于当前时间**（最远 2027-02）。⇒ **⛔ 不做
+   "夜间高发 / 作息画像"类分析**；时间窗只用于**缩小范围**，不用于推断行为节律。
+
+**因此本批只做「时间窗」，⛔ 不做时间轴播放**：图的边上只有 `first_t / last_t`
+（同一对关系的 min/max），没有逐笔明细；播放会暗示数据里有而实际没有的事件序列。
+
+**落地口径**（`lib/entity-graph-option.js` + `views/GraphView.vue`）：
+
+- 时间来源**只有边**：`attrs.first_t / last_t`，两端缺一按**点**处理；两端都没有 ⇒ `null`。
+  🔴 **无时间的边永不变暗**（未知 ≠ 没有）；`timeStats` 分四档：窗内 / 跨窗 / 窗外 / 无时间。
+- 🔴 **窗外只变暗（opacity 0.08）⛔ 不从图上删**；点的判据是「**全部**带时间边都在窗外」，
+  部分在窗内 ⇒ 点正常。⛔ 不得按 `step_id` 或名字猜时间。
+- 🔴 **跨窗不算窗外**：区间与窗口有交集就保留 —— 边上没有逐笔明细，界面必须写
+  「只是区间重叠，不代表窗口内确有事件。」
+- 🔴 **换一次运行必清旧窗口**（`timeMode/timeLo/timeHi/timeStats`），否则上一张图的窗口
+  把新图静默变暗成「窗外」；`clearTime()` 与 `run()` 里各有一处同一串赋值 ——
+  判据必须锚在 `run()` 的清空块（只匹配那四行会让「run 不清」照绿，本批实测踩到一次）。
+- 只改透明度、不动 nodes/links 名单 ⇒ `graphSig` 不变，力导向**不重排**。
+- 悬浮提示把 `first_t / last_t` 显示为「首次 / 最近：YYYY-MM-DD HH:mm」（原始 key 不再直出）。
+
+**验证账**：本批不动 `.py` ⇒ 无新增 pytest。结构检查 186 → **188**，新变异
+**M129/M130/M131**（无时间当窗外 / 时间窗形同虚设 / 换图不清旧窗）逐条 `--only`
+如期红、逐字节还原、还原后复跑全绿；全量 **2228 条 / 29 份 / 变异 131**。
+`npm run build` 已跑。CSS 规模门只报 HEAD 既有的 6 条 `.eg-*` 红，新类零命中
+（新增 `.eg-time-input` 一度用 `5px` 圆角被门抓到，已改 `var(--radius-xs)`）。
+⚠️ 界面浏览器未验 ⇒ #504。
+
+**⛔ 本批不做**：时间轴播放 / 框选、逐笔事件重放、数据库级时间过滤（需新后端能力）、
+跨运行时间合并、作息/夜间画像（体检表明演示数据均匀，结论不可信）。
+
+### 11.11 B 线最小闭环：离线跑批 + 失败归因（已落地，2026-11-22，未提交）
+
+**做了什么**（只动测试装置与脚本，⛔ 零产品代码）：
+
+| 文件 | 变化 |
+|---|---|
+| `tests/eg_eval_harness.py` | `_metrics` 带上归因三态（`cause / cause_total / cause_counts`）；`expect` 白名单加 `failure_primary / cause_absent`；`summarize` 加 `cause_distribution / runs_with_failure / runs_without_failure`；新增 `determinism_diff`；报告加「失败主因」列、归因汇总与「可复现性」段 |
+| `tests/eval/entity_graph_cases.py` | 14 题补归因期望（成功/查无/截断题一律 `cause_absent`）；新增 `mixed_causes_order`（schema + shape 各一条 ⇒ 主因按 `CAUSES` 顺序取 `schema_mapping`） |
+| `scripts/eval_entity_graph.py` | 跑**两个领域包**题集（公安 15 + 金融 8）；**每批跑两遍**比对可复现性；打印失败归因；`--mode live` 显式报错退出 |
+| `tests/test_entity_graph_mechanism_eval.py` | 加「两次跑逐题一致」与「归因只统计有失败的 run」两条用例 |
+
+**口径**（与 `attribution.py` 同一份真值，装置不重算）：
+
+- 🔴 **三态**：`cause == ""` 且 `cause_total == 0` = 这轮**不需要**归因（成功 / 查无 /
+  截断）；`unknown` 才是有失败但归不了因。报告里前者写 `—`，⛔ 别写成 `unknown`。
+- 🔴 **汇总只统计有失败的 run**：⛔ 不为"分布好看"造「正常」档 —— 那会让失败率凭空变小。
+- 🔴 **可复现性**：同一批题两遍，**除 `elapsed_ms`** 外逐题指标必须一致；不一致时
+  `results.json` 记 `determinism_diffs`、脚本返回非 0（基线 ⛔ 带漂移发出去）。
+
+**验证账**：`python scripts/eval_entity_graph.py` ⇒ **23/23**、两次跑一致；
+归因分布 `{schema_mapping: 4, produce_shape: 3, exec_error: 2, budget: 2, drift: 1}`，
+有失败 12 / 不归因 11。相关 pytest（`test_entity_graph_mechanism_eval.py` +
+`test_entity_graph_finance_pack.py`）**38 passed**（子集跑加 `--no-cov` 绕覆盖率门）。
+
+**⛔ 本批不做**：`--mode live`（真库 + 真模型：要显式人工触发、要拍板成本口径）、
+题集版本化（B5 的"题集会漂移"）、报告 UI（§3 已定「先 CLI，⛔ 先做漂亮报表」）。
+
+### 11.12 A9 定时主动研判：计划表 + 每分钟 tick + 自动研判屏（已落地，2026-11-22，未提交）
+
+**范围（按"先能跑，再谈推送"拍板）**：per-tenant 定时跑研判 —— 每天 / 每周 / 自定义
+5 字段 cron；计划管理屏（列表 + 表单 + 试跑）；运行台账带来源列。**v1 只跑不推送。**
+
+**做了什么**：
+
+| 文件 | 变化 |
+|---|---|
+| `utils/investigation_plan_store.py`（新） | 计划存 `Tenant.config["investigation_plans"]`（⛔ 新表）；`clean_plan` 归一 + 校验（名称/问题/cron，种子 `value`→`id` 去重，`max_runs_per_day` 夹 1..24）；CRUD + `mark_fired`（同分钟只成一次）+ `finish` + `disable`；上限 20 条 |
+| `entity_graph/scheduler.py`（新） | 60s tick、`distributed_lock`、`cron_match`、`last_fired_key` 去重；模块门在 tick 内自己判（调度器绕过 HTTP 门）；创建者身份 = 执行身份，**查无即停用**（⛔ 回落系统）；每日上限按**台账**计数；`_running` 防同计划跨分钟重叠；试跑 `run_now` 只 `create_task` ⛔ 等结果 |
+| `entity_graph/runner.py` / `session.py` | `RunnerContext` 加 `trigger` / `plan_id`，`_record_run` 如实写入台账 |
+| `utils/entity_graph_run_store.py` | `record(..., trigger, plan_id)` + `count_since(tenant_id, plan_id, since)`；`_row_dict` 回吐两列 |
+| `models/utilities.py` / `models/base.py` / `alembic/versions/b7d9e1c3a5f2_*.py` | 台账两列（`trigger` 是 MySQL 保留字 ⇒ 裸 SQL 必须反引号）+ `ensure_entity_graph_run_trigger_columns` 兜底腿 + 迁移（接在 `a4c8e2f6b9d1` 后） |
+| `api/routes_investigation.py` | `GET/POST /plans`、`DELETE /plans/{id}`、`POST /plans/{id}/run`（**async**，只 `create_task`）；更新路径保留 `created_by / created_at / last_*`，创建者由服务端取当前用户 |
+| `tenant.py` | 与报告调度器并列启停 |
+| `utils/cron.py` | `is_valid_cron`：5 字段 + 值域；**周日写 7**，`0` 判非法（`cron_match` 用 `tm_wday+1` ⇒ 0 永不触发） |
+| 前端 | `views/investigation/PlansView.vue`（列表 + 表单 + 试跑 + 两次点击删除）、`App.vue`（📅「自动研判」tab）、`agent.css`（`.pl-*`，只用 token） |
+
+**三条口径（这屏容易静默说错话的地方）**：
+
+1. 🔴 **执行身份 = 创建者**：列级权限 / 行级规则按 TA 的身份裁；创建者离场时**停用并写明原因**，
+   ⛔ 不拿系统身份顶替（否则同一条计划在别人手里看到的数据更多，而界面一字不提）。
+2. 🔴 **每日上限按台账计**：手工试跑也算（都真花钱）；`plan_id` 写进台账 ⇒ 驾驶舱能把
+   自动跑与手工跑分开（`trigger` 列）。
+3. 🔴 **不补跑 / 不推送**：错过的那一分钟不会追；v1 没有通知通道 —— 结果在
+   「研判驾驶舱」的运行记录里。**数据水位触发**（"有新案件才跑"）需要领域包声明时间列
+   + 成本 / RLS 口径，**显式推迟到 v1.1**，⛔ 本期不假装支持。
+
+**验证账**：`pytest tests/test_investigation_plans.py tests/test_alembic_entity_graph_run_trigger_migration.py
+--no-cov` ⇒ **45 passed**；前端结构断言 188 → **191**（M132/M133/M134 逐条如期红、
+逐字节还原、还原后复跑全绿），`node checks/run_all.js` 29 份 **2231** 条全绿；
+`npm run build` 通过。
+🆕 **2026-11-23 机器验证**（Playwright + 系统 Chrome，headless 1440×900，真实 `/agent`）：
+tab 顺序 / 坏 cron 当场拦且面板不收起 / 暂停恢复 / 两击删除 / 浅深两色可读 已走通；
+顺带修掉一处深色缺陷 —— 成功提示条原先只改 `.tk-note` 的边框色，底色仍是**警告琥珀**
+（成功被画成警告），现在 `.pl-note-ok` 同时换 `--c-success-text` / `--c-success-light`。
+**未验**：空态、试跑（要真模型）、到点触发与每日上限、创建者离场停用（见 #505）。
+
+**⛔ 本批不做**：主动推送 / 通知入口、补跑、数据水位触发、告警驱动触发（C3）、
+按计划效果评估（要 E 线基线与真实模型）。

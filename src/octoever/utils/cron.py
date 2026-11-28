@@ -53,3 +53,52 @@ def cron_match(cron: str, now: _time.struct_time) -> bool:
         )
     except Exception:
         return False
+
+
+#: 五字段各自的取值范围（含端点）。
+_CRON_BOUNDS = ((0, 59), (0, 23), (1, 31), (1, 12), (1, 7))
+
+
+def is_valid_cron(cron: str) -> bool:
+    """5 字段 cron 能否被 `cron_match` 理解（格式 + 值域）。
+
+    只回答「写得对不对」，⛔ 不回答「将来会不会触发」（例如 `0 0 30 2 *` 永不存在）。
+
+    🔴 有一处必须挡：星期字段的 **0（周日）在本仓的匹配器里永远不匹配**
+    （`cron_match` 用 `tm_wday + 1` 给 1..7），放行 0 = 给用户一条**永不触发的
+    计划且不报错**。⇒ 0 判非法，要周日就写 7。
+    """
+    fields = str(cron or "").strip().split()
+    if len(fields) != 5:
+        return False
+    try:
+        for field, (lo, hi) in zip(fields, _CRON_BOUNDS):
+            if field == "*":
+                continue
+            if not field or field.startswith(",") or field.endswith(","):
+                return False
+            for item in field.split(","):
+                if not item:
+                    return False
+                if "/" in item:
+                    if item.count("/") != 1:
+                        return False
+                    base, step = item.split("/")
+                    if not step.isdigit() or not 1 <= int(step) <= hi:
+                        return False
+                    if base == "*":
+                        continue
+                    item = base
+                if "-" in item:
+                    parts = item.split("-")
+                    if len(parts) != 2 or not all(p.isdigit() for p in parts):
+                        return False
+                    a, b = int(parts[0]), int(parts[1])
+                    if not (lo <= a <= b <= hi):
+                        return False
+                else:
+                    if not item.isdigit() or not lo <= int(item) <= hi:
+                        return False
+        return True
+    except Exception:  # noqa: BLE001 —— 任何解析异常都按"写得不对"
+        return False

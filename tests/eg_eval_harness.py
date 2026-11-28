@@ -85,7 +85,7 @@ _EXPECT_KEYS = frozenset({
     "min_steps", "max_steps", "node_ids", "node_count", "edge_count",
     "custom_edge_count", "exec_calls", "min_exec_calls", "max_exec_calls",
     "provenance_min", "step_states", "step_truncated", "graph_truncated",
-    "node_provenance_min",
+    "node_provenance_min", "failure_primary", "cause_absent",
 })
 
 
@@ -124,6 +124,12 @@ def _metrics(done: dict, ctx: Any) -> dict[str, Any]:
         "node_provenance_max": max(
             (len(n.get("provenance") or []) for n in graph.get("nodes") or []),
             default=0),
+        "prompt_version": done.get("prompt_version") or "",
+        # 🔴 归因三态：`cause == ""` 且 `cause_total == 0` = 这轮**不需要**归因
+        #    （成功 / 查无 / 截断），⛔ 不是「归不了因」；`unknown` 才是有失败但归不了。
+        "cause": (done.get("failure_buckets") or {}).get("primary") or "",
+        "cause_total": (done.get("failure_buckets") or {}).get("total", 0),
+        "cause_counts": dict((done.get("failure_buckets") or {}).get("counts") or {}),
     }
 
 
@@ -217,6 +223,13 @@ def _check_expect(case: Case, done: dict, metrics: dict, graph: dict,
         bad.append(f"步骤截断：期望 {exp['step_truncated']}，实际 {metrics['step_truncated']}")
     if "graph_truncated" in exp and metrics["graph_truncated"] != exp["graph_truncated"]:
         bad.append(f"图截断：期望 {exp['graph_truncated']}，实际 {metrics['graph_truncated']}")
+    # 🔴 归因只判**条数最多那一档**（`attribution.summarize` 真值），⛔ 别在这里重算。
+    if "failure_primary" in exp and metrics["cause"] != exp["failure_primary"]:
+        bad.append(f"失败主因：期望 {exp['failure_primary']!r}，"
+                   f"实际 {metrics['cause']!r}（{metrics['cause_counts']}）")
+    if "cause_absent" in exp and metrics["cause_total"]:
+        bad.append(f"这轮不该归因（成功/查无/截断），"
+                   f"实际 {metrics['cause']!r}（{metrics['cause_total']} 条）")
     return bad
 
 
@@ -246,11 +259,19 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
     metrics = [r.metrics for r in results if r.metrics]
     denials: dict[str, int] = {}
     terms: dict[str, int] = {}
+    causes: dict[str, int] = {}
+    runs_with_failure = 0
     for m in metrics:
         for c in m.get("denied_codes") or []:
             denials[c] = denials.get(c, 0) + 1
         t = m.get("termination") or "-"
         terms[t] = terms.get(t, 0) + 1
+        # 🔴 三态：没有失败的 run（成功/查无/截断）**不进任何桶** ——
+        #    ⛔ 别为了"分布好看"造一个「正常」档，那会让失败率凭空变小。
+        if m.get("cause_total"):
+            runs_with_failure += 1
+            c = m.get("cause") or "unknown"
+            causes[c] = causes.get(c, 0) + 1
     prov = [m["provenance"] for m in metrics] or [100.0]
     steps = [m["steps_used"] for m in metrics] or [0]
     return {
@@ -262,11 +283,37 @@ def summarize(results: list[CaseResult]) -> dict[str, Any]:
         "provenance_min": min(prov),
         "denied_distribution": dict(sorted(denials.items())),
         "termination_distribution": dict(sorted(terms.items())),
+        "cause_distribution": dict(sorted(causes.items())),
+        "runs_with_failure": runs_with_failure,
+        "runs_without_failure": len(metrics) - runs_with_failure,
     }
 
 
+def determinism_diff(a: list[CaseResult], b: list[CaseResult]) -> list[str]:
+    """同一批题跑第二遍：**除 `elapsed_ms` 外**逐题指标必须完全一致。
+
+    🔴 有差异 = 不可解释的漂移（随机源 / 并行顺序 / 外部状态），这样的批次
+    ⛔ 不能当基线发出去；要么修装置，要么把差异写进报告。
+    """
+    bmap = {r.id: r for r in b}
+    diffs: list[str] = []
+    for ra in a:
+        rb = bmap.get(ra.id)
+        if rb is None:
+            diffs.append(f"`{ra.id}`：第二次跑缺这题")
+            continue
+        ka = {k: v for k, v in ra.metrics.items() if k != "elapsed_ms"}
+        kb = {k: v for k, v in rb.metrics.items() if k != "elapsed_ms"}
+        if ka != kb:
+            delta = {k: [ka.get(k), kb.get(k)]
+                     for k in sorted(set(ka) | set(kb)) if ka.get(k) != kb.get(k)}
+            diffs.append(f"`{ra.id}`：{delta}")
+    return diffs
+
+
 def report_markdown(results: list[CaseResult], summary: dict[str, Any],
-                    *, stamp: str = "") -> str:
+                    *, stamp: str = "",
+                    determinism_diffs: list[str] | None = None) -> str:
     lines = [
         "# 研判图谱 · 机制题报告",
         "",
@@ -277,11 +324,13 @@ def report_markdown(results: list[CaseResult], summary: dict[str, Any],
         "",
         "> 口径：全部在进程内用假模型/假执行器跑，**零 LLM 成本、确定性**。",
         "> 期望是**图的性质**（节点集合/边数/终止原因/拒绝码/溯源），⛔ 不是 SQL 文本。",
+        "> 归因：每轮**单主因**（条数最多那档，并列按固定顺序）；`—` = 这轮没有失败，"
+        "⛔ 不是 `unknown`。",
         "",
         "## 逐题",
         "",
-        "| 用例 | 标题 | 结果 | 终止 | 步数 | 节点 | 边 | 溯源 | 拒绝码 |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| 用例 | 标题 | 结果 | 终止 | 步数 | 节点 | 边 | 溯源 | 拒绝码 | 失败主因 |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
         m = r.metrics or {}
@@ -290,10 +339,27 @@ def report_markdown(results: list[CaseResult], summary: dict[str, Any],
             f"{m.get('termination', '-')} | {m.get('steps_used', '-')} | "
             f"{m.get('nodes', '-')} | {m.get('edges', '-')} | "
             f"{m.get('provenance', '-')}% | "
-            f"{'、'.join(m.get('denied_codes') or []) or '—'} |")
+            f"{'、'.join(m.get('denied_codes') or []) or '—'} | "
+            f"{m.get('cause') or '—'} |")
     lines += ["", "## 汇总", ""]
     lines.append(f"- 拒绝码分布：{summary['denied_distribution'] or '{}'}")
     lines.append(f"- 终止原因分布：{summary['termination_distribution'] or '{}'}")
+    lines.append(
+        f"- 失败归因（只统计**有失败**的 run）：{summary['cause_distribution'] or '{}'}")
+    lines.append(
+        f"- 有失败 run：{summary['runs_with_failure']} · "
+        f"不归因 run（成功/查无/截断）：{summary['runs_without_failure']}")
+    lines.append(
+        "  - 五档：`schema_mapping` 表/列映射错 · `exec_error` SQL 执行失败 · "
+        "`produce_shape` produces 形状错 · `budget` 预算耗尽 · `drift` 模型偏航；"
+        "`unknown` = 有失败但归不了因（政策拦截/降级/执行器未配置）。")
+    if determinism_diffs is not None:
+        lines += ["", "## 可复现性", ""]
+        if determinism_diffs:
+            lines.append("🔴 两次跑不一致（除耗时外）：")
+            lines += [f"- {d}" for d in determinism_diffs]
+        else:
+            lines.append("两次跑逐题一致（除 `elapsed_ms` 外）。")
     bad = [r for r in results if not r.ok]
     lines += ["", "## 失败明细", ""]
     if not bad:

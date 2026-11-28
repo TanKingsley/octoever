@@ -329,5 +329,63 @@ INDUSTRY_PRESETS = {
              "reason": "标识与作品分属两套权利；一个品牌可以同时拥有两者，但问某一类数量时不能合并。"},
         ],
     },
+    # 🆕 2026-11-28（港口演示空间 `port-demo`）：表名与 `scripts/seed_demo_port_db.py`
+    #    的 `demo_port` 库逐字对应（7 张 `port_*` 表）。口径全部按真库实测：
+    #    3000 张报关单、低报（单价低于基准价 30%）247 张、转关约 10%、
+    #    布控命中 797 条（其中 289 条待处置）。⛔ 别照抄公安/金融的量级。
+    # 🔴 两条与研判图谱 `entity_graph/port_pack.py` 同一口径、**改一处必须改另一处**：
+    #    「报关单」节点 id 用单号 `decl_no`；「货物」按 HS 前 6 位识别。
+    "港口": {
+        "terms": [
+            {"name": "报关单", "aliases": "单证, 报关单证, 申报单", "definition": "进出口货物申报单据。表 port_declaration（单号 decl_no、申报时间 declared_at、货值 total_value、状态 status、是否转关 is_transit）", "sql_fragment": "FROM port_declaration", "category": "单证", "tags": "单证, 申报"},
+            {"name": "报关单号", "aliases": "单号, 单证号, decl_no", "definition": "报关单的唯一编号，字段 port_declaration.decl_no（形如 P26112700001）。研判图谱里「报关单」节点就用它做 id", "category": "单证", "tags": "单证"},
+            {"name": "申报企业", "aliases": "申报单位, 进出口企业, 企业", "definition": "办理申报的进出口企业。表 port_company（名称 name、统一社会信用代码 credit_code、信用等级 credit_level：1 高 / 2 中 / 3 低）", "sql_fragment": "FROM port_company", "category": "主体", "tags": "主体, 企业"},
+            {"name": "申报货物", "aliases": "货物, 品名, 商品", "definition": "报关单申报的货物。表 port_goods（品名 goods_name、HS 编码 hs_code、是否危险品 is_dangerous、基准价 base_price、计量单位 unit）", "sql_fragment": "FROM port_goods", "category": "货物", "tags": "货物, 品名"},
+            {"name": "HS编码", "aliases": "HS, 税则号, 商品编码", "definition": "海关商品编码，字段 port_goods.hs_code；梳理口径时按**前 6 位**归并（后几位是细分规格）", "category": "货物", "tags": "货物, 编码"},
+            {"name": "基准价", "aliases": "参考价, 同类基准价, base_price", "definition": "同类货物的参考单价，字段 port_goods.base_price。⚠️ 它是演示口径的参考值，**不是市场价认定**；判断低报只看申报单价与它的比例", "category": "货物", "tags": "货物, 价格"},
+            {"name": "申报单价", "aliases": "单价, 申报价格, unit_price", "definition": "报关单上的申报单价，字段 port_declaration.unit_price。与 port_goods.base_price 的比值才是低报判据", "category": "单证", "tags": "单证, 价格"},
+            {"name": "申报货值", "aliases": "货值, 申报金额, 总价, total_value", "definition": "单票申报总金额，字段 port_declaration.total_value。🔴 累计金额用**它**求和；⛔ 别用 qty*unit_price 现算（四舍五入与折扣会让两者对不上）", "category": "单证", "tags": "单证, 金额"},
+            {"name": "船舶", "aliases": "船, 船名, vessel", "definition": "承运船舶。表 port_vessel（船名 vessel_name、航次 voyage、靠泊时间 berth_at、所属航线 route_id）", "sql_fragment": "FROM port_vessel", "category": "运输", "tags": "运输, 船舶"},
+            {"name": "航次", "aliases": "voyage, 船次", "definition": "船舶的一次航行，字段 port_vessel.voyage；同一船名不同航次不可合并计数", "category": "运输", "tags": "运输, 船舶"},
+            {"name": "航线", "aliases": "线路, 航道, route", "definition": "船舶运营航线。表 port_route（名称 route_name、类型 category、起运港 port_from、目的港 port_to）", "sql_fragment": "FROM port_route", "category": "运输", "tags": "运输, 航线"},
+            {"name": "布控规则", "aliases": "布控, 规则, 风控规则", "definition": "海关布控规则。表 port_control_rule（名称 rule_name、分类 category、命中分值 score、生效区间 active_from/active_to、是否启用 enabled）", "sql_fragment": "FROM port_control_rule", "category": "布控", "tags": "布控, 规则"},
+            {"name": "布控命中", "aliases": "命中, 命中记录, 预警", "definition": "报关单命中布控规则的记录。表 port_blow_hit（命中时间 hit_at、状态 hit_status：1 待处置 / 2 查验中 / 3 已处置 / 4 误报、分值 score）。🔴 一张单可命中多条规则；命中 ≠ 查实违规", "sql_fragment": "FROM port_blow_hit", "category": "布控", "tags": "布控, 命中"},
+            {"name": "待处置", "aliases": "待处理, 未处置", "definition": "布控命中中尚未处理的状态，port_blow_hit.hit_status = 1", "category": "布控", "tags": "布控, 状态"},
+            {"name": "低报", "aliases": "低报价格, 价格低报, 申报价偏低", "definition": "申报单价明显低于同类基准价。本仓判定线：unit_price < base_price × 0.7（即低三成）；只是价格信号，⛔ 不构成违规定性", "category": "风险", "tags": "风险, 价格"},
+            {"name": "转关", "aliases": "转关申报, 转关运输", "definition": "货物在关境内转换海关监管地点的申报方式，字段 port_declaration.is_transit（1 = 转关）。⚠️ 转关本身合法，只是要核对随附单证", "category": "单证", "tags": "单证, 监管"},
+            {"name": "危险品", "aliases": "危化品, 危险货物", "definition": "申报为危险品的货物，字段 port_goods.is_dangerous（1 = 危险品）", "category": "货物", "tags": "货物, 安全"},
+            {"name": "申报状态", "aliases": "状态, 单证状态", "definition": "报关单当前状态，字段 port_declaration.status（1 申报 / 2 查验 / 3 放行 / 4 退单）", "category": "单证", "tags": "单证, 状态"},
+            {"name": "原产国", "aliases": "产地, 国别, origin", "definition": "货物原产国家/地区，字段 port_declaration.origin_country", "category": "货物", "tags": "货物, 国别"},
+            {"name": "信用等级", "aliases": "企业信用, 信用级别", "definition": "申报企业的海关信用等级，字段 port_company.credit_level（1 高 / 2 中 / 3 低）。⚠️ 降序排序时别按字符串比", "category": "主体", "tags": "主体, 信用"},
+            {"name": "命中率", "aliases": "命中比例, 布控命中率", "definition": "有布控命中记录的单证数 ÷ 申报单证数。分母是**单证数**（按 decl_no 去重），⛔ 不是命中记录条数", "category": "布控", "tags": "布控, 指标"},
+        ],
+        "metrics": [
+            {"name": "申报票数", "aliases": "报关单数, 单证数, 申报量", "expr": "COUNT(port_declaration.decl_no)", "default_table": "port_declaration", "category": "单证", "format": "number", "target": ""},
+            {"name": "申报货值", "aliases": "货值合计, 申报金额合计", "expr": "SUM(port_declaration.total_value)", "default_table": "port_declaration", "category": "单证", "format": "currency", "target": ""},
+            {"name": "单票均价", "aliases": "票均货值, 平均货值", "expr": "AVG(port_declaration.total_value)", "default_table": "port_declaration", "category": "单证", "format": "currency", "target": ""},
+            # 🔴 判定线与 `entity_graph/port_pack.py` 的 `low_report` 标签规则同口径（低三成 = 70%）。
+            {"name": "低报比例", "aliases": "低报价比例, 低报占比", "expr": "SUM(CASE WHEN port_declaration.unit_price < port_goods.base_price * 0.7 THEN 1 ELSE 0 END) / COUNT(*) * 100", "default_table": "port_declaration", "category": "风险", "format": "percentage", "target": ""},
+            {"name": "布控命中率", "aliases": "命中率, 布控命中比例", "expr": "COUNT(DISTINCT port_blow_hit.decl_no) / COUNT(DISTINCT port_declaration.decl_no) * 100", "default_table": "port_declaration", "category": "布控", "format": "percentage", "target": ""},
+            {"name": "待处置命中数", "aliases": "待处置, 未处置命中", "expr": "SUM(CASE WHEN port_blow_hit.hit_status = 1 THEN 1 ELSE 0 END)", "default_table": "port_blow_hit", "category": "布控", "format": "number", "target": ""},
+            {"name": "转关比例", "aliases": "转关占比, 转关申报比例", "expr": "SUM(port_declaration.is_transit) / COUNT(*) * 100", "default_table": "port_declaration", "category": "单证", "format": "percentage", "target": ""},
+        ],
+        # 🔴 只写**从列名猜不出来**的关联。`port_declaration.company_id →
+        #    port_company.company_id` 这类同名列也写：港口表的 id 类型与命名不统一
+        #    （`company_id` 是整数、`decl_no` 是字符串单号），漏了 hit 那条的后果最重 ——
+        #    命中表按 **单号** 关联报关单，⛔ 不是按 decl_id（没有这一列）。
+        "relations": [
+            {"from_col": "port_declaration.company_id", "to_col": "port_company.company_id", "join_type": "LEFT JOIN", "description": "报关单 → 申报企业"},
+            {"from_col": "port_declaration.goods_id", "to_col": "port_goods.goods_id", "join_type": "LEFT JOIN", "description": "报关单 → 货物（品名 / HS / 基准价都在这里）"},
+            {"from_col": "port_declaration.vessel_id", "to_col": "port_vessel.vessel_id", "join_type": "LEFT JOIN", "description": "报关单 → 承运船舶"},
+            {"from_col": "port_declaration.route_id", "to_col": "port_route.route_id", "join_type": "LEFT JOIN", "description": "报关单 → 航线"},
+            {"from_col": "port_vessel.route_id", "to_col": "port_route.route_id", "join_type": "LEFT JOIN", "description": "船舶 → 所属航线"},
+            {"from_col": "port_blow_hit.decl_no", "to_col": "port_declaration.decl_no", "join_type": "LEFT JOIN", "description": "布控命中 → 报关单（🔴 按**单号**关联，没有 decl_id 这一列）"},
+            {"from_col": "port_blow_hit.rule_id", "to_col": "port_control_rule.rule_id", "join_type": "LEFT JOIN", "description": "布控命中 → 规则（要读规则名/分类必须 JOIN）"},
+        ],
+        # 港口包不为互斥硬凑对：价格信号（低报）与监管方式（转关）不是互斥关系，
+        # 「命中」与「违规」是不同层（命中 ≠ 查实）。宁缺勿滥 —— 硬凑一条错的，
+        # 代价是模型每轮都被一条错误约束提示（电商包同此判断）。
+        "exclusions": [],
+    },
 
 }

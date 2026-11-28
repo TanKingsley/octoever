@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="paper">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>研判产品壳 · 纸质档案主题（静态原型）</title>
+<!-- ═══════════════════════════════════════════════════════════════════════
+     静态原型：`docs/investigation-shell-design.md` 的 L1 取景
+   + 《昆吾 · 港口研判 前端设计文档 V1.0》的视觉语言（暖纸 / 衬线 / 极细线 / 一抹金）。
+
+     🔴 三条使用前提：
+
+     1. **不是产品，是原型。** 所有数据是页内 `MOCK` 常量，没有后台。
+        图表是**手画 SVG**，不是 ECharts —— 仓里的图表 option 必须由服务端
+        `utils/chart_spec.build_option()` 生成（`lib/chart.js:3` 逐字写着"这里不建 option"），
+        所以这一页的图形只用来判断「密度与气质」，不代表组件实现。
+     2. **不进 `src/octoever/static/`。** 那个目录被静态服务暴露；这份文件只该被
+        `file://` 打开或随仓库阅读。
+     3. **主题尚未落地。** 本页 token 是候选值，其中两处**过不了仓里的 AA 闸门**，
+        已在本页按压深后的值演示（差异见文件末尾注释 §差异）：
+        · 文档 `--ink-500 #7C8289` 对纸底 ≈3.7:1 → 本页用 `#6B7078`（≈4.7:1）
+        · 文档 `--accent-gold #997A35` 只做线与面，⛔ 不做文字
+
+     为什么先做原型：这套视觉的全部价值是「长时盯屏不累 + 看起来有出处」，
+     而这两件事没法在文档里评审 —— 只有摆出来看才知道。
+     另外这一版顺带演示了三条**改动**（不是照抄文档）：
+     · 趋势图**拆成上下两格**共用 X 轴（文档 #5 仍是双轴，只对齐了刻度）
+     · 数据源健康**降为页头状态灯 + 侧栏页脚**（文档给底部三卡之一，占 20% 权重）
+     · 空包时其余槽位**仍有形、且说得出原因**（设计稿 §5 的三态）
+     ═══════════════════════════════════════════════════════════════════════ -->
+<style>
+  /* ═════ 设计令牌（唯一色值来源；本页不写零散十六进制） ═════ */
+  :root{
+    --paper:#FBF9F3; --surface:#FFFDF7; --sunken:#F7F5ED; --hover:#FFFFFF;
+    --ink-900:#1B2430; --ink-700:#49535F; --ink-500:#6B7078; --ink-400:#8E8779; --ink-300:#B9B4A6;
+    --line-strong:#D8D2C2; --line-soft:#ECE9E1; --line-ghost:#F2EFE7;
+    --data-primary:#24466E; --data-primary-weak:#35608E; --data-neutral:#8E9096;
+    --risk:#A8492A; --risk-bg:#F0EDE4;
+    --gold:#997A35; --gold-ink:#7D6222; --ok:#3F5C44; --warn-ink:#8B7236;
+    --fs-metric:42px; --fs-display:32px; --fs-h1:20px; --fs-h2:16px;
+    --fs-body:13px; --fs-caption:11px; --fs-micro:10px;
+    --serif:"Source Han Serif SC","Noto Serif SC","Songti SC",serif;
+    --sans:"Source Han Sans SC","PingFang SC","Hiragino Sans GB",sans-serif;
+    --ui:Inter,-apple-system,"Segoe UI",sans-serif;
+    --mono:"JetBrains Mono","SF Mono",Consolas,monospace;
+    --sp:4px; --pad:20px; --gap:16px;
+    --sidebar-w:220px; --topbar-h:48px; --content-max:1600px;
+  }
+  /* 暗纸：底更暖黑、字更暖白，语义色提亮但**保住色相**（不换色，只换明度档） */
+  [data-theme="paper-dark"]{
+    --paper:#12161A; --surface:#1A1F24; --sunken:#0F1215; --hover:#232830;
+    --ink-900:#EAE6DC; --ink-700:#C6C1B4; --ink-500:#9A958A; --ink-400:#7E796E; --ink-300:#5C584F;
+    --line-strong:#33383C; --line-soft:#262B2F; --line-ghost:#1E2226;
+    --data-primary:#7FA3CE; --data-primary-weak:#5C82AE; --data-neutral:#8A8C90;
+    --risk:#E08A6A; --risk-bg:#2A211C;
+    --gold:#C7A860; --gold-ink:#D8BE85; --ok:#7FAE8B; --warn-ink:#C9AC66;
+  }
+
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{background:var(--paper);color:var(--ink-900);font:400 13px/20px var(--sans);
+       -webkit-font-smoothing:antialiased}
+  button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+  a{color:var(--gold-ink);text-decoration:none}
+
+  /* ═════ 全局布局：220 侧栏 + 48 顶栏 ═════ */
+  .app{display:grid;grid-template-columns:var(--sidebar-w) 1fr;min-height:100vh}
+  .side{background:var(--paper);border-right:1px solid var(--line-strong);
+        display:flex;flex-direction:column;position:sticky;top:0;height:100vh}
+  .main{min-width:0}
+  .topbar{height:var(--topbar-h);background:var(--surface);
+          border-bottom:1px solid var(--line-strong);display:flex;align-items:center;
+          gap:16px;padding:0 24px;position:sticky;top:0;z-index:5}
+
+  /* 侧栏 */
+  .brand{height:88px;display:flex;flex-direction:column;justify-content:center;padding:0 24px}
+  .brand b{font:600 16px/24px var(--serif);letter-spacing:.04em}
+  .brand span{font:500 var(--fs-micro)/14px var(--ui);letter-spacing:.12em;color:var(--ink-400);
+              text-transform:uppercase;margin-top:2px}
+  .navlbl{display:flex;justify-content:space-between;align-items:baseline;
+          padding:8px 24px 6px;color:var(--ink-500);font-size:var(--fs-caption)}
+  .navlbl em{font:500 var(--fs-micro)/14px var(--ui);letter-spacing:.12em;color:var(--ink-400);
+             font-style:normal;text-transform:uppercase}
+  .nav{display:flex;flex-direction:column}
+  .navi{display:flex;align-items:center;gap:10px;height:48px;padding:0 24px 0 20px;
+        color:var(--ink-700);position:relative;text-align:left;width:100%}
+  .navi:hover{background:var(--sunken);color:var(--ink-900)}
+  .navi .no{width:24px;font:500 var(--fs-micro)/14px var(--ui);letter-spacing:.08em;color:var(--ink-400)}
+  .navi .ic{width:20px;height:20px;flex:0 0 20px;color:var(--ink-500)}
+  .navi.on{background:var(--surface);color:var(--ink-900);font-weight:500}
+  .navi.on::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--gold)}
+  .navi.on .ic{color:var(--ink-900)}
+  .navgrp{margin-top:14px;border-top:1px solid var(--line-soft);padding-top:10px}
+  .navi.dim{color:var(--ink-400);height:40px}
+  .navi.dim .ic{color:var(--ink-300)}
+  .navtag{margin-left:auto;font:500 var(--fs-micro)/14px var(--ui);color:var(--ink-400);
+          border:1px solid var(--line-soft);border-radius:2px;padding:0 4px}
+  .sidefoot{margin-top:auto;border-top:1px solid var(--line-soft);padding:14px 24px 16px;
+            display:flex;flex-direction:column;gap:8px}
+  .sidefoot .l{font:500 var(--fs-micro)/14px var(--ui);letter-spacing:.1em;color:var(--ink-400)}
+  .sidefoot .st{font-size:var(--fs-caption);color:var(--ink-500);display:flex;align-items:center;gap:6px}
+  .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block}
+  .dot.w{background:var(--warn-ink)}
+  .who{display:flex;gap:8px;align-items:center;margin-top:4px}
+  .av{width:28px;height:28px;border-radius:50%;background:var(--ink-900);color:var(--surface);
+      display:grid;place-items:center;font:500 12px/1 var(--sans)}
+  .who b{display:block;font-weight:500;font-size:var(--fs-body);line-height:16px}
+  .who span{font-size:var(--fs-caption);color:var(--ink-500)}
+
+  /* 顶栏 */
+  .crumb{font-size:var(--fs-body);color:var(--ink-500);white-space:nowrap}
+  .crumb b{color:var(--ink-900);font-weight:500}
+  .srch{margin-left:auto;width:360px;height:32px;background:var(--sunken);
+        border:1px solid var(--line-soft);border-radius:2px;display:flex;align-items:center;
+        gap:8px;padding:0 10px;color:var(--ink-400);font-size:var(--fs-caption)}
+  .srch .kbd{margin-left:auto;border:1px solid var(--line-strong);border-radius:2px;
+             padding:0 5px;font:500 var(--fs-micro)/16px var(--ui);color:var(--ink-500)}
+  .tbtn{height:28px;padding:0 10px;border:1px solid var(--line-strong);border-radius:2px;
+        font-size:var(--fs-caption);color:var(--ink-700);display:flex;align-items:center;gap:6px}
+  .tbtn:hover{border-color:var(--ink-400);color:var(--ink-900)}
+  .clock{font:400 var(--fs-caption)/16px var(--mono);color:var(--ink-500);
+         font-variant-numeric:tabular-nums;white-space:nowrap}
+  .clock i{color:var(--ink-400);font-style:normal}
+
+  /* 内容区 */
+  .wrap{max-width:var(--content-max);margin:0 auto;padding:24px}
+  .eyebrow{display:flex;align-items:center;gap:12px;font:500 var(--fs-micro)/14px var(--ui);
+           letter-spacing:.12em;text-transform:uppercase;color:var(--ink-400)}
+  .eyebrow em{font:400 var(--fs-caption)/16px var(--sans);letter-spacing:0;text-transform:none;
+              color:var(--ink-500);font-style:normal}
+  .phead{margin:8px 0 0;position:relative;padding:10px 0}
+  .phead::before,.phead::after{content:"";position:absolute;left:0;right:0;height:1px;
+             background:var(--line-strong);transform:scaleX(.32);transform-origin:left}
+  .phead::before{top:0}.phead::after{bottom:0}
+  .phead .rule{position:absolute;left:-10px;top:8px;bottom:8px;width:3px;background:var(--gold)}
+  .phead h1{font:600 var(--fs-display)/44px var(--serif);letter-spacing:.02em;display:inline-flex;
+            align-items:center;gap:12px}
+  .stamp{font:400 var(--fs-caption)/16px var(--mono);color:var(--ink-500);
+         border:1px solid var(--line-strong);border-radius:2px;padding:2px 8px;
+         transform:translateY(2px)}
+  .sub{margin-top:6px;color:var(--ink-500);font-size:var(--fs-body)}
+
+  .grid{display:grid;gap:var(--gap)}
+  .kpis{grid-template-columns:repeat(4,1fr);margin-top:24px}
+  .row2{grid-template-columns:2fr 1fr;margin-top:var(--gap)}
+  .row3{grid-template-columns:1fr 1fr 1fr;margin-top:var(--gap)}
+  .card{background:var(--surface);border:1px solid var(--line-strong);border-radius:2px;
+        padding:18px 20px;min-width:0}
+  .card.hl{border-color:var(--ink-400)}
+  .ch{display:flex;align-items:baseline;gap:8px;margin-bottom:12px}
+  .ch h2{font:600 var(--fs-h2)/24px var(--sans)}
+  .ch .sm{font-size:var(--fs-caption);color:var(--ink-500)}
+  .ch .rt{margin-left:auto;font-size:var(--fs-caption);color:var(--ink-500)}
+
+  /* KPI 卡 */
+  .kpi{position:relative}
+  .kpi .idx{position:absolute;right:18px;top:16px;font:500 var(--fs-caption)/16px var(--ui);
+            color:var(--ink-400);letter-spacing:.08em}
+  .kpi .lbl{font-size:var(--fs-body);font-weight:500;color:var(--ink-900)}
+  .kpi .val{margin-top:10px;font:500 var(--fs-metric)/48px var(--serif);
+            font-variant-numeric:tabular-nums;letter-spacing:-.01em;display:flex;
+            align-items:baseline;gap:4px}
+  .kpi .val u{font:400 var(--fs-caption)/16px var(--sans);color:var(--ink-500);
+              text-decoration:none;letter-spacing:0}
+  .kpi .delta{margin-top:2px;font-size:var(--fs-body);color:var(--ink-500);display:flex;
+              align-items:center;gap:6px}
+  .up{color:var(--risk)}.down{color:var(--ok)}.flat{color:var(--ink-500)}
+  .pillon{font:500 var(--fs-caption)/16px var(--sans);color:var(--risk);background:var(--risk-bg);
+          border:1px solid var(--line-strong);border-radius:2px;padding:0 6px}
+  .kpi .foot{margin-top:12px;padding-top:10px;border-top:1px solid var(--line-soft);
+             font-size:var(--fs-caption);color:var(--ink-500)}
+  .kpi.err .foot{color:var(--risk)}
+  .stale{font:500 var(--fs-micro)/14px var(--ui);color:var(--warn-ink);border:1px solid var(--line-soft);
+         border-radius:2px;padding:0 4px}
+
+  /* 趋势图（示意 SVG） */
+  .chart{margin-top:4px}
+  .chart svg{display:block;width:100%;height:auto}
+  .legend{display:flex;gap:14px;align-items:center;margin-left:auto}
+  .legend span{display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-caption);
+               color:var(--ink-500)}
+  .sw{width:16px;height:2px;display:inline-block;border-radius:1px}
+  .footline{display:flex;justify-content:space-between;gap:12px;margin-top:8px;
+            padding-top:8px;border-top:1px solid var(--line-soft);
+            font-size:var(--fs-caption);color:var(--ink-500)}
+
+  /* 预警流 */
+  .stream{max-height:308px;overflow-y:auto;margin:0 -4px;padding:0 4px}
+  .stream::-webkit-scrollbar{width:4px}
+  .stream::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:2px}
+  .live{display:inline-flex;align-items:center;gap:5px;font-size:var(--fs-caption);color:var(--ink-500)}
+  .live .dot{animation:breathe 2s ease-in-out infinite}
+  @keyframes breathe{0%,100%{opacity:1}50%{opacity:.35}}
+  @media (prefers-reduced-motion:reduce){.live .dot{animation:none}}
+  .al{display:flex;gap:10px;padding:12px 0;border-bottom:1px solid var(--line-soft);cursor:pointer}
+  .al:last-child{border-bottom:none}
+  .al:hover{background:var(--sunken)}
+  .tag{flex:0 0 auto;height:20px;padding:0 6px;border-radius:2px;font-size:var(--fs-caption);
+       line-height:18px;border:1px solid var(--line-strong);white-space:nowrap}
+  .tag.h{color:var(--risk);background:var(--risk-bg)}
+  .tag.m{color:var(--data-primary);background:var(--sunken);border-color:var(--line-soft)}
+  .tag.p{color:var(--ink-500);background:var(--paper);border-color:var(--line-soft)}
+  .al .b{min-width:0;flex:1}
+  .al .t{font-weight:500;color:var(--ink-900);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .al .r{margin-top:2px;font-size:var(--fs-caption);color:var(--ink-500);
+         white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .al .m{text-align:right;flex:0 0 auto}
+  .al .m time{display:block;font:400 var(--fs-caption)/16px var(--mono);color:var(--ink-400);
+              font-variant-numeric:tabular-nums}
+  .al .m small{font-size:var(--fs-micro);color:var(--ink-500)}
+  .al .m small.hand{color:var(--gold-ink)}
+
+  /* 构成条 */
+  .dist{display:flex;flex-direction:column;gap:14px;margin-top:2px}
+  .drow .dh{display:flex;align-items:baseline;gap:6px;font-size:var(--fs-body)}
+  .drow .dh b{font-weight:500}
+  .drow .dh em{margin-left:auto;font:500 18px/24px var(--serif);font-variant-numeric:tabular-nums;
+               font-style:normal}
+  .drow .dd{font-size:var(--fs-caption);color:var(--ink-500);margin-top:0}
+  .track{height:3px;background:var(--line-ghost);margin-top:8px;position:relative}
+  .track i{position:absolute;left:0;top:0;bottom:0;display:block}
+  .drow .pc{text-align:right;font:400 var(--fs-caption)/16px var(--mono);color:var(--ink-500);
+            font-variant-numeric:tabular-nums;margin-top:4px}
+
+  /* 表 */
+  table{width:100%;border-collapse:collapse}
+  th{height:32px;text-align:left;font-weight:400;font-size:var(--fs-caption);color:var(--ink-500);
+     border-bottom:1px solid var(--line-strong);white-space:nowrap}
+  td{height:40px;border-bottom:1px solid var(--line-soft);font-size:var(--fs-body)}
+  tr:last-child td{border-bottom:none}
+  tbody tr:hover td{background:var(--sunken)}
+  th.r,td.r{text-align:right}
+  td.num{font:400 var(--fs-body)/20px var(--mono);font-variant-numeric:tabular-nums;color:var(--ink-900)}
+  .chip{display:inline-block;height:20px;line-height:18px;padding:0 8px;border-radius:2px;
+        border:1px solid var(--line-strong);font:500 var(--fs-caption)/18px var(--mono);
+        font-variant-numeric:tabular-nums}
+  .chip.hi{color:var(--risk);background:var(--risk-bg)}
+  .chip.mi{color:var(--warn-ink);background:var(--sunken)}
+  .chip.lo{color:var(--ink-500);background:var(--paper)}
+  .tnote{margin-top:8px;padding-top:8px;border-top:1px solid var(--line-soft);
+         font-size:var(--fs-caption);color:var(--ink-500)}
+
+  /* 线索库 */
+  .clue{padding:10px 0;border-bottom:1px solid var(--line-soft)}
+  .clue:last-child{border-bottom:none}
+  .clue .k{display:flex;align-items:center;gap:8px;font-size:var(--fs-caption);color:var(--ink-500)}
+  .clue .k b{font:400 var(--fs-caption)/16px var(--mono);color:var(--ink-700)}
+  .clue .n{margin-top:2px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .clue .f{margin-top:2px;font-size:var(--fs-caption);color:var(--ink-500);display:flex;gap:10px}
+  .pill{height:18px;line-height:16px;padding:0 6px;border:1px solid var(--line-soft);border-radius:2px;
+        font-size:var(--fs-micro);color:var(--ink-500)}
+
+  /* 空槽位 */
+  .emptyzone{margin-top:32px}
+  .ezlbl{display:flex;align-items:center;gap:12px;font:500 var(--fs-micro)/14px var(--ui);
+         letter-spacing:.12em;text-transform:uppercase;color:var(--ink-400);margin-bottom:12px}
+  .ezlbl::after{content:"";flex:1;height:1px;background:var(--line-soft)}
+  .slots{grid-template-columns:repeat(3,1fr)}
+  .slot .code{font:500 var(--fs-micro)/14px var(--ui);letter-spacing:.12em;color:var(--ink-400)}
+  .slot h3{margin-top:6px;font:600 var(--fs-h2)/24px var(--sans)}
+  .slot p{margin-top:6px;font-size:var(--fs-body);color:var(--ink-500)}
+  .slot .why{margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft);
+             font-size:var(--fs-caption);color:var(--ink-500)}
+  .slot .why b{color:var(--ink-700);font-weight:500}
+  .slot.off{background:var(--paper)}
+  .slot .gone{margin-top:10px;font-size:var(--fs-caption);color:var(--ink-400)}
+
+  footer.proto{margin:32px 0 8px;padding-top:14px;border-top:1px solid var(--line-strong);
+               font-size:var(--fs-caption);color:var(--ink-500);line-height:18px}
+  footer.proto b{color:var(--ink-700);font-weight:500}
+
+  @media (max-width:1279px){
+    .app{grid-template-columns:56px 1fr}
+    .brand,.navlbl,.navi span:not(.no),.sidefoot,.navtag{display:none}
+    .navi{justify-content:center;padding:0}
+    .kpis{grid-template-columns:1fr 1fr}
+    .row2,.row3{grid-template-columns:1fr}
+    .srch{width:220px}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ═════ 侧栏：01–05 研判目录 + 运营组（仅管理员） ═════ -->
+  <aside class="side">
+    <div class="brand">
+      <b>昆吾 · 港口研判</b>
+      <span>Port Analysis</span>
+    </div>
+
+    <div class="navlbl"><span>研判目录</span><em>Index</em></div>
+    <nav class="nav">
+      <button class="navi on" aria-current="page">
+        <span class="no">01</span>
+        <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="6" height="6"/><rect x="11" y="3" width="6" height="6"/><rect x="3" y="11" width="6" height="6"/><rect x="11" y="11" width="6" height="6"/></svg>
+        <span>态势总览</span>
+      </button>
+      <button class="navi">
+        <span class="no">02</span>
+        <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4h14l-5.5 6.5V16l-3 1.5v-7z"/></svg>
+        <span>发现 · 战法</span>
+      </button>
+      <button class="navi">
+        <span class="no">03</span>
+        <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="5" cy="6" r="2"/><circle cx="15" cy="6" r="2"/><circle cx="10" cy="15" r="2"/><path d="M6.6 7.3 8.6 13M13.4 7.3 11.4 13M7 6h6"/></svg>
+        <span>关系视界</span>
+      </button>
+      <button class="navi">
+        <span class="no">04</span>
+        <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="14" height="14"/><path d="M3 8h14M8 8v9"/></svg>
+        <span>对象工作台</span>
+      </button>
+      <button class="navi">
+        <span class="no">05</span>
+        <svg class="ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 3h7l3 3v11H5z"/><path d="M8 9h4M8 12h4"/></svg>
+        <span>线索与产物</span>
+      </button>
+    </nav>
+
+    <div class="navgrp">
+      <div class="navlbl" style="padding-top:6px"><span>运营</span><em>Ops</em></div>
+      <nav class="nav">
+        <button class="navi dim"><span class="no"></span><span>运行总览</span><span class="navtag">仅管理员</span></button>
+        <button class="navi dim"><span class="no"></span><span>驾驶舱</span></button>
+        <button class="navi dim"><span class="no"></span><span>定时研判</span></button>
+      </nav>
+    </div>
+
+    <div class="sidefoot">
+      <div class="l">PORT PACK v1.0 · FW 2.4</div>
+      <div class="st"><i class="dot w"></i>数据源 5/6 在线 · 14:40</div>
+      <div class="who">
+        <span class="av">常</span>
+        <span><b>常工</b><span>风险研判员</span></span>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- ═════ 顶栏 ═════ -->
+    <header class="topbar">
+      <div class="crumb">昆吾 · 港口研判 / <b>态势总览</b></div>
+      <div class="srch">
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="9" cy="9" r="5"/><path d="m13 13 4 4"/></svg>
+        <span>搜索 货物 / 品名 / 船名 / 单证号</span>
+        <span class="kbd">⌘K</span>
+      </div>
+      <button class="tbtn" id="themeBtn" title="切换纸质 / 暗纸主题">
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7"/><path d="M10 3v14"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor" stroke="none"/></svg>
+        <span id="themeTxt">暗纸</span>
+      </button>
+      <span class="clock"><i>数据截至</i> 14:40</span>
+      <span class="clock" style="border-left:1px solid var(--line-soft);padding-left:12px">2026-11-28 15:02</span>
+    </header>
+
+    <div class="wrap">
+      <!-- ═════ 页头 ═════ -->
+      <div class="eyebrow"><span>01</span><span>Situation</span><em>全量申报快照</em></div>
+      <div class="phead">
+        <span class="rule"></span>
+        <h1>货运态势总览 <span class="stamp">PC 2026.11.28 A</span></h1>
+      </div>
+      <p class="sub">宁波舟山港区 · 全量申报与布控命中态势，按小时刷新</p>
+
+      <!-- ═════ 槽 1 · KPI ═════ -->
+      <section class="grid kpis" aria-label="关键指标">
+        <article class="card kpi">
+          <span class="idx">Ⅰ</span>
+          <div class="lbl">今日到港货物</div>
+          <div class="val">4,286<u>票</u></div>
+          <div class="delta"><span class="up">↑ +8.1%</span> 较昨日</div>
+          <div class="foot">集装箱 2,910 · 散货 1,376</div>
+        </article>
+        <article class="card kpi">
+          <span class="idx">Ⅱ</span>
+          <div class="lbl">异常申报</div>
+          <div class="val">53<u>票</u></div>
+          <div class="delta"><span class="pillon">待处置 9</span> 高风险</div>
+          <div class="foot">占申报总量 1.24%</div>
+        </article>
+        <article class="card kpi">
+          <span class="idx">Ⅲ</span>
+          <div class="lbl">风险聚类簇</div>
+          <div class="val">11<u>簇</u></div>
+          <div class="delta"><span class="up">↑ +2</span> 个新增</div>
+          <div class="foot">涉及 46 票申报</div>
+        </article>
+        <article class="card kpi">
+          <span class="idx">Ⅳ</span>
+          <div class="lbl">布控命中</div>
+          <div class="val">27<u>次</u></div>
+          <div class="delta"><span class="flat">命中率 31%</span></div>
+          <div class="foot">本月累计 86 次 <span class="stale">⏱ 延迟 3 分</span></div>
+        </article>
+      </section>
+
+      <!-- ═════ 槽 1 · 趋势（拆成上下两格，共用 X 轴）═════ -->
+      <section class="grid row2">
+        <article class="card">
+          <div class="ch">
+            <h2>到港量与异常趋势</h2>
+            <span class="sm">近 7 日 · 按日汇总</span>
+            <span class="legend">
+              <span><i class="sw" style="background:var(--data-primary)"></i>到港量（百票）</span>
+              <span><i class="sw" style="background:var(--risk)"></i>异常申报（票）</span>
+              <span><i class="sw" style="background:var(--ok)"></i>布控命中（次）</span>
+            </span>
+          </div>
+          <div class="chart">
+            <svg viewBox="0 0 760 250" role="img" aria-label="近七日到港量面积图，下方为异常申报与布控命中双线">
+              <g stroke="var(--line-soft)" stroke-width="1">
+                <line x1="8" y1="16" x2="752" y2="16"/><line x1="8" y1="46" x2="752" y2="46"/>
+                <line x1="8" y1="76" x2="752" y2="76"/><line x1="8" y1="106" x2="752" y2="106"/>
+                <line x1="8" y1="136" x2="752" y2="136"/>
+                <line x1="8" y1="158" x2="752" y2="158"/><line x1="8" y1="186" x2="752" y2="186"/>
+                <line x1="8" y1="214" x2="752" y2="214"/>
+              </g>
+              <text x="8" y="12" font-size="9" fill="var(--ink-400)" font-family="var(--ui)">百票</text>
+              <text x="8" y="153" font-size="9" fill="var(--ink-400)" font-family="var(--ui)">票 / 次</text>
+              <!-- 上格：到港量面积（索引到 30–52 区间） -->
+              <path d="M30,116 L150,100 L270,88 L390,96 L510,80 L630,74 L740,64 L740,136 L30,136 Z"
+                    fill="var(--data-primary)" fill-opacity=".14"/>
+              <path d="M30,116 L150,100 L270,88 L390,96 L510,80 L630,74 L740,64"
+                    fill="none" stroke="var(--data-primary)" stroke-width="1.5"/>
+              <!-- 下格：异常（锈红 2px + 3px 点）、命中（橄榄绿 1.5px） -->
+              <path d="M30,208 L150,202 L270,198 L390,192 L510,196 L630,182 L740,168"
+                    fill="none" stroke="var(--risk)" stroke-width="2"/>
+              <path d="M30,220 L150,216 L270,213 L390,209 L510,212 L630,206 L740,202"
+                    fill="none" stroke="var(--ok)" stroke-width="1.5"/>
+              <g fill="var(--risk)">
+                <circle cx="30" cy="208" r="3"/><circle cx="150" cy="202" r="3"/><circle cx="270" cy="198" r="3"/>
+                <circle cx="390" cy="192" r="3"/><circle cx="510" cy="196" r="3"/>
+                <circle cx="630" cy="182" r="3"/><circle cx="740" cy="168" r="3"/>
+              </g>
+              <!-- 十字指示线（hover 态示意） -->
+              <line x1="630" y1="14" x2="630" y2="228" stroke="var(--line-strong)" stroke-dasharray="3 3"/>
+              <!-- X 轴 -->
+              <g font-size="9" fill="var(--ink-400)" font-family="var(--ui)" text-anchor="middle">
+                <text x="30" y="244">11.22</text><text x="150" y="244">11.23</text>
+                <text x="270" y="244">11.24</text><text x="390" y="244">11.25</text>
+                <text x="510" y="244">11.26</text><text x="630" y="244">11.27</text>
+                <text x="740" y="244">11.28</text>
+              </g>
+            </svg>
+          </div>
+          <div class="footline">
+            <span>数据口径：舱单申报时间 · 示意图（真实图形由服务端 <code>build_option</code> 生成）</span>
+            <span>上：到港量｜下：异常 / 命中</span>
+          </div>
+        </article>
+
+        <!-- ═════ 槽 5 · 线索（预警即线索的未读切片）═════ -->
+        <article class="card">
+          <div class="ch">
+            <h2>待处置线索</h2>
+            <span class="sm">今日 5 条</span>
+            <span class="rt live"><i class="dot"></i>实时 · <a href="#">全部 →</a></span>
+          </div>
+          <div class="stream">
+            <div class="al">
+              <span class="tag h">高风险</span>
+              <span class="b">
+                <span class="t">品名「高密度聚乙烯」低报 42%</span>
+                <span class="r">同期同货价格偏离 · 疑似低报</span>
+              </span>
+              <span class="m"><time>14:32</time><small>待处置</small></span>
+            </div>
+            <div class="al">
+              <span class="tag h">高风险</span>
+              <span class="b">
+                <span class="t">单证 HS**882 品名与舱单不符</span>
+                <span class="r">申报「电机」实载「锂电池」· 疑似夹藏</span>
+              </span>
+              <span class="m"><time>13:55</time><small class="hand">已指派 · 张</small></span>
+            </div>
+            <div class="al">
+              <span class="tag m">中风险</span>
+              <span class="b">
+                <span class="t">同一收货人 3 票连续改单</span>
+                <span class="r">申报节奏异常 · 待补证</span>
+              </span>
+              <span class="m"><time>13:20</time><small>待处置</small></span>
+            </div>
+            <div class="al">
+              <span class="tag m">中风险</span>
+              <span class="b">
+                <span class="t">航线「东南亚—宁波」命中率高于均值</span>
+                <span class="r">同类货集中 · 需抽查</span>
+              </span>
+              <span class="m"><time>11:58</time><small>待处置</small></span>
+            </div>
+            <div class="al">
+              <span class="tag p">待核</span>
+              <span class="b">
+                <span class="t">企业「甬泰物流」首次申报危险品</span>
+                <span class="r">资质待核 · 非异常</span>
+              </span>
+              <span class="m"><time>10:41</time><small>已闭环</small></span>
+            </div>
+          </div>
+          <div class="footline"><span>排序：等级优先 → 时间倒序</span><span>数据口径：布控命中时间</span></div>
+        </article>
+      </section>
+
+      <!-- ═════ 槽 1 第二屏 + 槽 5 入口 ═════ -->
+      <section class="grid row3">
+        <article class="card">
+          <div class="ch"><h2>异常申报类型构成</h2><span class="rt">占 53 票</span></div>
+          <div class="dist">
+            <div class="drow">
+              <div class="dh"><b>价格偏离</b><em>18</em></div>
+              <div class="dd">申报价低于同期同类基准</div>
+              <div class="track"><i style="width:34%;background:var(--risk)"></i></div>
+              <div class="pc">34%</div>
+            </div>
+            <div class="drow">
+              <div class="dh"><b>品名瞒报</b><em>14</em></div>
+              <div class="dd">品名与实载/单证不一致</div>
+              <div class="track"><i style="width:26%;background:var(--data-primary)"></i></div>
+              <div class="pc">26%</div>
+            </div>
+            <div class="drow">
+              <div class="dh"><b>危险品瞒报</b><em>9</em></div>
+              <div class="dd">未申报或低报危险属性</div>
+              <div class="track"><i style="width:17%;background:var(--ink-700)"></i></div>
+              <div class="pc">17%</div>
+            </div>
+            <div class="drow">
+              <div class="dh"><b>单证不符</b><em>12</em></div>
+              <div class="dd">随附单证与舱单冲突</div>
+              <div class="track"><i style="width:23%;background:var(--gold)"></i></div>
+              <div class="pc">23%</div>
+            </div>
+          </div>
+          <div class="tnote">合计 100%（最大余数法取整）· 数据口径：异常判定时间</div>
+        </article>
+
+        <article class="card">
+          <div class="ch"><h2>航线命中分布</h2><span class="rt">按申报量</span></div>
+          <table>
+            <thead><tr><th>航线类别</th><th class="r">申报量</th><th class="r">命中率</th></tr></thead>
+            <tbody>
+              <tr><td>东南亚近洋</td><td class="r num">1,240</td><td class="r"><span class="chip hi">21%</span></td></tr>
+              <tr><td>日韩航线</td><td class="r num">986</td><td class="r"><span class="chip mi">14%</span></td></tr>
+              <tr><td>欧美远洋</td><td class="r num">1,530</td><td class="r"><span class="chip lo">8%</span></td></tr>
+              <tr><td>内贸支线</td><td class="r num">530</td><td class="r"><span class="chip lo">5%</span></td></tr>
+            </tbody>
+          </table>
+          <div class="tnote">命中率 = 该航线命中数 / 该航线申报量 · 数据口径：布控命中时间</div>
+        </article>
+
+        <article class="card">
+          <div class="ch"><h2>线索库</h2><span class="sm">已落库 · 可追溯</span><span class="rt"><a href="#">全部 →</a></span></div>
+          <div class="clue">
+            <div class="k"><b>CL-2026-1128-07</b><span class="pill">战法 · 价格偏离</span><span class="pill">置信度 高</span></div>
+            <div class="n">高密度聚乙烯低报 · 涉及 4 票 / 3 企业</div>
+            <div class="f"><span>PORT v1.0</span><span>2026-11-28 14:32</span><span>负责人：张</span></div>
+          </div>
+          <div class="clue">
+            <div class="k"><b>CL-2026-1128-06</b><span class="pill">战法 · 单证一致性</span><span class="pill">置信度 中</span></div>
+            <div class="n">电机申报夹藏锂电池 · 单证 2 张</div>
+            <div class="f"><span>PORT v1.0</span><span>2026-11-28 13:55</span><span>负责人：—</span></div>
+          </div>
+          <div class="clue">
+            <div class="k"><b>CL-2026-1128-05</b><span class="pill">战法 · 改单节奏</span><span class="pill">置信度 中</span></div>
+            <div class="n">同一收货人 3 票连续改单</div>
+            <div class="f"><span>PORT v1.0</span><span>2026-11-28 13:20</span><span>负责人：—</span></div>
+          </div>
+          <div class="tnote">每条线索带 <code>pack_id + pack_version</code>；图上簇 id 只是本次运行的内部标识。</div>
+        </article>
+      </section>
+
+      <!-- ═════ 空包三态：其余槽位仍然「有形」 ═════ -->
+      <section class="emptyzone" aria-label="空包时的其余槽位">
+        <div class="ezlbl">同一个壳 · 换成空包时（设计稿 §5 的验收形态）</div>
+        <div class="grid slots">
+          <article class="card slot off">
+            <div class="code">Slot 02 · Discover</div>
+            <h3>发现 · 战法</h3>
+            <p>这个行业还没配战法。去 <b>配置后台 → 行业包</b> 加一条。</p>
+            <div class="why">槽位在，原因是<b>缺 <code>tactics</code></b>；⛔ 不是空白页，也不是报错。</div>
+          </article>
+          <article class="card slot off">
+            <div class="code">Slot 04 · Workbench</div>
+            <h3>对象工作台</h3>
+            <p>未配置判定依据 —— 结论只能人工写。</p>
+            <div class="why">右栏仍占位并说明原因；<b>动作行整条不出现</b>（不留灰按钮）。</div>
+            <div class="gone">无 <code>actions</code> ⇒ 此处不渲染「查验 / 重估」等按钮。</div>
+          </article>
+          <article class="card slot off">
+            <div class="code">Slot 03 · View</div>
+            <h3>关系视界</h3>
+            <p>尚未注册对象模型（<code>nodes / edges</code>）。</p>
+            <div class="why">目前用平台默认包（公安口径）—— 顶部会有一条明示，⛔ 不装作是本行业。</div>
+          </article>
+        </div>
+      </section>
+
+      <footer class="proto">
+        <b>这是原型，不是产品。</b>数据全为页内常量，图表为手画 SVG（真实实现必须走服务端
+        <code>utils/chart_spec.build_option()</code>，否则「屏上一张、导出另一张」且两边不报错）。
+        主题尚未落地 <code>agent.css</code>；落之前有两处必须改（本页已按改后的值演示）：
+        <b>①</b> <code>--ink-500</code> 从 <code>#7C8289</code> 压到 <code>#6B7078</code>（3.7:1 → 4.7:1，否则过不了 AA 闸门）；
+        <b>②</b> 金色 <code>#997A35</code> 只做线与面，文字用 <code>#7D6222</code>。
+        与文档的一处体例差异：趋势图<b>拆成上下两格</b>共用 X 轴（文档 #5 仍是双轴）。
+      </footer>
+    </div>
+  </main>
+</div>
+
+<script>
+  // 主题切换：只改根上的 data-theme，两份 token 块各自生效 —— 与仓里 [data-theme="dark"] 同构。
+  const root = document.documentElement
+  const btn = document.getElementById('themeBtn')
+  const txt = document.getElementById('themeTxt')
+  btn.addEventListener('click', () => {
+    const next = root.dataset.theme === 'paper' ? 'paper-dark' : 'paper'
+    root.dataset.theme = next
+    txt.textContent = next === 'paper' ? '暗纸' : '纸'
+  })
+</script>
+</body>
+</html>

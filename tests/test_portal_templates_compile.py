@@ -1608,3 +1608,68 @@ MUTATIONS = [
      "border-color:var(--primary)",
      "tests/test_portal_templates_compile.py::test_字段标注在数据地图里可编辑"),
 ]
+
+
+# ═══════════════════════════════════════════════════════════
+# 表结构面板的「注释」列（2026-11-23）
+# ═══════════════════════════════════════════════════════════
+
+def test_表结构面板的注释列可编辑():
+    """左栏表结构的每列多了「注释」，点一下就地改（⛔ 不用绕到数据源管理→目录）。
+
+    两个口径必须分开：**自定义标注**（`column_annotations` 的 description）优先，
+    没有才回落**库里原生**的 COLUMN_COMMENT —— 混成一个字符串，用户分不出这句子是谁写的。
+
+    变异（未进装置，需补）：① 模板删 `Q.openColNote(row.t,c)` ⇒ 没有编辑入口；
+    ② `colNoteOf` 改成只读 `own`（丢掉原生注释回落）⇒ 库里写了注释反而看不到；
+    ③ `saveColNote` 不传 `enum_values/range/role` ⇒ 改注释顺手清掉枚举（本行最贵的一条）；
+    ④ `loadAnnotations` 403 时抛错 ⇒ 只读用户整列报红；⑤ 保存失败静默 `close` ⇒ 看不出没存上。
+    """
+    src = _read("app.js")
+    schema_store = (_JS_DIR / "stores" / "query-schema.js").read_text(encoding="utf-8")
+
+    # ① 那一列在**表结构行**里（⛔ 不是数据地图弹层 —— 那是另一条路）
+    sidebar_idx = src.index('id="sidebar"')
+    row = src[sidebar_idx:sidebar_idx + 20000]
+    assert 'class="col-note"' in row
+    assert "Q.openColNote(row.t,c)" in row
+    assert "Q.colNoteOf(row.t,c).text" in row
+    # 没权限的角色只能看，点了不弹编辑器
+    assert "App.can('masking_config') && Q.openColNote" in row
+
+    # ② 自定义优先、回落原生；两者分开给（`own` 供分色）
+    assert "Q.colNoteOf = function" in schema_store
+    assert "return { own, db, text: own || db }" in schema_store
+    assert "c.comment" in schema_store
+
+    # ③ 🔴 只改描述，其余三项**原样回传**（接口是整条覆盖语义）
+    assert "enum_values: cur.enum_values || null" in schema_store
+    assert "range: cur.range || null" in schema_store
+    assert "role: cur.role || null" in schema_store
+    assert "'/api/v1/column-annotations'" in schema_store
+
+    # ④ 403 不报错：没标注就空表，面板照常显示原生注释
+    assert "if (!r.ok) { this.annotations = {}; return; }" in schema_store
+
+    # ⑤ 失败留在弹层里（`error`）+ 成功就地回填（⛔ 不整份重拉）
+    assert "e.error = (j && j.detail) ? String(j.detail) : ('HTTP ' + r.status);" in schema_store
+    assert "this.annotations[e.table][e.column] = j.annotation;" in schema_store
+
+    # ⑥ 挂载时要先取标注，否则注释列永远是原生注释
+    assert "Q.loadAnnotations();" in src
+
+    # ⑦ 同一个注释也能在**表数据预览弹层的「列定义」**里改（用户就停在那张表前）。
+    #    表名取 `previewName`（预览数据里没有 `t` 对象），所以这里传的是 `{name:previewName}`。
+    pv = src[src.index('class="modal-box" style="max-width:680px;max-height:85vh'):]
+    pv = pv[:pv.index("样例数据")]
+    assert ">注释</th>" in pv, "「列定义」表头少了注释列"
+    assert "Q.colNoteOf({name:previewName},c).text" in pv
+    assert "Q.colNoteTitle({name:previewName},c)" in pv
+    assert "App.can('masking_config') && Q.openColNote({name:previewName},c)" in pv
+
+    # ⑧ 🔴 编辑器是从预览弹层里开的：两个 `.modal-overlay` 都是 z-index:100，
+    #    编辑器在 DOM 里排在前面 ⇒ 不抬 z-index 就被预览层整个盖住（点了像没反应）。
+    css = (_JS_DIR.parent / "css" / "app.css").read_text(encoding="utf-8")
+    assert 'class="modal-overlay colnote-ov' in src
+    assert ".modal-overlay.colnote-ov" in css
+    assert ".colnote-cell" in css

@@ -11,8 +11,16 @@
       <div><b>计划读取失败</b><br>{{ err }}</div>
       <button class="tk-btn" @click="loadPlans">重试</button>
     </div>
-    <div v-else-if="!plans.length" class="tk-dim">
-      还没有定期计划{{ canPlan ? ' —— 在「模板库」里选一份模板、填好绑定与周期后保存。' : '。' }}
+    <!-- 🆕 2026-11-27（客户侧可用性批 · 报告屏第二轮）：原来只有一行灰字「还没有定期计划。」
+         —— 非管理员进来（本屏「＋ 新建计划」不渲染）就是一个**死胡同**：既没有说明，
+         也没有回去的路。改成共用空态壳 + 一颗「去模板库」，两档受众各说各的那一句。 -->
+    <div v-else-if="!plans.length" class="empty-fill mid">
+      <div class="empty-ico" v-html="Icons.calendar"></div>
+      <div class="eh">还没有定期计划</div>
+      <div class="es">{{ canPlan
+        ? '在「模板库」里选一份模板、填好绑定与周期，点「保存为定期计划」，到点就会自动出一份。'
+        : '定期计划由空间管理员创建。你可以先在「模板库」里填好绑定，点「先试一次」立刻生成一份 —— 只是不会自动重跑。' }}</div>
+      <button class="tk-btn primary sm empty-act" @click="goLibrary">去模板库</button>
     </div>
     <!-- 🆕 R3：计划 = **表格**（一行看完：哪份、什么状态、什么时候再来、发给谁）。
          展开行才放收件人逐个 / 创建者 / 失败原因 / 绑定与视觉 —— 这些是"要处理时"才看的，
@@ -174,7 +182,7 @@ const props = defineProps({
   templates: { type: Array, default: () => [] },
 })
 
-const emit = defineEmits(['retry', 'new', 'toggle-row', 'run', 'toggle', 'edit', 'copy', 'del'])
+const emit = defineEmits(['retry', 'new', 'toggle-row', 'run', 'toggle', 'edit', 'copy', 'del', 'go-lib'])
 
 function templateName(id) { return templateNameOf(props.templates, id) }
 
@@ -228,4 +236,6 @@ function togglePlan(p) { emit('toggle', p) }
 function editPlan(p) { emit('edit', p) }
 function copyPlan(p) { emit('copy', p) }
 function delPlan(p) { emit('del', p) }
+/* 空态那颗按钮：切回「模板库」是**父件的视图状态**（`tab`），子件只转发，⛔ 不自己改。 */
+function goLibrary() { emit('go-lib') }
 </script>

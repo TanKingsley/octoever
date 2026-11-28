@@ -103,6 +103,11 @@ class RunnerContext:
     breaker_enabled: bool = True
     audit_ip: str = ""
     request_id: str = ""
+    #: 🆕 A9：这次运行从哪来（`manual` = 人点的 / `schedule` = 定时计划）。
+    #: 🔴 只进台账，⛔ 不进提示词 —— 模型不需要知道自己是人叫醒的还是闹钟叫醒的。
+    trigger: str = "manual"
+    #: 🆕 A9：定时计划 id（手工运行 = 空串）。台账按它对「这条计划今天跑了几次」。
+    plan_id: str = ""
     #: 提示词版本（E4 灰度）。路由/工具在**每次请求**读配置后填进来；
     #: ⛔ 别在这里默认读 settings —— 单测与恢复路径拿不到租户上下文。
     prompt_version: str = prompt_mod.PROMPT_VERSION

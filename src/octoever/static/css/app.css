@@ -232,6 +232,29 @@ body { font:var(--text-md)/1.6 var(--font); background:var(--bg); color:var(--te
 .col-item .pk { color:var(--warning); font-size:9px; }
 .col-item .pk svg { width:9px !important; height:9px !important; vertical-align:-1px; }
 .col-item .col-type { font-size:9px; color:var(--text-muted); margin-left:auto; font-family:var(--mono); }
+/* 🆕 注释列：自定义标注（own）与库里原生注释**分色**，否则用户分不出哪句是自己写的 */
+.col-item .col-name { flex:0 0 auto; }
+.col-item .col-note { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10px; color:var(--text-muted); padding:0 2px; border-radius:3px; }
+.col-item .col-note.own { color:var(--text-secondary); }
+.col-item .col-note.edit { cursor:text; }
+.col-item .col-note.edit:hover { background:rgba(245,158,11,.1); color:#b45309; text-decoration:underline dotted; }
+/* 注释编辑器（表结构左栏就地改一句话） */
+/* 🔴 会从别的弹层（表数据预览）里打开 ⇒ 必须压在上面：`.modal-overlay` 统一 z-index:100，
+   而这个块的 DOM 位置在预览层之前。 */
+.modal-overlay.colnote-ov { z-index:110; }
+/* 「列定义」表里那一格。自定义标注（own）与库里原生注释分色 —— 同侧栏那一列的口径。 */
+.colnote-cell { display:block; font-size:11px; line-height:1.5; color:var(--text-muted); word-break:break-word; padding:0 3px; border-radius:3px; }
+.colnote-cell.own { color:var(--text-secondary); }
+.colnote-cell.edit { cursor:text; }
+.colnote-cell.edit:hover { background:rgba(245,158,11,.1); color:#b45309; text-decoration:underline dotted; }
+.colnote-box { max-width:520px; }
+.colnote-ref { font-family:var(--mono); font-size:12px; color:var(--text-secondary); margin-left:6px; }
+.colnote-input { width:100%; box-sizing:border-box; resize:vertical; min-height:70px; padding:8px 10px; border:1px solid var(--border); border-radius:var(--r-sm); background:var(--bg); color:var(--text); font-size:13px; line-height:1.6; outline:none; font-family:inherit; }
+.colnote-input:focus { border-color:#f59e0b; box-shadow:0 0 0 2px rgba(245,158,11,.12); }
+.colnote-db { font-size:11px; color:var(--text-dim); margin-top:8px; }
+.colnote-err { margin-top:8px; font-size:12px; color:var(--danger); }
+.colnote-acts { display:flex; align-items:center; gap:8px; margin-top:14px; }
+.colnote-hint { flex:1; font-size:11px; color:var(--text-dim); }
 
 /* ===== Chat ===== */
 /* ⚠️ 这里**刻意没有** `scroll-behavior:smooth`（2026-10-27 删）。它会让**所有**

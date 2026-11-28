@@ -218,10 +218,14 @@
                  @click="selName = t.name" @keydown.enter.prevent="selName = t.name">
               <!-- 🔴 名字格是**两截**：外部行把平台前缀（`mcp__`）单独染灰、去掉粗体，
                    余下仍是原来的粗体等宽 —— 一列名字里"哪一段是平台拼的"一眼可见。
-                   ⚠️ 两截都来自 `t.nm`（`rows` 里算一次），⛔ 别再写一份 `t.name`：
-                   那样外部行会把前缀显示**两遍**（`mcp__mcp__demo__lorem`）。 -->
+                   🆕 2026-11-27（客户侧可用性批）：正文那截换成 `t.dn` = **人话名**（内置工具
+                   查 `TOOL_CN`），查不到就回落 `t.nm.rest`（外部工具全走这条）⇒ 一列里
+                   内置是中文、外部仍是 id，两种本来就该长得不一样。
+                   ⚠️ 前缀截 + `t.dn` 都来自 `rows` 里算好的那份，⛔ 别再写一份 `t.name`：
+                   那样外部行会把前缀显示**两遍**（`mcp__mcp__demo__lorem`）；id 本身留在
+                   `:title="t.name"` 上（悬停看全），右栏标题下面还有一整行。 -->
               <span class="tv-name" :title="t.name"><span
-                  class="tv-name-p" v-if="t.nm.pre">{{ t.nm.pre }}</span>{{ t.nm.rest }}</span>
+                  class="tv-name-p" v-if="t.nm.pre">{{ t.nm.pre }}</span>{{ t.dn }}</span>
               <span class="tv-desc" :title="t.description">{{ t.intro.short }}</span>
               <span class="tv-kind" :class="t.kind.cls">{{ t.kind.label }}</span>
               <!-- 第四格：读写。🔴 显示的是 `short`（56px 装不下「未声明只读性」），
@@ -303,10 +307,13 @@
            用户拍板的是"右栏跟着筛选走" ⇒ 没有结果时这一栏也跟着空，如实说一句。 -->
       <template v-if="shown.length">
         <div class="tv-d-head">
-          <span class="tv-d-name" :title="cur.name">{{ cur.name }}</span>
+          <!-- 🆕 2026-11-27（客户侧可用性批）：标题换成人话，id 退到下一行。
+               ⛔ 表里没有的工具回落显示 id（与 `cnOf` 同一条路），⛔ 不留空。 -->
+          <span class="tv-d-name" :title="cur.name">{{ cnOf(cur.name) || cur.name }}</span>
           <span class="tv-kind" :class="kindOf(cur).cls">{{ kindOf(cur).label }}</span>
           <span class="chip" :class="effect(cur).cls">{{ effect(cur).label }}</span>
         </div>
+        <p v-if="cnOf(cur.name)" class="tv-d-id">{{ cur.name }}</p>
         <!-- 🆕 右栏 = **详细**那一份（用户：「在右侧详情处可以详细点」）：列里省掉的机器头
              在这儿变成一行**来源**（服务 / 远端工具 ·「包名」），正文给**全文**。
              🔴 来源行**带门**：内置工具的说明没有头 ⇒ 那一行整个不渲染，⛔ 不留一条空段
@@ -564,6 +571,47 @@ const params = computed(() => paramRowsOf(cur.value && cur.value.input_schema))
    🔴 被省掉的字**都还有路可看**：列里那格的 `:title` 挂着**整串**原文，右栏给的是
    **全文**正文 —— 这正是用户要的"详情处详细点"。 */
 const INTRO_MAX = 60
+/* 🆕 2026-11-27（客户侧可用性批）：内置工具的**人话名**。
+   🔴 只用于**显示**（右栏标题 / 行的悬停提示），⛔ 不改 `name`、⛔ 不碰入参、
+   ⛔ 不进任何请求体 —— 名字是模型和 MCP 那边认的那个 `sql_query`，一个字都不能动。
+   ⚠️ **没收录的回落显示 id**（`cnOf` 里 `|| ''` 那条路）：外部工具不在表里（它们
+   的名字由服务端拼，人话名只能靠 `description` 正文），新加的内置工具漏收录时
+   也只会退化成今天的样子，⛔ 不会变空、不会报错。
+   放在这里的代价是"加工具要记得加一行"—— 与 CockpitView 的 `CAUSE_LABEL` 同一种
+   取舍：那份表也没人校验，但漏了只影响观感不影响结论。 */
+const TOOL_CN = {
+  sql_query: '查业务数据库',
+  kb_search: '查知识库',
+  kb_list: '列知识库目录',
+  schema_describe: '看有哪些表',
+  schema_preview: '看表的样例数据',
+  schema_reindex: '重建表索引',
+  describe_capabilities: '看已开通的能力',
+  metrics_dictionary: '查指标口径',
+  metric_query: '按指标取数',
+  questions_library: '查历史问答',
+  corpus_examples_list: '查参考问答样例',
+  sources_list: '列采集源',
+  crawl_quota: '查采集配额',
+  crawl_run: '跑一次采集',
+  crawl_run_snapshot: '看某次采集明细',
+  extraction_configs_list: '列提取模板',
+  extraction_run: '跑一次提取',
+  notifications_list: '查通知记录',
+  send_notification: '发通知',
+  file_export: '导出成文件',
+  report_generate: '生成报告',
+  entity_graph: '跑研判图谱',
+  load_skill: '加载技能说明',
+  read_skill_file: '读技能文件',
+  run_python: '跑 Python 代码',
+  run_subagent: '派一个子智能体',
+  run_subagents: '派多个子智能体',
+  dataset_join: '关联两份数据',
+  dataset_filter: '筛选数据',
+  dataset_aggregate: '汇总数据',
+}
+function cnOf(name) { return TOOL_CN[name] || '' }
 /* 🔴 `「包名」` 那半段**可以没有**（`skills[].name` 为空 ⇒ 后端只拼前半段，后端用例
    `_HEAD` 就是这个形状）⇒ 必须写成可选组，⛔ 别拆成两条正则去各match一次。 */
 const EXT_HEAD = /^【外部工具：([^】]+)】(?:「([^」]*)」)?/
@@ -601,10 +649,17 @@ const curIntro = computed(() => introOf(cur.value && cur.value.description))
    · 用户拍板「全平铺，抬头删掉」⇒ 外部行与内置行**完全同形**；
    · 用户拍板「未装配的能力包不留」⇒ 只剩 `app.tools.map(...)` 一条路。
    ⇒ 清单的数据源**只有** `app.tools` 一个（模型视角的清单，这屏的名字就是这么来的）。 */
-const rows = computed(() => app.tools.map(t => ({
-  ...t, key: t.name, kind: kindOf(t), eff: effect(t), intro: introOf(t.description),
-  nm: nameOf(t),
-})))
+const rows = computed(() => app.tools.map(t => {
+  /* 🔴 `nameOf` **只算一次**：名字那两截（前缀 / 余下）与显示名都从这里派生 ——
+     分头各调一次的话，两处迟早按不同口径切，而界面上看不出来。 */
+  const nm = nameOf(t)
+  return {
+    ...t, key: t.name, kind: kindOf(t), eff: effect(t), intro: introOf(t.description),
+    nm,
+    /* 列表格子里那一行字：有中文名就用中文名（`TOOL_CN`），没有就回落余下那截 id。 */
+    dn: cnOf(t.name) || nm.rest,
+  }
+}))
 
 /* ── 筛选 + 汇总（用户 2026-09-29：「列表需要添加筛选栏，以及汇总数展示」）──────────
 
@@ -631,7 +686,10 @@ function matchRow(r, q, k, e) {
      而那一格正是列表上唯一的散文（⛔ 只搜名字会让他搜不到自己刚看见过的东西）。 */
   const w = String(q || '').trim().toLowerCase()
   if (!w) return true
-  return `${r.name} ${r.description || ''}`.toLowerCase().includes(w)
+  /* 🆕 2026-11-27：也搜**列表上显示的那个词**（`r.dn`）—— 格子写「查知识库」而用户照着
+     屏幕上那四个字敲，搜不到才是最费解的。`|| ''` 是给 `new Function` 那批只带
+     `name` / `description` 的夹具留的路（否则会拼进字符串 "undefined"）。 */
+  return `${r.name} ${r.dn || ''} ${r.description || ''}`.toLowerCase().includes(w)
 }
 /* 两张选项表都**从 `KIND` / `SE` 派生**，⛔ 不写第二份「内置 / 外部」「只读 / 可写 / 未声明」
    字面量：本屏已经各有一处定义，第三份就是"列里说的和筛选说的不是同一件事"的入口。

@@ -1,0 +1,119 @@
+/* ============================================================
+   行业入口页 + 壳内「切换行业」
+   · 只用 framework.css 的 token —— 亮/暗主题都跟着走（⛔ 规则体里写裸色值）
+   · 与 framework.css 分开：那份要能跟设计源码逐字对比，入口页是本壳自己的
+   ============================================================ */
+
+body.inv-launcher,
+body.inv-standalone { background: var(--bg); }
+
+body.inv-launcher .app,
+body.inv-standalone .app { display: none; }
+
+#invStandalone { min-height: 100vh; }
+
+.inv-wrap { max-width: 1120px; margin: 0 auto; padding: 28px 28px 56px; }
+.inv-wrap--narrow { max-width: 780px; }
+
+.inv-hd {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding-bottom: 20px; border-bottom: 1px solid var(--line);
+}
+.inv-brand { display: flex; align-items: center; gap: 12px; }
+.inv-mark {
+  width: 38px; height: 38px; border-radius: 10px;
+  background: var(--accent-soft); color: var(--accent);
+  display: grid; place-items: center; font-weight: 700; font-size: 18px;
+}
+/* ⚠️ 选择器必须限定在 .inv-brand-text 里：`.inv-brand span` 会把 `.inv-mark`
+   （也是 span）一起按 10.5px/ink-3 画掉 —— 徽标变成一颗看不出字的灰点。 */
+.inv-brand-text strong { display: block; font-size: 15px; color: var(--ink); letter-spacing: .02em; }
+.inv-brand-text span {
+  display: block; font-size: 10.5px; letter-spacing: .16em;
+  color: var(--ink-3); margin-top: 3px;
+}
+.inv-back {
+  color: var(--ink-2); text-decoration: none; font-size: 13px;
+  padding: 8px 12px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--panel); white-space: nowrap;
+  transition: color .15s ease, border-color .15s ease, background .15s ease;
+}
+.inv-back:hover {
+  border-color: var(--accent); color: var(--accent); background: var(--accent-soft);
+}
+
+.inv-main { padding-top: 44px; }
+.inv-main h1 { font-size: 30px; letter-spacing: .01em; color: var(--ink); margin: 0 0 10px; font-weight: 700; }
+.inv-sub { margin: 0 0 28px; max-width: 720px; color: var(--ink-2); font-size: 14px; line-height: 1.8; }
+
+.inv-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.inv-card {
+  display: flex; flex-direction: column; gap: 10px; min-height: 252px;
+  padding: 20px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel); box-shadow: var(--shadow);
+  transition: transform .15s ease, border-color .15s ease;
+}
+.inv-card-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.inv-ico { font-size: 22px; line-height: 1; }
+.inv-badge {
+  font-size: 11.5px; padding: 3px 9px; border-radius: 999px;
+  background: var(--surface-2); color: var(--ink-3); white-space: nowrap;
+}
+.inv-badge.is-ok { background: var(--tag-green-bg); color: var(--green); }
+.inv-badge.is-wait { background: var(--tag-amber-bg); color: var(--amber); }
+.inv-badge.is-muted { background: var(--surface-2); color: var(--ink-3); }
+
+.inv-card h2 { margin: 4px 0 0; font-size: 20px; color: var(--ink); font-weight: 700; }
+.inv-card h2 small {
+  font-size: 10.5px; letter-spacing: .14em; color: var(--ink-3);
+  font-weight: 600; margin-left: 6px;
+}
+.inv-tagline { margin: 0; color: var(--ink-2); font-size: 13px; }
+.inv-note { margin: 0; color: var(--ink-3); font-size: 12px; line-height: 1.7; flex: 1; }
+.inv-go {
+  margin-top: auto; padding-top: 12px; border-top: 1px solid var(--rule-soft);
+  font-size: 12.5px; color: var(--ink-3);
+}
+.inv-card.is-live { border-color: var(--accent); }
+.inv-card.is-live:hover { transform: translateY(-2px); }
+.inv-card.is-muted,
+.inv-card.is-wait { opacity: .78; }
+
+.inv-enter {
+  display: inline-block; padding: 9px 14px; border-radius: 8px;
+  background: var(--accent); color: var(--on-accent);
+  text-decoration: none; font-weight: 700; font-size: 13px;
+}
+.inv-enter:hover { background: var(--accent-deep); }
+
+.inv-space { margin-top: 26px; color: var(--ink-2); font-size: 12.5px; line-height: 1.8; }
+.inv-dim { color: var(--ink-3); font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
+.inv-login { color: var(--accent); font-weight: 700; text-decoration: none; }
+.inv-actions { margin-top: 22px; }
+
+/* 壳顶栏的「返回工作台」—— 行业入口的回路，别让人只能改地址栏。
+   2026-11-29 用户：「返回工作台这个按钮能不能美化下」⇒ 药丸 + 左箭头 SVG，
+   悬停淡 accent 底、箭头往左顶一下。全走 token ⇒ 暗色 / 三套配色自动跟，
+   ⛔ 规则体里别写裸色值（M5 钉着）。 */
+.industry-switch {
+  display: inline-flex; align-items: center; gap: 6px;
+  color: var(--ink-2); text-decoration: none; font-size: 12.5px;
+  padding: 6px 13px 6px 11px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--panel); white-space: nowrap;
+  transition: color .15s ease, border-color .15s ease, background .15s ease;
+}
+.industry-switch svg {
+  display: block; opacity: .7;
+  transition: transform .15s ease, opacity .15s ease;
+}
+.industry-switch:hover {
+  color: var(--accent); border-color: var(--accent); background: var(--accent-soft);
+}
+.industry-switch:hover svg { opacity: 1; transform: translateX(-2px); }
+
+@media (max-width: 980px) {
+  .inv-grid { grid-template-columns: 1fr; }
+  .inv-main h1 { font-size: 24px; }
+  .inv-wrap { padding: 20px 16px 40px; }
+  .inv-card { min-height: 0; }
+}

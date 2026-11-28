@@ -56,6 +56,85 @@
     this._schemaNoticeTimer = setTimeout(() => { this.schemaNotice = ''; }, 3000);
   };
 
+  // ── 字段注释（表结构面板那一列）──────────────────────────────────────
+  // 读的是**字段标注**（P0-4）：`{table: {column: {description, enum_values, range, role}}}`。
+  // 🔴 403（角色没有 `masking_config`）⇒ 当成「没有标注」，⛔ 不弹错：这一列对只读用户
+  //    应该照常显示库里原生的 COLUMN_COMMENT，而不是变成一片红。
+  Q.loadAnnotations = async function() {
+    try {
+      const r = await fetch('/api/v1/column-annotations');
+      if (!r.ok) { this.annotations = {}; return; }
+      const j = await r.json();
+      this.annotations = (j && typeof j === 'object' && !Array.isArray(j)) ? j : {};
+    } catch (e) { this.annotations = {}; }
+  };
+
+  Q._annOf = function(table, column) {
+    const t = this.annotations[table] || {};
+    return t[column] || null;
+  };
+
+  // 注释的展示值：**自定义标注优先**，回落库里原生注释；两样都没有 ⇒ 空串（模板画「—」）。
+  // ⚠️ 「有没有自定义」要单独给（`own`），界面靠它分色 —— 把两者混成一个字符串，
+  //    用户就分不出「这句是我写的」还是「这句是数据库里本来就有的」。
+  Q.colNoteOf = function(t, c) {
+    const a = this._annOf(t && t.name, c && c.name);
+    const own = (a && a.description) ? String(a.description) : '';
+    const db = (c && c.comment) ? String(c.comment) : '';
+    return { own, db, text: own || db };
+  };
+
+  Q.colNoteTitle = function(t, c) {
+    const n = this.colNoteOf(t, c);
+    if (n.own) return '自定义注释：' + n.own + (n.db ? '（库里：' + n.db + '）' : '');
+    if (n.db) return '点击编辑（当前是库里的注释：' + n.db + '）';
+    return '点击添加注释';
+  };
+
+  Q.openColNote = function(t, c) {
+    const n = this.colNoteOf(t, c);
+    // 草稿从**自定义**那句起（没有就用库里的），用户可以照着改
+    this.colNoteEdit = { table: t.name, column: c.name, draft: n.own || n.db || '', db: n.db, saving: false, error: '' };
+  };
+
+  Q.closeColNote = function() { this.colNoteEdit = null; };
+
+  Q.saveColNote = async function() {
+    const e = this.colNoteEdit;
+    if (!e || e.saving) return;
+    e.saving = true; e.error = '';
+    const cur = this._annOf(e.table, e.column) || {};
+    // 🔴 只改 description，**其余三项原样回传**：接口是「整条标注覆盖」语义，
+    //    不回传等于把枚举/值域/角色一起清掉（用户不会想到「改个注释把枚举删了」）。
+    //    三项全空时接口按「清除」处理 ⇒ 清空描述=回到库里注释，这正是期望行为。
+    try {
+      const r = await fetch('/api/v1/column-annotations', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          table: e.table, column: e.column,
+          description: (e.draft || '').trim() || null,
+          enum_values: cur.enum_values || null,
+          range: cur.range || null,
+          role: cur.role || null,
+        }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        // 保存失败**留在弹层里**（写清楚原因）——静默关闭 = 看起来保存成功了
+        e.error = (j && j.detail) ? String(j.detail) : ('HTTP ' + r.status);
+        e.saving = false;
+        return;
+      }
+      if (!this.annotations[e.table]) this.annotations[e.table] = {};
+      if (j && j.annotation) this.annotations[e.table][e.column] = j.annotation;
+      else delete this.annotations[e.table][e.column];
+      this.colNoteEdit = null;
+    } catch (err) {
+      e.error = '网络错误：' + ((err && err.message) ? err.message : err);
+      e.saving = false;
+    }
+  };
+
   Q.reindexSchema = async function() {
     this.schemaLoading = true;
     try {

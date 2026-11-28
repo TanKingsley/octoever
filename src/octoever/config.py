@@ -1067,6 +1067,12 @@ class Settings(BaseSettings):
     entity_graph_run_keep_sql: bool = False
     # 保留天数；0 = 不清理（历史是 feature）。写入时顺手清本租户过期行。
     entity_graph_run_retention_days: int = 30
+    # 🆕 2026-11-29 研判预警流：`inv_alerts` / `inv_alert_hits` 的保留天数
+    # （0 = 不清理）。写入时顺手清本租户过期行 —— 与台账同一手法，不需要后台任务。
+    entity_graph_alert_retention_days: int = 90
+    entity_graph_alert_hit_retention_days: int = 30
+    # 🆕 数据源探测流水 `inv_ds_probes` 的保留天数（0 = 不清理）。
+    entity_graph_ds_probe_retention_days: int = 7
     upload_max_batch: int = 20          # 知识库上传单批最大文件数（文件/文件夹模式共用，.env UPLOAD_MAX_BATCH）
     sse_rows_cap: int = 500             # SSE 流式响应行数截断
     extraction_raw_response_limit: int = 5000  # 智能提取结果保存的模型原始输出最大字符数；空或 0 = 不截断（.env EXTRACTION_RAW_RESPONSE_LIMIT）

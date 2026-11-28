@@ -236,3 +236,80 @@ def test_endpoint_cache_key_includes_identity(monkeypatch):
     client_a.get(URL)          # 第二次命中缓存
     client_b.get(URL)          # 换人 ⇒ 必须重新取数
     assert len(calls) == 2
+
+
+# ── 第二种口径：source=case（案发地址，研判总览用） ──────────────────
+#
+# 🔴 这不是"同一张图的另一个参数"，是**另一列、另一个问题**：
+#    victim = 受害人住哪（case_victim.address）；case = 案子发生在哪（case_info.crime_address）。
+#    两者口径不同，⛔ 不能互相解释；默认值必须是 victim（大屏那条老调用逐字不变）。
+
+
+def test_case_source_builds_sql_on_case_table():
+    spec = victim_geo.SOURCES["case"]
+    sql = victim_geo.build_sql(
+        ["西湖区"], table=spec["table"], region_col=spec["region"],
+        amount_col=spec["amount"], delete_col=spec["delete"], time_col=spec["time"])
+    assert "FROM case_info" in sql
+    assert "crime_address LIKE '%西湖区%'" in sql
+    assert "SUM(total_loss_money)" in sql
+    assert "delete_mark" in sql
+
+
+def test_default_source_still_victim_untouched():
+    """不带 source 的老调用（大屏）必须**逐字**还是原来那条 SQL。"""
+    sql = victim_geo.build_sql(["西湖区"])
+    assert "FROM case_victim" in sql and "address LIKE" in sql, sql
+    assert "loss_money" in sql
+
+
+def test_unknown_source_is_400():
+    """未知 source ⇒ 400。表列名会被拼进 SQL ⇒ ⛔ 绝不接受自由传参。"""
+    from octoever.main import app
+    from fastapi.testclient import TestClient
+
+    r = _client("user", "vg_badsrc").get(URL + "?source=nope")
+    assert r.status_code == 400, r.text
+    assert "source" in r.json()["detail"]
+
+
+def test_case_source_endpoint_uses_case_spec(monkeypatch):
+    calls = _patch(monkeypatch)
+    body = _client("user", "vg_case_src").get(URL + "?source=case").json()
+    assert body["status"] == "ok"
+    assert body["source"]["region"] == "crime_address"
+    assert body["source"]["label"] == "案发地址"
+    assert "FROM case_info" in calls[0], calls[0]
+
+
+def test_cache_key_includes_source(monkeypatch):
+    """🔴 缓存键漏了 source ⇒ 案发地那张图会拿到受害人那张图的数字，且**不报错**。"""
+    calls = _patch(monkeypatch)
+    client = _client("user", "vg_src_key")
+    client.get(URL + "?source=case")
+    client.get(URL)              # 换口径 ⇒ 必须重新取数
+    assert len(calls) == 2, calls
+
+
+MUTATIONS = [
+    ("VG1 案发地口径读成了受害人那一列（两列混用，数字全错但不报错）",
+     "src/octoever/utils/victim_geo.py",
+     '"case": {"table": CASE_TABLE, "region": CASE_REGION_COL,',
+     '"case": {"table": CASE_TABLE, "region": DEFAULT_REGION_COL,',
+     "tests/test_victim_geo.py::test_case_source_builds_sql_on_case_table"),
+
+    ("VG2 未知 source 不再 400（表列名被拼进 SQL 的注入面）",
+     "src/octoever/api/routes_crud_stats.py",
+     "    spec = victim_geo.SOURCES.get(source)\n"
+     "    if spec is None:\n"
+     "        raise HTTPException(status_code=400,\n"
+     """                            detail=f"未知的 source：{source}（只认 {'/'.join(sorted(victim_geo.SOURCES))}）")\n""",
+     "    spec = victim_geo.SOURCES.get(source) or victim_geo.SOURCES[\"victim\"]\n",
+     "tests/test_victim_geo.py::test_unknown_source_is_400"),
+
+    ("VG3 缓存键漏了 source（两种口径互相串数）",
+     "src/octoever/api/routes_crud_stats.py",
+     "    cache_key = (tenant_id, username, role, city, days, source)  # 🔴 含 source，见 docstring",
+     "    cache_key = (tenant_id, username, role, city, days)",
+     "tests/test_victim_geo.py::test_cache_key_includes_source"),
+]

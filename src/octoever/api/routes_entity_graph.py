@@ -28,7 +28,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from ..entity_graph import doctor, evidence, resolve, session
+from ..entity_graph import doctor, evidence, resolve, session, vocab
 from ..entity_graph.runner import RunnerContext
 from ..entity_graph.serde import json_default
 from ..utils.module_gate import require_module
@@ -141,6 +141,55 @@ async def entity_graph_query(req: EntityGraphRequest, request: Request):
             await agen.aclose()
 
     return sse_response(event_stream())
+
+
+@router.get("/legend", dependencies=_GATE)
+def entity_graph_legend(request: Request):
+    """起始实体类型 / 关系 kind 的图例（**开屏就要有**）。
+
+    🔴 图例的唯一真值仍是 `vocab.legend()`；这里只是让它**不必等一次运行** ——
+    早先只有 `query_started` 带图例，于是「起始实体」的类型下拉在第一次跑完之前
+    是空的（界面写着"可空"，实际是"没有可选项"），且 ⛔ 不报错。
+    与 `query` 同一口径：先按**本空间生效的领域包**切词表，再取；⛔ 各取各的。
+    """
+    tenant_id = get_tenant(request)
+    token = vocab.set_pack(session.pack_for(tenant_id))
+    try:
+        return vocab.legend()
+    finally:
+        vocab.reset_pack(token)
+
+
+@router.get("/pack", dependencies=_GATE)
+def entity_graph_pack(request: Request):
+    """本空间**生效的领域包**（id / 名称 / 版本 / 节点数 / 关系数）。
+
+    🔴 为什么单开一个端点：前端（`static/investigation-dist/packs/police/manifest.js`）
+    按**写死**的行业标签渲染，后端按 `Tenant.config["entity_graph"]["pack"]` 解析领域包。
+    两边对不上时，界面写着公安、图例/归一/标签按另一个包走，**两边都不报错**
+    （`docs/police-wiring-map.md` §4 的验收项 3）。壳开屏读这条，把服务端真值显示出来；
+    不一致就红条说明，⛔ 不静默按前端的标签继续。
+
+    ⚠️ `requested_id` 与 `pack.pack_id` **可能不同**：租户配了一个不存在的包 id 时，
+    `resolve_pack_id` 只 warning 然后回落默认包（这是对的，不该因元库抖动换口径）。
+    但界面必须把"你配的那个没生效"说出来 —— 两边都显示默认包，人就以为配置生效了。
+
+    ⚠️ 与 `/bindings` 分工：那条要连数据源读 schema（重、可 unknown）；这条只读包配置（轻），
+    侧栏页脚每次开屏都能拿。
+    """
+    from ..entity_graph.domain_pack import resolve_pack_id, tenant_pack_override
+
+    tenant_id = get_tenant(request)
+    pack = session.pack_for(tenant_id)
+    return {
+        "pack": {"pack_id": pack.pack_id, "label": pack.label, "version": pack.version,
+                 "nodes": len(pack.nodes), "edges": len(pack.edges)},
+        "requested_id": resolve_pack_id(tenant_id),
+        # 🆕 库里**显式**配的行业（没配 = `""`）。研判入口用它在「管理员选过行业」
+        # 时**直接进壳**；只看 `requested_id` 分不出「没配」与「显式配成默认包」，
+        # 猜错的方向是让从没选过行业的空间永远进不了选择页。
+        "configured": tenant_pack_override(tenant_id),
+    }
 
 
 @router.get("/bindings", dependencies=_GATE)
