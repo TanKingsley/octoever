@@ -23,6 +23,7 @@ E8 的口径不落库。这张表只回答「人看过这个簇，说了什么�
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import uuid
@@ -44,6 +45,9 @@ DECISIONS = ("confirmed", "excluded")
 #: `cluster.py::_cluster_id` 的固定形状：`cluster:` + sha1 前 8 位。
 _CLUSTER_RE = re.compile(r"^cluster:[0-9a-f]{8}$")
 
+#: 簇成员上限（S6 回测按全连接展开成对 ⇒ 上限也是成本闸：500 成员 = 12 万对）。
+MAX_MEMBERS = 500
+
 
 def _session():
     from ..models.base import get_meta_session
@@ -59,20 +63,61 @@ def _clean_cluster_id(cluster_id: str) -> str:
     return cid
 
 
+def _clean_members(members: list | None) -> list[str] | None:
+    """簇成员（案件 id）→ 去重后的字符串列表。`None` = 调用方没给（保留旧值）。
+
+    🔴 **只校验形状**：服务端手里没有图，验不了成员真伪（取舍见模块注释）。
+    但形状坏了仍当场 400 —— S6 回测下游会把乱数据当成标注对，
+    静默存进去等于给未来的调参一个假真值。
+    """
+    if members is None:
+        return None
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in members:
+        if isinstance(m, bool) or not isinstance(m, (str, int)):
+            # ⚠️ 刻意是 `ValueError`（同 `session.normalize_seeds`）：路由只把
+            # `ValueError` 翻成 400，换异常类型会让一次坏入参变成 500。
+            raise ValueError(  # noqa: TRY004
+                "members 只收案件 id（字符串 / 整数）")
+        key = str(m).strip()
+        if not key:
+            raise ValueError("members 里有空 id")
+        if key in seen:
+            raise ValueError(f"members 里案件 id 重复：{key}")
+        seen.add(key)
+        out.append(key)
+    if len(out) > MAX_MEMBERS:
+        raise ValueError(f"members 超过 {MAX_MEMBERS} 个（簇不可能这么大）")
+    if out and len(out) < 2:
+        raise ValueError("members 至少 2 个（一个成员不构成簇）")
+    return out
+
+
 def _row_dict(row) -> dict:
+    try:
+        members = json.loads(row.members) if getattr(row, "members", "") else []
+    except (TypeError, ValueError):
+        members = []
     return {
         "cluster_id": row.cluster_id,
         "decision": row.decision,
         "username": row.username or "",
         "note": row.note or "",
+        #: 老行（加列之前）没有成员 ⇒ `[]` = 没记，⛔ 当"这簇没有成员"。
+        "members": members if isinstance(members, list) else [],
         "created_at": row.created_at.isoformat() if row.created_at else "",
         "updated_at": row.updated_at.isoformat() if row.updated_at else "",
     }
 
 
 def decide(tenant_id: str, username: str, *, cluster_id: str,
-           decision: str, note: str = "") -> dict:
-    """写入一次判断（同簇覆盖）。非法输入 ⇒ `ValueError`（路由转 400）。"""
+           decision: str, note: str = "", members: list | None = None) -> dict:
+    """写入一次判断（同簇覆盖）。非法输入 ⇒ `ValueError`（路由转 400）。
+
+    `members` = 该簇的成员案件 id（S6 回测用）；`None` ⇒ 保留库里已有的那份，
+    ⛔ 用一次没带成员的重判把之前记下的成员抹掉（旧前端就不发这个字段）。
+    """
     from ..models.utilities import EntityGraphClusterDecision
 
     tenant_id = str(tenant_id or "").strip()
@@ -82,6 +127,7 @@ def decide(tenant_id: str, username: str, *, cluster_id: str,
     dec = str(decision or "").strip()
     if dec not in DECISIONS:
         raise ValueError("decision 只有 confirmed / excluded（转待核走 DELETE）")
+    clean_members = _clean_members(members)
     now = datetime.now()  # noqa: DTZ005
     s = _session()
     try:
@@ -97,6 +143,8 @@ def decide(tenant_id: str, username: str, *, cluster_id: str,
         row.decision = dec
         row.username = str(username or "")[:64]
         row.note = str(note or "")[:255]
+        if clean_members is not None:
+            row.members = json.dumps(clean_members, ensure_ascii=False)
         row.updated_at = now
         s.commit()
         return _row_dict(row)

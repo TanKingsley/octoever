@@ -97,6 +97,14 @@ def test_manifest_footer_is_real_health_placeholder():
     src = MANIFEST.read_text(encoding="utf-8")
     assert 'id="srcHealth"' in src, "页脚没有数据源心跳占位（live.js 无处可写）"
     assert 'id="sideUser"' in src, "页脚用户块没有 id（/auth/me 填不进去）"
+    assert src.index('id="sideUser"') < src.index('id="srcHealth"'), (
+        "账号块没有排在状态行前面（2026-11-29 用户：「信息这么多」）")
+    assert 'id="packIdentity"' not in src, "领域包名/版本号又回到页脚"
+    live = _code(LIVE)
+    assert 'id="packIdentity"' not in live, "领域包身份又从 JS 写进侧栏"
+    assert 'short = "数据源 " + s.online + "/" + s.probed' in live, (
+        "页脚又糊回整句 —— 短标签在前、全句进 `title`")
+    assert "line.title = txt;" in live, "完整口径没落到 title"
     code = _code(MANIFEST)
     assert "5/6" not in code and "在线</" not in code, (
         "页脚又写死了「数据源 5/6 在线」—— 那是编的，必须由心跳填")
@@ -113,7 +121,22 @@ def test_manifest_pack_id_matches_backend():
         f"PACK.pack.id={m.group(1)} 不是后端已注册的领域包")
 
 
+def test_nav_uses_the_merged_graph_name():
+    """2026-11-29 公安包「研判工作台」并入「研判图谱」；本包只有一屏图谱，
+    显示名同步 —— ⛔ 再出现「研判工作台」就是两个入口名指同一件事。
+    （id 仍是 workbench：LOADERS/测试按它接线，只有显示名变了。）"""
+    man = _code(MANIFEST)
+    assert 'label: "研判图谱"' in man
+    assert 'label: "研判工作台"' not in man
+
+
 MUTATIONS = [
+    ("F9 导航又挂回「研判工作台」（公安包已并入图谱）",
+     "src/octoever/static/investigation-dist/packs/finance/manifest.js",
+     '{ id: "workbench", icon: "⛁", label: "研判图谱" },',
+     '{ id: "workbench", icon: "⛁", label: "研判工作台" },',
+     "tests/test_finance_pack_live.py::test_nav_uses_the_merged_graph_name"),
+
     ("F1 报告库不再接管（退回演示报告）",
      "src/octoever/static/investigation-dist/packs/finance/live.js",
      "    reports: loadReports,\n",
@@ -122,7 +145,7 @@ MUTATIONS = [
 
     ("F2 页脚又写死「数据源 5/6 在线」",
      "src/octoever/static/investigation-dist/packs/finance/manifest.js",
-     '<div class="src-status" id="srcHealth"><span class="dot" style="background:var(--dot-idle)"></span> 数据源健康：读取中…</div>',
+     '<div class="src-status" id="srcHealth" title="数据源健康：读取中…"><span class="dot" style="background:var(--dot-idle)"></span> 数据源读取中…</div>',
      '<div class="src-status"><span class="dot dot-ok"></span> 数据源 5/6 在线</div>',
      "tests/test_finance_pack_live.py::test_manifest_footer_is_real_health_placeholder"),
 
@@ -149,4 +172,17 @@ MUTATIONS = [
      'pack: { id: "finance", version: "1.1.0" },',
      'pack: { id: "finance-v2", version: "1.1.0" },',
      "tests/test_finance_pack_live.py::test_manifest_pack_id_matches_backend"),
+
+    ("F8 领域包名/版本号又回到页脚（2026-11-29 用户：「这个没必要的，删掉吧」）",
+     "src/octoever/static/investigation-dist/packs/finance/manifest.js",
+     '    <div class="user" id="sideUser"><div class="avatar">?</div>',
+     '    <div class="src-status" id="packIdentity">金融 · v1.1.0</div>\n'
+     '    <div class="user" id="sideUser"><div class="avatar">?</div>',
+     "tests/test_finance_pack_live.py::test_manifest_footer_is_real_health_placeholder"),
+
+    ("F7 页脚把数据源整句糊回来（短标签变长句）",
+     "src/octoever/static/investigation-dist/packs/finance/live.js",
+     'short = "数据源 " + s.online + "/" + s.probed;',
+     'short = "数据源健康：在线 " + s.online + " / 已探测 " + s.probed;',
+     "tests/test_finance_pack_live.py::test_manifest_footer_is_real_health_placeholder"),
 ]

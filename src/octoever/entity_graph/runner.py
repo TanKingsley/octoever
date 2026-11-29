@@ -58,8 +58,9 @@ FINISH_KEYS = frozenset({"finished", "summary"})
 PARALLEL_HARD_CAP = 3
 
 #: 单次请求的时间预算。跳数/步数已经各自有闸，这一条兜的是「模型很慢」——
-#: 20 步 × 每步 ~5s 生成 + ~1s SQL ≈ 2 分钟；180s 留一点余量给最后一步。
-DEFAULT_TIME_BUDGET = 180.0
+#: 30 步 × 每步 ~5s 生成 + ~1s SQL ≈ 3 分钟；240s 留一点余量给最后一步。
+#: 🆕 2026-11-29 步数上限 20→30 时同步（180s 会在第 30 步前先报「时间预算用尽」）。
+DEFAULT_TIME_BUDGET = 240.0
 
 #: 抽屉里展示的前 N 行（⛔ 不是全量：全量在图里，这里只是让用户能核对）。
 _MAX_DRAWER_ROWS = 20
@@ -87,6 +88,10 @@ class RunnerContext:
     seeds: list[dict] = field(default_factory=list)
     depth: int = 2
     steps: int = 8
+    #: 提问时选的时间范围（`YYYY-MM-DD`，空 = 不限）。只进提示词与 `query_started`
+    #: 回显；⛔ 不在这里替模型补 SQL 条件 —— 哪张表有时间列由模型按表结构判断。
+    time_from: str = ""
+    time_to: str = ""
     #: 条件研判：聚合后最多展开几个对象（只进提示词，⛔ 不截断聚合统计）。
     top_k: int = 10
     #: 自定义关系上限（标准关系不占这个额度）。
@@ -365,6 +370,9 @@ async def run_entity_graph(ctx: RunnerContext) -> AsyncIterator[dict]:
     yield _ev("query_started", {
         "request_id": ctx.request_id,
         "depth": depth_left, "steps": steps_left,
+        # 提问时选的时间范围（空 = 不限）：界面按**真正生效的**这份高亮，
+        # ⛔ 不回读输入框 —— 回读会让「框里改了但没重跑」的旧图按新框变暗。
+        "time_from": ctx.time_from, "time_to": ctx.time_to,
         "scope": scope,
         # 🔴 图例（节点类型 / 边 kind）由**后端词表**下发，⛔ 前端别抄第二份清单：
         #    抄了之后加一条 kind，界面图例永远少一行而**没有任何报错**。
@@ -391,6 +399,7 @@ async def run_entity_graph(ctx: RunnerContext) -> AsyncIterator[dict]:
             schema=ctx.schema, seeds=ctx.seeds, depth=depth_left,
             steps=steps_left, dialect=ctx.dialect or "", top_k=ctx.top_k,
             relations=ctx.relations, max_parallel=max_parallel,
+            time_from=ctx.time_from, time_to=ctx.time_to,
             version=ctx.prompt_version)),
         HumanMessage(content=prompt_mod.initial_message(question=ctx.question)),
     ]

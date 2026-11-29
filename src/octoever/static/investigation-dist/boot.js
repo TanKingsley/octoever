@@ -14,9 +14,9 @@
    🔴 **`FW.init` 之后必须调 `window.__INV_AFTER_INIT__`**。开屏那几次取数
       （数据源、领域包核对、账号）都挂在它上面；init 会重写 `sidebarFoot.innerHTML
       = PACK.foot`，init 之前写进去的任何页脚节点都会被抹掉，**零报错**。
-      （2026-11-29 公安包页脚只剩账号块与一行数据源短标签 `#srcHealth`；
-      领域包那行 `#packIdentity` 已删，finance / port 两个落点都仍在 ——
-      同一条时序约束对它们照旧成立。）
+      （2026-11-29 三个 live 包的页脚统一为「账号块 + 一行数据源短标签
+      `#srcHealth`」；领域包那行 `#packIdentity` 三个包都已删除，错配改由
+      内容区顶端红条 `#packMismatch` 承担。init 覆盖页脚的时序约束不变。）
    🔴 **只有 `live: true` 的包能加载**。finance / port 的 `data.js` 还是原型示例
       数字 —— 加载出来就等于把编造数据端上屏（见 packs/registry.js）。
 

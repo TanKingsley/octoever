@@ -28,7 +28,7 @@ from typing import Any
 
 from .graph import ResultGraph
 
-__all__ = ["find", "IDENTITY_TYPES", "ATTACH_KINDS", "MAX_CLUSTERS"]
+__all__ = ["ATTACH_KINDS", "IDENTITY_TYPES", "MAX_CLUSTERS", "cluster_id", "find"]
 
 
 #: 桥节点的类型（身份实体）。
@@ -65,9 +65,17 @@ def _cases_of(node_id: str, nodes: dict[str, dict],
     return out
 
 
-def _cluster_id(node_ids: set[str]) -> str:
+def cluster_id(node_ids: set[str] | list[str] | tuple[str, ...]) -> str:
+    """稳定簇 id：`sha1(排序后的成员 id)[:8]`。
+
+    成员增减 ⇒ 另一个簇。现有决策表只认这个形状，S2 的 `feature_similar` 簇
+    必须逐字复用（⛔ 另起一套 id 规则）。
+    """
     digest = hashlib.sha1("|".join(sorted(node_ids)).encode()).hexdigest()[:8]
     return f"cluster:{digest}"
+
+
+_cluster_id = cluster_id
 
 
 class _UF:

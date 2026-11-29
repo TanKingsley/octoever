@@ -23,7 +23,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 #: 规则类型在这里只做**声明**用：`labels.py` 顶层不 import 本模块 ⇒ 不会成环。
@@ -40,6 +40,7 @@ __all__ = [
     "MergeRule",
     "MergeSource",
     "NodeType",
+    "SimilaritySpec",
     "get_pack",
     "merge_pack",
     "pack_ids",
@@ -128,6 +129,74 @@ class EdgeKind:
         return f"{self.key}（{self.label}）：{src} {arrow} {tgt}{attr}"
 
 
+# ---------------------------------------------------------------- 相似度口径
+
+
+@dataclass(frozen=True)
+class SimilaritySpec:
+    """串并案**传统基线**的维度权重与聚类阈值（S2）。
+
+    🔴 权重是**平台口径**，不是租户可改的滑块；租户只能开/关这条能力。
+    这里只声明参数，打分与聚类在 `similarity.py` / `dbscan.py`，⛔ 不反向依赖本模块。
+    """
+
+    #: 口径版本。`v1` = 传统四维基线（**历史快照逐字节兼容**）。
+    #: 🔴 加维或改权重口径 ⇒ 必须升版本，否则 `latest_similarity` 会把两份不同口径的
+    #: 结果当同一件事画出来（界面只看到「簇变了」，看不到「口径变了」）。
+    version: str = "v1"
+    #: 本 spec 参与打分的维度。缺省四维；加维时在这里声明，`weights` 必须同键集。
+    #: ⚠️ 维度名必须与 `similarity.py` 的打分函数一一对应（缺 ⇒ 构造即报错）。
+    dimensions: tuple[str, ...] = ("time", "space", "method", "text")
+    #: 顺序即前端展示顺序（同时也是 `weights` 键集）；和必须 >0（`similarity.py` 会归一）。
+    weights: dict[str, float] = field(default_factory=lambda: {
+        "time": 0.25, "space": 0.15, "method": 0.25, "text": 0.35,
+    })
+    #: 边置信度 = α·传统相似度 + (1-α)·LLM 判定；S2 没有 LLM，暂不消费。
+    alpha: float = 0.6
+    #: 相似度阈值：低于它的边不进入候选图。
+    #: ⚠️ 0.70 是**在合成演示集（S1 58 起 + S1b 10 起）上扫出来的**，不是真实数据标定。
+    #: 0.55 会把硬负样本并进正样本组（demo 上 8 个混合簇），0.70 只剩纯组簇；
+    #: 真实辖区必须用历史已确认串并案重扫（误并比漏并贵）。
+    eps: float = 0.70
+    #: DBSCAN 最小点数（**含自身**）：2 = 有一条边即可成核。
+    min_pts: int = 2
+    #: 时间硬门（天）：超过它不比较。演化边上限是 180 天，这里同口径。
+    max_days: int = 180
+    #: 空间硬门（km）：**仅当两侧都有经纬度时生效**；否则降级回「同区县」。
+    #: 演示库坐标是按区县/街道确定性合成的，默认 3km ≈ 同辖区。
+    max_space_km: float = 3.0
+    #: 每起案件最多保留多少条候选边；⛔ None = 不裁，1k 演示库会变成稠密图。
+    max_pairs_per_case: int | None = 5
+    # ---- S5 取数来源（只声明形状，⛔ 不是可查范围）----
+    #: 案件表名。空串 ⇒ 本领域包**不支持**案件相似度（`done.similarity` 报 `no_source`）。
+    #: 能不能查仍由 ACL 后的 schema 白名单决定（`gates.run_step` 的闸），这里只声明意图。
+    case_table: str = ""
+    #: 逻辑字段 → 物理列。只认这里列出的列；某列被 ACL 裁掉 / 表里没有 ⇒ 该字段为
+    #: 空值或整块降级，⛔ 用默认值补（`case_id` / `happen_time` 缺任一 ⇒ 不跑）。
+    #: 逻辑键与 `similarity_features.extract_features` 认的名字一致
+    #: （`case_id` / `case_type` / `crime_address` / `happen_time` / `amount` / `text` …）。
+    case_columns: dict[str, str] = field(default_factory=dict)
+    #: 文本 SQL 表达式（可含子查询）。为空 ⇒ 用 `case_columns["text"]` 指向的列。
+    #: 🔴 引用的表必须列在 `case_text_tables`：任一张不在 ACL 白名单里就改用回
+    #: `case_columns["text"]` 的普通列 —— ⛔ 让整块取数因为副表不可见而失败。
+    case_text_sql: str = ""
+    case_text_tables: tuple[str, ...] = ()
+    #: 🆕 v3（B1b）画像取数表达式，每项形如 `expr AS logical`（logical 与
+    #: `similarity_features.extract_features` 认的名字一致：`victim_age` /
+    #: `victim_gender` …）。引用的表必须列在 `case_profile_tables`：任一张不在
+    #: ACL 白名单里 ⇒ **整块画像特征缺席**（`target` / `actor` 按覆盖率判 absent），
+    #: ⛔ 缺一段补一段（补出来的画像相似是假的）。
+    case_profile_sql: tuple[str, ...] = ()
+    case_profile_tables: tuple[str, ...] = ()
+    #: 🆕 v3（B1b）角色集合来源（按 `case_id IN (...)` 分批二次查询）：
+    #: 表名 + 逻辑列映射。空串 / 表不可见 ⇒ `actor` 子维 absent
+    #: （角色权重 0.6，覆盖不足 50% 就整维不算；⛔ 只拿人数档冒充团伙结构）。
+    case_role_table: str = ""
+    case_role_columns: dict[str, str] = field(default_factory=lambda: {
+        "case_id": "case_id", "role": "suspect_role",
+    })
+
+
 # ---------------------------------------------------------------- 领域包
 
 
@@ -156,6 +225,9 @@ class DomainPack:
     #: 🔴 只出**候选**（人工确认），⛔ 不合并节点、不改图 —— 归一错了比不做更糟。
     merge_rules: tuple[MergeRule, ...] = ()
     merge_sources: tuple[MergeSource, ...] = ()
+    #: 串并案传统基线的权重/阈值（S2）。`None` ⇒ 用 `SimilaritySpec()` 默认值。
+    #: 🔴 与 `label_rules` 同一条纪律：平台口径，租户只能整体开关。
+    similarity: SimilaritySpec | None = None
     notes: str = ""
 
 
@@ -277,6 +349,53 @@ DEFAULT_PACK = DomainPack(
         MergeSource("victim", ("name", "id_card", "phone"), """SELECT
                 victim_id AS node_id, name, id_card, phone
                 FROM case_victim WHERE delete_mark = 0 AND victim_id IN ({ids})"""),
+    ),
+    # 🔴 S5 取数来源：文本优先取报案正文（`case_report`），其次受害人描述，最后
+    #    才用 `case_summary` —— 与 S2 离线评估同一条 COALESCE 口径，否则线上与
+    #    评测看到的「文本相似度」不是一个东西。副表被 ACL 裁掉时自动退回 `case_summary`。
+    similarity=SimilaritySpec(
+        # 🆕 v3：画像拆 `target` / `actor` 两个子维（B1b）。v2 五维权重等比缩放 0.8
+        #    ⇒ 旧维之间的**相对**口径不动，分数变化只归因于新增的两个子维。
+        # 🔴 画像两维合计 0.20 ⇒ 其它维全 0 时画像满分也只有 0.20 < eps(0.70)：
+        #    「专挑老人」是线索不是并案理由（设计稿 §B1b 硬护栏）。
+        # 🔴 加维/改权重必须升 `version`：台账靠它区分「簇变了」与「口径变了」。
+        version="v3",
+        dimensions=("time", "space", "method", "text", "amount",
+                    "target", "actor"),
+        weights={
+            "time": 0.18, "space": 0.108, "method": 0.18, "text": 0.252,
+            "amount": 0.08, "target": 0.12, "actor": 0.08,
+        },
+        case_table="case_info",
+        case_columns={
+            "case_id": "case_id", "case_type": "case_type",
+            "crime_address": "crime_address", "happen_time": "happen_time",
+            "amount": "total_loss_money", "text": "case_summary",
+            # 🆕 v3 画像侧的两列（`case_info` 自有列，缺列 ⇒ 该特征不可用）
+            "victim_count": "victim_count", "suspect_count": "suspect_count",
+        },
+        case_text_sql="""COALESCE(
+            (SELECT r.report_content FROM case_report r
+              WHERE r.case_id = c.case_id AND r.delete_mark = 0
+              ORDER BY r.report_id LIMIT 1),
+            (SELECT v.victim_desc FROM case_victim v
+              WHERE v.case_id = c.case_id AND v.delete_mark = 0
+              ORDER BY v.victim_id LIMIT 1),
+            c.case_summary)""",
+        case_text_tables=("case_report", "case_victim"),
+        # 🆕 v3：受害人年龄/性别在副表 ⇒ 子查询取出；表不可见 ⇒ 整块画像缺席。
+        case_profile_sql=(
+            """(SELECT MAX(v.age) FROM case_victim v
+                 WHERE v.case_id = c.case_id AND v.delete_mark = 0)
+                 AS victim_age""",
+            """(SELECT MAX(v.gender) FROM case_victim v
+                 WHERE v.case_id = c.case_id AND v.delete_mark = 0)
+                 AS victim_gender""",
+        ),
+        case_profile_tables=("case_victim",),
+        # 🆕 v3：角色集合由第二次查询（`case_id IN (...)`）补齐；表不可见 ⇒ actor absent。
+        case_role_table="case_suspect",
+        case_role_columns={"case_id": "case_id", "role": "suspect_role"},
     ),
     notes="表名为演示库口径；换成客户自己的公安库时缺表只是提示，不影响研判。",
 )

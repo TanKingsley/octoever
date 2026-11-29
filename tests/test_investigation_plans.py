@@ -156,6 +156,15 @@ class TestCleanPlan:
         assert _clean(max_runs_per_day=0)["max_runs_per_day"] == 1
         assert _clean(max_runs_per_day=999)["max_runs_per_day"] == 24
 
+    def test_数据范围最近N天_缺键为零且夹到上限(self):
+        """0 = 不限是**合法默认**；⛔ 把缺键当「必须给」会让老计划保存即 400。"""
+        assert _clean()["recent_days"] == 0
+        assert _clean(recent_days=0)["recent_days"] == 0
+        assert _clean(recent_days=-5)["recent_days"] == 0
+        assert _clean(recent_days=99999)["recent_days"] == 3650
+        assert _clean(recent_days=7)["recent_days"] == 7
+        assert _clean(recent_days="abc")["recent_days"] == 0
+
 
 # ── 3. 落库与 CRUD（走真实 Tenant.config）────────────────────
 
@@ -334,6 +343,70 @@ class TestSchedulerGates:
         assert out == {"started": False, "reason": "already_running"}
 
 
+# ── 5b. 数据范围（计划「最近 N 天」）───────────────────────────
+
+
+class TestPlanTimeRange:
+    def test_零与缺键都是不限(self):
+        from octoever.entity_graph.scheduler import plan_time_range
+
+        assert plan_time_range({}) == ("", "")
+        assert plan_time_range({"recent_days": 0}) == ("", "")
+        assert plan_time_range({"recent_days": "abc"}) == ("", "")
+
+    def test_最近N天折算成起止日期(self):
+        from datetime import datetime
+
+        from octoever.entity_graph.scheduler import plan_time_range
+
+        now = datetime(2026, 11, 29, 15, 0)  # noqa: DTZ001
+        assert plan_time_range({"recent_days": 7}, now) == ("2026-11-22", "2026-11-29")
+
+    @pytest.mark.asyncio
+    async def test_执行时把范围填进RunnerContext(self, monkeypatch):
+        """🔴 走真实 `_execute`：范围只在归一里算对、没进 ctx 等于没做（两处都不报错）。"""
+        from datetime import datetime, timedelta
+
+        from octoever.api import deps
+        from octoever.entity_graph import scheduler as sch_mod
+        from octoever.entity_graph import session as eg_session
+
+        captured: dict = {}
+
+        class _Conn:
+            def _get_dialect_name(self):
+                return "mysql"
+
+        monkeypatch.setattr(deps, "get_connector", lambda *a, **k: _Conn())
+        monkeypatch.setattr(deps, "get_executor", lambda *a, **k: SimpleNamespace())
+        monkeypatch.setattr(deps, "get_validator", lambda *a, **k: SimpleNamespace())
+        monkeypatch.setattr(sch_mod, "creator_identity",
+                            lambda t, u: {"username": u, "role": "analyst"})
+        monkeypatch.setattr(eg_session, "pack_for", lambda t: SimpleNamespace())
+        monkeypatch.setattr(eg_session, "normalize_seeds", lambda s, p: [])
+        monkeypatch.setattr(eg_session, "budgets", lambda d, s: (2, 8, {}))
+        monkeypatch.setattr(eg_session, "limits", lambda: (10, 20, 0))
+        monkeypatch.setattr(eg_session, "snapshot", lambda *a, **k: SimpleNamespace())
+        monkeypatch.setattr(eg_session, "relations", lambda t: [])
+        monkeypatch.setattr(eg_session, "prompt_version", lambda: "v1")
+
+        async def fake_iter(ctx, pack):
+            captured["ctx"] = ctx
+            yield {"event": "done", "data": {"termination": {"reason": "complete"}}}
+
+        monkeypatch.setattr(eg_session, "iter_events", fake_iter)
+
+        sch = sch_mod.get_investigation_scheduler(TENANT)
+        plan = {"id": "pScope", "created_by": "a9_user",
+                "question": "最近有哪些关联", "recent_days": 7}
+        status, err = await sch._execute(plan)
+        assert status == "ok", err
+        ctx = captured["ctx"]
+        today = datetime.now().date()  # noqa: DTZ005
+        assert ctx.time_to == today.isoformat()
+        assert ctx.time_from == (today - timedelta(days=7)).isoformat()
+
+
 # ── 6. 端点（走真实路由 + 真实闸门）──────────────────────────
 
 
@@ -420,3 +493,30 @@ class TestPlanEndpoints:
     def test_试跑不存在的计划404(self):
         assert _client().post(
             "/api/v1/investigation/plans/p_nope/run").status_code == 404
+
+
+# ── 变异装置（数据范围）─────────────────────────────────────
+# ⚠️ 只跑本文件：`pytest tests/test_investigation_plans.py --no-cov`
+
+MUTATIONS = [
+    ("P9 计划范围算了却没进 RunnerContext（提示词与串并都不生效）",
+     "src/octoever/entity_graph/scheduler.py",
+     "            time_from=time_from, time_to=time_to,\n",
+     "",
+     ("tests/test_investigation_plans.py::"
+      "TestPlanTimeRange::test_执行时把范围填进RunnerContext")),
+
+    ("P10 最近 N 天算成只剩今天（起止一端）",
+     "src/octoever/entity_graph/scheduler.py",
+     "    return (today - timedelta(days=days)).isoformat(), today.isoformat()",
+     "    return today.isoformat(), today.isoformat()",
+     ("tests/test_investigation_plans.py::"
+      "TestPlanTimeRange::test_最近N天折算成起止日期")),
+
+    ("P11 数据范围不夹上限（99999 天照收）",
+     "src/octoever/utils/investigation_plan_store.py",
+     "    recent = 0 if recent is None else max(0, min(MAX_RECENT_DAYS, recent))",
+     "    recent = 0 if recent is None else recent",
+     ("tests/test_investigation_plans.py::"
+      "TestCleanPlan::test_数据范围最近N天_缺键为零且夹到上限")),
+]

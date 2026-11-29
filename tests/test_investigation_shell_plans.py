@@ -135,6 +135,26 @@ def test_read_error_with_no_plans_is_not_no_plans():
     assert "这不等于「没有计划」" in block
 
 
+def test_plan_data_range_is_carried_everywhere():
+    """🆕 数据范围（最近 N 天，0 = 不限）：表单 / 卡片 / **两处**请求体都要带上。
+
+    🔴 少一处就是**静默丢值**：`planPayload` 与保存体都是整条 upsert（服务端
+    `clean_plan` 缺键 ⇒ 0）—— 漏了 `recent_days`，范围静默变回「不限」，回 200。
+    🔴 `0` 是合法值（不限），⛔ 判成"没填"。
+    """
+    src = _src(OPS)
+    assert 'id="plRecent"' in src, "计划表单里没有「数据范围」输入框"
+    assert 'formValue("#plRecent")' in src, "syncForm 没同步数据范围（一次报错就清空）"
+    assert "recent: 0," in src, "blankForm 没有数据范围的默认值"
+    assert "recent: Number(p.recent_days) || 0," in src, (
+        "formFromPlan 没有回填数据范围（编辑一次就把它清成 0）")
+    payload = src.split("function planPayload(plan, extra)", 1)[1].split("\n}", 1)[0]
+    assert "recent_days:" in payload, (
+        "planPayload 漏了 recent_days —— 切换启用态会把数据范围清成「不限」")
+    assert "recent_days: recent," in src, "保存请求体漏了 recent_days"
+    assert "范围：" in src, "计划卡片上没有显示数据范围（设置写了看不见）"
+
+
 def test_daily_cap_counts_trial_runs():
     src = _src(OPS)
     assert "按台账计，试跑也算" in src, "每天上限的口径没写清（试跑也算）"
@@ -196,4 +216,19 @@ MUTATIONS = [
      "",
      "tests/test_investigation_shell_plans.py::"
      "test_plans_page_is_wired_in_all_three_places"),
+
+    # ── 数据范围（最近 N 天，2026-11-29）──────────────────────
+    ("P9 切换启用态丢了数据范围（整条替换 ⇒ 静默变回「不限」）",
+     "src/octoever/static/investigation-dist/framework/inv-ops.js",
+     "    recent_days: Number(plan.recent_days) || 0,\n",
+     "",
+     ("tests/test_investigation_shell_plans.py::"
+      "test_plan_data_range_is_carried_everywhere")),
+
+    ("P10 保存请求体丢了数据范围（编辑保存后范围归零）",
+     "src/octoever/static/investigation-dist/framework/inv-ops.js",
+     "      recent_days: recent,\n",
+     "",
+     ("tests/test_investigation_shell_plans.py::"
+      "test_plan_data_range_is_carried_everywhere")),
 ]

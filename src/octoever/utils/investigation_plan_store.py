@@ -36,6 +36,8 @@ _PLANS_KEY = "investigation_plans"
 MAX_PLANS = 20
 MAX_RUNS_PER_DAY = 24
 DEFAULT_RUNS_PER_DAY = 1
+#: 数据范围上限（天）。10 年够表达「不限」的绝大多数真实用法，又挡住误填的大数。
+MAX_RECENT_DAYS = 3650
 
 
 def _int_or_none(value) -> int | None:
@@ -84,6 +86,13 @@ def clean_plan(raw: dict) -> dict:
     runs = _int_or_none(raw.get("max_runs_per_day"))
     runs = DEFAULT_RUNS_PER_DAY if runs is None else max(1, min(MAX_RUNS_PER_DAY, runs))
 
+    # 🆕 数据范围：**最近 N 天**（相对窗口，0 = 不限）。⛔ 不收绝对日期 ——
+    #    定时计划配 `2026-06-01~2026-06-30`，第二天跑就成了一份过期口径。
+    #    消费点：调度器折算成 `time_from/time_to` 进 `RunnerContext`（提示词时间块
+    #    + 串并取数的窗口），两处共用一个来源。
+    recent = _int_or_none(raw.get("recent_days"))
+    recent = 0 if recent is None else max(0, min(MAX_RECENT_DAYS, recent))
+
     plan_id = str(raw.get("id") or "").strip()[:32] or f"p{uuid.uuid4().hex[:10]}"
     return {
         "id": plan_id,
@@ -96,6 +105,7 @@ def clean_plan(raw: dict) -> dict:
         "datasource_id": str(raw.get("datasource_id") or "").strip()[:64],
         "db_name": str(raw.get("db_name") or "").strip()[:128],
         "max_runs_per_day": runs,
+        "recent_days": recent,
         "enabled": bool(raw.get("enabled", True)),
         "created_by": str(raw.get("created_by") or "").strip()[:64],
         "created_at": str(raw.get("created_at") or "")[:32],

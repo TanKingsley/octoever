@@ -669,6 +669,51 @@ def test_批内一步失败不影响其余步():
     assert _done(events)["stats"]["nodes"] == 2  # 种子 + 第二步的 peer
 
 
+def test_提问时的时间范围进提示词_未给时逐字节不变():
+    """时间范围是**取数条件**，⛔ 不是画完再筛。
+
+    用户 2026-11-29：「不应该是询问的时候选上时间段嘛，而不是生成了之后去筛选，
+    这也不会有结果啊」⇒ 给了范围才多出「本次时间范围」一块；两个都空 ⇒
+    与没有这个参数时逐字节一致（前缀缓存不动）。
+    """
+    schema = _schema()
+    base = P.system_prompt(schema=schema, seeds=[], depth=2, steps=8, dialect="mysql")
+    assert base == P.system_prompt(schema=schema, seeds=[], depth=2, steps=8,
+                                   dialect="mysql", time_from="", time_to="")
+    assert "本次时间范围" not in base
+    text = P.system_prompt(schema=schema, seeds=[], depth=2, steps=8, dialect="mysql",
+                           time_from="2026-01-01", time_to="2026-03-31")
+    assert "本次时间范围" in text
+    assert "2026-01-01 ~ 2026-03-31" in text
+    assert ":t_from" in text and ":t_to" in text
+    # 只给一端：另一端如实写「不限」，⛔ 不替用户补一个日期
+    one = P.system_prompt(schema=schema, seeds=[], depth=2, steps=8, dialect="mysql",
+                          time_from="2026-01-01")
+    assert "2026-01-01 ~ 不限" in one
+
+
+def test_时间范围归一与非法值():
+    """写错 / 起止颠倒 ⇒ `ValueError`（路由翻 400），⛔ 静默丢掉。"""
+    from octoever.entity_graph import session as S
+
+    assert S.time_range(None, None) == ("", "")
+    assert S.time_range("2026-01-01", "2026-03-31") == ("2026-01-01", "2026-03-31")
+    assert S.time_range("2026-01-01", "") == ("2026-01-01", "")
+    with pytest.raises(ValueError):
+        S.time_range("2026-03-31", "2026-01-01")
+    with pytest.raises(ValueError):
+        S.time_range("2026/01/01", "")
+
+
+def test_时间范围随query_started回显():
+    """界面按**真正生效的**范围变暗，⛔ 不回读输入框。"""
+    ctx = _ctx(FakeLLM([]), FakeExecutor([]),
+               time_from="2026-01-01", time_to="2026-02-01")
+    started = _run(ctx)[0]["data"]
+    assert started["time_from"] == "2026-01-01"
+    assert started["time_to"] == "2026-02-01"
+
+
 def test_并行关闭时提示词逐字节不变_开启才教批次形状():
     schema = _schema()
     off = P.system_prompt(schema=schema, seeds=[], depth=2, steps=8, dialect="mysql")
@@ -729,3 +774,33 @@ def test_done_带取证摘要且如实写终止原因():
     assert "phone:13600010001" in brief
     assert "SELECT callee_phone" in brief
     assert "已够" in brief  # 模型自报的结论要原样带上
+
+
+MUTATIONS = [
+    ("EGT1 时间范围块没进系统提示（框里选了、模型不知道）",
+     "src/octoever/entity_graph/prompt.py",
+     "        *([time_block] if time_block else []),\n",
+     "",
+     "tests/test_entity_graph_runner.py::"
+     "test_提问时的时间范围进提示词_未给时逐字节不变"),
+
+    ("EGT2 只给一端时替用户补了日期（提示词与提问不一致）",
+     "src/octoever/entity_graph/prompt.py",
+     '        span = (time_from or "不限") + " ~ " + (time_to or "不限")\n',
+     '        span = (time_from or "不限") + " ~ " + (time_to or "2099-12-31")\n',
+     "tests/test_entity_graph_runner.py::"
+     "test_提问时的时间范围进提示词_未给时逐字节不变"),
+
+    ("EGT3 起止颠倒不报错（发一趟模型、注定查空）",
+     "src/octoever/entity_graph/session.py",
+     '    if start and end and start > end:\n'
+     '        raise ValueError("起始日期晚于截止日期")\n',
+     "",
+     "tests/test_entity_graph_runner.py::test_时间范围归一与非法值"),
+
+    ("EGT4 query_started 不回显时间范围（界面按空范围画）",
+     "src/octoever/entity_graph/runner.py",
+     '        "time_from": ctx.time_from, "time_to": ctx.time_to,\n',
+     "",
+     "tests/test_entity_graph_runner.py::test_时间范围随query_started回显"),
+]

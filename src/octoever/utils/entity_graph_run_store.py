@@ -10,6 +10,9 @@
 - ⛔ 不存：节点载荷、边、行样本、`brief` 全文、模型原文；
 - ⛔ 默认不存 SQL 原文（`entity_graph_run_keep_sql`，默认关）——
   台账可能被更多人看到，SQL 里带业务表名与常量。
+- ✅ **唯一例外**：`similarity_payload` 存 S5 候选簇的**瘦身 JSON**
+  （簇 id / 成员案件 id / 依据 / 参数），串并屏靠它列出上次的真候选簇并就地处置。
+  ⛔ 仍不存节点/边/行样本；列表端点不下发这一列。
 
 ## 失败形态
 
@@ -35,11 +38,14 @@ from typing import Any
 __all__ = [
     "count_for_tenant",
     "count_since",
+    "get_by_id",
+    "latest_similarity",
     "purge_expired",
     "recent",
     "record",
     "rows_since",
     "summarize_done",
+    "trim_similarity_payload",
 ]
 
 logger = logging.getLogger(__name__)
@@ -107,6 +113,16 @@ def summarize_done(done: dict, *, keep_sql: bool = False) -> dict:
     labels_reason = "；".join(
         str(s.get("reason") or "") for s in (labels_block.get("skipped") or [])
         if str(s.get("reason") or ""))[:200]
+    # 🆕 S5 串并相似度三态：**键在不在**决定 `similarity_evaluated` 是 NULL / True / False
+    # （开关关 ⇒ `done` 里根本没有 `similarity` 键 ⇒ NULL = 没跑，⛔ 读成"0 个簇"）。
+    sim = done.get("similarity")
+    if isinstance(sim, dict):
+        sim_evaluated = bool(sim.get("evaluated"))
+        sim_clusters = len(sim.get("clusters") or []) if sim_evaluated else 0
+        sim_cases = int(sim.get("case_count") or 0) if sim_evaluated else 0
+        sim_degraded = str(((sim.get("degraded") or {}).get("reason")) or "")[:32]
+    else:
+        sim_evaluated, sim_clusters, sim_cases, sim_degraded = None, 0, 0, ""
     return {
         "termination": str((done.get("termination") or {}).get("reason") or "")[:32],
         "termination_message": str(
@@ -131,6 +147,125 @@ def summarize_done(done: dict, *, keep_sql: bool = False) -> dict:
         # 🆕 预警流三态（列可空：老行没有这个信息 ⇒ NULL = 未知，⛔ 回填 False）。
         "labels_evaluated": labels_evaluated,
         "labels_reason": labels_reason,
+        # 🆕 S5 串并相似度三态（同上：NULL = 没跑，⛔ 当 False）。
+        "similarity_evaluated": sim_evaluated,
+        "similarity_clusters": sim_clusters,
+        "similarity_cases": sim_cases,
+        "similarity_degraded": sim_degraded,
+    }
+
+
+def _num(value: Any, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+MEMBER_BRIEFS_MAX = 60
+
+
+def trim_similarity_payload(sim: dict) -> dict:
+    """`done.similarity` ⇒ 串并屏能画的瘦身版。**不抛**（写台账 fail-soft）。
+
+    🔴 只留「列出候选簇 + 看成员基本情况 + 就地处置」要用的键：簇 id / label /
+    规模 / 置信 / 内聚 / 共同手法词（`methods`）/ 辖区 / 时间跨度 /
+    成员案件 id / 成员一行明细（时间·地点·手法·与簇心相似）/ 各维依据 / 参数。⛔ 不存 `top_edges[].dims`、`nodes`、噪声 id、
+    案件全文 —— 台账不是图存储。
+
+    `member_briefs` 与 `members` 分开：`members` 是**纯 id 数组**，首判要原样提交
+    给决策端点；明细带时间地点，⛔ 混进去会把提交体撑成对象数组。
+    """
+    clusters = []
+    for c in sim.get("clusters") or []:
+        if not isinstance(c, dict):
+            continue
+        members = [str(m["case_id"]) for m in (c.get("members") or [])
+                   if isinstance(m, dict) and m.get("case_id") is not None]
+        briefs = []
+        for m in (c.get("members") or []):
+            if not isinstance(m, dict) or m.get("case_id") is None:
+                continue
+            b = m.get("brief") if isinstance(m.get("brief"), dict) else {}
+            briefs.append({
+                "case_id": str(m.get("case_id")),
+                "time": str(b.get("time") or ""),
+                "place": str(b.get("place") or ""),
+                "method": str(b.get("method") or ""),
+                # 明细表「概要」列（原文截句，⛔ 词表拼接）
+                "summary": str(b.get("summary") or "")[:80],
+                "score": _num(m.get("edge_to_center")),
+            })
+        evidence = [{
+            "key": str(e.get("key") or ""),
+            "label": str(e.get("label") or ""),
+            "weight": _num(e.get("weight")),
+            # 🔴 `None`（该维缺数据）**必须原样留下**：`_num(None)` 会给 0.0，
+            # 台账就把「未知」存成了「0 分」，串并屏画一根 0% 的条且零报错。
+            "score": None if e.get("score") is None else _num(e.get("score")),
+        } for e in (c.get("evidence") or []) if isinstance(e, dict)]
+        clusters.append({
+            "id": str(c.get("id") or ""),
+            "label": str(c.get("label") or ""),
+            "type": str(c.get("type") or ""),
+            "size": int(_num(c.get("size"))),
+            # 研判摘要的叙述要用：案件类型码 / 簇内边强度区间（最弱一环）
+            "case_type": int(_num(c.get("case_type"))),
+            "confidence": _num(c.get("confidence")),
+            "min_edge": _num(c.get("min_edge")),
+            "max_edge": _num(c.get("max_edge")),
+            "cohesion": _num(c.get("cohesion")),
+            "members": members,
+            # 卡片标题/概况：原文短语标题、共同手法词、涉及辖区、时间跨度
+            # （均由挖掘时算好；`title` 缺 ⇒ 前端回落共同手法词）
+            "title": str(c.get("title") or "")[:40],
+            "methods": [str(t) for t in (c.get("methods") or [])
+                        if str(t).strip()][:3],
+            "districts": [str(d) for d in (c.get("districts") or [])
+                          if str(d).strip()][:2],
+            # 卡片「重点」标签：地点集中度 / 时段规律（服务端按全簇成员统计）
+            "streets": [{"name": str(s.get("name") or ""),
+                         "count": int(_num(s.get("count")))}
+                        for s in (c.get("streets") or []) if isinstance(s, dict)][:2],
+            "street_count": int(_num(c.get("street_count"))),
+            "time_buckets": [{"name": str(s.get("name") or ""),
+                              "count": int(_num(s.get("count")))}
+                             for s in (c.get("time_buckets") or [])
+                             if isinstance(s, dict)][:2],
+            "time_bucket_count": int(_num(c.get("time_bucket_count"))),
+            "time_from": str(c.get("time_from") or ""),
+            "time_to": str(c.get("time_to") or ""),
+            "member_briefs": briefs[:MEMBER_BRIEFS_MAX],
+            "member_briefs_omitted": max(0, len(briefs) - MEMBER_BRIEFS_MAX),
+            "evidence": evidence,
+        })
+    params = sim.get("params")
+    degraded = sim.get("degraded")
+    return {
+        "clusters": clusters,
+        "params": params if isinstance(params, dict) else {},
+        "case_count": int(_num(sim.get("case_count"))),
+        "text_mode": str(sim.get("text_mode") or ""),
+        "degraded": degraded if isinstance(degraded, dict) else None,
+    }
+
+
+def _load_payload(raw: Any) -> dict | None:
+    try:
+        data = json.loads(raw or "")
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _run_head(row) -> dict:
+    return {
+        "id": row.id,
+        "run_id": getattr(row, "run_id", "") or "",
+        "question": getattr(row, "question", "") or "",
+        "created_at": row.created_at.isoformat() if row.created_at else "",
+        "pack_id": getattr(row, "pack_id", "") or "",
+        "pack_version": getattr(row, "pack_version", "") or "",
     }
 
 
@@ -185,6 +320,17 @@ def record(*, tenant_id: str, username: str = "", run_id: str = "",
         summary = summarize_done(done or {},
                                  keep_sql=bool(getattr(
                                      settings, "entity_graph_run_keep_sql", False)))
+        # 🆕 候选簇瘦身 JSON：只在**真跑成**（evaluated=True）时落；
+        # 降级/没跑都留空串（三态已由 similarity_evaluated 表达）。
+        payload = ""
+        if isinstance(done, dict):
+            sim = done.get("similarity")
+            if isinstance(sim, dict) and sim.get("evaluated"):
+                try:
+                    payload = json.dumps(trim_similarity_payload(sim),
+                                         ensure_ascii=False)
+                except (TypeError, ValueError):
+                    payload = ""
         row = {
             "id": uuid.uuid4().hex[:16],
             "tenant_id": tenant_id,
@@ -200,6 +346,7 @@ def record(*, tenant_id: str, username: str = "", run_id: str = "",
             "trigger": (str(trigger or "manual").strip() or "manual")[:16],
             "plan_id": str(plan_id or "")[:32],
             "created_at": created_at or datetime.now(),  # noqa: DTZ005
+            "similarity_payload": payload,
             **summary,
         }
         from ..models.utilities import EntityGraphRun
@@ -216,6 +363,103 @@ def record(*, tenant_id: str, username: str = "", run_id: str = "",
     except Exception:  # noqa: BLE001 —— 旁路遥测，⛔ 不许打断 SSE 流
         logger.warning("研判台账：写入失败（不影响本次研判结果）", exc_info=True)
         return None
+
+
+def get_by_id(tenant_id: str, row_id: str) -> dict[str, Any] | None:
+    """按 `(tenant_id, id)` 取一条台账；**跨空间 / 不存在 ⇒ `None`**。
+
+    🔴 主键是密文式 hex，但租户过滤仍必须带上：只按 id 查会把甲空间的运行
+    漏给乙空间（泄漏问题文本与步骤目的，且不报错）。
+    """
+    from ..models.utilities import EntityGraphRun
+
+    tenant_id = _tenant_of(tenant_id)
+    row_id = str(row_id or "").strip()
+    if not tenant_id or not row_id:
+        return None
+    session = _session()
+    try:
+        row = session.query(EntityGraphRun).filter(
+            EntityGraphRun.id == row_id,
+            EntityGraphRun.tenant_id == tenant_id).first()
+        return _row_dict(row) if row is not None else None
+    finally:
+        session.close()
+
+
+def latest_similarity(tenant_id: str) -> dict[str, Any]:
+    """本空间**最近一次相似度候选簇**（串并屏左栏用）。
+
+    三态，与 `done.similarity` 一一对应：
+
+    - `evaluated=True` + `payload`：找到带候选 JSON 的行（`clusters=[]` 是合法结果）；
+    - `evaluated=False` + `degraded`：没有 JSON，且最近一行是「跑了没成」；
+    - `evaluated=None`：没有行，或最近一行根本没跑（开关关 / 升级前老行）。
+
+    🔴 优先取**最近一条带 JSON 的行**，而不是「最近一行」：开关关了几天再打开，
+      最近一行没有 JSON，但上一次的真候选簇仍然有效（成员没变，簇 id 就还认）。
+    """
+    from ..models.utilities import EntityGraphRun
+
+    tenant_id = _tenant_of(tenant_id)
+    empty = {"evaluated": None, "run": None, "payload": None, "degraded": ""}
+    if not tenant_id:
+        return empty
+    # 🆕 全库串并挖掘的快照是**另一个来源**（不进运行台账，见
+    #   `models/utilities.py::EntityGraphSimilaritySnapshot`）。两源按时间取新：
+    #   「最近一次真算出候选簇的」优先；都没有时才看降级态。
+    from . import similarity_snapshot_store
+
+    snap_good = similarity_snapshot_store.latest_with_payload(tenant_id)
+    snap_any = snap_good or similarity_snapshot_store.latest_any(tenant_id)
+    session = _session()
+    try:
+        base = session.query(EntityGraphRun).filter(
+            EntityGraphRun.tenant_id == tenant_id)
+        row = (base.filter(EntityGraphRun.similarity_payload.isnot(None),
+                           EntityGraphRun.similarity_payload != "")
+               .order_by(EntityGraphRun.created_at.desc()).first())
+        row_good_at = getattr(row, "created_at", None) if row is not None else None
+        snap_good_at = snap_good["created_at"] if snap_good else None
+        if snap_good is not None and (
+                row is None or (snap_good_at is not None
+                                and (row_good_at is None
+                                     or snap_good_at > row_good_at))):
+            return {"evaluated": True, "run": None,
+                    "payload": snap_good["payload"], "degraded": "",
+                    "source": "mine",
+                    "mined_at": (snap_good_at.isoformat()
+                                 if snap_good_at else "")}
+        if row is not None:
+            payload = _load_payload(row.similarity_payload)
+            if payload is not None:
+                return {"evaluated": True, "run": _run_head(row),
+                        "payload": payload, "degraded": ""}
+        row_any = base.order_by(EntityGraphRun.created_at.desc()).first()
+        row_bad = row_any if (row_any is not None and getattr(
+            row_any, "similarity_evaluated", None) is False) else None
+        snap_bad = snap_any if (snap_any is not None
+                                and snap_any["evaluated"] is False) else None
+        row_bad_at = getattr(row_bad, "created_at", None) if row_bad else None
+        snap_bad_at = snap_bad["created_at"] if snap_bad else None
+        if snap_bad is not None and (
+                row_bad is None or (snap_bad_at is not None
+                                    and (row_bad_at is None
+                                         or snap_bad_at > row_bad_at))):
+            return {"evaluated": False, "run": None, "payload": None,
+                    "degraded": snap_bad["degraded"], "source": "mine",
+                    "mined_at": (snap_bad_at.isoformat()
+                                 if snap_bad_at else "")}
+        if row_bad is not None:
+            return {"evaluated": False, "run": _run_head(row_bad),
+                    "payload": None,
+                    "degraded": getattr(row_bad, "similarity_degraded", "") or ""}
+        if row_any is None:
+            return empty
+        return {"evaluated": None, "run": _run_head(row_any),
+                "payload": None, "degraded": ""}
+    finally:
+        session.close()
 
 
 def recent(tenant_id: str, *, limit: int = 50,
@@ -328,6 +572,11 @@ def _row_dict(row) -> dict:
         # 🆕 预警流三态：`None` = 升级前的老行（未知），⛔ 当 False。
         "labels_evaluated": getattr(row, "labels_evaluated", None),
         "labels_reason": getattr(row, "labels_reason", "") or "",
+        # 🆕 S5 串并三态：`None` = 没跑（开关关 / 老行），⛔ 当 False。
+        "similarity_evaluated": getattr(row, "similarity_evaluated", None),
+        "similarity_clusters": int(getattr(row, "similarity_clusters", 0) or 0),
+        "similarity_cases": int(getattr(row, "similarity_cases", 0) or 0),
+        "similarity_degraded": getattr(row, "similarity_degraded", "") or "",
         "termination": row.termination or "",
         "termination_message": row.termination_message or "",
         "primary_cause": row.primary_cause or "",

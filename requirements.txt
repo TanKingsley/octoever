@@ -56,6 +56,9 @@ json-repair==0.63.0
 
 # ---- Embedding ----
 sentence-transformers==3.4.1
+# numpy 是 sentence-transformers 的传递依赖；这里钉死只为镜像可复现。
+# ⛔ 业务代码不直接 import numpy（串并案 S2 的打分走纯 math）。
+numpy==2.4.6
 
 # ---- Auth ----
 PyJWT==2.13.0

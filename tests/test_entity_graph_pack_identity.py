@@ -131,7 +131,32 @@ def test_unknown_tenant_override_is_visible_not_swallowed():
         store.delete(tid)
 
 
+def test_pack_endpoint_exposes_budget_defaults():
+    """表单要显示「默认 5 / 上限 8」这类数字 ⇒ 端点下发预算默认值与上限。
+
+    🔴 壳里 ⛔ 写死数字：平台配置（`entity_graph_default_*` / `max_*`）可改，
+    写死会让界面显示的数字与真正执行的值静默分叉。这里只断言形状与自洽性，
+    具体数字由 `session.budget_limits()` 从 settings 现读。
+    """
+    from octoever.entity_graph import session
+
+    body = _client().get("/api/v1/entity-graph/pack").json()
+    b = body["budgets"]
+    assert set(b) == {"depth", "steps", "max_depth", "max_steps"}, (
+        "预算默认值的形状变了 —— 前端按这四个键回填")
+    limits = session.budget_limits()
+    assert b == limits, "端点没有每次现读平台配置（读到的是写死的值？）"
+    assert 1 <= b["depth"] <= b["max_depth"]
+    assert 1 <= b["steps"] <= b["max_steps"]
+
+
 MUTATIONS = [
+    ("PK4 端点不下发预算默认值（表单只能写死数字或只显示「默认」）",
+     "src/octoever/api/routes_entity_graph.py",
+     '        "budgets": session.budget_limits(),\n',
+     '        "budgets": None,\n',
+     "tests/test_entity_graph_pack_identity.py::test_pack_endpoint_exposes_budget_defaults"),
+
     ("PK1 前端换成一个不存在的包 id（界面描述的是一套并不生效的口径）",
      "src/octoever/static/investigation-dist/packs/police/manifest.js",
      'pack: { id: "public-security", version: "1.0.0" },',

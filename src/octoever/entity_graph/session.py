@@ -25,11 +25,12 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import logging
 from typing import Any
 
 from ..config import settings
-from . import custom_vocab, domain_pack, prompt, vocab
+from . import custom_vocab, domain_pack, prompt, similarity_run, vocab
 from .gates import SchemaSnapshot
 from .runner import PARALLEL_HARD_CAP, RunnerContext, run_entity_graph
 
@@ -54,15 +55,52 @@ def clamp_budget(value: Any, default: int, maximum: int,
     return value, clamped
 
 
+def budget_limits() -> dict:
+    """两个预算的**默认值与上限**（前端表单展示用）。
+
+    🔴 单一口径：壳里的表单只读这里下发的值，⛔ 自己写死 2 / 8 ——
+    平台配置可改（`entity_graph_default_*` / `entity_graph_max_*`），
+    写死会让界面显示的默认值与实际执行值悄悄分叉。
+    """
+    max_depth = max(1, int(getattr(settings, "entity_graph_max_depth", 8)))
+    max_steps = max(1, int(getattr(settings, "entity_graph_max_steps", 30)))
+    return {
+        "depth": min(int(getattr(settings, "entity_graph_default_depth", 5)), max_depth),
+        "steps": min(int(getattr(settings, "entity_graph_default_steps", 10)), max_steps),
+        "max_depth": max_depth,
+        "max_steps": max_steps,
+    }
+
+
 def budgets(depth: Any = None, steps: Any = None) -> tuple[int, int, dict]:
     """两个预算的最终值 + 被夹的痕迹。`default > max` 时**以 max 为准**。"""
-    max_depth = max(1, int(getattr(settings, "entity_graph_max_depth", 5)))
-    max_steps = max(1, int(getattr(settings, "entity_graph_max_steps", 20)))
-    default_depth = min(int(getattr(settings, "entity_graph_default_depth", 2)), max_depth)
-    default_steps = min(int(getattr(settings, "entity_graph_default_steps", 8)), max_steps)
-    d, d_clamped = clamp_budget(depth, default_depth, max_depth)
-    s, s_clamped = clamp_budget(steps, default_steps, max_steps)
+    lim = budget_limits()
+    d, d_clamped = clamp_budget(depth, lim["depth"], lim["max_depth"])
+    s, s_clamped = clamp_budget(steps, lim["steps"], lim["max_steps"])
     return d, s, {"depth": d_clamped, "steps": s_clamped}
+
+
+def time_range(time_from: Any = None, time_to: Any = None) -> tuple[str, str]:
+    """提问时选的时间范围归一成 `YYYY-MM-DD`；空 ⇒ 空串（不限）。
+
+    🔴 只收**日期**（前端 `<input type="date">`）。写错 / 起止颠倒 ⇒ `ValueError`，
+    由调用方翻成 400 —— ⛔ 静默丢掉：那样界面显示「按时间段查了」，
+    实际一步都没按时间筛，而且两处都不报错。
+    """
+    def _norm(value: Any, label: str) -> str:
+        text = str(value or "").strip()
+        if not text:
+            return ""
+        try:
+            return datetime.date.fromisoformat(text).isoformat()
+        except ValueError as exc:
+            raise ValueError(f"{label}不是合法日期（要 YYYY-MM-DD）") from exc
+
+    start = _norm(time_from, "起始日期")
+    end = _norm(time_to, "截止日期")
+    if start and end and start > end:
+        raise ValueError("起始日期晚于截止日期")
+    return start, end
 
 
 def limits() -> tuple[int, int, int]:
@@ -215,8 +253,8 @@ def snapshot(connector: Any, *, tenant_id: str, role: str,
                                         "tables": [], "error": str(e)[:200]})
 
 
-def _record_run(ctx: Any, pack: Any, done: dict) -> None:
-    """把一次跑完的 `done` 落到运行台账（E8）。
+def _record_run(ctx: Any, pack: Any, done: dict) -> str:
+    """把一次跑完的 `done` 落到运行台账（E8）。返回台账行 id（失败 / 未启用 ⇒ ""）。
 
     🔴 只从 `iter_events` 写（HTTP 路由与 agent 工具共用的唯一漏斗），
     ⛔ **不从 `runner._done` 写**：那是纯构造函数，单测直接调它，写库会让
@@ -225,7 +263,7 @@ def _record_run(ctx: Any, pack: Any, done: dict) -> None:
     """
     tenant_id = str(getattr(ctx, "tenant_id", "") or "")
     if not tenant_id:
-        return
+        return ""
     trigger = str(getattr(ctx, "trigger", "manual") or "manual")
     plan_id = str(getattr(ctx, "plan_id", "") or "")
     ledger_row = None
@@ -270,6 +308,10 @@ def _record_run(ctx: Any, pack: Any, done: dict) -> None:
     except Exception:  # noqa: BLE001 —— 旁路，⛔ 不许打断研判
         logger.warning("研判图谱：预警流写入失败（不影响本次结果）", exc_info=True)
 
+    # 🔴 返回台账行 id：`done.run_id` 带回前端，「简要概括」端点只认它
+    #    （⛔ 前端不传统计/文本 —— 见 `entity_graph/narrate.py` 模块注释）。
+    return str((ledger_row or {}).get("id") or "")
+
 
 async def iter_events(ctx: RunnerContext, pack=None):
     """跑一次研判，逐帧产出（调用方决定推给谁）。
@@ -305,7 +347,15 @@ async def iter_events(ctx: RunnerContext, pack=None):
             # 🆕 E8：跑完落一条台账（统计 + 步骤摘要）。写库是同步的 ⇒ 放线程里，
             #    ⛔ 别让一次 INSERT 卡住 SSE 心跳。失败 fail-soft（`_record_run` 内）。
             if event.get("event") == "done":
-                await asyncio.to_thread(_record_run, ctx, pack, event.get("data") or {})
+                data = event.get("data") or {}
+                # 🆕 S5 串并相似度：**在写台账之前**挂上，台账才数得到簇数/降级原因。
+                # 🔴 开关关 ⇒ 一个键都不加（关闭态载荷与接线前逐字节一致）；
+                #    fail-soft 在 `analyze_for_run` 内部，⛔ 不许打断 done 帧。
+                tenant_id = str(getattr(ctx, "tenant_id", "") or "")
+                if pack is not None and similarity_run.switch(tenant_id):
+                    data["similarity"] = await similarity_run.analyze_for_run(ctx, pack)
+                data["run_id"] = await asyncio.to_thread(
+                    _record_run, ctx, pack, data)
             yield event
     finally:
         await agen.aclose()

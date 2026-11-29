@@ -483,7 +483,8 @@ class Settings(BaseSettings):
     # handler 里内层取 `max(20, 本值 - 20)`（`agent/tools.py::_entity_graph`）。
     # ⚠️ 它与 `entity_graph_default_steps` × 单步耗时是同一个预算的两半：
     # 步数调大而这里不动 ⇒ 最后一步经常跑不完（收口原因会写「时间预算用尽」）。
-    agent_tool_entity_graph_timeout: float = 120.0
+    # 🆕 2026-11-29 步数默认 8→10（上限 30）⇒ 外层同步 120→150（内层 130s，约 13s/步）。
+    agent_tool_entity_graph_timeout: float = 150.0
     # 🆕 2026-11-05：报告**叙述阶段**是否允许模型按需检索知识库（默认关）。
     # 关 ⇒ 叙述只写文字，与加这个能力之前逐字节一致；开 ⇒ 模型自己判断要不要查，
     # 只给它 `kb_search` / `kb_list`（`report/enrich.py`），⛔ 不给任何数据工具。
@@ -1022,14 +1023,14 @@ class Settings(BaseSettings):
     # 🔴 四个键决定的是**成本与圈层大小**，不是业务口径。读点全部在**每次请求**现读
     #    （`api/routes_entity_graph.py`）⇒ 改完即生效，⛔ 不用重启。
     # 请求体可带 `depth`/`steps`，一律夹到 `[1, max_*]`（超限收敛并回 `clamped`，⛔ 报错）。
-    # 默认值取 2/8 的理由：一步 = 一次模型生成 + 一次 SQL；8 步足够「种子 → 一跳 → 二跳
-    # 再回连」这种最常用的三动作链，再多的事用户应当缩小问题重开一次（结果图不落库，
-    # 一次跑太久只会得到一张看不完的图）。5/20 是平台上限：20 步 ≈ 20 次生成，
-    # 已接近单次请求的成本红线。
-    entity_graph_default_depth: int = 2     # 请求未指定跳数时的默认值
-    entity_graph_max_depth: int = 5         # 平台允许的最大跳数（实体关系的最短路径很少 >5）
-    entity_graph_default_steps: int = 8     # 请求未指定步数时的默认值
-    entity_graph_max_steps: int = 20        # 平台允许的最大步数（硬上限，防止无限取数）
+    # 默认值取 5/10 的理由（2026-11-29 用户调整；原 2/8）：一步 = 一次模型生成 + 一次 SQL；
+    # 现场研判要「种子 → 一跳 → 二跳 → 再回连」并带上几条旁支，8 步常常查不完就停。
+    # 8/30 是平台上限：30 步 ≈ 30 次生成，是单次请求的成本红线 —— 再抬要先问成本。
+    # ⚠️ 这两个数只是**出厂默认**；空间若在「平台配置」里存过覆盖值，仍以覆盖值为准。
+    entity_graph_default_depth: int = 5     # 请求未指定跳数时的默认值
+    entity_graph_max_depth: int = 8         # 平台允许的最大跳数
+    entity_graph_default_steps: int = 10    # 请求未指定步数时的默认值
+    entity_graph_max_steps: int = 30        # 平台允许的最大步数（硬上限，防止无限取数）
     # 🆕 P1：条件研判的「先聚合、再从证据最强的若干个对象展开」。
     # 只进**提示词**（模型据此写 SQL 的 LIMIT），不是程序侧硬截断 —— 硬截断会把
     # 聚合步的统计数字改小，而那正是条件研判要看的结论。
@@ -1059,6 +1060,27 @@ class Settings(BaseSettings):
     # 🔴 顺序由**领域包**决定（证件号 > 号码 > 姓名+生日），这里只决定"开哪些"，
     #    写反顺序不会改变优先级 —— 免得管理员配一次顺序把强规则挤到后面。
     entity_graph_merge_rules: str = "id_card,phone,name_birth"
+    # 🆕 S5 串并相似度（案件级四维相似 → 聚簇）：平台总开关，默认**关**。
+    # 租户可在 `Tenant.config["entity_graph"]["similarity"]` 覆盖（布尔；键在即用租户值）。
+    # 🔴 缺键 = **关**（与老能力「缺键必须=开」相反，理由：这是新能力，打开后每次研判
+    #    会额外读一次案件表并做 O(n²) 打分，成本与耗时都上去了 —— 不能默认承担）。
+    # 读点在每次请求（`entity_graph/similarity_run.py::switch`）⇒ 改完即生效。
+    entity_graph_similarity: bool = False
+    # 单次最多读多少起案件做相似度。超出 ⇒ 整块降级为 `too_many_cases`（⛔ 采样：
+    # 抽一批算完再报「全量」会把簇的规模说小，且没有任何地方会报错）。
+    entity_graph_similarity_max_cases: int = 800
+    # 🆕 S3 隐性特征抽取（LLM 抽「字段装不下」的手法特征）：默认**关**，
+    # 租户可在 `Tenant.config["entity_graph"]["similarity_implicit"]` 覆盖。
+    # 🔴 与相似度总开关**互相独立**：相似度关着时抽了也没人用 ⇒ 读点会先判总开关。
+    entity_graph_similarity_implicit: bool = False
+    # 单次最多抽多少起案件。案件数**超过就不抽**（0 次调用，状态 `skipped_budget`），
+    # ⛔ 抽前 N 起再因「不全」丢弃（白花钱）；也⛔ 部分合并（见 implicit_features 抬头）。
+    entity_graph_similarity_implicit_max_cases: int = 200
+    # 🆕 S8a 案例知识 RAG（确认并案 → 草稿 → 人审入库）：平台总开关，默认**关**。
+    # 租户可在 `Tenant.config["entity_graph"]["case_knowledge"]` 覆盖（布尔）。
+    # 🔴 缺键 = **关**：关闭态**零写入**（连草稿行都不建）、检索端点 404。
+    # 读点在每次请求（`entity_graph/case_knowledge.py::switch`）⇒ 改完即生效。
+    entity_graph_case_knowledge: bool = False
     # 🆕 E8 运行台账：每次研判跑完落一条「统计 + 步骤摘要」（结果图仍不落库）。
     # 缺键 = **开**；写台账 fail-soft（旁路遥测，⛔ 不许打断 SSE 流）。
     entity_graph_runs_enabled: bool = True

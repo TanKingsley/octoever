@@ -21,7 +21,9 @@ window.PACK.pages = {
   },
 
   /* ---------- 研判图谱 ----------
-     🔴 骨架：实现在 `live.js::loadGraphPage`（要复用那边的工作台画图与流式读取）。
+     🔴 骨架：实现在 `live.js::loadGraphPage`。2026-11-29 起这里也是**唯一的研判入口**
+        —— 原「研判工作台」与它是同一条链路（同端点、同一份步骤/图/结论），
+        已合并：默认一句话 + 开始研判，参数折进「高级选项」，证据包导出也搬了过来。
         ⛔ 别在这里放示例节点 —— 图上每一个点都会被当成真的研判结果读。 */
   graph() {
     return '<div class="empty">研判图谱：正在载入…</div>';
@@ -35,87 +37,47 @@ window.PACK.pages = {
     return '<div class="empty">自动研判：正在载入…</div>';
   },
 
-  /* ---------- 研判工作台 ---------- */
-  workbench(d) {
-    const ev = d.evidence.map((e, i) => `
-      <div class="evidence-item" data-ev="${i}">
-        <div class="t">${e.t}</div><div class="d">${e.d}</div>
-      </div>`).join("");
-    const tl = d.timeline.map(t => `
-      <li><div class="when">${t.when}</div><div class="what">${t.what}</div></li>`).join("");
+  /* ---------- 研判工作台 ----------
+     🔴 2026-11-29 已删除：这一页与「研判图谱」调同一个 `/entity-graph/query`，
+        产出同一份步骤 / 图 / 结论 —— 用户原话「没啥区别啊」。合并后只剩 graph
+        一屏（默认一句话+开始研判，参数折叠），导航里也没有 workbench 了。
+        ⛔ 别把这块模板搬回来：它里面的线索/结论/置信度全是原型编的。 */
 
+  /* ---------- 重复警情与串并 ----------
+     🔴 骨架：实现在 `live.js::loadClusters`（左：串并处置台账 —— 统计条 / 筛选页签 /
+        带成员与就地处置的卡片；右：上卡=研判摘要 + 操作按钮 ｜ 相似度构成，
+        下卡=簇内警情明细）。
+        2026-11-29 曾撤下原型的「簇 C-021 成员明细」与「串并依据 · 四维权重 35/25/20/20」，
+        因为当时的簇来自 `cluster.py`（按「≥2 起案件共用同一身份实体」连通分组），
+        **没有**四维权重。现在的候选簇来自 `entity_graph/similarity_*`：
+        `build_candidates()` 真的按 spec 声明的各维加权打分，
+        `evidence[]` 带 weight 与 score ⇒ 明细与权重都可以照实画。
+        ⚠️ 两个来源别混：图谱页的簇仍是身份连通（无权重），本屏是特征相似簇。
+        ⛔ 别把原型模板搬回来：这个函数在 loader 跑之前就会被调一次，假数据会先闪一帧。
+        ⚠️ 卡片外壳**必须留着**（title 原样）：`loadClusters` 按标题找左卡、
+        按顺序找右栏两张卡；上卡里的 `#cluSummary` / `#cluBasis` 是卡内左右两块。 */
+  clusters() {
     return `
-    <div class="workbench">
-      <div class="card wb-pane">
-        <div class="card-hd"><h3>线索入池</h3><span class="tag hot" id="evCount">已选 0</span></div>
-        <div class="wb-scroll">${ev}</div>
-      </div>
-      <div class="card wb-pane">
-        <div class="card-hd"><h3>关联图谱 · 人车机现场</h3><span class="more">展开 / 探查</span></div>
-        <div class="wb-scroll" style="padding:0"><div class="graph-stage" id="graphStage"></div></div>
-      </div>
-      <div class="card wb-pane wb-right">
-        <div class="card-hd"><h3>智能研判结论</h3><button class="btn primary sm" id="btnReport">生成报告</button></div>
-        <div class="wb-scroll">
-          <div class="concl">
-            <div class="verdict">高度关联：2 起盗窃疑似同一人作案</div>
-            <div>置信度 <span class="conf high">0.87</span>（高）</div>
-            <div class="muted" style="margin-top:4px">勘查手法一致 + 卡口轨迹吻合 + 前科关联</div>
-          </div>
-          <div style="font-size:12.5px;color:var(--ink-2);margin-bottom:6px">可溯源依据</div>
-          <div class="evidence-ref"><span class="ok">✓</span> 两案均为撬锁入室，工具痕迹相似</div>
-          <div class="evidence-ref"><span class="ok">✓</span> 卡口 K2 在两次案发时段均捕获浙A·8K22</div>
-          <div class="evidence-ref"><span class="ok">✓</span> 前科人员王某与该车牌存在关联</div>
-          <div style="font-size:12.5px;color:var(--ink-2);margin:14px 0 6px">案件时间轴</div>
-          <ul class="timeline">${tl}</ul>
-          <div style="margin-top:8px">
-            <button class="btn sm">建议：并案侦查</button>
-            <button class="btn sm">建议：车辆布控</button>
-            <button class="btn sm">建议：手机监测</button>
-          </div>
-        </div>
-      </div>
-    </div>`;
-  },
-
-  /* ---------- 重复警情与串并 ---------- */
-  clusters(d) {
-    const clusters = d.clusters.map((c, i) => `
-      <div class="cluster-item ${i === 0 ? "selected" : ""}">
-        <div class="top"><span class="name">${c.name}</span>
-          <span class="tag ${c.status === "已确认" ? "green" : c.status === "已排除" ? "red" : "hot"}">${c.status} · 置信 ${Math.round(c.conf * 100)}%</span></div>
-        <div class="dims">${c.dims.map(x => `<span>${x[0]} <b>${x[1]}</b></span>`).join("")}<span>涉及 <b>${c.count} 起</b></span></div>
-        <div style="font-size:12px;color:var(--ink-3)">综合相似度 ${(c.sim * 100).toFixed(0)}%<span class="sim-bar"><i style="width:${c.sim * 100}%"></i></span></div>
-        <div class="actions"><button class="btn sm primary">确认并案</button><button class="btn sm">转待核</button><button class="btn sm">排除</button></div>
-      </div>`).join("");
-
-    const rows = d.clusterMembers.map(m => `
-      <tr><td>${m.id}</td><td>${m.time}</td><td>${m.place}</td><td>${m.method}</td><td>${m.target}</td>
-      <td><span class="conf ${m.sim > 0.8 ? "high" : m.sim > 0.7 ? "mid" : "low"}">${(m.sim * 100).toFixed(0)}%</span></td></tr>`).join("");
-
-    const weights = d.clusterWeights.map(w => `
-      <div style="margin-bottom:10px"><div style="font-size:12px;margin-bottom:4px">${w.name} ${w.pct}%</div>
-      <div class="progress"><i style="width:${w.pct}%"></i></div></div>`).join("");
-
-    return `
-    <div class="topic-grid">
-      <div>
-        <div class="card" style="margin-bottom:16px">
-          <div class="card-hd"><h3>重复警情聚类 · 串并研判</h3><span class="more">相似度引擎</span></div>
-          <div class="card-bd">${clusters}</div>
+    <div class="topic-grid clu-grid">
+      <div class="clu-left">
+        <div class="card">
+          <div class="card-hd"><h3>重复警情聚类 · 串并研判</h3><span class="more">—</span></div>
+          <div class="card-bd"><div class="empty">正在读取本空间的串并处置记录…</div></div>
         </div>
       </div>
       <div class="right-col">
         <div class="card">
-          <div class="card-hd"><h3>簇 C-021 成员明细</h3><span class="tag hot">5 起</span></div>
-          <div class="card-bd" style="padding:8px 10px">
-            <table class="tbl"><thead><tr><th>编号</th><th>时间</th><th>地点</th><th>手法</th><th>目标</th><th>相似度</th></tr></thead>
-            <tbody>${rows}</tbody></table>
+          <div class="card-hd"><h3>簇详情与处置</h3><span class="more">研判摘要 · 相似度构成</span></div>
+          <div class="card-bd">
+            <div class="clu-top">
+              <div class="clu-sum" id="cluSummary"><div class="empty">正在读取候选簇…</div></div>
+              <div class="clu-basis" id="cluBasis"><div class="empty">…</div></div>
+            </div>
           </div>
         </div>
         <div class="card">
-          <div class="card-hd"><h3>串并依据 · 四维权重</h3><span class="more">可调</span></div>
-          <div class="card-bd">${weights}<div class="muted" style="margin-top:8px">权重按辖区/时期可配置</div></div>
+          <div class="card-hd"><h3>簇内警情明细</h3><span class="more">选中簇</span></div>
+          <div class="card-bd"><div class="empty">正在读取候选簇…</div></div>
         </div>
       </div>
     </div>`;
@@ -146,7 +108,7 @@ window.PACK.pages = {
           <span class="muted">原型里的「王某 风险分 87 · 车牌浙A·8K22 · 卡口 K2 命中」都是编的示例，已撤下。</span>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;padding:0 20px 24px">
-          <a class="btn" href="#workbench" style="text-decoration:none">先跑一次研判 →</a>
+          <a class="btn" href="#graph" style="text-decoration:none">先跑一次研判 →</a>
           <a class="btn" href="#clusters" style="text-decoration:none">看待处置的串并簇 →</a>
         </div>
       </div>
@@ -164,7 +126,7 @@ window.PACK.pages = {
                 color:var(--ink-2)">
       补这一页要动的是<b>数据模型</b>（人员对象表 + 措施表 + 事件表）与采集侧写入，
       不是前端接一个接口的事。在那之前，这一页保持空态 ——
-      研判本身仍可用：<a href="#workbench">工作台</a>能按案件真跑一次图谱，
+      研判本身仍可用：<a href="#graph">研判图谱</a>能按案件真跑一次图谱，
       <a href="#clusters">串并</a>能看到已处置的簇。
     </div>`;
   },
@@ -202,21 +164,6 @@ window.PACK.pages = {
 
 /* ---------- 图表 / 事件绑定 ---------- */
 window.PACK.afterRender = {
-  workbench(container) {
-    FW.graph(container.querySelector("#graphStage"), PACK.data.graph);
-    let selected = new Set();
-    container.querySelectorAll(".evidence-item").forEach(el => {
-      el.addEventListener("click", () => {
-        const i = +el.dataset.ev;
-        if (selected.has(i)) { selected.delete(i); el.classList.remove("selected"); }
-        else { selected.add(i); el.classList.add("selected"); }
-        container.querySelector("#evCount").textContent = `已选 ${selected.size}`;
-      });
-    });
-    container.querySelector("#btnReport").addEventListener("click", () => {
-      alert("已生成研判报告草稿 → 报告库（演示）");
-    });
-  },
   reports(container) {
     container.querySelectorAll(".report-item").forEach(item => {
       item.addEventListener("click", () => {

@@ -1,17 +1,19 @@
-"""研判壳「工作台」上的两个写动作（2026-11-28，把调度内的能力搬进壳）。
+"""研判图谱页的证据包导出（2026-11-29「研判工作台」并入「研判图谱」后）。
 
 ## 为什么在本文件里钉
 
-这两块以前只在调度（Vue「研判图谱」）里有：证据包导出 / 取证摘要下载 / 候选簇处置。
-壳的工作台只能跑图、看结论 —— 用户看完图要处置或导出，还得回调度。
-现在它们在**同一个工作台**里，判据必须钉住四条**静默错**：
+工作台与图谱页原本调同一个 `/api/v1/entity-graph/query`、产出同一份
+步骤 / 图 / 结论 —— 用户判定「没啥区别啊」。合并后导航只剩「研判图谱」，
+原先只有工作台才有的 **证据包 zip 导出** 搬进「研判结论」卡（原「这次运行」）。
+判据必须钉住四条**静默错**：
 
-1. **导出条跑之前就露出来** —— 还没拿到 `done` 就点导出，包里少最后几步，
+1. **跑之前就能导出** —— 没拿到 `done` 就导出，包里少最后几步，
    而 zip 照样能下载、manifest 照样有值（没有任何一处会报错）。
-2. **新一次开跑不清上一轮** —— 旧按钮导出旧包、旧处置记在新图上。
+2. **新一次开跑不清上一轮 `gs.done`** —— 旧按钮导出旧包。
 3. **导出体只带图不带步骤** —— `validate_payload` 只验「steps 是数组」，
    `steps: []` 与「真的一步没跑」形状相同 ⇒ 包缺步骤但 200。
-4. **处置读取失败画成「待确认」** —— 把未知说成未判（与 Vue 侧同一条纪律）。
+4. **导出失败不吭声** —— 用户以为包下了；按钮还必须从「打包中…」恢复，
+   否则下次点不动。
 """
 
 from __future__ import annotations
@@ -25,10 +27,20 @@ def _src() -> str:
     return LIVE.read_text(encoding="utf-8")
 
 
+def _export() -> str:
+    return _src().split("async function exportEvidencePack(done, btn, noteEl) {", 1)[1].split(
+        "/* 总览（2026-11-29 两次改版）", 1)[0]
+
+
+def _graph_page() -> str:
+    return _src().split("async function loadGraphPage(container)", 1)[1].split(
+        "// ── 页切换：只接管已接真数据的页", 1)[0]
+
+
 def test_export_uses_the_done_payload_verbatim():
     src = _src()
     assert '"/api/v1/entity-graph/export"' in src, "壳没有调证据包导出端点"
-    assert "body: JSON.stringify(evidencePayload(wbDone))" in src, (
+    assert "body: JSON.stringify(evidencePayload(done))" in src, (
         "导出体不是由 done 载荷生成 —— 屏上文字没有 steps / brief，导出会缺内容")
     # 步骤表要带 intent（负证据可对回「当时想查什么」）与 gate/code。
     assert 'intent: s.intent || "", sql: s.sql || "",' in src
@@ -37,68 +49,68 @@ def test_export_uses_the_done_payload_verbatim():
     assert 'brief: done.brief || "",' in src
 
 
-def test_export_bar_stays_hidden_until_a_run_finishes():
+def test_export_button_only_exists_after_done():
+    """按钮渲染在 `paintConcl` 里，而那一栏只有 `done` 才有内容。
+
+    静态骨架里出现它 ⇒ 跑之前就能导出半份包（下载成功、内容缺步骤）。
+    """
     src = _src()
-    assert "'<div class=\"wb-out\" id=\"wbOut\" hidden>'" in src, (
-        "导出条默认可见 —— 跑之前点导出会得到少步骤的包")
-    block = src.split("if (doneEvent) {", 1)[1].split("} else {", 1)[0]
-    assert "showWbOut(doneEvent);" in block, (
-        "导出条只在 done 分支里出现（流结束了但没收到结束帧 ⇒ 不给导出）")
-    # 新一次开跑必须清掉上一轮（按钮与 done 一起）。
-    assert "    wbDone = null;\n    wbDecisions = {};" in src, (
-        "重跑没有清 wbDone —— 旧按钮会导出旧包")
+    assert "if (!done) return;" in _export(), (
+        "导出函数没挡住空 done —— 会拿上一轮/空包去 POST")
+    concl = src.split("function paintConcl() {", 1)[1].split("\n    }", 1)[0]
+    assert 'data-gp="zip"' in concl, "「研判结论」卡里没有证据包导出按钮"
+    assert 'id="gpOutNote"' in concl, "导出失败没有可显示的落点"
+    assert 'exportEvidencePack(gs.done, g, q("#gpOutNote"));' in src, (
+        "导出按钮没接到导出函数（点了没反应）")
+    page = _graph_page().split("container.innerHTML =", 1)[1].split("const q =", 1)[0]
+    assert 'data-gp="zip"' not in page, (
+        "导出按钮写进了静态骨架 ⇒ 跑之前就能导出缺步骤的包")
+
+
+def test_new_run_clears_previous_done():
+    src = _src()
+    reset = src.split("function resetRunState() {", 1)[1].split("\n    }", 1)[0]
+    assert "gs.done = null;" in reset, (
+        "重跑没有清 gs.done —— 旧结论卡里的导出按钮会导出上一轮")
 
 
 def test_brief_download_requires_a_real_brief():
     src = _src()
-    assert ("if (!wbDone || typeof wbDone.brief !== \"string\" || !wbDone.brief.trim()) return;"
-            in src), "摘要为空时仍允许下载（得到一个只有文件名的空 md）"
-    assert "wbDone.request_id" in src, (
-        "摘要文件名没带 request_id —— 与审计对账时对不上")
-    assert '"研判摘要-" + stamp + ".md"' in src
+    assert 'if (d.brief && String(d.brief).trim()) {' in src, (
+        "摘要为空时仍渲染下载按钮（得到一个只有文件名的空 md）")
+    assert '"研判摘要-"' in src
 
 
-def test_cluster_decisions_are_writable_from_the_shell():
+def test_export_failure_is_visible_and_button_recovers():
+    exp = _export()
+    assert 'noteEl.textContent = "导出失败："' in exp, "导出失败没有写到屏上"
+    assert 'btn.textContent = "打包中…";' in exp
+    assert 'btn.textContent = "导出证据包（zip）";' in exp, (
+        "导出结束没把按钮字恢复（下次会一直显示「打包中…」）")
+
+
+def test_no_workbench_leftovers():
+    """工作台代码已删干净；半留（函数在、入口没了）会让下一个人把它接回来。"""
     src = _src()
-    assert '"/api/v1/investigation/clusters/decision"' in src, "壳不能写簇处置"
-    assert '"/api/v1/investigation/clusters/decisions/"' in src, (
-        "壳没有「转待核」路径（DELETE）")
-    assert 'body: JSON.stringify({ cluster_id: cid, decision: decision, note: "" })' in src
-    assert 'const WB_DECISION_TEXT = { confirmed: "已确认并案", excluded: "已排除" };' in src
-    # 处置区随 done 的候选簇生成，且读的是这批簇各自的判断。
-    assert '"/api/v1/investigation/clusters/decisions?cluster_ids=" +' in src
-    assert "renderClusterActs(doneEvent);" in src
-
-
-def test_read_failure_is_not_painted_as_pending():
-    src = _src()
-    assert "wbDecOk = false;" in src, "处置读取失败没有三态标记"
-    assert '"处置读取失败"' in src
-    assert '(wbDecOk ? esc(WB_DECISION_TEXT[dec] || "待确认") : "处置读取失败")' in src, (
-        "读失败时仍画「待确认」—— 把未知说成未判")
-
-
-def test_decision_handler_is_rebound_not_stacked():
-    """`addEventListener` 每画一次加一个 ⇒ 点一次判三次。用 `onclick` 覆盖。"""
-    src = _src()
-    assert "box.onclick = function (e) {" in src
-    assert 'box.addEventListener("click"' not in src
+    for name in ("wbChart", "wbDone", "wbDecisions", "startRun(", "loadWorkbench",
+                 "exportWbPack", "injectWorkbenchStyle"):
+        assert name not in src, "工作台残留：%s" % name
 
 
 MUTATIONS = [
-    ("W1 重跑不清上一轮 done（旧按钮导出旧包）",
+    ("W1 导出函数不挡空 done（拿上一轮/空包去 POST）",
      "src/octoever/static/investigation-dist/packs/police/live.js",
-     "    wbDone = null;\n    wbDecisions = {};",
-     "    wbDecisions = {};",
+     "    if (!done) return;\n",
+     "",
      "tests/test_investigation_shell_workbench_actions.py::"
-     "test_export_bar_stays_hidden_until_a_run_finishes"),
+     "test_export_button_only_exists_after_done"),
 
-    ("W2 处置读取失败画成「待确认」（未知说成未判）",
+    ("W2 重跑不清上一轮 done（旧按钮导出旧包）",
      "src/octoever/static/investigation-dist/packs/police/live.js",
-     "      wbDecisions = {};\n      wbDecOk = false;",
-     "      wbDecisions = {};\n      wbDecOk = true;",
+     "      gs.done = null;\n",
+     "",
      "tests/test_investigation_shell_workbench_actions.py::"
-     "test_read_failure_is_not_painted_as_pending"),
+     "test_new_run_clears_previous_done"),
 
     ("W3 导出体丢掉取证摘要",
      "src/octoever/static/investigation-dist/packs/police/live.js",
@@ -107,10 +119,11 @@ MUTATIONS = [
      "tests/test_investigation_shell_workbench_actions.py::"
      "test_export_uses_the_done_payload_verbatim"),
 
-    ("W4 导出条默认露出（跑之前就能导出）",
+    ("W4 导出按钮写进静态骨架（跑之前就能导出）",
      "src/octoever/static/investigation-dist/packs/police/live.js",
-     '\'<div class="wb-out" id="wbOut" hidden>\' +',
-     '\'<div class="wb-out" id="wbOut">\' +',
+     '\'<div class="gp-note" id="gpNote"></div>\' +',
+     '\'<button type="button" class="btn sm" data-gp="zip">导出证据包（zip）</button>\' +\n'
+     '          \'<div class="gp-note" id="gpNote"></div>\' +',
      "tests/test_investigation_shell_workbench_actions.py::"
-     "test_export_bar_stays_hidden_until_a_run_finishes"),
+     "test_export_button_only_exists_after_done"),
 ]

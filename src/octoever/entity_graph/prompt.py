@@ -157,17 +157,37 @@ def relations_block(schema: Any, relations: list[Any] | None, *,
 def _system_prompt_v1(*, schema: Any, seeds: list[dict], depth: int, steps: int,
                       dialect: str = "", top_k: int = 10,
                       relations: list[Any] | None = None,
-                      max_parallel: int = 0) -> str:
+                      max_parallel: int = 0,
+                      time_from: str = "", time_to: str = "") -> str:
     """一次请求的系统提示。**参数只在请求开始时求值一次**（见模块 docstring）。
 
     `max_parallel=0`（默认）⇒ 提示词与未引入并行时**逐字节一致**：并行那一段
     整块不出现（前端/模型的缓存前缀不动）。开启后最多一批 N 步。
+
+    `time_from` / `time_to` 是**提问时**选的时间范围（空 = 不限）：给了才多出一块
+    「本次时间范围」，两个都空 ⇒ 与没有这个参数时逐字节一致。
     """
     seed_lines = "\n".join(
         f"- {s.get('id')}（{s.get('type')}）" for s in seeds) or "- （无，按问题里的实体自行确定）"
     k = max(1, int(top_k))
     n = max(0, int(max_parallel))
     joins = relations_block(schema, relations)
+    # 🔴 提问时没选时间范围 ⇒ 整块不出现（`parts` 序列与未引入时逐字节相同）。
+    time_block = ""
+    if time_from or time_to:
+        span = (time_from or "不限") + " ~ " + (time_to or "不限")
+        time_block = (
+            "## 本次时间范围\n\n"
+            "本次研判只关心 **" + span + "** 之间发生的事（含端点；只给了一端就按那一端）。\n\n"
+            "- 凡是**带时间含义**的边（案件发生 / 受理、转账、通话、入住、上网……），"
+            "SQL 里都要加时间谓词；边界值写成占位符 `:t_from` / `:t_to`"
+            "（`YYYY-MM-DD` 字符串），并**原样**放进 `params`（键集合仍须与占位符完全相等）。\n"
+            "- 只给了一端就只写那一端对应的占位符，⛔ 不要自己补另一端。\n"
+            "- 表里没有时间列 ⇒ 在这一步的 `purpose` 里写明「该表无时间列，本步未按时间筛」，"
+            "⛔ 不要编造时间列，也不要把编号 / 金额当时间。\n"
+            "- 一份结果的时间**全部**落在范围外 ⇒ 它不属于本次研判：换条件重查，"
+            "⛔ 别把整段画进图。区间跨过边界的可以留，但要在 `purpose` 里说明"
+            "「只是区间重叠」。")
     # 🔴 关闭时整块不出现（`parts` 序列与未引入并行时逐字节相同）。
     parallel = ""
     if n > 0:
@@ -190,6 +210,8 @@ def _system_prompt_v1(*, schema: Any, seeds: list[dict], depth: int, steps: int,
          "⛔ 你不能编造任何实体或关系：图上只会出现 SQL 结果里真的出现的两端。"),
 
         "## 起始实体\n" + seed_lines,
+
+        *([time_block] if time_block else []),
 
         (f"""## 两类问题
 
@@ -308,12 +330,13 @@ def system_prompt(*, schema: Any, seeds: list[dict], depth: int, steps: int,
                   dialect: str = "", top_k: int = 10,
                   relations: list[Any] | None = None,
                   max_parallel: int = 0,
+                  time_from: str = "", time_to: str = "",
                   version: str = PROMPT_VERSION) -> str:
     """按 `version` 选 builder（未知 ⇒ v1）。参数与 v1 的签名保持一致。"""
     builder = _BUILDERS[resolve_version(version)]
     return builder(schema=schema, seeds=seeds, depth=depth, steps=steps,
                    dialect=dialect, top_k=top_k, relations=relations,
-                   max_parallel=max_parallel)
+                   max_parallel=max_parallel, time_from=time_from, time_to=time_to)
 
 
 def initial_message(*, question: str) -> str:

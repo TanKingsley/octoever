@@ -240,7 +240,7 @@ export function buildGraphOption({
   graph, legend, selected = 0, hitSteps = [], showIsolated = false,
   renderAll = false, maxDrawn = MAX_DRAWN, labelHits = {}, activeLabels = [],
   clusters = [], activeCluster = '', merges = [], activeMerge = '',
-  timeWindow = null,
+  timeWindow = null, showEdgeNames = false,
 }) {
   const lg = legend || { nodes: [], edges: [] }
   const allNodes = (graph && graph.nodes) || []
@@ -460,7 +460,9 @@ export function buildGraphOption({
   })
 
   // 🔴 小图（边 ≤12）直接把关系名写在线上：几张点/边时不写，图看着就是一堆没名字的线；
-  //    大图不写（会糊成一片），仍可在选中某步时只亮它那几条。
+  //    大图默认不写（会糊成一片），仍可在选中某步时只亮它那几条。
+  //    `showEdgeNames` 是**调用方显式要求全写**（研判壳的「全部关系名」开关）——
+  //    🔴 默认 false ⇒ 对话内嵌卡逐字节保持原口径；研判壳自己传 true。
   const showEdgeLabels = edges.length <= 12
   // 🔴 边宽 = **同一种关系内**的量级（sqrt 缩放）。跨 kind **不可比**：金额 / 次数 /
   //    分数不是一把尺子。没带 `strength` 的边画基础宽度 —— 那是「没这个量」，⛔ 不是「量小」。
@@ -516,7 +518,7 @@ export function buildGraphOption({
       symbol: meta.directed ? ['none', 'arrow'] : ['none', 'none'],
       symbolSize: [0, 8],
       label: {
-        show: involved || e.kind === 'custom' || showEdgeLabels,
+        show: involved || e.kind === 'custom' || showEdgeNames || showEdgeLabels,
         formatter: e.kind === 'custom' ? (e.label || '自定义') : (meta.label || e.kind),
         fontSize: 10,
         // 🔴 文字穿正文色、不穿 series 色：边的身份由线自己带，字染上色会与节点抢眼。

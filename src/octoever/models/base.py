@@ -127,6 +127,15 @@ def init_meta_db() -> None:
     except Exception as e:
         logger.warning(
             f"⚠️ entity_graph_runs 建表失败（研判照跑；但运行台账会是空的）: {e}")
+    # 🆕 全库串并挖掘快照 `entity_graph_similarity_snapshots`。
+    # 🔴 缺表同样**静默**：挖掘 fail-soft、串并屏只说「还没挖过」⇒ 必须这条腿。
+    try:
+        from .utilities import ensure_entity_graph_similarity_snapshots_table
+        ensure_entity_graph_similarity_snapshots_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ entity_graph_similarity_snapshots 建表失败"
+            f"（研判照跑；但全库挖掘的结果无处可存）: {e}")
     # 🆕 串并案处置 `entity_graph_cluster_decisions`（专题屏）。
     # 🔴 缺表 ⇒ 点「确认并案」当场 500（1146），启动全绿 —— 与 E7 同形状。
     try:
@@ -160,6 +169,30 @@ def init_meta_db() -> None:
     except Exception as e:
         logger.warning(
             f"⚠️ entity_graph_runs.labels_* 补列失败（预警流三态会报错）: {e}")
+    # 🆕 S5 串并相似度：台账四列 + 处置表 `members`。
+    # 🔴 缺台账列 ⇒ 重启后读台账当场 AttributeError（总览/驾驶舱一起 500）；
+    #    缺 `members` ⇒ S6 回测导出拿到的簇成员恒空（只能猜，静默错标）。
+    try:
+        from .utilities import (
+            ensure_entity_graph_cluster_decision_members_column,
+            ensure_entity_graph_run_similarity_columns,
+        )
+        ensure_entity_graph_run_similarity_columns(engine)
+        ensure_entity_graph_cluster_decision_members_column(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ entity_graph_runs.similarity_* / decisions.members 补列失败"
+            f"（串并台账与 S6 回测会缺数据）: {e}")
+    # 🆕 S8a 案例知识条目 `entity_graph_case_knowledge`。
+    # 🔴 缺表时确认并案照常成功（草稿是旁路 fail-soft）⇒ 只有日志里的 1146，
+    #    表征是「案例知识」永远空，没有任何用户可见报错。
+    try:
+        from .utilities import ensure_entity_graph_case_knowledge_table
+        ensure_entity_graph_case_knowledge_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ entity_graph_case_knowledge 建表失败"
+            f"（确认并案照常；但案例知识条目永远是空的）: {e}")
     # 🆕 研判预警流 `inv_alerts` / `inv_alert_hits`（2026-11-29）。
     # 🔴 缺表时写预警 fail-soft（研判照跑），但预警流永远是空的、只有日志里的 1146
     #    ⇒ 必须靠这两条腿（生产不跑 alembic）。

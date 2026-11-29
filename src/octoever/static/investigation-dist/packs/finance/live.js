@@ -209,8 +209,9 @@
       ".wb-bar input:focus{outline:none;border-color:var(--accent);" +
         "box-shadow:0 0 0 3px var(--accent-soft)}" +
       ".wb-note{font-size:12px;color:var(--ink-3);margin-bottom:12px;line-height:1.7}" +
-      /* 🔴 顶部明示条吃掉 30px（`framework.css:125` 的 100vh 算式）⇒ 这里同步减。 */
-      ".workbench{height:calc(100vh - 56px - 44px - 30px - 48px)}" +
+      /* 🔴 顶部明示条吃掉 30px ⇒ 这里同步减；顶栏只在「研判总览」出现（这一页没有）
+         ⇒ ⛔ 别再减 56px，否则底部留一条空带。 */
+      ".workbench{height:calc(100vh - 44px - 30px - 48px)}" +
       ".graph-stage{min-height:340px}" +
       /* 命中卡在窄列里：号码/姓名/等级一行，类型·余额另起一行。
          ⛔ 单行不换行会被挤成「中\n风\n险」竖排（姓名同理）。 */
@@ -249,31 +250,39 @@
     return srcHealthPromise;
   }
 
+  /** 侧栏那一行：**只放短标签**，完整口径进 `title`（2026-11-29 与公安包对齐：
+      页脚只留「数据源 N/M」一行，⛔ 不再常驻整句）。 */
   function paintSourceHealth(r) {
     const line = document.getElementById("srcHealth");
     if (!line) return;
     if (!r.ok) {
+      line.title = "数据源健康：读取失败（" + r.error + "）⛔ 不等于连不上";
       line.innerHTML = '<span class="dot" style="background:var(--dot-idle)"></span>' +
-        " 数据源健康：读取失败（" + esc(r.error) + "）";
+        " 数据源读取失败";
       return;
     }
     const s = srcSummary(r.data);
-    let txt, dot;
+    let txt, short, dot;
     if (!s.enabled) {
       txt = "数据源心跳：已关闭";
+      short = "数据源已关闭";
       dot = "var(--dot-idle)";
     } else if (!s.items.length) {
-      txt = "数据源健康：本空间未配置数据源";
+      txt = "数据源健康：本空间未配置数据源（≠ 连不上）";
+      short = "数据源未配置";
       dot = "var(--dot-idle)";
     } else if (!s.probed) {
       txt = "数据源健康：尚未探测（每 " + Math.round(s.intervalS / 60) + " 分钟一轮）";
+      short = "数据源待探测";
       dot = "var(--dot-idle)";
     } else {
       txt = "数据源健康：在线 " + s.online + " / 已探测 " + s.probed +
         (s.never ? " · " + s.never + " 未探测" : "");
+      short = "数据源 " + s.online + "/" + s.probed;
       dot = s.online === s.probed ? "var(--dot-ok)" : "var(--red)";
     }
-    line.innerHTML = '<span class="dot" style="background:' + dot + '"></span> ' + esc(txt);
+    line.title = txt;
+    line.innerHTML = '<span class="dot" style="background:' + dot + '"></span> ' + esc(short);
   }
 
   async function renderSources() {
@@ -1038,7 +1047,7 @@
     st.id = "rp-live-style";
     st.textContent =
       ".rp-grid{grid-template-columns:minmax(290px,1fr) minmax(0,1.45fr);align-items:start}" +
-      ".rp-listcard .card-bd.rp-list{padding:4px 10px 8px;max-height:calc(100vh - 232px);overflow:auto}" +
+      ".rp-listcard .card-bd.rp-list{padding:4px 10px 8px;max-height:calc(100vh - 176px);overflow:auto}" +
       ".rp-row{display:flex;gap:11px;align-items:flex-start;width:100%;text-align:left;" +
         "background:transparent;border:0;border-bottom:1px solid var(--rule-soft);" +
         "border-left:3px solid transparent;padding:11px 6px 11px 9px;cursor:pointer;" +
@@ -1369,43 +1378,60 @@
     showRun(container, 0);
   }
 
-  // ── 侧栏页脚：数据源心跳 + 领域包核对 + 当前账号 ───────────────────
+  // ── 侧栏页脚：数据源心跳 + 当前账号；领域包核对只在错配时出红条 ──────
 
   function loadPackIdentity() {
     const expect = (window.PACK && window.PACK.pack) || {};
-    const foot = document.getElementById("sidebarFoot");
-    const line = document.createElement("div");
-    line.className = "src-status";
-    line.id = "packIdentity";
-    line.innerHTML = '<span class="dot" style="background:var(--dot-idle)"></span> 领域包：读取中…';
-    if (foot) foot.appendChild(line);
 
-    function done(text, color) {
-      line.innerHTML = '<span class="dot" style="background:' + color + '"></span> ' +
-        esc(text);
+    /** 只在真对不上时挂红条；一致时零渲染（2026-11-29 与公安包对齐：
+        领域包名/版本号不再写进侧栏 — 用户：「这个没必要的，删掉吧」）。 */
+    function warnStrip(html) {
+      const content = document.querySelector(".content");
+      if (!content || !content.parentNode) return;
+      if (document.getElementById("packMismatch")) return;
+      const strip = document.createElement("div");
+      strip.id = "packMismatch";
+      strip.setAttribute("role", "alert");
+      // 红条用**标签那一对 token**（与 `.tag.red` 同源）：换主题自动跟着走，
+      // ⛔ 别写死 `#f8e6e3` —— 暗色下会变成一块刺眼的白。
+      strip.style.cssText =
+        "margin:0 0 14px;padding:10px 14px;border-radius:8px;background:var(--tag-red-bg);" +
+        "border-left:3px solid var(--red);color:var(--red);font-size:12.5px;line-height:1.7";
+      strip.innerHTML = "<b>领域包对不上，请以服务端为准。</b> " + html;
+      content.parentNode.insertBefore(strip, content);
     }
 
     getJSON("/api/v1/entity-graph/pack").then(function (out) {
       const p = (out && out.pack) || {};
       if (!p.pack_id) {
-        done("领域包：服务端没回 pack_id", "var(--red)");
+        warnStrip("服务端没回 <code>pack_id</code>，无法核对本界面渲染的行业标签是否与本空间一致。");
         return;
       }
       const name = p.label || p.pack_id;
       const ver = p.version ? " · v" + p.version : "";
       if (out.requested_id && out.requested_id !== p.pack_id) {
-        done("领域包：" + name + ver + "（配置的包不存在，已回落）", "var(--red)");
+        // 租户配了一个不存在的包 id ⇒ 解析回落到了默认包（服务端只 warning）
+        warnStrip("本空间配置的领域包 id「" + esc(out.requested_id) + "」<b>不存在</b>，" +
+          "已回落到「" + esc(name) + "」(" + esc(p.pack_id) + ")" + esc(ver) +
+          "。界面的行业标签按回落后的包渲染，请在空间配置里改正那个 id。");
         return;
       }
       if (expect.id && expect.id !== p.pack_id) {
-        done("领域包：" + name + ver + "（与本界面行业不符）", "var(--red)");
-        return;
+        warnStrip("本界面按「" + esc(expect.id) + "」的行业标签渲染，但本空间生效的领域包是「" +
+          esc(name) + "」(" + esc(p.pack_id) + ")" + esc(ver) +
+          " —— 标签、图例与实体归一规则可能对不上，请以下方的图与数为准。");
       }
-      done("领域包：" + name + ver, "var(--green)");
     }).catch(function (e) {
-      done("领域包：读取失败（" + e.message + "）", "var(--dot-idle)");
+      console.warn("[live:fin] 领域包身份读取失败", e);
     });
   }
+
+  /** 角色码 → 中文名（只用于侧栏显示；原始码仍进 `title`，排查时看得到）。
+      ⚠️ 服务端 `ROLES` 是权威；角色码对不上就回落原码。 */
+  const ROLE_TEXT = {
+    super_admin: "超级管理员", admin: "管理员", analyst: "分析师",
+    editor: "编辑者", viewer: "查看者",
+  };
 
   function loadIdentity() {
     const box = document.getElementById("sideUser");
@@ -1414,9 +1440,10 @@
       const name = String((u && u.username) || "").trim();
       if (!name) return;
       const role = String((u && u.role) || "");
+      box.title = "当前账号" + (role ? " · 角色码 " + role : "");
       box.innerHTML = '<div class="avatar">' + esc(name.charAt(0).toUpperCase()) + "</div>" +
-        "<div><strong>" + esc(name) + "</strong><br><span class=\"muted\">" +
-        esc(role || "当前账号") + "</span></div>";
+        "<div><strong>" + esc(name) + '</strong> <span class="muted">' +
+        esc(ROLE_TEXT[role] || role || "当前账号") + "</span></div>";
     }).catch(function () { /* 读不到就保留「未登录」占位，⛔ 不编名字 */ });
   }
 

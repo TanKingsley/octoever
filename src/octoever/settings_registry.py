@@ -150,6 +150,10 @@ _HOT = {
     # 链路熔断：`api/nl2sql_breaker._cfg()` 每次现读（同 `mcp_ext/breaker.py`）
     "nl2sql_breaker_enabled", "nl2sql_breaker_failures", "nl2sql_breaker_cooldown",
     # 🆕 研判图谱：四个键都在 `routes_entity_graph.py` 的**每次请求**现读
+    # （相似度两档读点在 `entity_graph/similarity_run.py::switch/max_cases`，同为每次现读）
+    "entity_graph_similarity", "entity_graph_similarity_max_cases",
+    "entity_graph_similarity_implicit", "entity_graph_similarity_implicit_max_cases",
+    "entity_graph_case_knowledge",
     "entity_graph_default_depth", "entity_graph_max_depth",
     "entity_graph_default_steps", "entity_graph_max_steps",
     "entity_graph_top_k", "entity_graph_max_custom_edges",
@@ -274,6 +278,9 @@ _WRITABLE = {
     "query_cost_guard_enabled", "query_cost_guard_max_scan_rows",
     "query_cost_guard_explain_timeout_ms", "query_cost_guard_whitelist",
     # 🆕 研判图谱：默认/上限两档都是成本旋钮（读点在每次请求）
+    "entity_graph_similarity", "entity_graph_similarity_max_cases",
+    "entity_graph_similarity_implicit", "entity_graph_similarity_implicit_max_cases",
+    "entity_graph_case_knowledge",
     "entity_graph_default_depth", "entity_graph_max_depth",
     "entity_graph_default_steps", "entity_graph_max_steps",
     "entity_graph_top_k", "entity_graph_max_custom_edges",
@@ -533,6 +540,11 @@ _DESC: dict[str, str] = {
     "entity_graph_prompt_version": "研判图谱：提示词版本（灰度通道；每次请求现读；未知值回落 v1；当前只有 v1）",
     "entity_graph_labels": "研判图谱：节点标签开关（按领域包规则打「高频通话/资金归集」等标；关掉只是不判标签，研判照跑；缺键=开）",
     "entity_graph_merge_rules": "研判图谱：实体归一的判等规则（逗号分隔，可 id_card/phone/name_birth；空串=关；规则阈值由领域包声明，租户只能开关）",
+    "entity_graph_similarity": "研判图谱：案件串并相似度开关（打开后每次研判额外读一次案件表并聚簇；默认关；空间可在租户配置里覆盖）",
+    "entity_graph_similarity_max_cases": "研判图谱：串并相似度单次最多读多少起案件（超出=整块降级，不采样；800 覆盖演示库近 180 天 559 起）",
+    "entity_graph_similarity_implicit": "研判图谱：串并·隐性特征抽取开关（用模型抽话术/渠道/工具等字段装不下的手法特征，并入「作案手段」一维；默认关；空间可在租户配置里覆盖）",
+    "entity_graph_similarity_implicit_max_cases": "研判图谱：串并·隐性特征单次最多抽多少起案件（案件数超出=本次不抽、0 次调用；0=不限；⛔ 只抽一半再合并）",
+    "entity_graph_case_knowledge": "研判图谱：案例知识开关（确认并案后生成待审草稿，人工审核入库后可被检索；默认关；关闭态⛔ 不建草稿、检索端点 404；空间可在租户配置里覆盖）",
     # ── 查询与执行 › 研判图谱 › 运行台账（E8）──
     # 读点：`utils/entity_graph_run_store`（每次写入现读）⇒ 热生效。
     "entity_graph_runs_enabled": "研判图谱：运行台账开关（每次跑完记一条统计+步骤摘要；结果图仍不落库；缺键=开）",

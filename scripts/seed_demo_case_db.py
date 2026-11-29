@@ -17,9 +17,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import random
 import sys
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -54,6 +55,26 @@ GIVEN = ["伟", "芳", "娜", "秀英", "敏", "静", "丽", "强", "磊", "军"
 
 DISTRICTS = ["西湖区", "上城区", "拱墅区", "滨江区", "萧山区", "余杭区", "临平区",
              "钱塘区", "富阳区", "临安区", "桐庐县", "淳安县", "建德市"]
+#: 区县中心（近似值）——**只为演示库合成坐标**，⛔ 不是真实地址坐标。
+#: 同区县内任意两案距离 < 0.6 km，相邻区县中心距离 > 4 km ⇒ 3 km 空间半径
+#: 不会把「同区县」拆开、也不会把「跨区县」并进来（S1/v2 指标口径因此不变）。
+DISTRICT_COORDS: dict[str, tuple[float, float]] = {
+    "西湖区": (30.2590, 120.1300), "上城区": (30.2425, 120.1690),
+    "拱墅区": (30.3190, 120.1420), "滨江区": (30.2080, 120.2100),
+    "萧山区": (30.1830, 120.2640), "余杭区": (30.4180, 120.0000),
+    "临平区": (30.4190, 120.2990), "钱塘区": (30.3200, 120.4500),
+    "富阳区": (30.0490, 119.9600), "临安区": (30.2340, 119.7240),
+    "桐庐县": (29.7930, 119.6910), "淳安县": (29.6090, 119.0420),
+    "建德市": (29.4760, 119.2810),
+}
+#: 杭州市默认中心（地址里认不出区县时兜底，仍会被区县硬门挡住）
+CITY_CENTER = (30.2741, 120.1551)
+STREETS = ["文一西路", "延安路", "江南大道", "文三路"]
+#: 街道级偏移（±0.22 km）：合成「同区县不同街道」的细微差异，不做真实路网。
+STREET_OFFSETS: dict[str, tuple[float, float]] = {
+    "文一西路": (0.0020, -0.0020), "延安路": (-0.0020, 0.0020),
+    "江南大道": (0.0020, 0.0020), "文三路": (-0.0020, -0.0020),
+}
 UNITS = [f"{d}{s}派出所" for d in DISTRICTS for s in ("城东", "城西", "中心", "新城")]
 BANKS = ["中国工商银行", "中国农业银行", "中国银行", "中国建设银行", "交通银行",
          "招商银行", "浦发银行", "中信银行", "兴业银行", "民生银行", "平安银行",
@@ -115,6 +136,242 @@ def _d(v: float) -> Decimal:
     return Decimal(f"{v:.2f}")
 
 
+# ---------------------------------------------------------------- 警情叙述
+# 🔴 相似度文本的**第一来源**是 `case_report.report_content`
+#    （`domain_pack.py` 的 `case_text_sql`：报案正文 → 受害人描述 → 案件摘要）。
+#    演示库原先 2000 条报案里绝大多数是同一句 24 字样板 ⇒ 案件两两「文本相似」
+#    恒等于 1，卡片标题也只能退回手法词。这里按案件类型生成 100~300 字警情叙述。
+#    🔴 随机数由**案件 id**派生（⛔ 用全局 RNG）：重复执行写回的内容逐字节一致，
+#    这是「只补 <100 字的行」这条幂等判据成立的前提。
+
+_NARRATIVE_PLATFORMS: dict[int, tuple[str, ...]] = {
+    1: ("抖音", "快手", "小红书", "58同城", "QQ群", "微信朋友圈"),
+    2: ("淘宝", "京东", "拼多多", "抖音商城", "顺丰速运"),
+    3: ("微信荐股群", "QQ投资群", "某财经直播间", "短视频荐股账号"),
+    4: ("公安局", "检察院", "法院", "社保局", "通信管理局"),
+    5: ("某网贷平台", "短信推送的贷款链接", "某消费金融APP"),
+    6: ("探探", "Soul", "陌陌", "婚恋APP", "微信"),
+    7: ("闲鱼", "游戏交易平台", "QQ群", "贴吧"),
+    8: ("某赌博平台", "跑分平台", "微信兼职群"),
+    9: ("QQ", "陌陌", "探探", "Soul"),
+    10: ("闲鱼", "转转", "二手平台", "微信二手群"),
+}
+_NARRATIVE_APPS: dict[int, tuple[str, ...]] = {
+    1: ("任务助手", "优选联盟", "云享汇", "乐赚兼职"),
+    2: ("理赔中心", "屏幕共享会议", "云会议", "退款助手"),
+    3: ("鑫达资本", "环球财富", "聚盈交易", "华信投资"),
+    4: ("安全防护", "资金清查", "视频笔录"),
+    5: ("易借钱包", "速贷宝", "惠民金融", "随心贷"),
+    6: ("心动约会", "环球投资", "博彩国际", "聚宝盆"),
+    7: ("游戏交易助手", "代充中心", "乐购商城"),
+    8: ("好运彩", "博彩国际", "跑分助手"),
+    9: ("私密视频", "夜色直播", "同城交友"),
+    10: ("闲鱼优选", "二手交易助手", "乐购商城"),
+}
+_NARRATIVE_ISSUES: dict[int, tuple[str, ...]] = {
+    2: ("存在质量问题", "在运输途中丢失", "被误开通了会员", "订单状态异常"),
+    4: ("洗钱", "非法出入境", "社保卡异常", "名下账户涉案"),
+}
+_NARRATIVE_GOODS = ("手机", "游戏账号", "游戏装备", "名牌手表", "相机", "二手车")
+#: 「添加/联系」用的渠道 vs 「接到」用的来电 —— 两者不能混（「添加对方陌生来电」不通）。
+_NARRATIVE_CONTACTS = ("微信", "QQ", "钉钉", "支付宝")
+_NARRATIVE_CALLS = ("陌生来电", "外地手机号来电", "网络电话", "短信")
+#: 每种案件类型两组叙述（三段式：起因 / 经过 / 结果）。槽位见 `case_narrative`。
+_NARRATIVE_TEMPLATES: dict[int, tuple[tuple[str, str, str], ...]] = {
+    1: (
+        ("报案人{victim}称：{time}，其在{plat}上看到兼职刷单广告，添加对方{contact}后，"
+         "对方称完成点赞、关注任务即可获得佣金。",
+         "其按指引下载“{app}”APP并完成几笔小额刷单任务，前几笔均如约返利。随后对方以"
+         "“连单任务未完成”“操作失误需补单”为由，要求其继续垫付资金。",
+         "其先后通过{bank}银行卡向对方指定账户转账{count}笔，共计{amount}元，对方仍要求"
+         "继续转账，其察觉被骗后停止操作，遂到{police}报案。"),
+        ("报案人{victim}称：{time}，其在{plat}浏览到“足不出户日赚百元”的兼职信息，"
+         "按提示添加了对方{contact}。",
+         "对方先让其做点赞、关注等简单任务并支付少量佣金，取得信任后，以“大额任务返利"
+         "更高”诱导其垫付本金，后又以“任务超时需重新激活”不断加码。",
+         "其分{count}次向对方提供的银行账户转账共计{amount}元，后对方将其拉黑、APP无法"
+         "登录，方知被骗，现到{police}报案。"),
+    ),
+    2: (
+        ("报案人{victim}称：{time}，其接到自称{plat}客服的{call}，对方称其购买的商品"
+         "{issue}，可办理理赔退款。",
+         "对方让其添加{contact2}并下载“{app}”APP开启屏幕共享，以“验证账户”“缴纳保证金”"
+         "为由，引导其向指定账户转账。",
+         "其按对方要求开启屏幕共享并操作手机银行，随后发现银行卡内{amount}元被分{count}"
+         "笔转走，对方随即失联，现到{police}报案。"),
+        ("报案人{victim}称：{time}，其接到陌生来电，对方自称是{plat}客服，准确报出其订单"
+         "信息，称{issue}需要配合办理退款。",
+         "对方以“退款需要验证银行卡额度”为由，诱导其将卡内资金转入所谓“安全账户”，"
+         "并发来伪造的退款页面。",
+         "其信以为真，先后转账{count}笔共计{amount}元，退款始终未到账，遂到{police}报案。"),
+    ),
+    3: (
+        ("报案人{victim}称：{time}，其通过{plat}添加了一名自称投资顾问的网友，对方称掌握"
+         "内部荐股渠道，可带其稳定盈利。",
+         "在对方指导下，其下载“{app}”APP并注册账户，先后充值{count}次。平台初期显示盈利"
+         "并可小额提现，随后对方以“行情好、加大投入”为由劝其继续充值。",
+         "其累计投入{amount}元后，平台无法提现、客服失联，方知被骗，现到{police}报案。"),
+        ("报案人{victim}称：{time}，其通过{plat}认识一名自称投资顾问的网友，对方称掌握"
+         "内部荐股渠道，可带其稳定盈利。",
+         "对方发来“{app}”交易平台的下载链接，指导其开户充值，并称“跟着导师操作、稳赚"
+         "不赔”。平台账面持续飘红，但每次提现都被以“流水不足”拒绝。",
+         "其先后投入{amount}元后察觉异常，要求退款被拉黑，遂到{police}报案。"),
+    ),
+    4: (
+        ("报案人{victim}称：{time}，其接到自称{plat}工作人员的{call}，对方称其名下银行卡"
+         "涉嫌{issue}，要求其配合调查。",
+         "随后电话被转接给“办案民警”，对方通过{contact2}发来伪造的“通缉令”“资金清查"
+         "通知书”，要求其将名下资金转入“安全账户”接受审查，并叮嘱其保密、不得告知家人。",
+         "其在恐慌中按对方指示，通过{bank}账户分{count}笔向对方指定账户转账共计{amount}元，"
+         "后发觉异常，到{police}报案。"),
+        ("报案人{victim}称：{time}，其接到一个自称{plat}的{call}，对方称其身份信息被人"
+         "冒用，涉嫌{issue}，需要立即接受资金核查。",
+         "对方要求其下载“{app}”APP进行“视频笔录”，并以“案件涉密”为由要求其单独在房间内"
+         "操作，不得向任何人透露。",
+         "其按要求将{amount}元转入对方提供的“安全账户”，事后联系不上对方，遂到{police}"
+         "报案。"),
+    ),
+    5: (
+        ("报案人{victim}称：{time}，其因资金周转需求，通过{plat}申请网络贷款，并下载了"
+         "对方推荐的“{app}”APP。",
+         "提交资料后，对方以“银行卡号填写错误、账户被冻结”“需要缴纳解冻费”“刷流水提高"
+         "额度”等理由，要求其先向指定账户转账。",
+         "其信以为真，先后转账{count}笔共计{amount}元，贷款始终未到账，对方也不再回复，"
+         "遂到{police}报案。"),
+        ("报案人{victim}称：{time}，其收到一条短信链接，称可获得低息贷款、无抵押秒到账，"
+         "点击后下载了“{app}”APP。",
+         "其填写个人信息申请贷款后，平台显示额度获批，但对方客服称需先缴纳“保证金”"
+         "“会员费”才能放款，并承诺放款后一并退还。",
+         "其按对方要求分{count}笔转账共计{amount}元，贷款仍未发放，客服也将其拉黑，"
+         "现到{police}报案。"),
+    ),
+    6: (
+        ("报案人{victim}称：{time}，其于数月前通过{plat}认识一名异性网友，对方每日嘘寒"
+         "问暖，双方很快确立恋爱关系。",
+         "取得其信任后，对方称自己掌握“内部投资渠道”，推荐其下载“{app}”平台一起投资，"
+         "并表示“稳赚不赔”。",
+         "其先后投入{amount}元，平台账面持续盈利却始终无法提现，直至对方将其拉黑，才"
+         "意识到被骗，现到{police}报案。"),
+        ("报案人{victim}称：{time}，其在{plat}上结识一名自称在国外工作的网友，对方主动"
+         "示好，双方以男女朋友相称。",
+         "对方以“为将来结婚攒钱”为由，向其推荐“{app}”投资平台，并称自己已投入大量资金、"
+         "收益稳定，劝其尽快跟投。",
+         "其累计转账{amount}元后，平台显示盈利但无法提现，对方也失去联系，遂到{police}"
+         "报案。"),
+    ),
+    7: (
+        ("报案人{victim}称：{time}，其在{plat}上看到低价出售{goods}的信息，与对方{contact}"
+         "联系后谈好价格。",
+         "对方以“平台手续费高”“私下转账更便宜”为由，诱导其脱离平台直接付款，后又以"
+         "“订单被冻结需缴纳解冻费”“账号需实名认证”等理由要求继续转账。",
+         "其先后转账{count}笔共计{amount}元，对方既不发货也不退款，并将其拉黑，遂到"
+         "{police}报案。"),
+        ("报案人{victim}称：{time}，其通过{plat}购买{goods}，对方发来商品链接并称“走平台"
+         "要扣点，私下转账可再优惠”。",
+         "其转账后，对方以“货物被海关扣留”“需要缴纳保证金”“快递保价费”等名义不断索要"
+         "钱款，承诺到货后一并退还。",
+         "其分{count}笔共支付{amount}元，对方始终未发货并失联，现到{police}报案。"),
+    ),
+    8: (
+        ("报案人{victim}称：{time}，其在他人介绍下下载“{app}”赌博平台参与网络赌博，并通过"
+         "{plat}接触到一个“跑分”团伙。",
+         "对方称只需提供本人银行卡、微信、支付宝账户代为收款转账，即可按流水比例获取"
+         "佣金。其遂将名下{bank}账户提供给对方使用，并按指示多次转移资金。",
+         "后其账户被冻结，方知所转移资金系电信网络诈骗赃款，涉及金额{amount}元，现主动到"
+         "{police}说明情况。"),
+        ("报案人{victim}称：{time}，其在一个{plat}里看到“高薪兼职、日结佣金”的广告，"
+         "对方称工作内容是用自己的账户帮忙收转资金。",
+         "对方承诺每转一万元支付数百元佣金，其按要求将名下{bank}银行卡及支付账户交由对方"
+         "操作，并多次配合人脸验证。",
+         "其账户因异常流水被冻结，涉及资金{amount}元，方知被用于转移诈骗资金，遂到"
+         "{police}说明情况。"),
+    ),
+    9: (
+        ("报案人{victim}称：{time}，其在{plat}上添加一名陌生女性为好友，聊天不久后对方"
+         "提出视频“裸聊”。",
+         "其按对方发送的链接下载了一款“{app}”APP并同意相关权限，视频结束后，对方发来其"
+         "通讯录截图和不雅视频，威胁其转账，否则将视频群发给其亲友。",
+         "其因害怕先后转账{count}笔共计{amount}元，对方仍不断加码索要，其无力支付，遂到"
+         "{police}报案。"),
+        ("报案人{victim}称：{time}，其在{plat}上认识一名网友，对方言语暧昧，邀请其下载"
+         "“{app}”APP进行私密视频聊天。",
+         "视频过程中，对方诱导其暴露身体并录屏，随后以“不转账就把视频发给通讯录好友”"
+         "相要挟，并准确报出其部分亲友姓名。",
+         "其在威胁下分{count}笔转账共计{amount}元，对方仍不罢休，其最终选择到{police}"
+         "报案。"),
+    ),
+    10: (
+        ("报案人{victim}称：{time}，其在{plat}上看到有人在出售{goods}，价格明显低于市场价，"
+         "遂添加对方{contact}咨询。",
+         "对方以“走平台要扣点”“私下转账可再优惠”为由，要求其直接转账付款，收款后又以"
+         "“货物被扣需缴保证金”“快递保价费”等名义继续索要钱款。",
+         "其先后转账{count}笔共计{amount}元，对方始终未发货并失联，现到{police}报案。"),
+        ("报案人{victim}称：{time}，其在{plat}上联系卖家购买{goods}，对方称商品是自己的、"
+         "可低价转让，但要求私下转账。",
+         "其付款后，对方以“订单被冻结”“需要充值解冻”“平台保证金”等理由要求其继续转账，"
+         "并承诺解冻后全额退还。",
+         "其分{count}笔共转出{amount}元后，对方将其拉黑，商品也未收到，遂到{police}报案。"),
+    ),
+}
+
+
+def _fmt_money(value) -> str:
+    """金额口语化：≥1 万按「万」表示，否则按整元。"""
+    try:
+        amount = float(value or 0)
+    except (TypeError, ValueError):
+        amount = 0.0
+    if amount >= 10000:
+        text = f"{amount / 10000:.1f}".rstrip("0").rstrip(".")
+        return text + "万"
+    return str(int(round(amount)))
+
+
+def _incident_time(value) -> str:
+    """`3月5日22时许`；解析不了 ⇒ `近日`（⛔ 拿当前时间冒充案发时间）。"""
+    if not isinstance(value, datetime):
+        text = str(value or "").strip()
+        if not text:
+            return "近日"
+        try:
+            value = datetime.fromisoformat(text)
+        except ValueError:
+            return "近日"
+    return f"{value.month}月{value.day}日{value.hour}时许"
+
+
+def case_narrative(case: dict, *, case_id: int, victim: str = "",
+                   salt: str = "") -> str:
+    """按案件类型生成 100~300 字警情叙述（纯函数，由 `case_id` 派生随机数）。"""
+    ctype = int(case.get("case_type") or 1)
+    variants = _NARRATIVE_TEMPLATES.get(ctype) or _NARRATIVE_TEMPLATES[1]
+    rng = random.Random(f"narrative:{salt}:{int(case_id)}")
+    opening, middle, ending = rng.choice(variants)
+    slots = {
+        "victim": str(victim or "").strip(),
+        "time": _incident_time(case.get("happen_time")),
+        "plat": rng.choice(_NARRATIVE_PLATFORMS.get(ctype, _NARRATIVE_PLATFORMS[1])),
+        "app": rng.choice(_NARRATIVE_APPS.get(ctype, _NARRATIVE_APPS[1])),
+        "issue": rng.choice(_NARRATIVE_ISSUES.get(ctype, ("涉案",))),
+        "goods": rng.choice(_NARRATIVE_GOODS),
+        "contact": rng.choice(_NARRATIVE_CONTACTS),
+        "contact2": rng.choice(_NARRATIVE_CONTACTS),
+        "call": rng.choice(_NARRATIVE_CALLS),
+        "bank": rng.choice(BANKS),
+        "count": rng.randint(3, 12),
+        "amount": _fmt_money(case.get("total_loss_money")),
+        "police": str(case.get("police_unit") or "派出所"),
+    }
+    text = (opening + middle + ending).format(**slots).strip()
+    if len(text) < 100:
+        text += "接报后，民警已对相关聊天记录、转账凭证等证据进行固定，案件正在进一步侦办中。"
+    if len(text) > 300:
+        head = text[:300]
+        cut = max(head.rfind("。"), head.rfind("；"))
+        text = head[:cut + 1] if cut >= 120 else head.rstrip("，；") + "。"
+    return text
+
+
 DDL: dict[str, str] = {
     "case_type_dict": """
 CREATE TABLE IF NOT EXISTS `case_type_dict` (
@@ -127,6 +384,18 @@ CREATE TABLE IF NOT EXISTS `case_type_dict` (
   `delete_mark` tinyint NOT NULL DEFAULT 0 COMMENT '逻辑删除：0正常 1已删除',
   PRIMARY KEY (`type_code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='案件类型字典表（case_info.case_type 的可读口径）'""",
+    # 场所类型字典（画像/空间维用：接触型案件里「酒吧/KTV/工地」比区县有判别力）
+    "scene_type_dict": """
+CREATE TABLE IF NOT EXISTS `scene_type_dict` (
+  `type_code` tinyint NOT NULL COMMENT '场所类型码（case_info.scene_type）',
+  `type_name` varchar(32) NOT NULL DEFAULT '' COMMENT '类型名称',
+  `domain` varchar(32) NOT NULL DEFAULT '通用' COMMENT '适用领域（通用/治安/盗窃…）',
+  `description` varchar(255) NOT NULL DEFAULT '' COMMENT '一句话说明',
+  `create_at` datetime DEFAULT NULL COMMENT '记录创建时间',
+  `update_at` datetime DEFAULT NULL COMMENT '记录更新时间',
+  `delete_mark` tinyint NOT NULL DEFAULT 0 COMMENT '逻辑删除：0正常 1已删除',
+  PRIMARY KEY (`type_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='场所类型字典表（case_info.scene_type 的可读口径）'""",
     # 增量补数的幂等台账（`augment_*` 只在没记过时跑一次）
     "seed_meta": """
 CREATE TABLE IF NOT EXISTS `seed_meta` (
@@ -364,6 +633,29 @@ def _police_users() -> list[dict]:
     return out
 
 
+def district_of(address: str) -> str:
+    """地址串 → 区县名；认不出 ⇒ `""`（由调用方决定降级）。"""
+    return next((d for d in DISTRICTS if d in address), "")
+
+
+def street_of(address: str) -> str:
+    """地址串 → 街道名；认不出 ⇒ `""`。"""
+    return next((s for s in STREETS if s in address), "")
+
+
+def coords_for(case_id: int, district: str, street: str) -> tuple[float, float]:
+    """`case_id` 确定性合成坐标（同 id 永远同一坐标，重复执行幂等）。
+
+    返回 `(latitude, longitude)`。演示库专用：区县中心 + 街道偏移 + 按 id 的
+    微小抖动，保证「同区县 < 0.6 km、相邻区县 > 4 km」，S7 的 3 km 半径可用。
+    """
+    lat0, lon0 = DISTRICT_COORDS.get(district, CITY_CENTER)
+    dlat, dlon = STREET_OFFSETS.get(street, (0.0, 0.0))
+    jitter = random.Random(f"case-geo:{case_id}")  # 字符串种子走 sha512，跨进程稳定
+    return (round(lat0 + dlat + jitter.uniform(-0.0008, 0.0008), 6),
+            round(lon0 + dlon + jitter.uniform(-0.0008, 0.0008), 6))
+
+
 def _new_cases(start: int, end: int) -> list[dict]:
     out = []
     for cid in range(start, end + 1):
@@ -374,15 +666,20 @@ def _new_cases(start: int, end: int) -> list[dict]:
         # 图谱/特征分析按类型聚合时和案名对不上）。类型名与说明见 CASE_TYPE_NAMES。
         ctype = RNG.choice(CASE_TYPES)
         tname, _tgroup, tdesc = CASE_TYPE_NAMES[ctype]
+        district = RNG.choice(DISTRICTS)
+        street = RNG.choice(STREETS)
+        latitude, longitude = coords_for(cid, district, street)
         out.append({
             "case_id": cid,
             "case_code": f"FA2026{cid:06d}",
             "case_name": tname + "案",
             "case_type": ctype,
+            # 电诈里 2/4（冒充客服/公检法）走电话，其余走网络；线下接触型另由领域包定义
+            "scene_type": 2 if ctype in (2, 4) else 1,
             "case_level": RNG.choice(CASE_LEVELS),
-            "crime_address": f"浙江省杭州市{RNG.choice(DISTRICTS)}"
-                             f"{RNG.choice(['文一西路', '延安路', '江南大道', '文三路'])}"
-                             f"{RNG.randint(1, 999)}号",
+            "crime_address": f"浙江省杭州市{district}{street}{RNG.randint(1, 999)}号",
+            "longitude": longitude,
+            "latitude": latitude,
             "happen_time": file_dt - timedelta(days=RNG.randint(0, 20)),
             "file_time": file_dt,
             "close_time": close,
@@ -410,6 +707,10 @@ def _new_victims(start: int, end: int, case_ids: list[int]) -> list[dict]:
             "victim_id": vid, "case_id": forced.get(vid, RNG.choice(case_ids)),
             "name": _name(), "id_card": _id_card(), "phone": _phone(),
             "age": RNG.randint(18, 72), "gender": RNG.choice([1, 1, 2, 2]),
+            # 画像维用：职业与独居是「专挑某类人」假设的唯一可落地字段（未知≠否）
+            "occupation": RNG.choice(["", "公司职员", "个体经营者", "学生", "退休人员",
+                                      "教师", "务工人员", "企业财务"]),
+            "is_alone": RNG.choice([0, 1, 2]),
             "address": f"浙江省杭州市{RNG.choice(DISTRICTS)}"
                        f"{RNG.choice(['文一西路', '延安路', '江南大道'])}"
                        f"{RNG.randint(1, 999)}号",
@@ -440,6 +741,8 @@ def _new_suspects(start: int, end: int, case_ids: list[int]) -> list[dict]:
                                         "湖南省娄底市", "广西宾阳县", "江西省余干县"]),
             "current_address": f"浙江省杭州市{RNG.choice(DISTRICTS)}出租房{RNG.randint(1, 30)}号",
             "suspect_role": RNG.choice(ROLES),
+            # 画像维用：前科三态（2=未知 ≠ 0=无）
+            "prior_record": RNG.choice([0, 0, 1, 2, 2]),
             "arrest_status": arrest,
             "arrest_time": _dt() if arrest else None,
             "involve_money": _d(RNG.uniform(10000, 2000000)),
@@ -791,6 +1094,605 @@ def _augment_shared_accounts(conn) -> dict[str, int]:
     return {"shared_accounts": len(rows)}
 
 
+def _ensure_geo_columns(conn, dry_run: bool = False) -> list[str]:
+    """`case_info` 补可空经纬度列（幂等；老库不可能自带，新库也可能没跑过本脚本）。"""
+    from sqlalchemy import text
+
+    have = {row[0] for row in conn.execute(text(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema=DATABASE() AND table_name='case_info'"))}
+    added: list[str] = []
+    for col in ("longitude", "latitude"):
+        if col in have:
+            continue
+        if dry_run:
+            print(f"[dry] ALTER case_info ADD COLUMN {col} DECIMAL(10,6) NULL")
+        else:
+            conn.execute(text(
+                f"ALTER TABLE `case_info` ADD COLUMN `{col}` DECIMAL(10,6) NULL "
+                "COMMENT '合成坐标（S7 演示用，⛔ 非真实地址）'"))
+        added.append(col)
+    return added
+
+
+def _backfill_coords(conn) -> int:
+    """给缺坐标的行按「区县中心 + 街道偏移 + id 抖动」补坐标；已有一律不覆写。"""
+    from sqlalchemy import text
+
+    rows = conn.execute(text(
+        "SELECT case_id, crime_address FROM case_info "
+        "WHERE longitude IS NULL OR latitude IS NULL")).all()
+    params = []
+    for cid, address in rows:
+        address = str(address or "")
+        latitude, longitude = coords_for(int(cid), district_of(address), street_of(address))
+        params.append({"cid": int(cid), "lon": Decimal(str(longitude)),
+                       "lat": Decimal(str(latitude))})
+    if params:
+        conn.execute(text(
+            "UPDATE case_info SET longitude=:lon, latitude=:lat WHERE case_id=:cid"), params)
+    return len(params)
+
+
+#: 场所类型（通用口径）。电诈多为网络/电话；线下接触型（盗窃/打架/抢劫）由领域包另加码。
+SCENE_TYPES: dict[int, str] = {
+    1: "网络", 2: "电话/电信", 3: "线下见面", 4: "其他",
+}
+
+
+def _scene_type_rows() -> list[dict]:
+    base = datetime(2026, 1, 1)
+    return [{"type_code": code, "type_name": name, "domain": "通用",
+             "description": "", "create_at": base, "update_at": base,
+             "delete_mark": 0} for code, name in SCENE_TYPES.items()]
+
+
+#: 画像 / 场所字段（业务库本来就该有，演示库原先没有）。
+#: 🔴 三态默认值必须是「未知」而不是「否」：`is_alone=2` / `prior_record=2`。
+_PROFILE_COLUMNS = (
+    ("case_info", "scene_type", "TINYINT NULL COMMENT '场所类型：见 scene_type_dict'"),
+    ("case_victim", "occupation",
+     "VARCHAR(32) NOT NULL DEFAULT '' COMMENT '受害人职业/身份（画像用）'"),
+    ("case_victim", "is_alone",
+     "TINYINT NOT NULL DEFAULT 2 COMMENT '是否独居：0否 1是 2未知（未知≠否）'"),
+    ("case_suspect", "prior_record",
+     "TINYINT NOT NULL DEFAULT 2 COMMENT '前科：0无 1有 2未知（未知≠无）'"),
+)
+
+
+def _ensure_profile_columns(conn, dry_run: bool = False) -> list[str]:
+    """补画像/场所列（幂等；老库必然没有）。"""
+    from sqlalchemy import text
+
+    have: dict[str, set[str]] = {}
+    for table in ("case_info", "case_victim", "case_suspect"):
+        have[table] = {row[0] for row in conn.execute(text(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema=DATABASE() AND table_name=:t"), {"t": table})}
+    added: list[str] = []
+    for table, col, spec in _PROFILE_COLUMNS:
+        if col in have[table]:
+            continue
+        if dry_run:
+            print(f"[dry] ALTER {table} ADD COLUMN {col}")
+        else:
+            conn.execute(text(f"ALTER TABLE `{table}` ADD COLUMN `{col}` {spec}"))
+        added.append(f"{table}.{col}")
+    return added
+
+
+def _backfill_scene_types(conn) -> int:
+    """存量案件补场所类型：2/4（冒充客服/公检法）走电话，其余网络。幂等（只填 NULL）。"""
+    from sqlalchemy import text
+
+    res = conn.execute(text(
+        "UPDATE case_info SET scene_type = CASE WHEN case_type IN (2, 4) THEN 2 ELSE 1 END "
+        "WHERE scene_type IS NULL"))
+    return int(res.rowcount or 0)
+
+
+#: 画像分组造数（2026-11-30）。🔴 **合成真值**：只用来验证画像维与装置，
+#: ⛔ 当成真实案件的统计口径（真库必须重扫）。
+_PROFILE_GROUPS = (
+    {"key": "elderly_women", "label": "专挑 60+ 女性", "case_type": 4, "n": 8,
+     "age": (62, 75), "gender": 2, "occupation": "退休人员", "is_alone": 1,
+     "amount": (50000, 300000), "district": "西湖区", "street": "延安路"},
+    {"key": "students", "label": "专挑 18~24 岁", "case_type": 1, "n": 8,
+     "age": (18, 24), "gender": None, "occupation": "学生", "is_alone": 1,
+     "amount": (1000, 20000), "district": "余杭区", "street": "文一西路"},
+    {"key": "finance", "label": "专挑企业财务", "case_type": 2, "n": 8,
+     "age": (30, 45), "gender": None, "occupation": "企业财务", "is_alone": 0,
+     "amount": (100000, 500000), "district": "上城区", "street": "延安路"},
+)
+
+#: 组内统一叙述（让文本/手法维在同一组内确实相似，而不是靠标签）。
+#: 🔴 必须 ≥100 字：`_backfill_narratives` 会把 <100 字的正文整段重写，
+#: 否则**重跑脚本一次**组内叙事就散成各不相同的随机文本，画像组失去文本信号。
+_NARRATIVE_TAIL = "接报后，民警已对相关转账记录、聊天记录予以固定，案件正在进一步侦办中。"
+_GROUP_NARRATIVES = {
+    "elderly_women": "受害人称接到自称公安局民警的电话，对方称其涉嫌洗钱，要求把存款转入所谓的“安全账户”配合调查。受害人分多次向对方提供的账户转账，事后发现被骗。" + _NARRATIVE_TAIL,
+    "students": "受害人称在社交平台上看到兼职刷单广告，对方要求先垫付货款做任务，前几单返还小额佣金后，以大额任务需要连续完成才能提现为由，诱导其多次转账。" + _NARRATIVE_TAIL,
+    "finance": "受害人称接到自称购物平台客服的电话，对方称其订单有质量问题可以办理退款理赔，引导其下载屏幕共享软件并操作企业网银，随后对公账户内资金被分批转走。" + _NARRATIVE_TAIL,
+}
+
+#: 画像硬负例：受害画像与「专挑 60+ 女性」完全相同，但**话术/手法各不相同**
+#: （同案件类型、同辖区、同金额档，仍可比）。
+#: 🔴 必须**八条互不相同**：文本是手法信号的载体，若八条同一段 ⇒ `text` 维恒 1.0，
+#: 这组就不是硬负例，而是「专挑 60+ 女性」组的第二份拷贝（实测 28 对里 16 对过 eps）。
+_NEGATIVE_ELDERLY_NARRATIVES = (
+    # 1 黄金邮寄
+    "受害人称收到自称检察院工作人员的短信，对方以案件核查为由，称其名下账户涉案需要资金清查，"
+    "要求其到银行取出全部存款并购买黄金，再邮寄到对方指定的地址。"
+    "受害人分两次购买黄金后寄出，此后对方电话停机，无法再取得联系，遂发现被骗。" + _NARRATIVE_TAIL,
+    # 2 安全账户
+    "受害人称接到自称公安民警的电话，对方称其身份证被人冒用注册银行卡，需要配合调查，"
+    "要求其把所有存款转到公安机关的“安全账户”进行资金比对。受害人先后三次汇款后，对方失联。" + _NARRATIVE_TAIL,
+    # 3 医保卡盗刷
+    "受害人称接到自称医保中心工作人员的电话，对方称其医保卡在外地被大量购买药品，涉嫌骗保，"
+    "要将电话转接给公安核实。随后一名“警官”要求其缴纳保证金以免被拘留，受害人转账后无法联系。" + _NARRATIVE_TAIL,
+    # 4 共享屏幕
+    "受害人称接到自称通信管理局的来电，对方称其手机号被用于发送诈骗短信，需要下载“安全防护”软件"
+    "配合远程核查。受害人按指引安装软件并开启屏幕共享，对方随即操作其手机银行转走存款。" + _NARRATIVE_TAIL,
+    # 5 包裹藏毒
+    "受害人称接到自称快递公司客服的电话，对方称其包裹内查出违禁品已移交公安，随后一名“民警”"
+    "通过电话要求其缴纳案件保证金以免被追究。受害人因害怕先后多次转账，事后对方不再接听。" + _NARRATIVE_TAIL,
+    # 6 法院涉诉
+    "受害人称接到自称法院工作人员的电话，对方称其因担保纠纷被起诉，需先行缴纳诉讼保证金，"
+    "否则将冻结名下全部存款并上门执行。受害人按要求分两笔转账至对方提供的账户，之后被拉黑。" + _NARRATIVE_TAIL,
+    # 7 账户冻结
+    "受害人称接到自称反诈中心的电话，对方称其银行账户因涉诈资金流入已被冻结，需要缴纳解冻金"
+    "并提供银行卡密码配合核查。受害人转账后账户并未解冻，再拨打对方电话已无法接通。" + _NARRATIVE_TAIL,
+    # 8 通缉令
+    "受害人称在社交软件上收到一名“警官”发来的通缉令截图，对方称其涉嫌洗钱已被立案，"
+    "要求其瞒着家人单独到宾馆开房接受“远程讯问”，并把存款转到指定账户自证清白。受害人照做后对方失联。" + _NARRATIVE_TAIL,
+)
+
+#: 身份组：同一嫌疑人（姓名 + 证件号 + 出生）出现在 3 起案件；**电话各不相同**
+#: ⇒ 用来验「只靠证件号也应能连案」。
+_IDENTITY_GROUPS = (
+    {"key": "same_id_1", "name": "王建国", "id_card": "33010619850001",
+     "birth": date(1985, 3, 12), "district": "滨江区", "street": "江南大道"},
+    {"key": "same_id_2", "name": "李海龙", "id_card": "33010619900002",
+     "birth": date(1990, 7, 8), "district": "萧山区", "street": "江南大道"},
+    {"key": "same_id_3", "name": "张伟", "id_card": "33010619930003",
+     "birth": date(1993, 11, 21), "district": "临平区", "street": "文三路"},
+)
+
+#: 姓名撞车硬负例：姓名相同、证件号不同 ⇒ 重名不是同一个人，⛔ 连案。
+_NAME_COLLISION = {
+    "name": "陈强",
+    "id_cards": ("33010619920011", "33010619940022", "33010619960033"),
+    "district": "拱墅区", "street": "文三路",
+}
+
+#: `case_suspect.suspect_role` 的取值口径（与 `docs/case-similarity-model-layers.md` 一致）。
+_ROLE_LABELS = {1: "组织者", 2: "引流", 3: "客服", 4: "卡农", 5: "车手", 6: "其他"}
+
+#: 团伙结构组造数（actor 维，2026-11-30）。🔴 **合成真值**：只验证该维与装置。
+#: 每组**角色集合 + 人数档固定**，但案件类型/叙事/辖区/时间/金额各不相同 ⇒
+#: 其它维没有系统性信号，组内相似只可能来自 `actor`。
+#: 叙事必须 ≥100 字：`_backfill_narratives` 会把 <100 字的正文整段重写。
+_ACTOR_GROUPS = (
+    {"key": "crew_full", "label": "完整链路团伙（组织者/引流/客服/卡农）",
+     "roles": (1, 2, 3, 4), "cases": (
+         (8, "受害人报案称，其被网络赌博平台的“代理”以高额返点为诱饵，先后在多个跑分平台注册账号并绑定银行卡，按对方指示将收到的资金拆分转入指定账户，累计转出三十余万元后平台关闭，承诺的佣金也未结算。" + _NARRATIVE_TAIL),
+         (8, "受害人报案称，其在社交群内被人拉入一个百家乐赌博群，按“导师”发送的链接下载赌博软件并充值，前期小额提现成功，随后连续大额充值均被告知流水不足无法提现，共损失二十余万元。" + _NARRATIVE_TAIL),
+         (1, "受害人报案称，其在短视频平台看到兼职刷单广告，添加对方后按指引在指定店铺下单垫付货款，前两单返还本金和佣金，之后对方以任务未完成、需要连单为由要求继续转账，累计垫付八万余元后被拉黑。" + _NARRATIVE_TAIL),
+         (4, "受害人报案称，其接到自称公安机关的电话，对方称其名下银行卡涉嫌洗钱，要求其将存款转入“安全账户”接受资金审查，并通过聊天软件发送伪造的通缉令。受害人分五次转账共计四十余万元，事后发现被骗。" + _NARRATIVE_TAIL),
+     )},
+    {"key": "crew_small", "label": "引流客服双人组",
+     "roles": (2, 3), "cases": (
+         (2, "受害人报案称，其接到自称电商平台客服的电话，对方称其购买的商品存在质量问题可以三倍理赔，引导其下载屏幕共享软件并操作手机银行，随后账户内十二万元被分批转走。" + _NARRATIVE_TAIL),
+         (5, "受害人报案称，其在网上看到无抵押低息贷款广告，添加客服后按对方要求缴纳包装费、解冻费和保证金，对方承诺放款后一并退还，受害人先后转账六万余元，贷款始终未到账。" + _NARRATIVE_TAIL),
+         (9, "受害人报案称，其在交友软件上认识一名女子，对方诱导其下载某聊天软件并进行视频裸聊，随后以公开视频和通讯录相要挟，要求其多次转账“消灾”，受害人被迫转账五万余元。" + _NARRATIVE_TAIL),
+         (10, "受害人报案称，其在二手交易平台看中一部手机，卖家要求添加微信私下交易并先付定金，受害人转账后对方又以海关扣货、需要缴纳保证金为由继续索要钱款，最终未收到货物并被拉黑。" + _NARRATIVE_TAIL),
+     )},
+    {"key": "crew_driver", "label": "车手+其他（同人数档·角色不相交）",
+     "roles": (5, 6), "cases": (
+         (3, "受害人报案称，其被拉入一个荐股群，群内“老师”每日讲解股票并推荐所谓内部理财平台，受害人小额投入后看到盈利，随后追加投入五十余万元，平台随即无法登录。" + _NARRATIVE_TAIL),
+         (6, "受害人报案称，其通过婚恋网站认识一名自称海外工程师的男子，对方每日嘘寒问暖并称掌握博彩网站漏洞，诱导其充值下注，受害人先后投入三十余万元，提现时被要求缴税，最终对方失联。" + _NARRATIVE_TAIL),
+         (7, "受害人报案称，其在游戏内看到低价出售稀有装备的广告，添加对方后通过扫码支付货款，对方以账号被冻结、需要解冻费为由继续索要钱款，受害人累计支付两万余元仍未收到装备。" + _NARRATIVE_TAIL),
+         (1, "受害人报案称，其收到陌生短信称可在家做手工活赚佣金，添加后对方让其下载专用软件领取任务，任务实为向指定账户充值刷信誉，受害人完成多单后本金和佣金均无法提现，损失七万余元。" + _NARRATIVE_TAIL),
+     )},
+)
+
+
+def _augment_profile_groups(conn) -> dict[str, int]:
+    """增量造「画像组 / 身份组 / 硬负例」+ 真值 JSON（幂等：`seed_meta` 记过就跳过）。
+
+    🔴 为什么不改既有行：存量案件的年龄/职业/证件号是随机生成的，改它们会**推翻已有
+    演示结果与快照**。本函数只追加新案件，旧行一个字节都不动。
+
+    真值落 `scripts/demo_case_profile_truth.json`，供离线评估与用例读取。
+    """
+    from sqlalchemy import text
+
+    KEY = "augment_profile_v1"
+    if conn.execute(text("SELECT 1 FROM seed_meta WHERE k=:k"), {"k": KEY}).scalar():
+        return {}
+
+    rng = random.Random("profile_v1")
+
+    def local_name() -> str:
+        return rng.choice(SURNAMES) + "".join(
+            rng.choice(GIVEN) for _ in range(rng.choice((1, 2))))
+
+    def local_id() -> str:
+        return "3301%02d%s%04d" % (
+            rng.randint(1, 13), rng.choice(["1985", "1990", "1993", "1997", "2000"]),
+            rng.randint(1, 9999))
+
+    def max_id(table: str, pk: str) -> int:
+        return int(conn.execute(text(
+            f"SELECT COALESCE(MAX(`{pk}`),0) FROM `{table}`")).scalar() or 0)
+
+    cid = max_id("case_info", "case_id")
+    vid = max_id("case_victim", "victim_id")
+    sid = max_id("case_suspect", "suspect_id")
+
+    cases: list[dict] = []
+    victims: list[dict] = []
+    suspects: list[dict] = []
+    reports: list[dict] = []
+    evidence: list[dict] = []
+    truth: dict = {"version": "profile_v1", "generated_at": "2026-11-30",
+                   "profile_groups": [], "identity_groups": [], "hard_negatives": {}}
+
+    def add_case(*, ctype: int, district: str, street: str, tname: str, tdesc: str,
+                 amount: float, narrative: str | None, victim_age: int,
+                 victim_gender: int, occupation: str, is_alone: int,
+                 suspect_list: list[dict]) -> int:
+        nonlocal cid, vid, sid
+        cid += 1
+        happen = datetime(2026, 10, 15) + timedelta(
+            days=rng.randint(0, 40), seconds=rng.randint(0, 86399))
+        file_dt = happen + timedelta(days=rng.randint(0, 3))
+        lat, lon = coords_for(cid, district, street)
+        unit = f"{district}城东派出所"
+        case_stub = {"case_type": ctype, "happen_time": happen,
+                     "total_loss_money": _d(amount), "police_unit": unit}
+        cases.append({
+            "case_id": cid, "case_code": f"FA2026{cid:06d}",
+            "case_name": tname + "案", "case_type": ctype,
+            "scene_type": 2 if ctype in (2, 4) else 1,
+            "case_level": rng.choice(CASE_LEVELS),
+            "crime_address": f"浙江省杭州市{district}{street}{rng.randint(1, 999)}号",
+            "longitude": lon, "latitude": lat,
+            "happen_time": happen, "file_time": file_dt, "close_time": None,
+            "case_status": 1, "police_unit": unit,
+            "handler_police": "待分配", "handler_police_id": rng.randint(1, N_POLICE),
+            "total_loss_money": _d(amount), "suspect_count": len(suspect_list),
+            # 🔴 摘要用 `_normalize_case_types` 的规范形态（重跑时才不会被改成别的口径）；
+            # 真正的叙事进 `case_report.report_content` / `case_victim.victim_desc`。
+            "victim_count": 1, "case_summary": tdesc + "；受害人多次转账后对方失联。",
+            "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
+        })
+        vid += 1
+        victim_name = local_name()
+        victims.append({
+            "victim_id": vid, "case_id": cid, "name": victim_name,
+            "id_card": local_id(), "phone": _phone(),
+            "age": victim_age, "gender": victim_gender,
+            "occupation": occupation, "is_alone": is_alone,
+            "address": f"浙江省杭州市{district}{street}{rng.randint(1, 999)}号",
+            "loss_money": _d(amount), "report_time": file_dt,
+            "report_way": rng.choice([1, 2, 3, 4]), "harm_level": 2,
+            "victim_desc": narrative or case_narrative(
+                case_stub, case_id=cid, victim=victim_name),
+            "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
+        })
+        for s in suspect_list:
+            sid += 1
+            suspects.append({
+                "suspect_id": sid, "case_id": cid, "name": s["name"], "alias": "",
+                "id_card": s["id_card"], "phone": _phone(),
+                "gender": s.get("gender", 1), "birth": s["birth"],
+                "native_place": s.get("native_place", "福建省安溪县"),
+                "current_address": f"浙江省杭州市{district}出租房{rng.randint(1, 30)}号",
+                "suspect_role": s.get("role", rng.choice(ROLES)),
+                "prior_record": s.get("prior_record", rng.choice([0, 0, 1, 2, 2])),
+                "arrest_status": 1, "arrest_time": file_dt + timedelta(days=30),
+                "involve_money": _d(amount * 3), "remark": "",
+                "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
+            })
+        reports.append({
+            "case_id": cid, "victim_id": vid, "report_time": file_dt,
+            "report_way": 1,
+            "report_content": narrative or case_narrative(
+                case_stub, case_id=cid, victim=victim_name),
+            "police_unit": unit, "accept_status": 1,
+            "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
+        })
+        for _ in range(3):
+            evidence.append({
+                "case_id": cid, "evidence_type": rng.choice(EVIDENCE_TYPES),
+                "evidence_name": rng.choice(["转账截图", "聊天记录导出", "通话录音",
+                                             "涉诈网页截图", "电子数据勘验报告", "询问笔录"]),
+                "file_path": f"/evidence/{cid}/{rng.randint(1000, 9999)}.pdf",
+                "file_hash": "%064x" % rng.getrandbits(256),
+                "collect_time": file_dt, "collector": local_name(),
+                "verify_status": 1, "remark": "",
+                "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
+            })
+        return cid
+
+    for g in _PROFILE_GROUPS:
+        tname, _tgroup, tdesc = CASE_TYPE_NAMES[g["case_type"]]
+        ids = [add_case(
+            ctype=g["case_type"], district=g["district"], street=g["street"],
+            tname=tname, tdesc=tdesc, amount=rng.uniform(*g["amount"]),
+            narrative=_GROUP_NARRATIVES[g["key"]],
+            victim_age=rng.randint(*g["age"]),
+            victim_gender=g["gender"] or rng.choice([1, 2]),
+            occupation=g["occupation"], is_alone=g["is_alone"],
+            suspect_list=[{"name": local_name(), "id_card": local_id(),
+                           "birth": date(rng.randint(1975, 2000), rng.randint(1, 12),
+                                         rng.randint(1, 28))}],
+        ) for _ in range(g["n"])]
+        truth["profile_groups"].append(
+            {"id": g["key"], "label": g["label"], "case_ids": ids,
+             # 组内共有的画像特征（验证时按它判「画像相同」）
+             "profile": {"age": list(g["age"]), "gender": g["gender"],
+                         "occupation": g["occupation"], "is_alone": g["is_alone"]}})
+
+    tname, _tgroup, tdesc = CASE_TYPE_NAMES[4]
+    neg_ids = [add_case(
+        ctype=4, district="西湖区", street="延安路", tname=tname, tdesc=tdesc,
+        amount=rng.uniform(50000, 300000), narrative=narr,
+        victim_age=rng.randint(62, 75), victim_gender=2,
+        occupation="退休人员", is_alone=1,
+        suspect_list=[{"name": local_name(), "id_card": local_id(),
+                       "birth": date(rng.randint(1975, 2000), rng.randint(1, 12),
+                                     rng.randint(1, 28))}],
+    ) for narr in _NEGATIVE_ELDERLY_NARRATIVES]
+    truth["hard_negatives"]["same_profile_diff_method"] = {
+        "case_ids": neg_ids,
+        "note": "受害画像与「专挑 60+ 女性」相同，但八条话术/手法互不相同；"
+                "验画像维单独不能并簇（同类型同辖区同金额档 ⇒ 前四维之外只剩画像）",
+    }
+
+    for g in _IDENTITY_GROUPS:
+        tname, _tgroup, tdesc = CASE_TYPE_NAMES[5]
+        ids = [add_case(
+            ctype=5, district=g["district"], street=g["street"], tname=tname,
+            tdesc=tdesc, amount=rng.uniform(10000, 200000), narrative=None,
+            victim_age=rng.randint(25, 55), victim_gender=rng.choice([1, 2]),
+            occupation=rng.choice(["公司职员", "个体经营者"]),
+            is_alone=rng.choice([0, 1]),
+            suspect_list=[{"name": g["name"], "id_card": g["id_card"],
+                           "birth": g["birth"], "gender": 1,
+                           "native_place": "福建省安溪县"}],
+        ) for _ in range(3)]
+        truth["identity_groups"].append(
+            {"id": g["key"], "case_ids": ids,
+             "shared": {"name": g["name"], "id_card": g["id_card"]}})
+
+    tname, _tgroup, tdesc = CASE_TYPE_NAMES[5]
+    nc_ids = [add_case(
+        ctype=5, district=_NAME_COLLISION["district"],
+        street=_NAME_COLLISION["street"], tname=tname, tdesc=tdesc,
+        amount=rng.uniform(10000, 200000), narrative=None,
+        victim_age=rng.randint(25, 55), victim_gender=rng.choice([1, 2]),
+        occupation="公司职员", is_alone=0,
+        suspect_list=[{"name": _NAME_COLLISION["name"], "id_card": idc,
+                       "birth": date(rng.randint(1975, 2000), rng.randint(1, 12),
+                                     rng.randint(1, 28))}],
+    ) for idc in _NAME_COLLISION["id_cards"]]
+    truth["hard_negatives"]["same_name_diff_idcard"] = {
+        "case_ids": nc_ids,
+        "note": "姓名相同但证件号不同；验姓名不连案（重名不是身份）",
+    }
+
+    _insert(conn, "case_info", cases)
+    _insert(conn, "case_victim", victims)
+    _insert(conn, "case_suspect", suspects)
+    _insert(conn, "case_report", reports)
+    _insert(conn, "case_evidence", evidence)
+
+    truth_path = Path(__file__).resolve().parent / "demo_case_profile_truth.json"
+    truth_path.write_text(json.dumps(truth, ensure_ascii=False, indent=2) + "\n",
+                          encoding="utf-8")
+    summary = f"案件 {len(cases)} / 受害人 {len(victims)} / 嫌疑人 {len(suspects)}"
+    conn.execute(text("INSERT INTO seed_meta (k, v, update_at) VALUES (:k, :v, :t)"),
+                 {"k": KEY, "v": summary, "t": datetime.now()})
+    return {"cases": len(cases), "victims": len(victims), "suspects": len(suspects),
+            "reports": len(reports), "evidence": len(evidence), "truth": str(truth_path)}
+
+
+def _augment_actor_groups(conn) -> dict[str, int]:
+    """增量造「团伙结构组」+ 真值（幂等：`seed_meta` 记过就跳过）。
+
+    只追加新案件，旧行一个字节都不动。真值写进与画像组**同一个**文件
+    （`scripts/demo_case_profile_truth.json` 的 `actor_groups`），不改其余键。
+    """
+    from sqlalchemy import text
+
+    KEY = "augment_actor_v1"
+    if conn.execute(text("SELECT 1 FROM seed_meta WHERE k=:k"), {"k": KEY}).scalar():
+        return {}
+
+    rng = random.Random("actor_v1")
+
+    def local_name() -> str:
+        return rng.choice(SURNAMES) + "".join(
+            rng.choice(GIVEN) for _ in range(rng.choice((1, 2))))
+
+    def local_id() -> str:
+        return "3301%02d%s%04d" % (
+            rng.randint(1, 13), rng.choice(["1985", "1990", "1993", "1997", "2000"]),
+            rng.randint(1, 9999))
+
+    def max_id(table: str, pk: str) -> int:
+        return int(conn.execute(text(
+            f"SELECT COALESCE(MAX(`{pk}`),0) FROM `{table}`")).scalar() or 0)
+
+    cid = max_id("case_info", "case_id")
+    vid = max_id("case_victim", "victim_id")
+    sid = max_id("case_suspect", "suspect_id")
+
+    cases: list[dict] = []
+    victims: list[dict] = []
+    suspects: list[dict] = []
+    reports: list[dict] = []
+    evidence: list[dict] = []
+    truth_groups: list[dict] = []
+    district_cycle = (("西湖区", "文三路"), ("上城区", "解放路"),
+                      ("拱墅区", "莫干山路"), ("滨江区", "江南大道"))
+    seq = 0
+    for g in _ACTOR_GROUPS:
+        ids: list[int] = []
+        for idx, (ctype, narrative) in enumerate(g["cases"]):
+            # 🔴 短叙事会被 `_backfill_narratives` 重写 ⇒ 重跑一次组内叙事就散掉。
+            if len(narrative) < 100:
+                raise ValueError(
+                    f"团伙组 {g['key']} 第 {idx + 1} 条叙事不足 100 字")
+            cid += 1
+            seq += 1
+            ids.append(cid)
+            district, street = district_cycle[(seq - 1) % len(district_cycle)]
+            happen = datetime(2026, 7, 1) + timedelta(
+                days=(seq - 1) * 9 + rng.randint(0, 3))
+            file_dt = happen + timedelta(days=rng.randint(0, 3))
+            lat, lon = coords_for(cid, district, street)
+            unit = f"{district}城东派出所"
+            tname, _tgroup, tdesc = CASE_TYPE_NAMES[ctype]
+            amount = rng.uniform(20000, 300000)
+            victim_name = local_name()
+            cases.append({
+                "case_id": cid, "case_code": f"FA2026{cid:06d}",
+                "case_name": tname + "案", "case_type": ctype,
+                "scene_type": 2 if ctype in (2, 4) else 1,
+                "case_level": rng.choice(CASE_LEVELS),
+                "crime_address": f"浙江省杭州市{district}{street}{rng.randint(1, 999)}号",
+                "longitude": lon, "latitude": lat,
+                "happen_time": happen, "file_time": file_dt, "close_time": None,
+                "case_status": 1, "police_unit": unit,
+                "handler_police": "待分配", "handler_police_id": rng.randint(1, N_POLICE),
+                "total_loss_money": _d(amount), "suspect_count": len(g["roles"]),
+                "victim_count": 1, "case_summary": tdesc + "；受害人多次转账后对方失联。",
+                "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
+            })
+            vid += 1
+            victims.append({
+                "victim_id": vid, "case_id": cid, "name": victim_name,
+                "id_card": local_id(), "phone": _phone(),
+                "age": rng.randint(25, 55), "gender": 1 if seq % 2 else 2,
+                "occupation": "公司职员", "is_alone": 0,
+                "address": f"浙江省杭州市{district}{street}{rng.randint(1, 999)}号",
+                "loss_money": _d(amount), "report_time": file_dt,
+                "report_way": rng.choice([1, 2, 3, 4]), "harm_level": 2,
+                "victim_desc": narrative,
+                "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
+            })
+            for role in g["roles"]:
+                sid += 1
+                suspects.append({
+                    "suspect_id": sid, "case_id": cid, "name": local_name(), "alias": "",
+                    "id_card": local_id(), "phone": _phone(),
+                    "gender": rng.choice([1, 1, 2]),
+                    "birth": date(rng.randint(1975, 2000), rng.randint(1, 12),
+                                  rng.randint(1, 28)),
+                    "native_place": rng.choice(["福建省安溪县", "广东省茂名市",
+                                                "广西壮族自治区宾阳县"]),
+                    "current_address": f"浙江省杭州市{district}出租房{rng.randint(1, 30)}号",
+                    "suspect_role": role,
+                    "prior_record": rng.choice([0, 0, 1, 2, 2]),
+                    "arrest_status": 1, "arrest_time": file_dt + timedelta(days=30),
+                    "involve_money": _d(amount * 3), "remark": "",
+                    "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
+                })
+            reports.append({
+                "case_id": cid, "victim_id": vid, "report_time": file_dt,
+                "report_way": 1, "report_content": narrative, "police_unit": unit,
+                "accept_status": 1,
+                "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
+            })
+            for _ in range(3):
+                evidence.append({
+                    "case_id": cid, "evidence_type": rng.choice(EVIDENCE_TYPES),
+                    "evidence_name": rng.choice(["转账截图", "聊天记录导出", "通话录音",
+                                                 "涉诈网页截图", "电子数据勘验报告", "询问笔录"]),
+                    "file_path": f"/evidence/{cid}/{rng.randint(1000, 9999)}.pdf",
+                    "file_hash": "%064x" % rng.getrandbits(256),
+                    "collect_time": file_dt, "collector": local_name(),
+                    "verify_status": 1, "remark": "",
+                    "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
+                })
+        truth_groups.append({
+            "id": g["key"], "label": g["label"], "case_ids": ids,
+            "roles": list(g["roles"]),
+            "role_labels": [_ROLE_LABELS[r] for r in g["roles"]],
+            "suspect_count": len(g["roles"]),
+        })
+
+    _insert(conn, "case_info", cases)
+    _insert(conn, "case_victim", victims)
+    _insert(conn, "case_suspect", suspects)
+    _insert(conn, "case_report", reports)
+    _insert(conn, "case_evidence", evidence)
+
+    truth_path = Path(__file__).resolve().parent / "demo_case_profile_truth.json"
+    truth = (json.loads(truth_path.read_text(encoding="utf-8"))
+             if truth_path.exists() else {})
+    truth.setdefault("version", "profile_v1")
+    truth["actor_groups"] = truth_groups
+    truth["actor_generated_at"] = "2026-11-30"
+    truth_path.write_text(json.dumps(truth, ensure_ascii=False, indent=2) + "\n",
+                          encoding="utf-8")
+    summary = f"案件 {len(cases)} / 受害人 {len(victims)} / 嫌疑人 {len(suspects)}"
+    conn.execute(text("INSERT INTO seed_meta (k, v, update_at) VALUES (:k, :v, :t)"),
+                 {"k": KEY, "v": summary, "t": datetime.now()})
+    return {"cases": len(cases), "victims": len(victims), "suspects": len(suspects),
+            "reports": len(reports), "evidence": len(evidence), "truth": str(truth_path)}
+
+
+def _backfill_narratives(conn) -> dict[str, int]:
+    """把 100 字以下的报案正文 / 受害人描述补成 100~300 字警情叙述。
+
+    幂等：只改 `CHAR_LENGTH(...) < 100` 的行，且生成文本由案件 id 派生 ⇒
+    第二遍不会再命中（`case_narrative` 输出必然 ≥100 字），内容也逐字节一致。
+    老演示行（`case_id <= 100`）的长文本原样保留。
+    """
+    from sqlalchemy import text
+
+    cases: dict[int, dict] = {}
+    for cid, ctype, happen, loss, unit in conn.execute(text(
+            "SELECT case_id, case_type, happen_time, total_loss_money, police_unit "
+            "FROM case_info WHERE delete_mark=0")).all():
+        cases[int(cid)] = {"case_type": int(ctype or 1), "happen_time": happen,
+                           "total_loss_money": loss, "police_unit": str(unit or "")}
+    counts = {"case_report": 0, "case_victim": 0}
+
+    reports = conn.execute(text(
+        "SELECT r.report_id, r.case_id, COALESCE(v.name, '') FROM case_report r "
+        "LEFT JOIN case_victim v ON v.victim_id = r.victim_id "
+        "WHERE r.delete_mark = 0 AND CHAR_LENGTH(r.report_content) < 100")).all()
+    for rid, cid, name in reports:
+        case = cases.get(int(cid))
+        if not case:
+            continue
+        conn.execute(text(
+            "UPDATE case_report SET report_content=:c WHERE report_id=:i"),
+            {"c": case_narrative(case, case_id=int(cid), victim=str(name or "")),
+             "i": int(rid)})
+        counts["case_report"] += 1
+
+    victims = conn.execute(text(
+        "SELECT victim_id, case_id, name FROM case_victim "
+        "WHERE delete_mark = 0 AND CHAR_LENGTH(victim_desc) < 100")).all()
+    for vid, cid, name in victims:
+        case = cases.get(int(cid))
+        if not case:
+            continue
+        conn.execute(text(
+            "UPDATE case_victim SET victim_desc=:c WHERE victim_id=:i"),
+            {"c": case_narrative(case, case_id=int(cid), victim=str(name or ""),
+                                 salt="victim"),
+             "i": int(vid)})
+        counts["case_victim"] += 1
+    return counts
+
+
 def _ensure_phone_indexes(conn) -> list[str]:
     """通话表按号码查必须有索引（图索引的手机号检索就是 `caller_phone/callee_phone = ?`）。"""
     from sqlalchemy import text
@@ -849,6 +1751,11 @@ def main() -> int:
             else:
                 conn.execute(text(ddl))
 
+        # S7：`case_info` 的可空经纬度列（老库必然没有 ⇒ 必须先补列再插入带坐标的行）
+        _ensure_geo_columns(conn, dry_run=args.dry_run)
+        # 画像维：场所 + 受害人职业/独居 + 嫌疑人前科（业务库本该有，演示库原先没有）
+        _ensure_profile_columns(conn, dry_run=args.dry_run)
+
         def count(table: str) -> int:
             return int(conn.execute(text(f"SELECT COUNT(*) FROM `{table}`")).scalar() or 0)
 
@@ -859,6 +1766,12 @@ def main() -> int:
                 print(f"[dry] {t}: {count(t)} → {n}")
             print("[dry] 案件类型归一（case_type 按案名重钉）")
             print("[dry] 追加 嫌疑人↔受害人/嫌疑人的通话、跨案复用账户 + 通话号码索引")
+            print("[dry] 回填 case_info 缺坐标的行（区县中心 + 街道偏移 + id 抖动）")
+            print("[dry] 补画像/场所列：case_info.scene_type / case_victim.occupation·is_alone"
+                  " / case_suspect.prior_record")
+            print("[dry] 回填 case_info.scene_type（按案件类型：冒充客服/公检法走电话，其余网络）")
+            print("[dry] 追加 画像组 24 起 + 硬负例 16 起 + 身份组 9 起（合成真值 JSON）")
+            print("[dry] 回填 100 字以下的报案正文/受害人描述（生成 100~300 字警情叙述）")
             return 0
 
         # ---- 维度表 ----
@@ -869,6 +1782,9 @@ def main() -> int:
         # 案件类型字典（case_info.case_type 原本是裸整数 1~7，没有可读名 ⇒ 特征分析读不出类别）
         if count("case_type_dict") == 0:
             _insert(conn, "case_type_dict", _case_type_rows())
+        # 场所类型字典（画像/空间维的可读口径；`case_info.scene_type` 指向它）
+        if count("scene_type_dict") == 0:
+            _insert(conn, "scene_type_dict", _scene_type_rows())
 
         # ---- 既有表续号 ----
         def max_id(table: str, pk: str) -> int:
@@ -880,6 +1796,13 @@ def main() -> int:
             new = _new_cases(case_max + 1, N_CASE)
             _insert(conn, "case_info", new)
             case_ids += [r["case_id"] for r in new]
+        # 存量行（以及任何缺坐标的新行）补坐标；已有坐标不覆写
+        backfilled = _backfill_coords(conn)
+        if backfilled:
+            print(f"✅ case_info 回填坐标 {backfilled} 行")
+        scene_filled = _backfill_scene_types(conn)
+        if scene_filled:
+            print(f"✅ case_info 回填场所类型 {scene_filled} 行")
 
         vmax = max_id("case_victim", "victim_id")
         if vmax < N_VICTIM:
@@ -966,11 +1889,18 @@ def main() -> int:
             if count(table) == 0:
                 _insert(conn, table, rows)
 
+        # 警情叙述（相似度文本的第一来源）：把样板句/短描述补成 100~300 字
+        print("补警情叙述:", _backfill_narratives(conn))
+
         # ---- 增量补链路（只在原有数据上追加，幂等）----
         # 图检索/研判要的是「一个手机号 → 受害人/同伙/账户/案件」这样的多跳链路，
         # 而原数据里通话号码与人物号码零交集、账户号全局不复用 ⇒ 先把这两类边补出来。
         print("补通话链路:", _augment_links(conn))
         print("补跨案复用账户:", _augment_shared_accounts(conn))
+        # 画像组 / 身份组 / 硬负例（合成真值见 scripts/demo_case_profile_truth.json）
+        print("补画像/身份组:", _augment_profile_groups(conn) or "已存在（seed_meta）")
+        # 团伙结构组（actor 维真值，写进同一个 truth 文件的 `actor_groups` 键）
+        print("补团伙结构组:", _augment_actor_groups(conn) or "已存在（seed_meta）")
 
     # 索引单独一个事务：MySQL 里 CREATE INDEX 会**隐式提交**，混在主事务里会让回滚失去意义
     with engine.begin() as conn:
@@ -979,7 +1909,7 @@ def main() -> int:
     # ---- 汇总 ----
     with engine.connect() as conn:
         print("表".ljust(24), "行数")
-        for t in ("case_info", "case_type_dict", "case_victim", "case_suspect",
+        for t in ("case_info", "case_type_dict", "scene_type_dict", "case_victim", "case_suspect",
                   "case_account", "case_fund_flow", "case_region", "sys_user",
                   "case_evidence", "case_call_record", "case_bank_card",
                   "case_freeze_record", "case_report", "case_suspect_relation",

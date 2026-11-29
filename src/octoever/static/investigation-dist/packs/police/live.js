@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════════════
-   接真数据：**已接「研判总览」+「研判报告库」+「重复警情与串并」+「研判工作台」**。
+   接真数据：**已接「研判总览」+「研判报告库」+「重复警情与串并」+「研判图谱」**。
    第五页「重点人员与布控」不归本文件管 —— 它没有数据来源（没有人员对象库，
    见 `docs/police-wiring-map.md` §1.11），整页空态直接写在 `views.js::persons()` 里，
    **不是演示数据**。页面顶栏有明示条（`framework/demo-banner.js`），别把这个区别藏起来。
@@ -15,7 +15,8 @@
    - 报告库 —— `GET /api/v1/reports/runs` 形状最稳（`report/store.py::list_runs`）；
    - 串并屏 —— 处置留痕现成（`/api/v1/investigation/clusters/decisions`），
      而「候选簇」本来就不落库（见下面「串并屏」那一节），屏上说的必须是这件事本身；
-   - 工作台 —— `POST /api/v1/entity-graph/query` 真跑一次（要花模型 token）。
+   - 研判图谱 —— `POST /api/v1/entity-graph/query` 真跑一次（要花模型 token）。
+     2026-11-29 起它也是唯一的研判入口：原「研判工作台」与它同链路，已合并。
 
    还没接的（"重复警情"定义、重点人员库、线索落库）都还没定，
    先接等于把假数据换成假接口。
@@ -98,7 +99,7 @@
     st.id = "rp-live-style";
     st.textContent =
       ".rp-grid{grid-template-columns:minmax(290px,1fr) minmax(0,1.45fr);align-items:start}" +
-      ".rp-listcard .card-bd.rp-list{padding:4px 10px 8px;max-height:calc(100vh - 232px);overflow:auto}" +
+      ".rp-listcard .card-bd.rp-list{padding:4px 10px 8px;max-height:calc(100vh - 176px);overflow:auto}" +
       ".rp-row{display:flex;gap:11px;align-items:flex-start;width:100%;text-align:left;" +
         "background:transparent;border:0;border-bottom:1px solid var(--rule-soft);" +
         "border-left:3px solid transparent;padding:11px 6px 11px 9px;cursor:pointer;" +
@@ -430,21 +431,24 @@
   }
 
   /* ═════════════════════════════════════════════════════════════════════
-     串并屏：**只接「人处置了什么」，候选簇接不了 —— 它本来就不落库。**
+     串并屏：**特征相似簇**（`entity_graph/similarity_*`）的处置台。
 
-     `entity_graph/cluster.py::find()` 每次运行现算簇，随 SSE `done.clusters[]`
-     下发；`utils/entity_graph_cluster_store.py` 抬头写得很清楚：只落决策、
-     不落成员载荷。所以这个屏**没有**候选簇的读端点，硬凑只能造假。
-     ⇒ 本页如实显示：① 已处置台账（真数据）② 候选簇从哪来（运行台账的真数字）
-        ③ 处置口径（包括"簇 id 会变"这条会让用户以为确认丢了的事）。
+     候选簇来自 `GET /entity-graph/similarity/candidates`：瘦身载荷随研判台账 /
+     全库挖掘快照落库，带簇 id、成员编号、**成员一行明细**（时间·地点·原文概要·
+     与簇心相似度）和各维依据 ⇒ 右栏可以照实画「重复警情明细 + 串并依据」。
 
-     ⚠️ 顺带撤掉两块虚构内容（`views.js` 的 clusters 页）：簇 C-021 的成员明细、
-       「串并依据 · 四维权重」。`cluster.py` 里**没有**四维权重这回事（它按
-       「共用身份实体 ⇒ 案件集合 ≥ 2」连通分组），画出来的 35/25/20/20 是编的。
+     ⚠️ 别和「研判图谱」的簇混：那边是 `cluster.py` 按「≥2 起案件共用同一身份
+       实体」连通分组，**没有**四维权重（这也是 2026-11-29 撤掉原型
+       「串并依据 · 四维权重 35/25/20/20」的原因）。本屏的簇来自
+       `build_candidates()`，weight/score 都是真算出来的。
      ═════════════════════════════════════════════════════════════════════ */
 
   const DECISION_TEXT = { confirmed: "已确认并案", excluded: "已排除" };
   const DECISION_TAG = { confirmed: "green", excluded: "red" };
+  // 各维的短名（卡片标签用）：服务端 label 是「案发时间/辖区地点/作案手段/报案陈述」，
+  // 卡片里只放两字，长句留给右栏的相似度构成。
+  const DIM_SHORT = { time: "时间", space: "地点", method: "手法", text: "陈述",
+    amount: "金额", target: "对象", actor: "团伙" };
 
   /** 两个端点各读各的：一个失败不该把另一个也拖成空。 */
   async function fetchSafe(url) {
@@ -514,30 +518,1142 @@
     return t ? t.slice(5, 16).replace("T", " ") : "";
   }
 
-  function decisionHTML(d) {
-    const dec = d.decision || "";
-    const tagCls = DECISION_TAG[dec] || "";
-    const meta = [
-      d.username ? "处置人 " + d.username : "",
-      d.updated_at || d.created_at ? "时间 " + fmtISO(d.updated_at || d.created_at) : "",
-    ].filter(Boolean).join(" · ");
+  /** 串并屏的一次渲染状态。换页会重建 container ⇒ 每次 loadClusters 覆写。
+   *  `items` = 本次候选簇（合并处置行后）+ 没有对应候选的历史处置行，一份列表。 */
+  const cluState = {
+    rows: [], cands: [], items: [], sim: null, runs: null,
+    filter: "all", busy: "", err: "", bd: null, container: null,
+    // 右栏画的是「选中的那一个簇」：摘要+按钮 / 相似度构成 / 簇内警情明细。
+    sel: "", bdSummary: null, bdBasis: null, bdCases: null,
+    // 明细表排序（跨簇保留：换个簇还按同一列看）。key 为空 = 服务端顺序。
+    sort: { key: "", dir: -1 },
+  };
+
+  /** 串并屏专用样式（一次注入；⛔ 别改 framework.css —— 那是三个包共用的）。 */
+  function ensureCluStyle() {
+    if (document.getElementById("live-clu-style")) return;
+    const s = document.createElement("style");
+    s.id = "live-clu-style";
+    s.textContent = [
+      ".clu-stats{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}",
+      ".clu-stat{flex:1;min-width:92px;background:var(--surface-2);" +
+        "border:1px solid var(--rule-soft);border-radius:9px;padding:9px 11px}",
+      ".clu-stat .n{font-size:21px;font-weight:700;line-height:1.15;" +
+        "font-variant-numeric:tabular-nums}",
+      ".clu-stat .l{font-size:11.5px;color:var(--ink-3);margin-top:2px}",
+      ".clu-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}",
+      ".clu-tab{font:inherit;line-height:1.5;font-size:12px;padding:4px 11px;" +
+        "border-radius:999px;border:1px solid var(--line);background:transparent;" +
+        "color:var(--ink-2);cursor:pointer}",
+      ".clu-tab:hover{border-color:var(--accent);color:var(--accent)}",
+      ".clu-tab.on{background:var(--accent-soft);border-color:var(--accent);" +
+        "color:var(--accent);font-weight:600}",
+      ".clu-tab .c{opacity:.7;margin-left:3px}",
+      // 台账卡：标题=手法短语，右上角=相似度（大字）+ 下方一行小字说明，
+      // 再下面一颗建议药丸。⛔ 成员编号 / 各维分值 / 卡内按钮都不再进卡。
+      // 标题字体选**楷体**：中文标题用黑体像按钮、用等宽会把 15 个字摊成一排方格
+      // （且各系统纯等宽中文字形不统一）；楷体像卷宗标题，贴合「警情原文截句」的来源。
+      // ⚠️ 只改 `.clu-grid` 前缀下的卡 —— `.cluster-item` 还被金融/口岸包共用。
+      ".clu-grid .cluster-item{padding:15px 16px 14px;border-radius:12px;" +
+        "margin-bottom:10px;border-left:3px solid transparent}",
+      ".clu-grid .cluster-item.cand{border-left-color:var(--accent)}",
+      ".clu-grid .cluster-item .top{align-items:flex-start;gap:14px;margin-bottom:7px}",
+      ".clu-grid .cluster-item .top .name{flex:1;min-width:0;" +
+        'font-family:"Kaiti SC",KaiTi,STKaiti,"Kaiti TC",serif;' +
+        "font-size:18px;font-weight:700;line-height:1.4;letter-spacing:.01em}",
+      ".clu-grid .cluster-item .dims{margin:0 0 2px;font-size:11.5px;" +
+        "color:var(--ink-3);font-variant-numeric:tabular-nums}",
+      // 右上角：数字（26px）+ 下面「相似度」小字（说明口径，单看一个裸百分比没意义）
+      ".clu-scorebox{display:flex;flex-direction:column;align-items:flex-end;" +
+        "flex:none;margin-left:10px}",
+      ".clu-score{font-size:26px;font-weight:700;line-height:1;color:var(--accent);" +
+        "font-variant-numeric:tabular-nums}",
+      ".clu-score i{font-size:13px;font-style:normal;font-weight:600;margin-left:1px}",
+      // 相似度数字与右栏条同一套六档（cluBarTier），同色相只调不透明度。
+      ".clu-score.lv1{opacity:.42}",
+      ".clu-score.lv2{opacity:.55}",
+      ".clu-score.lv3{opacity:.68}",
+      ".clu-score.lv4{opacity:.79}",
+      ".clu-score.lv5{opacity:.90}",
+      ".clu-score.lv6{opacity:1}",
+      ".clu-score.na{font-size:20px;color:var(--ink-3)}",
+      ".clu-score-cap{font-size:10.5px;color:var(--ink-3);letter-spacing:.14em;" +
+        "margin-top:5px;padding-right:1px}",
+      ".clu-pill-row{margin-top:8px}",
+      ".clu-pill{display:inline-flex;align-items:center;font-size:11.5px;line-height:1.6;" +
+        "padding:1px 10px;border-radius:999px;border:1px solid var(--rule-soft);" +
+        "background:var(--surface-2);color:var(--ink-2)}",
+      ".clu-pill .sep{margin:0 5px;opacity:.6}",
+      ".clu-pill.ok{background:var(--accent-soft);border-color:var(--accent);" +
+        "color:var(--accent);font-weight:600}",
+      ".clu-pill.warn{border-color:var(--amber);color:var(--amber)}",
+      ".clu-pill.bad{border-color:var(--red);color:var(--red)}",
+      ".clu-pill.na{color:var(--ink-3)}",
+      // 重点标签：一簇一样（贡献最大的一维 / 时段规律 / 地点集中度）
+      ".clu-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}",
+      ".clu-tag{max-width:100%;overflow:hidden;text-overflow:ellipsis;" +
+        "white-space:nowrap;font-size:11px;line-height:1.6;padding:1px 8px;" +
+        "border-radius:6px;background:var(--surface-2);" +
+        "border:1px solid var(--rule-soft);color:var(--ink-2)}",
+      ".clu-tag.dim{background:var(--accent-soft);border-color:var(--accent);" +
+        "color:var(--accent);font-weight:600}",
+      ".mem-chips{display:flex;flex-wrap:wrap;gap:5px;margin:7px 0 8px}",
+      ".mem-chip{font-size:11px;padding:1px 7px;border-radius:5px;" +
+        "background:var(--surface-2);border:1px solid var(--rule-soft);" +
+        "color:var(--ink-2);font-variant-numeric:tabular-nums}",
+      ".mem-none{font-size:11.5px;color:var(--ink-3)}",
+      ".cluster-item.cand{border-left:3px solid var(--accent);cursor:pointer}",
+      ".clu-note{font-size:12px;color:var(--ink-3);line-height:1.65}",
+      ".clu-sim{background:var(--surface-2);border:1px solid var(--rule-soft);" +
+        "border-radius:9px;padding:10px 12px;font-size:12.5px;line-height:1.72;" +
+        "margin-top:9px}",
+      ".clu-sim .h{font-weight:600;margin-bottom:3px;font-size:13px}",
+      ".clu-sim .h .tag{margin-left:6px;vertical-align:1px}",
+      // 右① 明细：表头 + 一案一条（编号 · 时间 · 地点 · 概要 · 相似度）
+      ".clu-dh{margin-bottom:11px;padding-bottom:9px;border-bottom:1px solid var(--rule-soft)}",
+      ".clu-dh .t{font-weight:700;font-size:13.5px;display:flex;align-items:center;" +
+        "justify-content:space-between;gap:8px}",
+      ".clu-dh .m{font-size:11.5px;color:var(--ink-3);margin-top:3px}",
+      // 左 510px（= 原 340 再宽一半）；整屏**不滚**，只有卡内 `.card-bd` 自己滚。
+      // 🔴 高度 = 视口 - 上 padding 22 - 下 padding 8，**⛔ 不减顶栏 56**：
+      //    `framework.js::switch` 把顶栏在非 overview 页 `display:none` 掉了，
+      //    这里减 56 会白白在底部留一条 56px 的缝（用户实测「底部空隙太大」）。
+      //    先例：图谱页 `.gp-page` 同样按 `100vh - 44px`（22+22）算。
+      ".clu-grid{grid-template-columns:510px minmax(0,1fr);align-items:stretch;" +
+        "height:calc(100vh - 30px)}",
+      ".clu-grid>.clu-left{height:100%;min-height:0;display:flex;flex-direction:column}",
+      ".clu-grid>.clu-left>.card{flex:1}",
+      ".clu-grid .card{min-height:0;display:flex;flex-direction:column}",
+      ".clu-grid .card-hd{flex-shrink:0}",
+      ".clu-grid .card>.card-bd{flex:1;min-height:0;overflow-y:auto}",
+      // 左栏：「统计条 / 来源提示 / 筛选页签」**钉住**，只有下面的候选项列表滚
+      // （用户：「上方的卡片能不能固定不要滑动，滑动的只是下方的具体卡片」）。
+      // 所以左卡的 `.card-bd` 自己不滚、内边距交给两段子块；右栏两张卡仍是整块滚。
+      ".clu-grid>.clu-left>.card>.card-bd{display:flex;flex-direction:column;" +
+        "padding:0;overflow:hidden}",
+      ".clu-fixed{flex:none;padding:16px 18px 10px}",
+      ".clu-scroll{flex:1;min-height:0;overflow-y:auto;padding:0 18px 16px}",
+      // 空态/读取中直接挂在 `.card-bd` 上（没有 clu-fixed 包着）时补回缩进
+      ".clu-grid>.clu-left>.card>.card-bd>.empty{padding:16px 18px}",
+      // 整页不滚：`content` 自己也是滚动容器，高度算准后再挡一道（取整差 1px 就会出条）。
+      ".content:has(.clu-grid){overflow:hidden;padding-bottom:8px}",
+      // 右上 / 右下各占一半
+      ".clu-grid .right-col{grid-template-columns:minmax(0,1fr);" +
+        "grid-template-rows:1fr 1fr;height:100%;min-height:0;align-items:stretch}",
+      ".clu-top{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,0.7fr);" +
+        "gap:20px;align-items:start;height:100%}",
+      "@media (max-width:1180px){.clu-grid{height:auto;grid-template-columns:minmax(0,1fr)}" +
+        ".clu-grid>.clu-left{height:auto}" +
+        ".clu-grid .right-col{grid-template-rows:none;height:auto}" +
+        ".clu-top{grid-template-columns:minmax(0,1fr);height:auto}}",
+      // 研判摘要 = 叙述（分段）：13px / 行高 1.8 / 段间 8px，读起来像一段人话，
+      // ⛔ 退回「规模｜时间｜空间」那种结构化清单（用户：「而不是一些结构化的东西」）。
+      // 🔴 行高与段距是**高度预算**：整卡不滚（用户：「不需要有下滑按钮」），
+      //    改大就会撑出滚动条。
+      ".clu-narr{margin:2px 0 10px}",
+      ".clu-narr p{margin:0 0 8px;font-size:13px;line-height:1.8;color:var(--ink-2)}",
+      ".clu-narr p:last-child{margin-bottom:0}",
+      ".clu-narr b{color:var(--ink);font-weight:600}",
+      // 处置按钮：比全局 `.btn.sm` 大一号（用户：「里面的几个按钮弄大点吧」）。
+      // 用 `.clu-acts .btn` 同权重但注入更晚 ⇒ 稳定盖过 `.btn.sm`；⛔ 改全局按钮。
+      ".clu-acts{display:flex;flex-wrap:wrap;gap:9px;margin-top:2px}",
+      ".clu-acts .btn{font-size:13.5px;padding:8px 18px;border-radius:8px;" +
+        "line-height:1.25;min-height:34px}",
+      ".clu-src{font-size:11.5px;color:var(--ink-3);margin-top:8px;line-height:1.5}",
+      // 簇内警情明细：**真表格**（thead 列名可点排序）。
+      // ⛔ 不用 div 拼列：列名要能点排序、要能贴顶、读屏也要认得这是表。
+      ".clu-tbl{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px}",
+      // 表头贴顶：整卡滚动时列名不跟着滚走（`.card-bd` 是滚动容器）
+      ".clu-tbl thead th{position:sticky;top:0;z-index:1;background:var(--surface-2);" +
+        "font-size:11.5px;font-weight:600;color:var(--ink-3);text-align:left;" +
+        "padding:6px 8px;border-bottom:1px solid var(--rule-soft);white-space:nowrap;" +
+        "cursor:pointer;user-select:none}",
+      ".clu-tbl thead th:hover{color:var(--accent)}",
+      ".clu-tbl thead th.on{color:var(--accent);background:var(--accent-soft)}",
+      ".clu-tbl thead th .arr{font-size:9.5px;opacity:.45;margin-left:4px}",
+      ".clu-tbl thead th.on .arr{opacity:1}",
+      ".clu-tbl th:nth-child(1),.clu-tbl td:nth-child(1){width:96px}",
+      ".clu-tbl th:nth-child(2),.clu-tbl td:nth-child(2){width:132px}",
+      ".clu-tbl th:nth-child(5),.clu-tbl td:nth-child(5){width:66px}",
+      ".clu-tbl th.num,.clu-tbl td.num{text-align:right}",
+      // 行高：12px × 1.55 + 14×2 + 1px 边框 ≈ 47.6px，约等于旧版（31.6px）的 1.5 倍
+      // ——用户：「行高再加高现在的 1/2」。
+      ".clu-tbl tbody td{padding:14px 8px;border-bottom:1px dashed var(--rule-soft);" +
+        "overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+      ".clu-tbl tbody tr:hover td{background:var(--surface-2)}",
+      ".clu-tbl tbody tr:last-child td{border-bottom:none}",
+      ".clu-tbl td.cid{font-weight:600;color:var(--ink);" +
+        "font-variant-numeric:tabular-nums}",
+      ".clu-tbl td.sim{font-weight:700;color:var(--accent);" +
+        "font-variant-numeric:tabular-nums}",
+      // 右② 依据：一维一块 —— 名称 + 大数字 / 进度条 / 权重·贡献注释。
+      // 条色按得分分六档（<50 / 50~70 / 70~75 / 75~80 / 80~85 / ≥85）：**同一色相调不透明度**，
+      // 深色模式下同样是「越深越亮」，⛔ 换色相（会跟「重点」标签的强调色打架）。
+      // 间距是高度预算的一部分 —— 整卡不滚，不要再放大。
+      ".clu-bar{margin-bottom:11px}",
+      ".clu-bar .lb{display:flex;align-items:baseline;justify-content:space-between;" +
+        "gap:10px;margin-bottom:5px}",
+      ".clu-bar .lb .nm{font-size:13px;font-weight:600;color:var(--ink)}",
+      ".clu-bar .lb .v{font-size:17px;font-weight:700;line-height:1;" +
+        "color:var(--ink-2);font-variant-numeric:tabular-nums}",
+      ".clu-bar .lb .v i{font-size:11px;font-style:normal;font-weight:600;" +
+        "margin-left:1px}",
+      ".clu-bar.lv3 .lb .v, .clu-bar.lv4 .lb .v, .clu-bar.lv5 .lb .v{color:var(--ink)}",
+      ".clu-bar.lv6 .lb .v{color:var(--accent)}",
+      ".clu-bar .track{height:9px;border-radius:5px;background:var(--surface-2);" +
+        "border:1px solid var(--rule-soft);overflow:hidden}",
+      ".clu-bar .track i{display:block;height:100%;border-radius:4px;" +
+        "background:var(--accent);opacity:.30}",
+      ".clu-bar.lv2 .track i{opacity:.43}",
+      ".clu-bar.lv3 .track i{opacity:.56}",
+      ".clu-bar.lv4 .track i{opacity:.69}",
+      ".clu-bar.lv5 .track i{opacity:.83}",
+      ".clu-bar.lv6 .track i{opacity:1}",
+      // 缺数据：**虚线空槽 + 灰字**，与「得分 0」在形状上就能分开（⛔ 只靠颜色，
+      // 也⛔ 画成一根空实心条 —— 那读起来就是 0%）。小字写「缺数据」本身带语义。
+      ".clu-bar.na .lb .nm{color:var(--ink-3)}",
+      ".clu-bar.na .lb .v{font-size:12px;font-weight:600;color:var(--ink-3)}",
+      ".clu-bar.na .track{background:transparent;border-style:dashed}",
+      ".clu-bar .sub{font-size:11px;color:var(--ink-3);margin-top:4px;" +
+        "font-variant-numeric:tabular-nums}",
+      ".clu-basis-meta{font-size:11.5px;color:var(--ink-3);margin:2px 0 8px;" +
+        "font-variant-numeric:tabular-nums}",
+      // 加权模型：**常驻只显示各维权重**（用户：「直接显示的应该是各部分维度的权重」）；
+      // 口径说明（权重相加 / eps / 覆盖范围）收进标题右侧的 ⓘ，悬停或键盘聚焦才出现
+      // （用户：「要不在加权模型右侧加个 svg，悬停时显示这部分内容」）。
+      // ⛔ 颜色图例 —— 高度预算有限，整卡不滚。
+      ".clu-model{margin-top:9px;padding-top:8px;" +
+        "border-top:1px dashed var(--rule-soft);font-size:11.5px;line-height:1.65;" +
+        "color:var(--ink-3)}",
+      ".clu-model .h{display:flex;align-items:center;gap:5px;" +
+        "font-size:11.5px;font-weight:600;color:var(--ink-2);" +
+        "margin-bottom:3px}",
+      // ⓘ：同 `ov-info` 的做法（`data-tip` + `::after` 纯文本），但样式挂在本屏，
+      // 因为总览那套 `.ov-info` 只在总览屏注入。气泡向上开，贴着条区、⛔ 被卡底裁掉。
+      ".clu-info{position:relative;display:inline-flex;align-items:center;" +
+        "color:var(--ink-3);cursor:default}",
+      ".clu-info:hover,.clu-info:focus-visible{color:var(--accent);outline:none}",
+      ".clu-info svg{display:block}",
+      ".clu-info::after{content:attr(data-tip);position:absolute;right:-4px;" +
+        "bottom:calc(100% + 7px);z-index:40;width:max-content;max-width:250px;" +
+        "white-space:pre-line;padding:7px 10px;border-radius:8px;background:var(--panel);" +
+        "color:var(--ink-2);border:1px solid var(--line);box-shadow:var(--shadow);" +
+        "font-size:11.5px;font-weight:400;line-height:1.55;letter-spacing:0;" +
+        "opacity:0;visibility:hidden;transform:translateY(2px);pointer-events:none;" +
+        "transition:opacity .12s ease,transform .12s ease}",
+      ".clu-info:hover::after,.clu-info:focus-visible::after{opacity:1;" +
+        "visibility:visible;transform:none}",
+      ".clu-model .wts{display:flex;flex-wrap:wrap;gap:2px 10px;" +
+        "font-variant-numeric:tabular-nums}",
+      ".clu-model .wts .w{white-space:nowrap}",
+      ".clu-model b{color:var(--ink-2)}",
+      ".clu-more{margin-top:10px;border-top:1px dashed var(--rule-soft);padding-top:8px}",
+      ".clu-more summary{font-size:11.5px;color:var(--ink-3);cursor:pointer}",
+      ".clu-more .clu-note{margin-top:6px}",
+      ".clu-err{margin-bottom:10px;padding:7px 10px;border-radius:7px;" +
+        "background:var(--accent-soft);border:1px solid var(--red);color:var(--red);" +
+        "font-size:12px}",
+      ".clu-go{display:inline-block;margin-top:10px;text-decoration:none}",
+    ].join("");
+    document.head.appendChild(s);
+  }
+
+  /** DELETE + 读 JSON，永不抛。404（本来就没判过）按成功处理（幂等）。 */
+  async function delSafe(url) {
+    try {
+      const r = await fetch(url, { method: "DELETE", credentials: "same-origin" });
+      let data = null;
+      try { data = await r.json(); } catch (e) { data = null; }
+      if (!r.ok && r.status !== 404) {
+        const raw = data && data.detail;
+        return { ok: false, status: r.status,
+          error: typeof raw === "string" && raw ? raw : ("HTTP " + r.status) };
+      }
+      return { ok: true, status: r.status, data: data };
+    } catch (e) {
+      return { ok: false, status: 0, error: e.message };
+    }
+  }
+
+  function cluChips(members) {
+    const list = Array.isArray(members) ? members.map(String).filter(Boolean) : [];
+    if (!list.length) {
+      return '<div class="mem-chips"><span class="mem-none">' +
+        "这次处置没记成员（旧记录）</span></div>";
+    }
+    const show = list.slice(0, 12);
+    const rest = list.length - show.length;
+    return '<div class="mem-chips">' +
+      show.map(function (m) { return '<span class="mem-chip">' + esc(m) + "</span>"; }).join("") +
+      (rest > 0 ? '<span class="mem-chip">+' + rest + "</span>" : "") +
+      "</div>";
+  }
+
+  /** 卡片标题：服务端从**簇心原文**截出的手法短语（如「破坏U型锁入室盗窃」），
+   *  不是词表拼接、⛔ 前端也不再改口径。旧结果没有 `title` ⇒ 退回共同手法词，
+   *  再没有才用 label —— 总比空泛的「手法相似」强。 */
+  function cluTitle(c) {
+    const title = String((c && c.title) || "").trim();
+    if (title) return title;
+    const methods = c && Array.isArray(c.methods) ? c.methods.filter(Boolean) : [];
+    if (methods.length) return methods.slice(0, 3).join(" · ");
+    return (c && c.label) || "手法相似簇";
+  }
+
+  /** 案发时间跨度：同年只写一次年份（`2026-03-01 ~ 03-09`）。缺一端 ⇒ 不给。 */
+  function cluSpan(c) {
+    const f = String((c && c.time_from) || "").slice(0, 10);
+    const t = String((c && c.time_to) || "").slice(0, 10);
+    if (!f || !t) return "";
+    if (f === t) return f;
+    return f.slice(0, 4) === t.slice(0, 4) ? f + " ~ " + t.slice(5) : f + " ~ " + t;
+  }
+
+  /** 右上角相似度：**未知 ⇒ 「—」**（⛔ 旧结果没有置信度时画成 0%）。
+   *  数字下面固定一行小字「相似度」——裸百分比看不出口径（是大是小、是哪一个量）。 */
+  function cluScore(conf) {
+    const v = Number(conf || 0);
+    let num;
+    if (!(v > 0)) {
+      num = '<span class="clu-score na" title="这份结果没有置信度（旧结果或降级）">—</span>';
+    } else {
+      // 数字颜色与右栏进度条同一套六档（越像越深），⛔ 一律强调色。
+      num = '<span class="clu-score lv' + cluBarTier(v) +
+        '" title="簇内两两相似度的平均值">' +
+        Math.round(v * 100) + "<i>%</i></span>";
+    }
+    return '<span class="clu-scorebox">' + num +
+      '<span class="clu-score-cap">相似度</span></span>';
+  }
+
+  /** 建议档位：药丸与研判摘要共用**一份阈值**（⛔ 两处各写一套会漂）。 */
+  function cluAdvice(conf) {
+    const v = Number(conf || 0);
+    if (v >= 0.85) return { cls: "ok", text: "建议并案" };
+    if (v >= 0.75) return { cls: "warn", text: "建议复核" };
+    if (v > 0) return { cls: "warn", text: "建议人工研判" };
+    return { cls: "na", text: "证据不足" };
+  }
+
+  /** 案件类型码 → 中文。码表唯一出处是 `OV_CASE_TYPE`（抄自演示业务库
+   *  `case_type_dict`）；字典没登记的码**如实写码**，⛔ 猜一个名字。 */
+  function cluTypeText(c) {
+    const code = Number((c && c.case_type) || 0);
+    if (!code) return "";
+    return OV_CASE_TYPE[code] || ("类型 " + code + "（字典未登记）");
+  }
+
+  /** 建议药丸：只给**判断与规模**，不做处置（处置在右栏「簇详情与处置」）。 */
+  function cluPill(c, n) {
+    const adv = cluAdvice(c && c.confidence);
+    return '<span class="clu-pill ' + adv.cls + '">' + adv.text +
+      '<span class="sep">·</span>' + n + " 起警情</span>";
+  }
+
+  /** 卡片上的「重点」标签：**不同簇突出不同特征** ——
+   *  ① 各维里贡献最大的一维（权重×得分）② 时段规律 ③ 地点集中度。
+   *  全部来自服务端已经算好的 evidence / time_buckets / streets，⛔ 前端再扫一遍。
+   *  集中度不到半数时不硬说「都在某处」，改说「分布 N 个地点 / 跨 N 个时段」。 */
+  function cluTags(c) {
+    const n = Number((c && c.size) || 0);
+    const tags = [];
+    const ev0 = c && Array.isArray(c.evidence) ? c.evidence : [];
+    // 🔴 `score` 为 null = 该维**缺数据**（后端显式缺席，⛔ 0 分）⇒ 不参与「贡献最大」比较，
+    // 否则会把一个没参与打分的维说成「吻合 0.00」。
+    const ev = ev0.filter(function (e) { return e && e.score != null; });
+    if (ev.length) {
+      const top = ev.slice().sort(function (a, b) {
+        return Number(b.weight || 0) * Number(b.score || 0) -
+               Number(a.weight || 0) * Number(a.score || 0);
+      })[0];
+      const name = DIM_SHORT[top.key] || String(top.label || "依据");
+      tags.push('<span class="clu-tag dim" title="各维里贡献最大的一维（权重×得分）">' +
+        esc(name) + "吻合 " + Number(top.score || 0).toFixed(2) + "</span>");
+    }
+    const tb = c && Array.isArray(c.time_buckets) ? c.time_buckets : [];
+    if (tb.length && n) {
+      const top = tb[0];
+      const share = Number(top.count || 0) / n;
+      tags.push('<span class="clu-tag" title="案发时段分布（全簇成员统计）">' +
+        (share >= 0.6
+          ? esc(top.name) + " " + Number(top.count) + "/" + n
+          : "跨 " + Number(c.time_bucket_count || tb.length) + " 个时段") +
+        "</span>");
+    }
+    const st = c && Array.isArray(c.streets) ? c.streets : [];
+    if (st.length && n) {
+      const top = st[0];
+      const share = Number(top.count || 0) / n;
+      tags.push('<span class="clu-tag" title="案发地点集中度（同街道/路名）">' +
+        (share >= 0.5
+          ? esc(top.name) + " " + Number(top.count) + "/" + n
+          : "分布 " + Number(c.street_count || st.length) + " 个地点") +
+        "</span>");
+    }
+    return tags.length ? '<div class="clu-tags">' + tags.join("") + "</div>" : "";
+  }
+
+  function decPill(dec, n) {
+    const cls = dec === "confirmed" ? "ok" : dec === "excluded" ? "bad" : "na";
+    const text = DECISION_TEXT[dec] || dec || "已处置";
+    return '<span class="clu-pill ' + cls + '">' + esc(text) +
+      (n ? '<span class="sep">·</span>' + n + " 起警情" : "") + "</span>";
+  }
+
+  /** 待处置的**真候选簇**（来自最近一次运行的瘦身 JSON）。
+   *  卡片只回答「这是什么手法、几起、多像」——⛔ 成员编号、四维分值、处置按钮都不进卡：
+   *  右栏「簇详情与处置」有完整摘要与四个操作。 */
+  function candidateCard(c) {
+    const cid = String(c.id || "");
+    const n = Number(c.size || (c.members || []).length || 0);
+    const meta = [cluSpan(c), (c.districts || []).filter(Boolean).join("、")]
+      .filter(Boolean).join(" · ");
     return (
-      '<div class="cluster-item">' +
-        '<div class="top"><span class="name">簇 ' + esc(d.cluster_id || "—") + "</span>" +
-          '<span class="tag ' + tagCls + '">' + esc(DECISION_TEXT[dec] || dec || "—") + "</span></div>" +
+      '<div class="cluster-item cand' + (cluState.sel === cid ? " selected" : "") +
+        '" data-cid="' + esc(cid) + '" data-clu-pick="' + esc(cid) + '">' +
+        '<div class="top"><span class="name">' + esc(cluTitle(c)) + "</span>" +
+          cluScore(c.confidence) + "</div>" +
         (meta ? '<div class="dims"><span>' + esc(meta) + "</span></div>" : "") +
-        '<div style="font-size:12px;color:var(--ink-3)">' +
-          esc(d.note || "（未填备注）") + "</div>" +
+        cluTags(c) +
+        '<div class="clu-pill-row">' + cluPill(c, n) + "</div>" +
       "</div>"
     );
   }
 
+  /** 已处置行：同样只留「手法标题 / 相似度 / 处置结论药丸」；
+   *  成员编号与三颗按钮同理不进卡（右栏能改判）。 */
+  function decisionCard(d, c) {
+    const dec = d.decision || "";
+    const memCount = Array.isArray(d.members) ? d.members.length : 0;
+    const n = Number((c && c.size) || memCount || 0);
+    const meta = [
+      cluSpan(c),
+      ((c && (c.districts || []).join("、")) || ""),
+      d.username ? "处置人 " + d.username : "",
+      d.updated_at || d.created_at ? "时间 " + fmtISO(d.updated_at || d.created_at) : "",
+    ].filter(Boolean).join(" · ");
+    const cid = esc(d.cluster_id || "—");
+    // 当前结果里还有这个簇 ⇒ 用手法标题；只剩处置记录 ⇒ 如实写、⛔ 编一个手法名
+    const title = c ? esc(cluTitle(c)) : "已处置簇（当前结果里没有它）";
+    const selCls = cluState.sel === String(d.cluster_id || "") ? " selected" : "";
+    return (
+      '<div class="cluster-item' + (c ? " cand" : "") + selCls +
+        '" data-cid="' + cid + '" data-clu-pick="' + cid + '">' +
+        '<div class="top"><span class="name">' + title + "</span>" +
+          (c ? cluScore(c.confidence) : cluScore(0)) +
+        "</div>" +
+        (meta ? '<div class="dims"><span>' + esc(meta) + "</span></div>" : "") +
+        (c ? cluTags(c) : "") +
+        '<div class="clu-pill-row">' + decPill(dec, n) + "</div>" +
+        (d.note ? '<div class="clu-note">' + esc(d.note) + "</div>" : "") +
+      "</div>"
+    );
+  }
+
+  /** 候选簇的三态横幅（NULL / false / true-0 组分开写；⛔ 把「没跑」画成「0 组」）。 */
+  function cluSimBanner() {
+    const sim = cluState.sim;
+    if (!sim || !sim.ok) {
+      return '<div class="clu-note">⚠️ 候选簇读取失败（' +
+        esc((sim && sim.error) || "未知") + "）—— 下面只显示已处置记录。</div>";
+    }
+    const d = sim.data || {};
+    if (d.evaluated === false) {
+      return '<div class="clu-sim"><div class="h">本次候选簇 ' +
+        '<span class="tag red">未跑成</span></div>最近一次计算没算出相似度，原因码 <code>' +
+        esc(d.degraded || "未知") + "</code>。" +
+        '<div class="src-note">降级 ≠ 0 组：是这次没算出来，不代表没有相似案件。</div></div>';
+    }
+    if (d.evaluated !== true) {
+      return '<div class="clu-sim"><div class="h">本次候选簇 ' +
+        '<span class="tag">没有</span></div>还没有相似度结果' +
+        "（没挖过、或最近一次没算成）⇒ 没有可处置的候选。" +
+        '<div class="src-note">候选簇不必来自研判：「全库串并挖掘」会定期扫全库' +
+        "（左下角账号 →「显示与研判设置」→ 打开它；想马上看就点「立即挖掘一次」）。</div>" +
+        '<a class="btn sm clu-go" href="#graph">或到「研判图谱」跑一次 →</a></div>';
+    }
+    const p = d.payload || {};
+    const list = Array.isArray(p.clusters) ? p.clusters : [];
+    if (!list.length) {
+      return '<div class="clu-sim"><div class="h">本次候选簇 ' +
+        '<span class="tag green">已算</span></div>读入 <b>' +
+        Number(p.case_count || 0) + "</b> 起案件，<b>0</b> 组达到相似阈值。" +
+        '<div class="src-note">0 组是合法结论：算过了，确实没有相似到该并案的。</div></div>';
+    }
+    const eps = p.params && p.params.eps != null
+      ? Number(p.params.eps).toFixed(2) : "—";
+    return '<p class="clu-note">本次候选 <b>' + list.length + "</b> 组（读入 " +
+      Number(p.case_count || 0) + " 起案件 · 阈值 eps " + eps +
+      "）。未处置的簇可直接在下面确认/排除。</p>";
+  }
+
+  /** 台账「上次更新时间」＝**这一屏数据里最新的一件事**：
+   *  候选簇快照的时刻（挖掘 `mined_at` / 研判运行 `run.created_at`）
+   *  与最近一条处置记录的 `updated_at` 取较新者。
+   *  ⛔ 只读服务端给的原始时刻，⛔ 用「现在」冒充（刷新页面不等于数据更新）。 */
+  function cluUpdatedAt() {
+    const d = (cluState.sim && cluState.sim.ok && cluState.sim.data) || {};
+    const raw = d.mined_at || (d.run && d.run.created_at) || "";
+    let t = raw ? new Date(raw) : null;
+    if (t && isNaN(t.getTime())) t = null;
+    (cluState.rows || []).forEach(function (r) {
+      const u = r && r.updated_at ? new Date(r.updated_at) : null;
+      if (u && !isNaN(u.getTime()) && (!t || u > t)) t = u;
+    });
+    return t;
+  }
+
+  function cluUpdatedLabel() {
+    const t = cluUpdatedAt();
+    if (!t) return "";
+    const p = function (x) { return (x < 10 ? "0" : "") + x; };
+    return " · 更新于 " + p(t.getMonth() + 1) + "-" + p(t.getDate()) + " " +
+      p(t.getHours()) + ":" + p(t.getMinutes());
+  }
+
+  function paintCluList(bd, resetScroll) {
+    // 🔴 重画 = 整块 innerHTML 重建 ⇒ `.clu-scroll` 是新节点、scrollTop 归零。
+    //   选中卡片只该换右栏，⛔ 让左栏跳回顶部（用户实测的 bug）。
+    //   换页签才回到顶部（列表内容变了，位置没有意义）。
+    const prevScroll = (!resetScroll && bd.querySelector)
+      ? bd.querySelector(".clu-scroll") : null;
+    const keepTop = prevScroll ? prevScroll.scrollTop : 0;
+    const items = cluState.items || [];
+    const pend = items.filter(function (i) { return i.decision === "pending"; }).length;
+    const conf = items.filter(function (i) { return i.decision === "confirmed"; }).length;
+    const excl = items.filter(function (i) { return i.decision === "excluded"; }).length;
+    const tab = function (key, label, n) {
+      return '<button type="button" class="clu-tab' +
+        (cluState.filter === key ? " on" : "") + '" data-clu-filter="' + key + '">' +
+        label + '<span class="c">' + n + "</span></button>";
+    };
+    const filtered = cluState.filter === "all" ? items
+      : items.filter(function (i) { return i.decision === cluState.filter; });
+    const err = cluState.err
+      ? '<div class="clu-err">' + esc(cluState.err) + "</div>" : "";
+    const body = filtered.length
+      ? filtered.map(function (i) {
+        return i.row ? decisionCard(i.row, i.c) : candidateCard(i.c);
+      }).join("")
+      : '<div class="empty">这一档没有记录。' +
+        (cluState.filter === "all" ? "" : "切回「全部」看全部处置。") + "</div>";
+    // 🔴 上半截（统计条 / 来源提示 / 页签）**不进滚动容器**：`clu-fixed` 固定，
+    //    `clu-scroll` 只装候选项列表。⛔ 别把这两段并回一段 —— 并回去就是整卡滚，
+    //    筛页签会跟着卡片滚出视野（用户明确要「上面固定，只有下面的卡片滚」）。
+    bd.innerHTML =
+      '<div class="clu-fixed">' +
+        err +
+        '<div class="clu-stats">' +
+          '<div class="clu-stat"><div class="n">' + (cluState.cands || []).length +
+            '</div><div class="l">本次候选簇</div></div>' +
+          '<div class="clu-stat"><div class="n" style="color:var(--accent)">' + pend +
+            '</div><div class="l">待处置</div></div>' +
+          '<div class="clu-stat"><div class="n" style="color:var(--green)">' + conf +
+            '</div><div class="l">已确认并案</div></div>' +
+          '<div class="clu-stat"><div class="n" style="color:var(--red)">' + excl +
+            '</div><div class="l">已排除</div></div>' +
+        "</div>" +
+        cluSimBanner() +
+        '<div class="clu-tabs">' +
+          tab("all", "全部", items.length) +
+          tab("pending", "待处置", pend) +
+          tab("confirmed", "已确认", conf) +
+          tab("excluded", "已排除", excl) +
+        "</div>" +
+      "</div>" +
+      '<div class="clu-scroll">' + body + "</div>";
+    if (keepTop) {
+      const sc = bd.querySelector ? bd.querySelector(".clu-scroll") : null;
+      if (sc) sc.scrollTop = keepTop;
+    }
+  }
+
+  /** 右③ 最近一次扫描：相似度三态（NULL / false / true 分开写）+ 一行数字。
+   *  只回答「这份候选簇是怎么来的、可不可信」；⛔ 不再展开运行台账统计与机制六步
+   *  —— 右栏的主体是选中簇的重复警情明细。 */
+  function renderCluRun(b, runs) {
+    const sd = (cluState.sim && cluState.sim.ok && cluState.sim.data) || null;
+    let st;
+    if (!cluState.sim || !cluState.sim.ok) {
+      st = '<span class="tag red">读取失败</span> ' +
+        esc((cluState.sim && cluState.sim.error) || "未知") +
+        "。⛔ 不猜「没挖过」还是「挖了没候选」。";
+    } else if (!sd) {
+      st = "还没有读到结果。";
+    } else if (sd.evaluated === true) {
+      const p = sd.payload || {};
+      const n = Array.isArray(p.clusters) ? p.clusters.length : 0;
+      const eps = p.params && p.params.eps != null
+        ? Number(p.params.eps).toFixed(2) : "—";
+      const src = sd.source === "mine" ? "全库自动挖掘" : "研判运行";
+      const at = sd.source === "mine"
+        ? sd.mined_at
+        : (sd.run && sd.run.created_at ? fmtISO(sd.run.created_at) : "");
+      st = '<span class="tag green">已算</span> ' + src + " · 读入 <b>" +
+        Number(p.case_count || 0) + "</b> 起 · 候选 <b>" + n + "</b> 组 · eps " +
+        eps +
+        (at ? '<div class="src-note">算于 ' + esc(at) + "</div>" : "") +
+        (p.degraded && p.degraded.reason === "text_fallback"
+          ? '<div class="src-note">文本降级为二元组（嵌入不可用），结果仍可处置。</div>'
+          : "");
+    } else if (sd.evaluated === false) {
+      st = '<span class="tag red">未跑成</span> 原因码 <code>' +
+        esc(sd.degraded || "未知") + "</code>。" +
+        '<div class="src-note">降级 ≠ 0 组：这次没算成，不代表没有相似案件。</div>';
+    } else {
+      st = '<span class="tag">没挖过</span> 还没有相似度结果（未知 ≠ 0 组）。' +
+        '<div class="src-note">候选簇不必来自研判：左下角账号 →「显示与研判设置」→' +
+        "「全库串并挖掘」→ 打开它或点「立即挖掘一次」。</div>";
+    }
+    let runLine;
+    if (!runs) {
+      runLine = "";
+    } else if (!runs.ok) {
+      runLine = '<div class="src-note">运行台账读取失败。⛔ 不猜「还没跑过」。</div>';
+    } else {
+      const total = Number((runs.data && runs.data.total) || 0);
+      const last = (runs.data && runs.data.items && runs.data.items[0]) || null;
+      runLine = '<div class="src-note">研判运行累计 ' + total + " 次" +
+        (last && last.created_at
+          ? "，最近 " + esc(fmtISO(last.created_at)) : "") +
+        (sd && sd.source === "mine"
+          ? "；当前候选来自全库自动挖掘，不混进运行数。" : "") + "</div>";
+    }
+    b.innerHTML = "<p>" + st + "</p>" + runLine +
+      '<details class="clu-more"><summary>数据从哪来</summary>' +
+      '<p class="clu-note">候选簇的瘦身清单（id / 成员 / 一行明细 / 各维依据）' +
+      "落在研判台账或全库挖掘快照里，取较新的那份；结果图本身不落库。</p></details>";
+  }
+
+  /** 当前选中的那一条（候选簇或历史处置行）。 */
+  function selectedClu() {
+    const sel = String(cluState.sel || "");
+    if (!sel) return null;
+    return (cluState.items || []).find(function (i) { return i.cid === sel; }) || null;
+  }
+
+  function briefDate(s) {
+    const t = String(s || "").trim();
+    if (!t) return null;
+    const d = new Date(t.replace(" ", "T"));
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  function fmtDay(d) {
+    const p = function (x) { return (x < 10 ? "0" : "") + x; };
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+  }
+
+  function topKey(counts) {
+    return Object.keys(counts).sort(function (a, b) {
+      return counts[b] - counts[a];
+    })[0] || "";
+  }
+
+  /** 一行来源 / 三态：这份候选簇是哪一次、读了多少起算出来的。 */
+  function simSourceLine() {
+    const sim = cluState.sim;
+    if (!sim || !sim.ok) {
+      return '<div class="clu-src">⚠️ 候选簇读取失败（' +
+        esc((sim && sim.error) || "未知") + "）</div>";
+    }
+    const sd = sim.data || {};
+    if (sd.evaluated === true) {
+      const p = sd.payload || {};
+      const n = Array.isArray(p.clusters) ? p.clusters.length : 0;
+      const eps = p.params && p.params.eps != null
+        ? Number(p.params.eps).toFixed(2) : "—";
+      const src = sd.source === "mine"
+        ? "全库自动挖掘（候选簇不必来自研判）" : "研判运行";
+      return '<div class="clu-src">来源：' + src + " · 读入 " +
+        Number(p.case_count || 0) + " 起 · 候选 " + n + " 组 · eps " + eps +
+        "</div>";
+    }
+    if (sd.evaluated === false) {
+      return '<div class="clu-src">最近一次没算成（' +
+        esc(sd.degraded || "未知") + "）—— 降级 ≠ 0 组</div>";
+    }
+    return '<div class="clu-src">还没有相似度结果：未知 ≠ 0 组</div>';
+  }
+
+  /** 右① 研判摘要 + 处置按钮（选中簇）。
+   *  摘要只写**算得出来**的东西：规模 / 时间跨度 / 空间分布 / 共同手法 /
+   *  最像的一维 / 相似强度。⛔ 不写「同一团伙」「系列案」这类结论 ——
+   *  相似度只说明要素接近，是否并案由民警判断。 */
+  function renderCluSummary(b) {
+    const item = selectedClu();
+    if (!item) {
+      // 没有选中项时，这块退化成「这份候选簇是怎么来的」三态说明。
+      renderCluRun(b, cluState.runs);
+      return;
+    }
+    const c = item.c || null;
+    const n = (c && Number(c.size || 0)) || item.members.length;
+    // 判断按簇 id（成员编号哈希）记住：成员一变 id 就变，旧处置不再匹配 ⇒
+    // 簇会重新回到「待确认」。以前这段是卡底一个折叠块（用户：「可以删掉了」），
+    // 事实挪到标签悬停，⛔ 整块文字占版面。
+    const tagTip = ' title="判断按簇 id（成员编号的哈希）记住：成员一变，id 就变，' +
+      '上一轮的处置只对成员完全一样的新簇生效。"';
+    const tag = item.row
+      ? '<span class="tag ' + (DECISION_TAG[item.decision] || "") + '"' + tagTip + ">" +
+        esc(DECISION_TEXT[item.decision] || item.decision || "—") + "</span>"
+      : '<span class="tag"' + tagTip + ">待确认</span>";
+    const meta = c
+      ? "成员 " + n + " 起 · 置信 " +
+        Math.round(Number(c.confidence || 0) * 100) + "% · 内聚 " +
+        Number(c.cohesion || 0).toFixed(2)
+      : "成员 " + n + " 起 · 历史处置（当前结果里没有这个簇）";
+    const briefs = c && Array.isArray(c.member_briefs) ? c.member_briefs : [];
+
+    // —— 摘要用**叙述**，⛔ 结构化清单：用户要的是「什么案、什么时候、为什么串并」——
+    const dates = [];
+    const placeCount = {};
+    briefs.forEach(function (m) {
+      const d = briefDate(m.time);
+      if (d) dates.push(d);
+      if (m.place) placeCount[m.place] = (placeCount[m.place] || 0) + 1;
+    });
+    dates.sort(function (a2, b2) { return a2 - b2; });
+    const topPlace = topKey(placeCount);
+    const ev = c && Array.isArray(c.evidence) ? c.evidence : [];
+    const methods = c && Array.isArray(c.methods) ? c.methods.filter(Boolean) : [];
+
+    // ① 这是什么案、什么时候
+    const spanDays = dates.length
+      ? Math.round((dates[dates.length - 1] - dates[0]) / 86400000) : 0;
+    const typeName = cluTypeText(c);
+    const tb = c && Array.isArray(c.time_buckets) ? c.time_buckets : [];
+    const st = c && Array.isArray(c.streets) ? c.streets : [];
+    const p1 = "本组 <b>" + n + " 起</b>案件" +
+      (typeName ? "均为「<b>" + esc(typeName) + "</b>」" : "") + "。" +
+      (dates.length
+        ? "案发于 " + esc(fmtDay(dates[0])) + " 至 " +
+          esc(fmtDay(dates[dates.length - 1])) +
+          (spanDays > 0 ? "。" : "（同一天）。")
+        : "");
+
+    // ② 为什么串并 —— 讲**案子本身**（手法 / 陈述 / 时空怎么对上的），
+    //    ⛔ 讲「四维贡献 0.91 × 35%」这种指标解读（用户：「我需要的是为什么要串并的解释」）。
+    const why = [];
+    if (methods.length) {
+      why.push("原文里反复出现同一套说法——" +
+        methods.slice(0, 4).map(function (t) {
+          return "「" + esc(t) + "」";
+        }).join(""));
+    }
+    // `score` 为 null = 该维缺数据（未参与打分）⇒ ⛔ 当 0 分讲结论。
+    const textDim = ev.find(function (e) {
+      return e.key === "text" && e.score != null;
+    });
+    if (textDim) {
+      const ts = Number(textDim.score || 0);
+      if (ts >= 0.85) why.push("报案陈述的经过高度相似，话术和步骤基本一致");
+      else if (ts >= 0.7) why.push("报案陈述的经过大体一致");
+    }
+    if (st.length && n && Number(st[0].count || 0) / n >= 0.5) {
+      why.push("案发地集中在「" + esc(st[0].name) + "」一带（" +
+        Number(st[0].count) + "/" + n + "）");
+    } else if (topPlace && n && (placeCount[topPlace] || 0) / n >= 0.5) {
+      why.push("案发地集中在「" + esc(topPlace) + "」一带（" +
+        placeCount[topPlace] + "/" + n + "）");
+    }
+    if (tb.length && n && Number(tb[0].count || 0) / n >= 0.6) {
+      why.push("报案时间以「" + esc(tb[0].name) + "」居多（" +
+        Number(tb[0].count) + "/" + n + "）");
+    }
+    if (spanDays >= 30) {
+      why.push("前后拉开 " + spanDays +
+        " 天，更像持续作案的系列案件，而不是偶然重合");
+    }
+    const p2 = why.length
+      ? "为什么串并：" + why.join("；") + "。" +
+        (why.length >= 2
+          ? "这几方面同时吻合，才会被判成同一串并簇。"
+          : "单看这一点还不足以定案，建议人工核对。")
+      : "";
+
+    // ③ 有多像、下一步怎么做（历史处置行没有当前结果 ⇒ 强度**未知**，⛔ 写 0%）
+    let p3;
+    if (c) {
+      const conf = Number(c.confidence || 0);
+      const adv = cluAdvice(conf);
+      const sim = (cluState.sim && cluState.sim.ok && cluState.sim.data) || {};
+      const prm = (sim.payload && sim.payload.params) || {};
+      const eps = prm.eps != null ? Number(prm.eps).toFixed(2) : "";
+      p3 = "整体相似度 <b>" + Math.round(conf * 100) + "%</b>" +
+        (eps ? "（达到 " + eps + " 才连边）" : "") +
+        "，按现有证据属「<b>" + adv.text + "</b>」：" +
+        (conf >= 0.85
+          ? "核对成员身份后即可并案。"
+          : conf >= 0.75
+            ? "建议先核对这些案件是否同一作案人（联系人、收款账号、话术是否重合），" +
+              "再决定并案或排除。"
+            : "证据偏弱，建议逐起对照原文后再判断，别仅凭相似度并案。");
+    } else {
+      p3 = "这是一条<b>历史处置记录</b>：当前结果里没有这个簇，" +
+        "只剩处置记录（无明细与依据），相似强度未知。";
+    }
+
+    const busy = cluState.busy === item.cid ? " disabled" : "";
+    const canClear = !!item.row;
+    const note = item.row && item.row.note
+      ? '<div class="clu-note">处置备注：' + esc(item.row.note) + "</div>" : "";
+    b.innerHTML =
+      '<div class="clu-dh"><div class="t">' +
+        esc(c ? cluTitle(c) : "簇 " + item.cid) + tag + "</div>" +
+        '<div class="m">' + esc(meta) + "</div></div>" +
+      '<div class="clu-narr">' +
+        "<p>" + p1 + "</p>" +
+        (p2 ? "<p>" + p2 + "</p>" : "") +
+        "<p>" + p3 + "</p>" +
+      "</div>" +
+      note +
+      '<div class="clu-acts">' +
+        '<button type="button" class="btn sm primary" data-clu-act="confirmed"' +
+          ' data-cid="' + esc(item.cid) + '"' + busy + ">确认串并</button>" +
+        '<button type="button" class="btn sm" data-clu-act="clear"' +
+          ' data-cid="' + esc(item.cid) + '"' + (canClear ? busy : " disabled") +
+          (canClear ? "" : ' title="还没有处置记录，无需转待核"') + ">转待核</button>" +
+        '<button type="button" class="btn sm" data-clu-act="excluded"' +
+          ' data-cid="' + esc(item.cid) + '"' + busy + ">排除重复</button>" +
+        '<button type="button" class="btn sm" disabled' +
+          ' title="报告出件走「报告」屏；本屏暂未接串并报告出件端点">' +
+          "生成串并报告</button>" +
+      "</div>" +
+      simSourceLine();
+  }
+
+  /** 明细表列定义：列名 + 排序键。列名必须写出来（用户：「需要有列明」），
+   *  点列名按该列排序、再点反向。 */
+  const CLU_COLS = [
+    // 案件编号是**标识**不是度量：左对齐，只有「与簇心」右对齐（表头与单元格同侧）
+    { key: "case_id", label: "案件编号" },
+    { key: "time", label: "时间" },
+    { key: "place", label: "地点" },
+    { key: "summary", label: "概要" },
+    { key: "score", label: "相似度", num: true },
+  ];
+
+  /** 排序只排**屏上这些行**（服务端只带前 N 起）。
+   *  ⚠️ 缺值（空串 / 0 分 = 没有直连边）**永远沉底**，⛔ 升序时把「—」顶到第一行。 */
+  function cluSortBriefs(list) {
+    const st = cluState.sort || { key: "", dir: -1 };
+    if (!st.key) return list.slice();   // 没点过列名 ⇒ 服务端顺序，一字不动
+    const key = st.key;
+    const dir = st.dir > 0 ? 1 : -1;
+    const val = function (m) {
+      if (key === "score") return Number((m && m.score) || 0);
+      if (key === "case_id") return Number((m && m.case_id) || 0);
+      // 旧快照没有 summary（那一版存的是手法词）⇒ 退回 method，别让整列变「—」
+      if (key === "summary") return String((m && (m.summary || m.method)) || "");
+      return String((m && m[key]) || "");
+    };
+    return list.slice().sort(function (a, b) {
+      const va = val(a);
+      const vb = val(b);
+      const ea = va === "" || (typeof va === "number" && !(va > 0));
+      const eb = vb === "" || (typeof vb === "number" && !(vb > 0));
+      if (ea !== eb) return ea ? 1 : -1;
+      if (ea && eb) return 0;
+      const r = typeof va === "number"
+        ? va - vb
+        : String(va).localeCompare(String(vb), "zh-Hans-CN");
+      return r * dir;
+    });
+  }
+
+  /** 明细卡右上角的规模（用户：「右边加下数字，比如 N 起」）。
+   *  ⛔ 不写「列出 M 起」——盘上是全簇规模，明细只带前 N 起，差额由表格下方的
+   *  提示如实交代（两处都写数字容易读成「全都在下面」）。 */
+  function paintCluCasesCount(b, item) {
+    const hd = b && b.parentElement
+      ? b.parentElement.querySelector(".card-hd .more") : null;
+    if (!hd) return;
+    const c = item && item.c;
+    const n = Number(
+      (c && c.size) || (item && item.members ? item.members.length : 0) || 0);
+    hd.textContent = n > 0 ? n + " 起" : "选中簇";
+  }
+
+  /** 右一下 簇内警情明细（真表格）。数据来自 `member_briefs`：
+   *  旧结果没有明细时如实写，⛔ 不拿编号去猜时间地点。 */
+  function renderCluCases(b) {
+    const item = selectedClu();
+    paintCluCasesCount(b, item);
+    if (!item) {
+      b.innerHTML = '<div class="empty">还没有候选簇。左栏出现候选后，' +
+        "点任意一条，这里列出簇内每起案件。</div>";
+      return;
+    }
+    const c = item.c || null;
+    const briefs = c && Array.isArray(c.member_briefs) ? c.member_briefs : [];
+    if (!briefs.length) {
+      b.innerHTML = (item.members.length ? cluChips(item.members) : "") +
+        '<div class="clu-note">' + (item.members.length
+          ? "这份结果只存了成员编号、没有时间地点明细（旧结果）。"
+            + "重新挖一次后，这里会列出每起案件。"
+          : "这条处置没记成员，看不到案件明细。") + "</div>";
+      return;
+    }
+    const st = cluState.sort || { key: "", dir: -1 };
+    const head = CLU_COLS.map(function (col) {
+      const on = st.key === col.key;
+      const mark = on ? (st.dir > 0 ? "▲" : "▼") : "↕";
+      const aria = on ? (st.dir > 0 ? "ascending" : "descending") : "none";
+      return '<th class="' + (col.num ? "num" : "") + (on ? " on" : "") + '"' +
+        ' data-clu-sort="' + col.key + '" aria-sort="' + aria + '"' +
+        ' title="按「' + esc(col.label) + '」排序 → 再点反向 → 第三次恢复默认">' +
+        esc(col.label) + '<span class="arr">' + mark + "</span></th>";
+    }).join("");
+    const body = cluSortBriefs(briefs).map(function (m) {
+      const sc = Number(m.score || 0);
+      return "<tr>" +
+        '<td class="cid">#' + esc(m.case_id) + "</td>" +
+        '<td title="' + esc(m.time || "") + '">' + esc(m.time || "—") + "</td>" +
+        '<td title="' + esc(m.place || "") + '">' + esc(m.place || "—") + "</td>" +
+        '<td title="' + esc(m.summary || m.method || "") + '">' +
+          esc(m.summary || m.method || "—") + "</td>" +
+        '<td class="num sim">' + (sc > 0 ? sc.toFixed(2) : "—") + "</td>" +
+        "</tr>";
+    }).join("");
+    const omitted = Number(c && c.member_briefs_omitted || 0);
+    b.innerHTML = '<table class="clu-tbl"><thead><tr>' + head +
+      "</tr></thead><tbody>" + body + "</tbody></table>" +
+      (omitted > 0
+        ? '<div class="clu-note">另有 ' + omitted +
+          " 起未列出（明细只带前 " + briefs.length + " 起，排序只在这些行内进行）。</div>"
+        : "");
+  }
+
+  /** 表头点击三态循环：**首点该列的主方向 → 再点反向 → 第三次恢复默认**
+   *  （用户：「排序这个怎么恢复呢，目前就是升序降序啊」）。
+   *  主方向：相似度/编号从大到小（最像/最新的先看）、时间与文本从小到大。 */
+  function onCluCasesClick(e) {
+    const th = e.target && e.target.closest
+      ? e.target.closest("th[data-clu-sort]") : null;
+    if (!th) return;
+    const key = th.getAttribute("data-clu-sort") || "";
+    if (!key) return;
+    const st = cluState.sort;
+    const first = key === "case_id" || key === "score" ? -1 : 1;
+    if (st.key !== key) {
+      st.key = key;
+      st.dir = first;
+    } else if (st.dir === first) {
+      st.dir = -first;
+    } else {
+      st.key = "";      // 第三次：回到服务端顺序（箭头变回灰色 ↕）
+      st.dir = -1;
+    }
+    if (cluState.bdCases) renderCluCases(cluState.bdCases);
+  }
+
+  /** 条色六档（用户口径：<50 最浅、50~70、70~75、75~80、80~85、≥85 最重），
+   *  只用于选样式类；得分本身仍取服务端。 */
+  function cluBarTier(s) {
+    if (s >= 0.85) return 6;
+    if (s >= 0.80) return 5;
+    if (s >= 0.75) return 4;
+    if (s >= 0.70) return 3;
+    if (s >= 0.50) return 2;
+    return 1;
+  }
+
+  /** 右② 串并依据：各维「权重 × 得分」—— 服务端算好的，⛔ 前端不重算口径。 */
+  function renderCluBasis(b) {
+    const item = selectedClu();
+    const c = item && item.c;
+    if (!c) {
+      b.innerHTML = '<div class="empty">' + (item
+        ? "这一簇来自历史处置记录，当前结果里没有它的依据明细。"
+        : "选中一个候选簇后，这里画它的相似度依据。") + "</div>";
+      return;
+    }
+    // 🔴 右栏固定展示**四类主依据**（用户口径：手法 / 时空 / 目标 / 人员）。
+    // 服务端仍按 v3 各维打分；这里只做聚合展示：时空 = time + space 的加权平均，
+    // 陈述 / 金额计入综合分但不在条上（下方一句话讲清）。
+    const GROUPS = [
+      {label: "手法", keys: ["method"]},
+      {label: "时空", keys: ["time", "space"]},
+      {label: "目标", keys: ["target"]},
+      {label: "人员", keys: ["actor"]}
+    ];
+    const ev = Array.isArray(c.evidence) ? c.evidence : [];
+    if (!ev.length) {
+      b.innerHTML = '<div class="empty">这份结果没有带依据明细（旧结果或降级）。</div>';
+      return;
+    }
+    const bars = GROUPS.map(function (g) {
+      const parts = ev.filter(function (e) {
+        return g.keys.indexOf(e.key) >= 0;
+      });
+      const present = parts.filter(function (e) { return e.score != null; });
+      const weight = present.reduce(function (sum, e) {
+        return sum + Number(e.weight || 0);
+      }, 0);
+      // 🔴 缺数据 ≠ 0 分：后端显式下发 `score: null`（该维没参与打分）
+      // ⇒ 整组画「缺数据」，⛔ 一根 0% 的条（那会把「没录金额」说成「金额不相似」）。
+      if (!present.length) {
+        const w = parts.reduce(function (sum, e) {
+          return sum + Number(e.weight || 0);
+        }, 0);
+        return '<div class="clu-bar na">' +
+          '<div class="lb"><span class="nm">' + g.label +
+            '</span><span class="v">缺数据</span></div>' +
+          '<div class="track"><i style="width:0"></i></div>' +
+          '<div class="sub">权重 ' + Math.round(w * 100) +
+            "% · 本次未参与打分</div>" +
+          "</div>";
+      }
+      // 组内按各维权重加权平均；只有部分维有分时，权重只算实际参与的。
+      const s = Math.max(0, Math.min(1, present.reduce(function (sum, e) {
+        return sum + Number(e.score) * Number(e.weight || 0);
+      }, 0) / (weight || 1)));
+      // 六档深浅由 cluBarTier 选类（CSS 只调不透明度）
+      const cls = " lv" + cluBarTier(s);
+      return '<div class="clu-bar' + cls + '">' +
+        '<div class="lb"><span class="nm">' + g.label + "</span>" +
+          '<span class="v">' + Math.round(s * 100) + "<i>%</i></span></div>" +
+        '<div class="track"><i style="width:' + (s * 100).toFixed(1) + '%"></i></div>' +
+        '<div class="sub">权重 ' + Math.round(weight * 100) + "% · 贡献 " +
+          (weight * s).toFixed(2) + "</div>" +
+        "</div>";
+    }).join("");
+    const p = (cluState.sim && cluState.sim.ok && cluState.sim.data
+      && cluState.sim.data.payload) || {};
+    const eps = p.params && p.params.eps != null
+      ? Number(p.params.eps).toFixed(2) : "—";
+    // 🔴 只说事实：四条是主依据；陈述/金额仍计分但不上条；未接入的不参与打分。
+    //    这段话**不再常驻**，收进 ⓘ 的 data-tip（`white-space:pre-line` 吃 `\n`）。
+    const tip = "综合分按各维权重相加，达到阈值 eps " + eps + " 才连边成簇。" +
+      "\n仅展示手法 / 时空 / 目标 / 人员；陈述、金额计入综合分；" +
+      "过程序列、痕迹 / 关系 / 财物尚未接入（不参与打分）。";
+    // 常驻内容 = 各维权重（含不上条的陈述/金额，六项之和才是 1）。
+    const W_ROWS = [
+      {label: "手法", keys: ["method"]},
+      {label: "时空", keys: ["time", "space"]},
+      {label: "目标", keys: ["target"]},
+      {label: "人员", keys: ["actor"]},
+      {label: "陈述", keys: ["text"]},
+      {label: "金额", keys: ["amount"]}
+    ];
+    const wts = W_ROWS.map(function (g) {
+      const w = ev.filter(function (e) {
+        return g.keys.indexOf(e.key) >= 0;
+      }).reduce(function (sum, e) {
+        return sum + Number(e.weight || 0);
+      }, 0);
+      return w > 0
+        ? '<span class="w"><b>' + g.label + "</b> " +
+          Math.round(w * 100) + "%</span>"
+        : "";
+    }).filter(Boolean).join("");
+    b.innerHTML =
+      '<div class="clu-basis-meta">阈值 eps ' + eps +
+        " · 簇内平均置信 " + Math.round(Number(c.confidence || 0) * 100) +
+        "% · 内聚 " + Number(c.cohesion || 0).toFixed(2) + "</div>" +
+      bars +
+      '<div class="clu-model">' +
+        '<div class="h">加权模型' +
+          '<span class="clu-info" tabindex="0" data-tip="' + tip + '"' +
+            ' aria-label="' + tip + '">' +
+            '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">' +
+              '<circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor"' +
+                ' stroke-width="1.4"/>' +
+              '<path d="M8 7.1v3.9" stroke="currentColor" stroke-width="1.6"' +
+                ' stroke-linecap="round"/>' +
+              '<circle cx="8" cy="4.9" r="0.9" fill="currentColor"/>' +
+            "</svg></span>" +
+        "</div>" +
+        '<div class="wts">' + wts + "</div>" +
+      "</div>";
+  }
+
+  /** 右栏按当前选中重画（选簇只动右栏，⛔ 把整屏重读一遍）。 */
+  function paintCluRight() {
+    if (cluState.bdSummary) renderCluSummary(cluState.bdSummary);
+    if (cluState.bdBasis) renderCluBasis(cluState.bdBasis);
+    if (cluState.bdCases) renderCluCases(cluState.bdCases);
+  }
+
+  /** 左卡上的页签 / 处置按钮（事件委托；container 换页即重建 ⇒ 绑一次）。
+   *  🔴 改判**不带 `members`**：服务端缺省 = 保留库里那份；发 `[]` 会把旧成员抹掉。 */
+  async function onCluClick(e) {
+    if (!cluState.bd) return;
+    const el = e.target.closest
+      ? e.target.closest("[data-clu-act],[data-clu-filter]") : null;
+    if (!el) {
+      // 点卡片 = 选中，右栏跟着换；⛔ 顺带触发任何处置动作。
+      const pick = e.target.closest ? e.target.closest("[data-clu-pick]") : null;
+      if (!pick) return;
+      const cid = pick.getAttribute("data-clu-pick") || "";
+      if (!cid || cid === cluState.sel) return;
+      cluState.sel = cid;
+      paintCluList(cluState.bd);
+      paintCluRight();
+      return;
+    }
+    const filter = el.getAttribute("data-clu-filter");
+    if (filter) {
+      cluState.filter = filter;
+      paintCluList(cluState.bd, true);   // 换页签 ⇒ 回到顶部
+      return;
+    }
+    const act = el.getAttribute("data-clu-act");
+    const cid = el.getAttribute("data-cid");
+    if (!act || !cid || cluState.busy) return;
+    if (act === "clear" && window.confirm &&
+        !window.confirm("转待核会删掉这个簇的处置记录，界面回到「待确认」。继续？")) {
+      return;
+    }
+    cluState.busy = cid;
+    cluState.err = "";
+    paintCluList(cluState.bd);
+    paintCluRight();
+    let res;
+    if (act === "clear") {
+      res = await delSafe("/api/v1/investigation/clusters/decisions/" +
+        encodeURIComponent(cid));
+    } else {
+      const item = (cluState.items || []).find(function (i) { return i.cid === cid; });
+      const row = item ? item.row : null;
+      const body = {
+        cluster_id: cid, decision: act, note: (row && row.note) || "",
+      };
+      // 🔴 新判（候选簇第一次处置）**必须**带成员：S6 回测靠它还原案件对；
+      // 改判（行已在库）**不许**带 —— 缺省=保留库里那份，发 `[]` 会把成员抹掉。
+      if (!row) {
+        const mem = (item && item.members) || [];
+        if (mem.length < 2) {
+          cluState.busy = "";
+          cluState.err = "这个候选簇没有成员清单（不是本次运行算出的），不能落处置。";
+          paintCluList(cluState.bd);
+          paintCluRight();
+          return;
+        }
+        body.members = mem;
+      }
+      res = await postSafe("/api/v1/investigation/clusters/decision", body);
+    }
+    cluState.busy = "";
+    if (!res.ok) {
+      cluState.err = (act === "clear" ? "转待核失败：" : "保存失败：") +
+        (res.error || "未知错误");
+      paintCluList(cluState.bd);
+      paintCluRight();
+      return;
+    }
+    await loadClusters(cluState.container);
+  }
+
   async function loadClusters(container) {
-    const left = cardByTitle(container, "重复警情聚类 · 串并研判");
+    // 标题可能已被上一次渲染改成「串并处置台账」⇒ 两种都认（重载幂等）。
+    const left = cardByTitle(container, "重复警情聚类 · 串并研判") ||
+                 cardByTitle(container, "串并处置台账");
     if (!left) {
       // 标题被改过 ⇒ 这里什么都不会发生、演示数据继续留在屏上。
       // 只有真机看得出来，所以至少留一声响。
-      console.error("[live] 串并屏：没找到「重复警情聚类 · 串并研判」这张卡，接线未生效");
+      console.error("[live] 串并屏：没找到左卡，接线未生效");
       return;
     }
     const bd = left.querySelector(".card-bd");
@@ -546,144 +1662,116 @@
     if (!bd) return;
     // 卡片名改实话：这屏不再展示"聚类"，展示的是已经处置过的簇。
     if (h3) h3.textContent = "串并处置台账";
+    ensureCluStyle();
 
     const rightCol = container.querySelector(".right-col");
     const rightCards = rightCol ? rightCol.querySelectorAll(".card") : [];
 
-    bd.innerHTML = '<div class="empty">正在读取本空间的串并处置记录…</div>';
+    cluState.container = container;
+    cluState.bd = bd;
+    cluState.busy = "";
+    cluState.err = "";
+    // 事件委托只绑一次：重载走的是同一个 `bd`。
+    if (!bd.dataset.cluBound) {
+      bd.dataset.cluBound = "1";
+      bd.addEventListener("click", onCluClick);
+    }
+    if (!cluState.items.length) {
+      bd.innerHTML = '<div class="empty">正在读取本空间的候选簇与处置记录…</div>';
+    }
 
-    const [dec, runs] = await Promise.all([
+    const [dec, runs, sim] = await Promise.all([
       fetchSafe("/api/v1/investigation/clusters/decisions?limit=50"),
       fetchSafe("/api/v1/entity-graph/runs?limit=1"),
+      fetchSafe("/api/v1/entity-graph/similarity/candidates"),
     ]);
+    cluState.sim = sim;
+    cluState.runs = runs;
 
-    // ── 左：已处置台账 ────────────────────────────────────────────────
-    const rows = dec.ok && dec.data && Array.isArray(dec.data.recent)
+    // ── 合并：本次候选簇（优先）+ 没有对应候选的历史处置行 ──────────────
+    const rows = dec.ok && Array.isArray(dec.data && dec.data.recent)
       ? dec.data.recent : [];
+    const payload = sim.ok && sim.data && sim.data.evaluated === true
+      ? sim.data.payload : null;
+    const cands = payload && Array.isArray(payload.clusters) ? payload.clusters : [];
+    cluState.rows = rows;
+    cluState.cands = cands;
+    const seen = {};
+    const items = [];
+    cands.forEach(function (c) {
+      const cid = String(c.id || "");
+      if (!cid || seen[cid]) return;
+      seen[cid] = true;
+      const row = rows.find(function (r) { return String(r.cluster_id) === cid; });
+      items.push({
+        cid: cid, c: c, row: row || null,
+        decision: row ? (row.decision || "") : "pending",
+        members: (c.members || []).map(String),
+      });
+    });
+    rows.forEach(function (r) {
+      const cid = String(r.cluster_id || "");
+      if (!cid || seen[cid]) return;
+      seen[cid] = true;
+      items.push({
+        cid: cid, c: null, row: r, decision: r.decision || "",
+        members: (r.members || []).map(String),
+      });
+    });
+    const rank = { pending: 0, confirmed: 1, excluded: 2 };
+    items.sort(function (a, b) {
+      return (rank[a.decision] == null ? 3 : rank[a.decision]) -
+             (rank[b.decision] == null ? 3 : rank[b.decision]);
+    });
+    cluState.items = items;
+    // 默认选中：上次选的那簇还在就保留，否则选第一条（排序后「待处置」在前）。
+    // 🔴 右栏不空着 —— 用户不用先猜「该点哪一条」。
+    if (!items.some(function (i) { return i.cid === cluState.sel; })) {
+      cluState.sel = items.length ? items[0].cid : "";
+    }
+
+    // ── 左：候选簇 + 处置台账 ─────────────────────────────────────────
     if (!dec.ok) {
       if (more) more.textContent = "读取失败";
       bd.innerHTML =
         '<div class="empty">读取失败（' + esc(dec.error) +
         "）。⛔ 这里不会显示演示数据。</div>";
-    } else if (!rows.length) {
-      // 缺席 ≠ 0 的反面：一条处置行都没有，就是"没人处置过"。
-      if (more) more.textContent = "已处置 · 0 条";
+    } else if (!items.length) {
+      // 缺席 ≠ 0 的反面：没候选、也没处置行，就是都没有。
+      if (more) more.textContent = "已处置 · 0 条" + cluUpdatedLabel();
+      cluState.filter = "all";
+      const banner = cluSimBanner();
+      // 与 `paintCluList` 同一套骨架（fixed + scroll）：空态文案很长，
+      // 塞进不滚的左卡 `.card-bd` 会被裁掉下半截。
       bd.innerHTML =
-        '<div class="empty">本空间还没有处置过任何串并簇。<br>' +
-        "候选簇不落库：先在「研判工作台」跑一次，候选簇会列在右栏「候选簇处置」里，" +
-        "就地确认/排除。" +
-        "（图上不画簇、也不能点选；判断按簇 id 记住。）</div>";
+        '<div class="clu-fixed">' + (banner.indexOf("<div") === 0 ? banner : "") +
+        "</div>" +
+        '<div class="clu-scroll"><div class="empty">本空间还没有候选簇，也没有处置记录。<br>' +
+        "候选簇由「全库串并挖掘」定期扫全库算出：左下角账号 →「显示与研判设置」→ 打开它，" +
+        "或点「立即挖掘一次」（无需线索）。也可以在「研判图谱」跑一次（需打开相似度开关）。" +
+        "算出的簇会列在本屏「待处置」档，就地确认/排除。" +
+        "（判断按簇 id 记住；成员一变，旧处置就不再匹配。）</div></div>";
     } else {
-      if (more) more.textContent = "已处置 · 最近 " + rows.length + " 条";
-      bd.innerHTML = rows.map(decisionHTML).join("");
+      // 标题右侧除了数量，还要有**这份数据上次更新于何时**（用户：
+      // 「标题右侧把上次更新时间显示出来吧」）—— 候选快照 / 最近处置取较新者。
+      if (more) more.textContent = "候选 " + cands.length + " · 已处置 " +
+        rows.length + " 条" + cluUpdatedLabel();
+      paintCluList(bd);
     }
 
-    // ── 右上：候选簇从哪来（用运行台账的真数字说话）──────────────────
-    if (rightCards[0]) {
-      const c = rightCards[0];
-      const t = c.querySelector(".card-hd h3");
-      const m = c.querySelector(".card-hd .more");
-      const b = c.querySelector(".card-bd");
-      if (t) t.textContent = "候选簇从哪来";
-      if (m) m.textContent = "运行台账";
-      if (b) {
-        if (!runs.ok) {
-          b.innerHTML =
-            '<div class="empty">运行台账读取失败（' + esc(runs.error) +
-            "）。⛔ 不猜「还没跑过」还是「跑了没候选」。</div>";
-        } else {
-          const total = Number((runs.data && runs.data.total) || 0);
-          const last = (runs.data && runs.data.items && runs.data.items[0]) || null;
-          if (!total || !last) {
-            b.innerHTML =
-              '<p>本空间还没跑过研判 ⇒ 也就没有候选簇。</p>' +
-              '<p class="src-note">候选簇由每次运行现算（研判引擎的 cluster 模块），' +
-              "结果图不落库。要处置请到「研判工作台」跑一次 —— " +
-              "候选簇会列在右栏「候选簇处置」里（图上不画簇，判断按簇 id 记住）。</p>";
-          } else {
-            b.innerHTML =
-              "<p>本空间共 <b>" + total + "</b> 次研判运行；最近一次 " +
-                esc(fmtISO(last.created_at) || "—") +
-                "，产出 " + Number(last.nodes || 0) + " 个节点 / " +
-                Number(last.edges || 0) + " 条边。</p>" +
-              (last.question
-                ? '<p class="src-note">问句：' + esc(String(last.question).slice(0, 120)) + "</p>"
-                : "") +
-              '<p class="src-note">🔴 候选簇随那次运行的结束帧下发，' +
-              "结果图不落库 ⇒ 这个屏读不到候选，只能读处置。" +
-              "要处置请到「研判工作台」跑一次，候选簇会列在右栏「候选簇处置」里。</p>";
-          }
-        }
-      }
+    // ── 右栏：上卡（摘要+按钮 ｜ 相似度构成）+ 下卡（簇内警情明细）────────
+    const topBd = rightCards[0]
+      ? rightCards[0].querySelector(".card-bd") : null;
+    cluState.bdSummary = topBd ? topBd.querySelector("#cluSummary") : null;
+    cluState.bdBasis = topBd ? topBd.querySelector("#cluBasis") : null;
+    cluState.bdCases = rightCards[1]
+      ? rightCards[1].querySelector(".card-bd") : null;
+    // 表头排序：绑在**容器**上（重画只换 innerHTML，监听不丢）
+    if (cluState.bdCases && !cluState.bdCases.dataset.cluSortBound) {
+      cluState.bdCases.dataset.cluSortBound = "1";
+      cluState.bdCases.addEventListener("click", onCluCasesClick);
     }
-
-    // ── 右下：处置口径（把"确认为什么会不见"事先说清）────────────────
-    if (rightCards[1]) {
-      const c = rightCards[1];
-      const t = c.querySelector(".card-hd h3");
-      const m = c.querySelector(".card-hd .more");
-      const b = c.querySelector(".card-bd");
-      if (t) t.textContent = "处置口径";
-      if (m) m.textContent = "三态";
-      if (b) {
-        b.innerHTML =
-          "<p>已确认并案 / 已排除 —— 一个簇只留<b>最新一次</b>判断（再判即覆盖，不追加历史）。</p>" +
-          "<p>转待核 = <b>删行</b> ⇒ 界面回到「待确认」。库里没有「待确认」这个状态，" +
-          "「没行」就是没判。</p>" +
-          '<p class="src-note">🔴 簇 id = sha1(排序后的节点 id) 前 8 位 ⇒ <b>成员一变，id 就变</b>。' +
-          "所以上一轮的处置只对成员完全一样的新簇有效 —— 「我确认过的簇怎么没了」" +
-          "通常是这一轮的簇成员变了，不是记录丢了。</p>";
-      }
-    }
-  }
-
-  /* ═════════════════════════════════════════════════════════════════════
-     工作台：真发起一次研判（`POST /api/v1/entity-graph/query`，SSE）。
-
-     ## 为什么整页重画
-
-     `views.js` 的三栏是写死的：线索入池 5 条、手画 SVG 图谱、结论「置信度 0.87」。
-     任何一块留着，都会让人以为"这是这次运行的结果" ⇒ 整块换成自己的骨架
-     （沿用 `.workbench / .wb-pane / .card` 这些类，外观与其余页一致）。
-
-     ## 两个刻意的取舍
-
-     1. **图谱只在 `done` 时画一次**，不按 `graph_delta` 逐步重画。增量合并的语义
-        （added / merged / pending / dropped）在服务端 `graph.py::merge_step`，
-        前端再实现一遍就是第二份真值。**最终图**就在 `done.graph` 里，逐字节等于
-        服务端那份 ⇒ 运行过程中看不到图在长，`graph_delta` 只用来数增量。
-     2. **option 走 `entity-graph-option.js`**（研判图谱页与对话内嵌卡共用的那份，
-        此处是逐字节拷贝）⇒ 视觉口径不与产品内那两张图漂移。
-        ⚠️ 指标类**图表**仍必须走服务端 `build_option`；这是图谱，不是图表。
-
-     ⚠️ 真跑会调模型、花额度 —— 按钮与提示都写明，⛔ 不写"演示"。
-     ═════════════════════════════════════════════════════════════════════ */
-
-  const STEP_STATE_TEXT = {
-    ok: "完成", empty: "0 行", denied: "被拒", failed: "失败", truncated: "截断",
-  };
-  /** 图谱实例。换页 / 重跑都要 dispose，否则 ECharts 会在旧容器上继续画。 */
-  let wbChart = null;
-  let wbOptionMod = null;
-  /** 最近一次 `done` 载荷 —— 导出证据包 / 下载摘要 / 簇处置都以它为准。
-   *  ⛔ 不要从屏上文字反推：屏上只有计数与摘要，包里要的是原样载荷。 */
-  let wbDone = null;
-  /** 本图候选簇的处置记录（cluster_id → item）；读失败时 `wbDecOk=false`。 */
-  let wbDecisions = {};
-  let wbDecOk = true;
-  let wbClusterBusy = "";
-  let wbClusterErr = "";
-  /** 本图候选簇（最多列 20 组；其余只说数量，⛔ 不静默丢）。 */
-  let wbClusterList = [];
-  let wbClusterTruncated = 0;
-
-  function loadOptionLib() {
-    if (!wbOptionMod) {
-      // 图谱 option 的唯一真值在 `frontend-agent/src/lib/entity-graph-option.js`，
-      // 这份是拷贝（见该文件抬头）。⛔ 别在这里另写一套 option。
-      wbOptionMod = import("/static/investigation-dist/framework/entity-graph-option.js");
-    }
-    return wbOptionMod;
+    paintCluRight();
   }
 
   /** 运营页（驾驶舱…）的唯一实现在 `framework/inv-ops.js`（ES module）。
@@ -722,33 +1810,6 @@
     return mod.renderPlans(container);
   }
 
-  /** 极简 Markdown（`done.brief` 是服务端确定性生成的，只有标题/列表/粗体/代码）。 */
-  function mdLite(src) {
-    const lines = String(src || "").split(/\r?\n/);
-    let out = "";
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line || /^```/.test(line)) continue;
-      if (/^#{1,6}\s+/.test(line)) {
-        out += "<h4>" + inlineMd(line.replace(/^#{1,6}\s+/, "")) + "</h4>";
-      } else if (/^[-*]\s+/.test(line)) {
-        out += "<p>· " + inlineMd(line.replace(/^[-*]\s+/, "")) + "</p>";
-      } else if (/^\|/.test(line)) {
-        // 表格行：不解析列宽，整行给出来也比丢掉强（brief 里有统计表）。
-        out += '<p class="src-note">' + inlineMd(line.replace(/\|/g, " ")) + "</p>";
-      } else {
-        out += "<p>" + inlineMd(line) + "</p>";
-      }
-    }
-    return out;
-  }
-
-  function inlineMd(s) {
-    return esc(s)
-      .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
-      .replace(/`([^`]+)`/g, "$1");
-  }
-
   /** 🔴🔴 边标签必须从 ECharts 的 LabelManager 里摘出来（`disableLabelLayout`）。
       只要 series 上有 `labelLayout`（节点 `hideOverlap` 要它），管理器就把所有带字的
       元素按**全局坐标**摆；节点标签每帧由宿主按 `position` 重算，**边标签没有
@@ -773,139 +1834,6 @@
     return n;
   }
 
-  function disposeChart() {
-    if (wbChart) {
-      try { wbChart.dispose(); } catch (e) { /* 容器已换过就算了 */ }
-      wbChart = null;
-    }
-  }
-
-  async function drawGraph(container, graph, legend) {
-    const el = container.querySelector("#wbGraph");
-    if (!el) return;
-    const nodes = (graph && graph.nodes) || [];
-    if (!nodes.length) {
-      el.innerHTML =
-        '<div class="empty">这次运行没有产出节点。<br>' +
-        "换个问法，或先确认数据源里有可关联的实体（本空间也可先跑一次绑定体检）。</div>";
-      return;
-    }
-    if (typeof window.echarts === "undefined") {
-      el.innerHTML =
-        '<div class="empty">画布库没加载（/static/js/lib/echarts/echarts.min.js）' +
-        "—— 是图没画出来，不是没有数据。</div>";
-      return;
-    }
-    let mod;
-    try {
-      mod = await loadOptionLib();
-    } catch (e) {
-      el.innerHTML =
-        '<div class="empty">图谱规格模块加载失败（' + esc(e.message) +
-        "）。图的形状由它决定，⛔ 这里不另画一套。</div>";
-      return;
-    }
-    // ⚠️ 返回的是 `{option, drawnCount, hiddenCount, ...}` 而**不是** option 本身。
-    //    直接把整个返回值喂给 `setOption` ⇒ 画布全空、零报错（ECharts 忽略不认识的键）。
-    const built = mod.buildGraphOption({ graph: graph, legend: legend });
-    if (!built || !built.option) {
-      el.innerHTML =
-        '<div class="empty">图谱规格没给出 option（该模块的接口变了？）—— 图没画，不是没数据。</div>';
-      return;
-    }
-    disposeChart();
-    el.innerHTML = "";
-    wbChart = window.echarts.init(el, null, { renderer: "canvas" });
-    wbChart.setOption(built.option, true);
-    if (unmanageEdgeLabels(wbChart)) {
-      const z = Number(wbChart.getOption().series[0].zoom) || 1;
-      wbChart.setOption({ series: [{ zoom: z }] });
-    }
-    const more = container.querySelector("#wbGraphMore");
-    if (more && Number(built.hiddenCount || 0) > 0) {
-      // 图上上限是 120 点（`MAX_DRAWN`）—— 少画了多少必须说出来。
-      more.textContent += "（另有 " + Number(built.hiddenCount) + " 点未画）";
-    }
-    // 容器刚被塞进 DOM，首帧宽度可能是 0 ⇒ 下一帧再量一次。
-    requestAnimationFrame(function () { if (wbChart) wbChart.resize(); });
-  }
-
-  function stepRowHTML(step) {
-    const st = step.state || "";
-    return (
-      '<div class="wb-step" data-step="' + Number(step.step_id || 0) + '">' +
-        '<span class="n">第 ' + Number(step.step_id || 0) + " 步</span>" +
-        '<span class="s">' + esc(STEP_STATE_TEXT[st] || st || "—") + "</span>" +
-        '<span class="m">' +
-          (Number(step.row_count || 0) ? Number(step.row_count) + " 行 · " : "") +
-          Number(step.elapsed_ms || 0) + " ms</span>" +
-      "</div>"
-    );
-  }
-
-  function conclusionHTML(done) {
-    const term = (done && done.termination) || {};
-    const stats = (done && done.stats) || {};
-    const clusters = ((done && done.clusters) || {}).clusters || [];
-    const negatives = (done && done.negatives) || [];
-    const parts = [];
-    parts.push(
-      "<h4>这次运行</h4>" +
-      "<p>终止：" + esc(term.message || term.reason || "—") + "</p>" +
-      "<p>节点 " + Number(stats.nodes || 0) + " · 边 " + Number(stats.edges || 0) +
-        " · 自选边 " + Number(stats.custom_edges || 0) +
-        " · 用掉 " + Number(stats.steps_used || 0) + " 步 · " +
-        Number(stats.elapsed_ms || 0) + " ms</p>"
-    );
-    if (Number(stats.unresolved || 0)) {
-      parts.push(
-        '<p class="src-note">还有 ' + Number(stats.unresolved) +
-        " 条边两端没同时出现（悬挂），⛔ 它们不在图上。</p>"
-      );
-    }
-    if (clusters.length) {
-      parts.push("<h4>本次现算的串并簇</h4>");
-      for (let i = 0; i < Math.min(clusters.length, 5); i++) {
-        const c = clusters[i];
-        parts.push(
-          "<p>· " + esc(c.label || c.id) + "（" +
-          Number((c.cases || []).length) + " 起 · " +
-          Number(c.size || 0) + " 个实体）</p>"
-        );
-      }
-      parts.push(
-        '<p class="src-note">簇<b>不落库</b>：这一轮的簇只活在这次运行里。' +
-        "处置留痕在「重复警情与串并」页，读的是人做过的判断，不是候选簇本身。</p>"
-      );
-    }
-    if (negatives.length) {
-      parts.push(
-        '<p class="src-note">负证据 ' + negatives.length +
-        " 项：查过了、没有 ⇒ 与「没查」不是一回事（明细见左侧步骤）。</p>"
-      );
-    }
-    if (done && done.brief) {
-      parts.push("<h4>取证摘要</h4>" + mdLite(done.brief));
-    }
-    // 处置区放在结论之后：候选簇只在这次运行的 done 里，判断却要落库 ⇒
-    // 「看这一次」和「记住上一次」在同一栏，用户不必来回换屏。
-    return parts.join("") + '<div class="wb-cluster-acts" id="wbClusterActs"></div>';
-  }
-
-  /** 导出条：拿到 `done` 之后才出现 —— 过程没跑完就导出，包里会缺最后几步。 */
-  function showWbOut(done) {
-    const bar = document.getElementById("wbOut");
-    if (!bar) return;
-    bar.hidden = false;
-    const briefBtn = document.getElementById("wbBrief");
-    if (briefBtn) {
-      const has = !!(done && typeof done.brief === "string" && done.brief.trim());
-      briefBtn.disabled = !has;
-      briefBtn.title = has ? "后端 done.brief 原文"
-                           : "这次运行没有取证摘要（brief 为空）";
-    }
-  }
-
   function downloadBlob(blob, name) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -915,15 +1843,6 @@
     a.click();
     a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-  }
-
-  /** 取证摘要 = 后端 `done.brief` 原文；文件名带 request_id，便于与审计对账。 */
-  function downloadWbBrief() {
-    if (!wbDone || typeof wbDone.brief !== "string" || !wbDone.brief.trim()) return;
-    const stamp = String(wbDone.request_id ||
-      new Date().toISOString().slice(0, 19).replace(/[:T]/g, ""));
-    downloadBlob(new Blob([wbDone.brief], { type: "text/markdown;charset=utf-8" }),
-                 "研判摘要-" + stamp + ".md");
   }
 
   /** 证据包请求体 = 屏上这份 `done` **原样**（stats / counts 不重算）。 */
@@ -952,24 +1871,24 @@
     };
   }
 
-  async function exportWbPack() {
-    if (!wbDone) return;
-    const btn = document.getElementById("wbZip");
-    const note = document.getElementById("wbOutNote");
+  /** 证据包导出（研判图谱页「研判结论」）。🔴 只认这一份原样 `done`：
+      过程没跑完就没有 `done` ⇒ 按钮根本不存在；导出体不重算统计（见 evidencePayload）。 */
+  async function exportEvidencePack(done, btn, noteEl) {
+    if (!done) return;
     if (btn) { btn.disabled = true; btn.textContent = "打包中…"; }
-    if (note) note.textContent = "";
+    if (noteEl) noteEl.textContent = "";
     try {
       const resp = await fetch("/api/v1/entity-graph/export", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(evidencePayload(wbDone)),
+        body: JSON.stringify(evidencePayload(done)),
       });
       if (!resp.ok) {
         let detail = "";
         try { const j = await resp.json(); detail = j.detail || j.error || ""; }
         catch (e) { /* 非 JSON（网关页之类）就用状态码 */ }
-        if (note) note.textContent = "导出失败：" + (detail || ("HTTP " + resp.status));
+        if (noteEl) noteEl.textContent = "导出失败：" + (detail || ("HTTP " + resp.status));
         return;
       }
       const blob = await resp.blob();
@@ -977,395 +1896,10 @@
       const m = /filename="?([^";]+)"?/.exec(cd);
       downloadBlob(blob, (m && m[1]) || "entity-graph-evidence.zip");
     } catch (e) {
-      if (note) note.textContent = "导出失败：" + ((e && e.message) || e);
+      if (noteEl) noteEl.textContent = "导出失败：" + ((e && e.message) || e);
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = "导出证据包（zip）"; }
     }
-  }
-
-  // ── 候选簇处置（在图上直接判，不必再回调度）─────────────────────────
-  const WB_DECISION_TEXT = { confirmed: "已确认并案", excluded: "已排除" };
-
-  function paintWbClusters() {
-    const box = document.getElementById("wbClusterActs");
-    if (!box || !wbClusterList.length) {
-      if (box) box.innerHTML = "";
-      return;
-    }
-    const rows = wbClusterList.map(function (c) {
-      const it = wbDecisions[c.id];
-      const dec = it ? it.decision : "";
-      const dis = wbClusterBusy ? " disabled" : "";
-      const tone = !wbDecOk ? "" :
-        (dec === "confirmed" ? "green" : dec === "excluded" ? "red" : "");
-      return '<div class="wb-cluster" data-cid="' + esc(c.id || "") + '">' +
-        '<div class="wb-cluster-hd">' +
-          '<span class="name">' + esc(c.label || c.id || "—") + "</span>" +
-          '<span class="meta">' + Number(c.size || 0) + " 个实体 · " +
-            Number((c.cases || []).length) + " 起</span>" +
-          '<span class="tag ' + tone + '">' +
-            (wbDecOk ? esc(WB_DECISION_TEXT[dec] || "待确认") : "处置读取失败") +
-          "</span>" +
-        "</div>" +
-        '<div class="acts">' +
-          '<button class="btn sm" type="button" data-wb-act="confirmed"' + dis + ">确认并案</button>" +
-          '<button class="btn sm" type="button" data-wb-act="excluded"' + dis + ">排除</button>" +
-          (dec ? '<button class="btn sm" type="button" data-wb-act="clear"' + dis + ">转待核</button>" : "") +
-        "</div></div>";
-    });
-    box.innerHTML = '<h4>候选簇处置</h4>' +
-      '<p class="src-note">候选簇不落库；判断按簇 id 记住（成员一变 id 就变）。' +
-      (wbClusterTruncated ? " 另有 " + wbClusterTruncated + " 组未列出。" : "") + "</p>" +
-      (wbClusterErr ? '<p class="wb-cluster-err">' + esc(wbClusterErr) + "</p>" : "") +
-      rows.join("");
-    box.onclick = function (e) {
-      const btn = e.target.closest("[data-wb-act]");
-      if (!btn || !box.contains(btn)) return;
-      const row = btn.closest(".wb-cluster");
-      if (!row) return;
-      const cid = row.dataset.cid || "";
-      const act = btn.dataset.wbAct;
-      if (act === "clear") clearWbDecision(cid);
-      else setWbDecision(cid, act);
-    };
-  }
-
-  async function loadWbDecisions(ids) {
-    const box = document.getElementById("wbClusterActs");
-    const list = (ids || []).filter(Boolean);
-    if (!box) return;
-    if (!list.length) { wbDecisions = {}; wbDecOk = true; paintWbClusters(); return; }
-    box.innerHTML = '<h4>候选簇处置</h4><p class="src-note">正在读取处置记录…</p>';
-    try {
-      const r = await fetch("/api/v1/investigation/clusters/decisions?cluster_ids=" +
-                            encodeURIComponent(list.join(",")),
-                            { credentials: "same-origin" });
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      const j = await r.json();
-      const m = {};
-      for (const it of (j.items || [])) m[it.cluster_id] = it;
-      wbDecisions = m;
-      wbDecOk = true;
-    } catch (e) {
-      // 🔴 读不到不许把每个簇画成「待确认」——那是把未知说成未判。
-      wbDecisions = {};
-      wbDecOk = false;
-      wbClusterErr = "读取处置记录失败（" + ((e && e.message) || e) +
-        "）—— ⛔ 不把未知画成「待确认」。";
-    }
-    paintWbClusters();
-  }
-
-  async function setWbDecision(cid, decision) {
-    if (!cid || wbClusterBusy) return;
-    wbClusterBusy = cid;
-    wbClusterErr = "";
-    paintWbClusters();
-    try {
-      const r = await fetch("/api/v1/investigation/clusters/decision", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cluster_id: cid, decision: decision, note: "" }),
-      });
-      let j = null;
-      try { j = await r.json(); } catch (e) { /* 非 JSON */ }
-      if (!r.ok) throw new Error((j && (j.detail || j.error)) || ("HTTP " + r.status));
-      const next = Object.assign({}, wbDecisions);
-      next[cid] = (j && j.item) || { cluster_id: cid, decision: decision };
-      wbDecisions = next;
-      wbDecOk = true;
-    } catch (e) {
-      wbClusterErr = "保存失败：" + ((e && e.message) || e);
-    } finally {
-      wbClusterBusy = "";
-      paintWbClusters();
-    }
-  }
-
-  async function clearWbDecision(cid) {
-    if (!cid || wbClusterBusy) return;
-    wbClusterBusy = cid;
-    wbClusterErr = "";
-    paintWbClusters();
-    try {
-      const r = await fetch("/api/v1/investigation/clusters/decisions/" +
-                            encodeURIComponent(cid),
-                            { method: "DELETE", credentials: "same-origin" });
-      if (!r.ok) {
-        let detail = "";
-        try { const j = await r.json(); detail = j.detail || ""; } catch (e) { /* 非 JSON */ }
-        throw new Error(detail || ("HTTP " + r.status));
-      }
-      const next = Object.assign({}, wbDecisions);
-      delete next[cid];
-      wbDecisions = next;
-      wbDecOk = true;
-    } catch (e) {
-      wbClusterErr = "转待核失败：" + ((e && e.message) || e);
-    } finally {
-      wbClusterBusy = "";
-      paintWbClusters();
-    }
-  }
-
-  function renderClusterActs(done) {
-    const box = document.getElementById("wbClusterActs");
-    if (!box) return;
-    const cs = (((done && done.clusters) || {}).clusters) || [];
-    wbClusterList = cs.filter(function (c) { return c && c.id; }).slice(0, 20);
-    wbClusterTruncated = Math.max(0, cs.length - wbClusterList.length);
-    if (!wbClusterList.length) { box.innerHTML = ""; return; }
-    loadWbDecisions(wbClusterList.map(function (c) { return c.id; }));
-  }
-
-  async function startRun(container) {
-    const input = container.querySelector("#wbQ");
-    const go = container.querySelector("#wbGo");
-    const note = container.querySelector("#wbNote");
-    const stepList = container.querySelector("#wbStepList");
-    const stepTag = container.querySelector("#wbStepTag");
-    const graphMore = container.querySelector("#wbGraphMore");
-    const concl = container.querySelector("#wbConcl");
-    if (!input || !go) return;
-
-    const question = String(input.value || "").trim();
-    if (!question) {
-      if (note) note.textContent = "先写一句要研判什么（例：找出与 138**** 相关的案件）";
-      input.focus();
-      return;
-    }
-
-    go.disabled = true;
-    go.textContent = "研判中…";
-    // 上一轮的导出与处置都属于上一张图 ⇒ 新一次开跑先清掉，别让旧按钮导出旧包。
-    wbDone = null;
-    wbDecisions = {};
-    wbDecOk = true;
-    wbClusterBusy = "";
-    wbClusterErr = "";
-    const outBar = container.querySelector("#wbOut");
-    if (outBar) outBar.hidden = true;
-    const outNote = container.querySelector("#wbOutNote");
-    if (outNote) outNote.textContent = "";
-    const oldActs = container.querySelector("#wbClusterActs");
-    if (oldActs) oldActs.innerHTML = "";
-    if (note) note.textContent = "正在调用模型并生成查询，可能要几十秒…";
-    if (stepList) stepList.innerHTML = "";
-    if (concl) concl.innerHTML = '<p class="src-note">运行中 —— 结论在结束时给。</p>';
-    if (graphMore) graphMore.textContent = "运行中";
-    disposeChart();
-    const graphEl = container.querySelector("#wbGraph");
-    if (graphEl) graphEl.innerHTML = '<div class="empty">图在运行结束时画。</div>';
-
-    let legend = null;
-    let doneEvent = null;
-    let deltaCount = { nodes: 0, edges: 0 };
-
-    try {
-      const res = await fetch("/api/v1/entity-graph/query", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-        body: JSON.stringify({ question: question }),
-      });
-      if (!res.ok) {
-        let detail = "HTTP " + res.status;
-        try {
-          const j = await res.json();
-          detail += j && j.detail ? " · " + j.detail : "";
-        } catch (e) { /* 不是 JSON 就用状态码 */ }
-        throw new Error(detail);
-      }
-      if (!res.body) throw new Error("这个浏览器不支持流式读取");
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let buf = "";
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        buf += decoder.decode(chunk.value, { stream: true });
-        let cut = buf.indexOf("\n\n");
-        while (cut >= 0) {
-          const frame = buf.slice(0, cut);
-          buf = buf.slice(cut + 2);
-          cut = buf.indexOf("\n\n");
-          const line = frame.split("\n").find(function (l) { return l.indexOf("data:") === 0; });
-          if (!line) continue;
-          let ev;
-          try {
-            ev = JSON.parse(line.slice(5).trim());
-          } catch (e) {
-            continue;
-          }
-          const name = ev && ev.event;
-          const data = (ev && ev.data) || {};
-          if (name === "query_started") {
-            legend = data.legend || null;
-            if (stepTag) {
-              stepTag.textContent = "预算 " + Number(data.steps || 0) + " 步 / 深度 " +
-                Number(data.depth || 0) + (data.clamped ? "（已夹到上限）" : "");
-            }
-          } else if (name === "step_started") {
-            if (stepList) {
-              stepList.insertAdjacentHTML("beforeend",
-                '<div class="wb-step" data-step="' + Number(data.step_id || 0) +
-                '"><span class="n">第 ' + Number(data.step_id || 0) + " 步</span>" +
-                '<span class="s">进行中</span><span class="m">…</span></div>');
-            }
-          } else if (name === "step_result") {
-            if (stepList) {
-              const old = stepList.querySelector('[data-step="' + Number(data.step_id || 0) + '"]');
-              if (old) old.outerHTML = stepRowHTML(data);
-              else stepList.insertAdjacentHTML("beforeend", stepRowHTML(data));
-            }
-          } else if (name === "graph_delta") {
-            deltaCount.nodes += (data.added_nodes || []).length;
-            deltaCount.edges += (data.added_edges || []).length;
-            if (graphMore) {
-              graphMore.textContent = "新增 " + deltaCount.nodes + " 点 / " +
-                deltaCount.edges + " 边（图在结束时画）";
-            }
-          } else if (name === "done") {
-            doneEvent = data;
-          }
-        }
-      }
-    } catch (e) {
-      if (concl) {
-        concl.innerHTML =
-          "<h4>没跑起来</h4><p>" + esc(e.message) + "</p>" +
-          '<p class="src-note">⛔ 这里不会显示演示结论。确认已登录、本空间开通了智能调度，' +
-          "且数据源可用。</p>";
-      }
-      if (note) note.textContent = "读取失败：" + e.message;
-      go.disabled = false;
-      go.textContent = "开始研判";
-      return;
-    }
-
-    if (note) note.textContent = "已完成 —— 图与结论都来自这一次运行。";
-
-    if (doneEvent) {
-      if (concl) concl.innerHTML = conclusionHTML(doneEvent);
-      // 导出与簇处置都只认这一份原样载荷（⛔ 不从屏上文字反推）。
-      wbDone = doneEvent;
-      showWbOut(doneEvent);
-      renderClusterActs(doneEvent);
-      const g = doneEvent.graph || {};
-      // ⚠️ 先写计数再画图：`drawGraph` 会在后面追加「另有 N 点未画」，
-      //    反过来写会把那句覆盖掉（少画了多少就没人知道了）。
-      if (graphMore) {
-        graphMore.textContent = Number((g.nodes || []).length) + " 点 / " +
-          Number(((g.edges || []).length + ((g.custom_edges || []).length))) + " 边";
-      }
-      await drawGraph(container, g, legend);
-    } else {
-      if (concl) concl.innerHTML =
-        '<p class="src-note">流结束了但没收到结束帧 —— 这次结果不完整，⛔ 别当成功。</p>';
-      if (graphMore) graphMore.textContent = "不完整";
-    }
-
-    go.disabled = false;
-    go.textContent = "开始研判";
-  }
-
-  /** 整页换骨：三栏都换成真实容器，然后把按钮接上。 */
-  async function loadWorkbench(container) {
-    if (!container.querySelector(".workbench")) {
-      console.error("[live] 工作台：没找到 .workbench 骨架，接线未生效");
-      return;
-    }
-    injectWorkbenchStyle();
-    // ⚠️ 换掉整页 = 把写死的线索/图谱/结论一起撤掉。⛔ 别只换其中一栏：
-    //    留下的那一栏会和真实结果并排放，读者分不清哪块是真的。
-    container.innerHTML =
-      '<div class="wb-bar">' +
-        '<input id="wbQ" type="text" maxlength="2000" ' +
-          'placeholder="用一句话说要研判什么（如：找出与 138****2211 相关的案件）">' +
-        '<button class="btn primary" id="wbGo" type="button">开始研判</button>' +
-      "</div>" +
-      '<div class="wb-note" id="wbNote">真跑一次会调用模型并消耗额度；结果图不落库，刷新即丢。</div>' +
-      '<div class="wb-out" id="wbOut" hidden>' +
-        '<button class="btn sm" id="wbBrief" type="button">下载取证摘要</button>' +
-        '<button class="btn sm" id="wbZip" type="button">导出证据包（zip）</button>' +
-        '<span class="wb-out-note" id="wbOutNote"></span>' +
-      "</div>" +
-      '<div class="workbench">' +
-        '<div class="card wb-pane">' +
-          '<div class="card-hd"><h3>研判步骤</h3><span class="tag" id="wbStepTag">待开始</span></div>' +
-          '<div class="wb-scroll" id="wbStepList">' +
-            '<div class="empty">还没跑。</div>' +
-          "</div>" +
-        "</div>" +
-        '<div class="card wb-pane">' +
-          '<div class="card-hd"><h3>关联图谱</h3><span class="more" id="wbGraphMore">—</span></div>' +
-          '<div class="wb-scroll" style="padding:0">' +
-            '<div class="graph-stage" id="wbGraph">' +
-              '<div class="empty">跑一次就会出图。</div>' +
-            "</div>" +
-          "</div>" +
-        "</div>" +
-        '<div class="card wb-pane wb-right">' +
-          '<div class="card-hd"><h3>研判结论</h3></div>' +
-          '<div class="wb-scroll wb-concl" id="wbConcl">' +
-            '<p class="src-note">结论由这次运行产出；没跑之前这里不写任何话。</p>' +
-          "</div>" +
-        "</div>" +
-      "</div>";
-
-    if (wbChart) disposeChart();
-    const go = container.querySelector("#wbGo");
-    const input = container.querySelector("#wbQ");
-    if (go) go.addEventListener("click", function () { startRun(container); });
-    if (input) {
-      input.addEventListener("keydown", function (e) {
-        if (e.key === "Enter") startRun(container);
-      });
-      input.focus();
-    }
-    const briefBtn = container.querySelector("#wbBrief");
-    const zipBtn = container.querySelector("#wbZip");
-    if (briefBtn) briefBtn.addEventListener("click", downloadWbBrief);
-    if (zipBtn) zipBtn.addEventListener("click", exportWbPack);
-  }
-
-  /** 样式从 JS 注入 —— `framework.css` 要继续能与设计源码逐字比对。 */
-  function injectWorkbenchStyle() {
-    if (document.getElementById("live-wb-style")) return;
-    const st = document.createElement("style");
-    st.id = "live-wb-style";
-    st.textContent =
-      ".wb-bar{display:flex;gap:10px;align-items:center;margin-bottom:6px}" +
-      ".wb-bar input{flex:1;border:1px solid var(--line);border-radius:8px;padding:9px 12px;" +
-        "font-size:13.5px;background:var(--panel);color:var(--ink);font-family:var(--font)}" +
-      ".wb-bar input:focus{outline:none;border-color:var(--accent);" +
-        "box-shadow:0 0 0 3px var(--accent-soft)}" +
-      ".wb-note{font-size:12px;color:var(--ink-3);margin-bottom:12px}" +
-      // 🔴 顶部常驻明示条吃掉 30px（`framework.css:125` 写死 100vh 算式）⇒ 这里同步减。
-      ".workbench{height:calc(100vh - 56px - 44px - 30px - 48px)}" +
-      ".graph-stage{min-height:340px}" +
-      ".wb-step{display:flex;gap:8px;align-items:baseline;padding:7px 2px;" +
-        "border-bottom:1px solid var(--rule-soft);font-size:12.5px}" +
-      ".wb-step .n{color:var(--ink-3);min-width:56px}" +
-      ".wb-step .s{font-weight:600}" +
-      ".wb-step .m{color:var(--ink-3);margin-left:auto;white-space:nowrap}" +
-      ".wb-out{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}" +
-      ".wb-out[hidden]{display:none}" +
-      ".wb-out-note{font-size:12px;color:var(--ink-3)}" +
-      ".wb-cluster-acts{margin-top:12px;border-top:1px solid var(--rule-soft);padding-top:8px}" +
-      ".wb-cluster{padding:7px 0;border-bottom:1px solid var(--rule-soft)}" +
-      ".wb-cluster-hd{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}" +
-      ".wb-cluster-hd .name{font-weight:600;font-size:12.5px;color:var(--ink)}" +
-      ".wb-cluster-hd .meta{font-size:12px;color:var(--ink-3)}" +
-      ".wb-cluster-hd .tag{margin-left:auto}" +
-      ".wb-cluster .acts{display:flex;gap:5px;justify-content:flex-end;margin-top:5px}" +
-      ".wb-cluster-err{font-size:12px;color:var(--red);margin:6px 0}" +
-      ".wb-concl h4{font-size:13px;margin:12px 0 4px}" +
-      ".wb-concl p{font-size:12.5px;color:var(--ink-2);margin-bottom:5px}" +
-      ".wb-concl .src-note{color:var(--ink-3);font-size:12px}";
-    document.head.appendChild(st);
   }
 
   /* 总览（2026-11-29 两次改版）：
@@ -1651,7 +2185,7 @@
       let txt;
       if (!d.last_run) {
         txt = "本空间还没有研判运行 —— 预警只由研判产出，⛔ 不是「暂无预警」。" +
-          '去 <a href="#graph">研判图谱</a> 或 <a href="#workbench">研判工作台</a> 跑一次。';
+          '去 <a href="#graph">研判图谱</a> 跑一次。';
       } else if (unknown) {
         txt = "最近一次没判成标签 ⇒ 这段区间的标签类预警是未知，⛔ 不是平安。";
       } else {
@@ -2719,6 +3253,26 @@
     }
 
     getJSON("/api/v1/entity-graph/pack").then(function (out) {
+      /* 表单里的默认值只认服务端（平台配置可改）⇒ 回填 placeholder / max / 说明。
+         ⛔ 读不到就保留「默认」四个字，别猜一个数字写上去。 */
+      const b = out && out.budgets;
+      if (b) {
+        const put = (fid, hintId, v, max, hint) => {
+          const el = document.getElementById(fid);
+          if (el) {
+            if (v) el.placeholder = "默认 " + v;
+            if (max) el.max = String(max);
+            if (v && max) el.title = "不填就用平台默认 " + v + "（上限 " + max + "）";
+          }
+          const hh = document.getElementById(hintId);
+          if (hh && v && max) {
+            hh.textContent = hint + "（默认 " + v + "，上限 " + max + "）";
+          }
+        };
+        put("gpDepth", "gpDepthHint", b.depth, b.max_depth, "关系往外扩展的层数");
+        put("gpSteps", "gpStepsHint", b.steps, b.max_steps,
+          "模型最多查几次（一次 = 生成 + 查库）");
+      }
       const p = (out && out.pack) || {};
       if (!p.pack_id) {
         warnStrip("服务端没回 <code>pack_id</code>，无法核对本界面渲染的行业标签是否与本空间一致。");
@@ -2760,6 +3314,8 @@
   let gpData = [];
   let gpAbort = null;
   let gpOptMod = null;
+  // 简要概括的请求序号：重跑 / 换页后旧响应回来 ⛔ 不许覆盖新状态。
+  let gpNarrSeq = 0;
 
   function disposeGp() {
     if (gpAbort) {
@@ -2782,44 +3338,174 @@
         "border:1px solid var(--line);border-radius:8px;background:var(--surface-2);" +
         "color:var(--ink);font:inherit;font-size:13px;line-height:1.6}",
       ".gp-q:focus{outline:none;border-color:var(--accent)}",
-      ".gp-seeds{display:flex;flex-direction:column;gap:6px;margin:8px 0}",
-      ".gp-seedrow{display:flex;gap:6px;align-items:center}",
-      ".gp-input{flex:1;min-width:0;padding:6px 9px;border:1px solid var(--line);" +
-        "border-radius:7px;background:var(--surface-2);color:var(--ink);font-size:12.5px}",
-      ".gp-input.gp-type{flex:0 0 140px}",
-      ".gp-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}",
-      ".gp-numwrap{font-size:12px;color:var(--ink-3);display:flex;align-items:center;gap:5px}",
-      ".gp-num{width:66px;padding:5px 7px;border:1px solid var(--line);border-radius:6px;" +
-        "background:var(--surface-2);color:var(--ink);font-size:12.5px}",
+      /* 一句话输入 + 右侧操作列，**再右边是高级选项面板**（用户 2026-11-29：「想在右侧展示，
+         就输入框右侧」）。面板收起时 `hidden` 不占位；展开时输入框让出 400px，图不被顶走。 */
+      /* 🔴 `align-items:stretch`（用户 2026-11-29：「增加起始实体…整体高度会变高，但是输入框
+         高度不变我觉得视觉体验不好」）：面板加一行种子就长高，输入框与操作列必须**跟着拉高**，
+         否则右侧一列高、左边一块矮，行列对不齐。`.gp-askline` 内部本来就是 stretch。 */
+      ".gp-askrow{display:flex;gap:12px;align-items:stretch}",
+      ".gp-askrow>.gp-askline{flex:1;min-width:0}",
+      ".gp-askline{display:flex;gap:10px;align-items:stretch}",
+      ".gp-askline>.gp-q{flex:1;min-width:0;min-height:64px}",
+      ".gp-askacts{flex:0 0 116px;display:flex;flex-direction:column;gap:8px;justify-content:center}",
+      ".gp-askacts .btn{width:100%}",
+      ".gp-advbtn{justify-content:space-between}",
+      ".gp-advbtn .gp-caret{font-size:10px;color:var(--ink-3)}",
+      ".gp-advbtn.on{border-color:var(--accent);color:var(--accent)}",
+      ".gp-advpanel{flex:0 0 400px;box-sizing:border-box;max-height:340px;overflow:auto;" +
+        "border:1px solid var(--line);border-radius:10px;" +
+        "background:var(--surface-2);padding:12px 14px 14px;display:flex;flex-direction:column;gap:12px}",
+      ".gp-advpanel[hidden]{display:none}",
+      /* 窄屏放不下「输入 | 操作 | 面板」三块：面板整块换到下一行（占满宽），仍不压输入框。 */
+      "@media (max-width:1180px){.gp-askrow{flex-wrap:wrap}" +
+        ".gp-askrow>.gp-askline{flex:1 1 100%}" +
+        ".gp-askrow>.gp-advpanel{flex:1 1 100%;max-height:none}}",
+      ".gp-advhead{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}",
+      ".gp-advhead strong{font-size:13px;font-weight:600}",
+      ".gp-advhead span{font-size:11.5px;color:var(--ink-3)}",
+      ".gp-advsec{display:flex;flex-direction:column;gap:6px}",
+      ".gp-advlabel{display:flex;align-items:baseline;gap:8px;font-size:12.5px;color:var(--ink-2)}",
+      ".gp-advhint{font-size:11.5px;color:var(--ink-3)}",
+      ".gp-seeds{display:flex;flex-direction:column;gap:6px;margin:0}",
+      ".gp-seedrow{display:grid;grid-template-columns:140px minmax(0,1fr) 32px;gap:6px;align-items:center}",
+      ".gp-input{width:100%;box-sizing:border-box;padding:6px 9px;border:1px solid var(--line);" +
+        "border-radius:7px;background:var(--panel);color:var(--ink);font-size:12.5px}",
+      ".gp-input:focus,.gp-num:focus{outline:none;border-color:var(--accent)}",
+      ".gp-input.gp-type{cursor:pointer;text-overflow:ellipsis}",
+      ".gp-seedrm{padding:4px 0;color:var(--ink-3)}",
+      ".gp-seedrm:hover{color:var(--red);border-color:var(--red)}",
+      ".gp-addseed{align-self:flex-start;margin-top:2px}",
+      ".gp-advgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}",
+      ".gp-field{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--ink-2)}",
+      ".gp-field em{font-style:normal;font-size:11.5px;color:var(--ink-3)}",
+      /* 导出按钮搬进「实体关系图」卡头（用户：「运行完了…放在这边…这样更显目」）：
+         跟右侧计数同一行；空的时候整块不占位（`:empty` 连 gap 一起收掉）。 */
+      ".gp-hdright{display:flex;align-items:center;gap:10px;margin-left:auto}",
+      ".gp-hdacts{display:flex;align-items:center;gap:8px}",
+      ".gp-hdacts:empty{display:none}",
+      ".gp-hdacts .btn{padding:4px 10px;font-size:12px}",
+      ".gp-hdacts .gp-note{margin:0}",
+      /* 失败原因可能长：允许在卡头里折行，⛔ 别把它挤成一条只剩省略号的横线。 */
+      ".gp-hdacts .gp-out-note{font-size:11.5px;color:var(--ink-3);max-width:190px;line-height:1.35}",
+      ".gp-out-note{font-size:12px;color:var(--ink-3)}",
+      ".gp-num{width:100%;box-sizing:border-box;padding:6px 9px;border:1px solid var(--line);" +
+        "border-radius:7px;background:var(--panel);color:var(--ink);font-size:12.5px}",
       ".gp-note{font-size:12.5px;color:var(--ink-3);line-height:1.6;margin-top:6px}",
+      /* 简要概括：比卡底亮一档 + 左侧强调条（同一 token 会静默消失，⛔ 用 --surface）。 */
+      ".gp-narr{margin:0;padding:9px 11px;border-radius:8px;background:var(--surface-2);" +
+        "border-left:3px solid var(--accent);line-height:1.75;color:var(--ink);font-size:13px}",
+      ".gp-narr-wait{color:var(--ink-3)}",
       ".gp-note.bad{color:var(--red)}",
       ".gp-tools{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px}",
+      /* 「更多」菜单：低频开关收在这里，第一排只留复位/存图/查找。
+         ⚠️ 浮层挂在 `.gp-menuwrap{position:relative}` 上贴右缘；祖先都不 `overflow:hidden`
+         （`card` / `card-bd` / `.gp-tools` 都没有），所以不会被裁。 */
+      ".gp-menuwrap{position:relative;margin-left:auto}",
+      ".gp-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:30;min-width:190px;" +
+        "display:flex;flex-direction:column;gap:5px;padding:8px;border:1px solid var(--line);" +
+        "border-radius:10px;background:var(--panel);box-shadow:var(--shadow)}",
+      ".gp-menu[hidden]{display:none}",
+      ".gp-menu-t{font-size:11.5px;color:var(--ink-3);padding:2px 3px 1px}",
+      ".gp-menu .btn{width:100%;text-align:left;justify-content:flex-start}",
       ".gp-find{width:150px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;" +
         "background:var(--surface-2);color:var(--ink);font-size:12.5px}",
       ".gp-chip.on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}",
-      ".gp-canvas{height:520px;border:1px solid var(--rule-soft);border-radius:10px;" +
-        "background:var(--surface-2);overflow:hidden;position:relative}",
-      ".gp-side{display:flex;flex-direction:column;gap:12px;min-width:0}",
-      ".gp-step-row{cursor:pointer;display:flex;gap:8px;align-items:baseline;padding:5px 7px;" +
-        "border-radius:6px;font-size:12.5px}",
+      /* 整页按视口定高：中栏/详情自己滚 ⇒ 图谱页**没有页面下滑条**（用户 2026-11-29）。
+         🔴 只减 `.content` 的上下 padding 44px —— 顶栏只在「研判总览」出现，
+         这一页没有 56px 顶栏；再减会在图下方留一条空带（用户：「距离底部空距太大」）。 */
+      ".gp-page{height:calc(100vh - 44px);display:flex;flex-direction:column;gap:14px;min-height:560px}",
+      ".gp-ask{margin-bottom:0}",
+      ".gp-work{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px;" +
+        "gap:14px;align-items:stretch}",
+      ".gp-work.has-detail{grid-template-columns:minmax(0,1fr) 320px 380px}",
+      ".gp-graphcard{display:flex;flex-direction:column;min-height:0}",
+      ".gp-graphcard>.card-bd{flex:1;min-height:0;display:flex;flex-direction:column}",
+      ".gp-stepscol{display:flex;flex-direction:column;gap:12px;min-height:0;min-width:0;" +
+        "overflow-y:auto;padding-right:2px}",
+      ".gp-detailcard{display:flex;flex-direction:column;min-height:0}",
+      ".gp-detailcard[hidden]{display:none}",
+      ".gp-detailcard>.card-bd{flex:1;min-height:0;overflow:auto}",
+      ".gp-x{margin-left:auto;line-height:1;padding:2px 9px;font-size:14px}",
+      ".gp-canvas{flex:1;height:auto;min-height:220px;border:1px solid var(--rule-soft);" +
+        "border-radius:10px;background:var(--surface-2);overflow:hidden;position:relative}",
+      /* 每一步两行：第一行「第 N 步 · 状态 · 标记 · 行数/耗时」，第二行是这一步的**目的**。
+         目的原来只在详情里，列表上只剩「第 3 步 · 完成 · 12 ms」⇒ 看下来不知道在干什么。 */
+      ".gp-step-row{cursor:pointer;display:block;padding:6px 8px;border-radius:7px;" +
+        "font-size:12.5px;border-bottom:1px solid var(--rule-soft-2)}",
+      ".gp-step-row:last-child{border-bottom:none}",
       ".gp-step-row:hover{background:var(--accent-soft)}",
       ".gp-step-row.on{background:var(--accent-soft);outline:1px solid var(--accent)}",
+      ".gp-step-top{display:flex;gap:7px;align-items:baseline;flex-wrap:wrap}",
       ".gp-step-row .n{color:var(--ink-3);flex:0 0 52px}",
-      ".gp-step-row .m{margin-left:auto;color:var(--ink-3)}",
+      ".gp-step-row .m{margin-left:auto;color:var(--ink-3);font-size:12px}",
+      ".gp-step-row .st{font-weight:600}",
+      ".gp-step-row .st.ok{color:var(--green)}",
+      ".gp-step-row .st.bad{color:var(--red)}",
+      ".gp-step-p{color:var(--ink-2);margin-top:2px;padding-left:59px;" +
+        "overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+      ".gp-flag{font-size:11px;line-height:1.6;padding:0 5px;border-radius:5px;" +
+        "border:1px solid var(--line);color:var(--ink-3)}",
+      ".gp-flag.bad{color:var(--red);border-color:var(--red)}",
+      ".gp-flag.warn{color:var(--amber);border-color:var(--amber)}",
+      ".gp-detail-h{font-size:13px;font-weight:600;margin-bottom:2px}",
+      ".gp-kv{font-size:12px;color:var(--ink-3);margin-top:4px;line-height:1.65}",
+      ".gp-intent{margin:6px 0 0;padding:6px 9px;border-left:2px solid var(--accent);" +
+        "background:var(--accent-soft);border-radius:0 6px 6px 0;font-size:12px;line-height:1.65}",
+      ".gp-hints{margin:4px 0 0;padding-left:18px;font-size:12px;color:var(--ink-3);line-height:1.7}",
+      ".gp-tablewrap{margin-top:6px;overflow:auto;max-height:220px;border:1px solid var(--rule-soft);" +
+        "border-radius:6px}",
+      ".gp-table{border-collapse:collapse;font-size:11.5px;width:100%}",
+      ".gp-table th,.gp-table td{padding:4px 8px;border-bottom:1px solid var(--rule-soft-2);" +
+        "text-align:left;white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}",
+      ".gp-table th{position:sticky;top:0;background:var(--surface-2);color:var(--ink-3);font-weight:600}",
+      /* 次要栏（串并/资金链/实体归一）默认折叠：屏面先给「步骤 + 研判结论」（负证据明细在后者里）。 */
+      ".gp-fold>summary{list-style:none;cursor:pointer}",
+      ".gp-fold>summary .more{margin-left:auto;margin-right:2px}",
+      ".gp-fold>summary::-webkit-details-marker{display:none}",
+      ".gp-fold>summary::after{content:'▸';color:var(--ink-3);margin-left:8px;font-size:11px}",
+      ".gp-fold[open]>summary::after{content:'▾'}",
       ".gp-chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}",
-      ".gp-legend{font-size:12px;color:var(--ink-3);line-height:1.75;margin-top:8px}",
       ".gp-merge{border:1px solid var(--rule-soft);border-radius:8px;padding:8px 10px;" +
         "margin-bottom:8px;font-size:12.5px;line-height:1.6}",
       ".gp-merge .acts{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}",
-      ".gp-run{cursor:pointer;padding:6px 4px;border-bottom:1px solid var(--rule-soft);" +
-        "font-size:12.5px;line-height:1.6}",
-      ".gp-run:hover{background:var(--accent-soft)}",
-      ".gp-run .top{display:flex;gap:8px;align-items:baseline}",
-      ".gp-run .q{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
-      ".gp-run .meta{color:var(--ink-3);font-size:12px;margin-top:3px;display:flex;gap:10px;flex-wrap:wrap}",
+      /* 🆕 S5 案件相似组：砖的底**必须** ≠ 卡的底（同 token 会静默消失）⇒ surface-2。
+         权重/证据用小胶囊，颜色只走 ink-3 + 描边，⛔ 不拿语义色冒充严重度。 */
+      ".gp-sim{background:var(--surface-2);border:1px solid var(--rule-soft);" +
+        "border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12.5px;line-height:1.6}",
+      ".gp-sim .h{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}",
+      ".gp-sim .h .n{margin-left:auto;color:var(--ink-3);font-size:12px}",
+      ".gp-sim .ev{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}",
+      ".gp-sim .ev span{font-size:11px;padding:1px 6px;border-radius:5px;" +
+        "border:1px solid var(--line);color:var(--ink-3)}",
+      ".gp-sim .ev span b{color:var(--ink-2);font-weight:600}",
+      ".gp-sim .mem{margin-top:4px;color:var(--ink-2)}",
+      ".gp-sim .mem .c{display:block;padding-left:10px}",
+      ".gp-sim .acts{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}",
+      ".gp-sim-meta{color:var(--ink-3);font-size:12px;margin-bottom:6px;line-height:1.7}",
+      ".gp-neg-item{cursor:pointer;padding:6px 4px;border-bottom:1px solid var(--rule-soft);" +
+        "line-height:1.6}",
+      ".gp-neg-item:hover{background:var(--accent-soft)}",
       ".gp-pre{margin:6px 0 0;padding:8px;border-radius:6px;background:var(--surface-2);" +
         "border:1px solid var(--rule-soft);font-size:11.5px;line-height:1.55;overflow:auto;max-height:160px}",
       ".gp-pathbar{font-size:12.5px;color:var(--ink-3);margin-bottom:8px}",
+      /* 🆕 S8b 审核/入库：砖底同样走 surface-2（卡的底 = 屏面 ⇒ 不能用同一 token）。
+         草稿用虚线描边区分「还没生效」，状态字色只标「已入库/文档缺失」两档。 */
+      ".gp-knowrev{border-top:1px solid var(--rule-soft);margin-top:10px;padding-top:10px}",
+      ".gp-krow{background:var(--surface-2);border:1px solid var(--rule-soft);" +
+        "border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:12.5px;line-height:1.6}",
+      ".gp-krow.draft{border-style:dashed}",
+      ".gp-krow .h{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}",
+      ".gp-krow .h .n{margin-left:auto;color:var(--ink-3);font-size:12px}",
+      ".gp-krow .mem{margin-top:4px;color:var(--ink-2)}",
+      ".gp-krow .acts{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}",
+      ".gp-kstatus{font-size:11px;padding:0 5px;border-radius:5px;" +
+        "border:1px solid var(--line);color:var(--ink-3)}",
+      ".gp-kstatus.active{color:var(--green);border-color:var(--green)}",
+      ".gp-kstatus.missing{color:var(--amber);border-color:var(--amber)}",
+      ".gp-kfield{display:block;margin-bottom:6px;font-size:12px;color:var(--ink-3)}",
+      ".gp-kfield input,.gp-kfield textarea{display:block;width:100%;margin-top:3px;" +
+        "padding:5px 7px;border:1px solid var(--line);border-radius:6px;" +
+        "background:var(--surface);color:var(--ink);font:inherit;font-size:12.5px}",
     ].join("\n");
     document.head.appendChild(s);
   }
@@ -2840,6 +3526,20 @@
       graph: null,
       legend: null,
       done: null,
+      // 简要概括（模型写）：`runId` 为台账行 id，空 ⇒ 本次没写入台账、不请求。
+      runId: "",
+      narr: "",
+      narrState: "",
+      narrErr: "",
+      /* 🆕 S8b 参考案例三态：idle / loading / done / degraded / error。
+         关闭态整块隐藏（探到 404）⇒ 这里不会出现 disabled 分支。 */
+      knowledge: {
+        state: "idle", query: "", items: [], degraded: null, err: "",
+        /* 🆕 审核/入库（S8a 端点的屏上出口）：列表状态与编辑态。
+           `entries` 里**不含 retired**（服务端留着做审计，屏上只列能动的）。 */
+        entries: [], listState: "idle", listErr: "", listMsg: "",
+        editId: "", busy: false,
+      },
       rows: {},
       order: [],
       selected: 0,
@@ -2847,7 +3547,10 @@
       focus: null,
       pathMode: false,
       pathPicks: [],
-      timeMode: false,
+      // 提问时选的时间范围（`query_started` 回显的那份）；空 = 不限。
+      // 🔴 读回显而⛔ 不回读输入框：框里改了没重跑时，旧图不该按新框变暗。
+      timeFrom: "",
+      timeTo: "",
       activeLabels: [],
       activeCluster: "",
       activeMerge: "",
@@ -2862,98 +3565,182 @@
       labelsNote: "",
       clusters: [],
       clustersTruncated: 0,
+      /* 🆕 S5 案件相似度（`done.similarity`）：`null` = 本次**没跑**
+         （开关关 / 服务端旧版本）—— ⛔ 与「跑了 0 组」画成同一种空态。 */
+      similarity: null,
       clusterDecisions: {},
       clusterDecOk: true,
       clusterErr: "",
       clusterBusy: "",
       clusterOpen: "",
       negatives: [],
-      runsOpen: {},
       sig: "",
       seq: 0,
     };
 
     container.innerHTML =
-      '<section class="card" style="margin-bottom:14px"><div class="card-hd">' +
+      '<div class="gp-page">' +
+      '<section class="card gp-ask"><div class="card-hd">' +
         "<h3>研判图谱</h3><span class=\"tag\" id=\"gpStateTag\">尚未运行</span></div>" +
         '<div class="card-bd">' +
-          '<textarea id="gpQ" class="gp-q" rows="2" placeholder="写一句要研判什么。例：找出与这批号码相关的案件和嫌疑人；' +
-            "某账户近三个月的资金去向\"></textarea>" +
-          '<div id="gpSeeds" class="gp-seeds"></div>' +
-          '<div class="gp-row">' +
-            '<button type="button" class="btn sm" id="gpAddSeed">+ 起始实体</button>' +
-            '<label class="gp-numwrap">跳数 <input id="gpDepth" class="gp-num" type="number" min="1" placeholder="默认"></label>' +
-            '<label class="gp-numwrap">步数 <input id="gpSteps" class="gp-num" type="number" min="1" placeholder="默认"></label>' +
-            '<span class="src-note">留空 = 平台默认上限；起始实体可空（纯条件题）</span>' +
-            '<span style="margin-left:auto"></span>' +
-            '<button type="button" class="btn primary sm" id="gpGo">开始研判</button>' +
-            '<button type="button" class="btn sm" id="gpStop" hidden>停止</button>' +
+          '<div class="gp-askrow">' +
+          '<div class="gp-askline">' +
+            '<textarea id="gpQ" class="gp-q" rows="2" placeholder="用一句话说要研判什么。例：找出与这批号码相关的案件和嫌疑人；' +
+              "某账户近三个月的资金去向\"></textarea>" +
+            '<div class="gp-askacts">' +
+              '<button type="button" class="btn primary sm" id="gpGo">开始研判</button>' +
+              '<button type="button" class="btn sm gp-advbtn" id="gpAdvBtn" aria-expanded="false">' +
+                '高级选项 <span class="gp-caret">▸</span></button>' +
+              '<button type="button" class="btn sm" id="gpStop" hidden>停止</button>' +
+            "</div>" +
           "</div>" +
+          /* 🔴 参数默认收起（用户 2026-11-29：高级选项放到输入框右侧）：
+             这一屏的主形态仍是「一句话 + 开始研判」；面板在**输入行右侧**展开
+             （`.gp-askrow` 一行三块：输入框 | 操作列 | 面板），⛔ 不再顶到下方
+             把图挤走。窄屏（≤1180）放不下时整块换行 —— 与收起时同一块地方。 */
+          '<div class="gp-advpanel" id="gpAdv" hidden>' +
+            '<div class="gp-advhead"><strong>高级选项</strong>' +
+              "<span>起始实体 / 跳数 / 步数 / 时间范围 —— 留空即不限</span></div>" +
+            '<div class="gp-advsec">' +
+              '<div class="gp-advlabel">起始实体' +
+                '<span class="gp-advhint">可空；每个实体要「类型 + 值」两条</span></div>' +
+              '<div id="gpSeeds" class="gp-seeds"></div>' +
+              '<button type="button" class="btn sm gp-addseed" id="gpAddSeed">+ 添加起始实体</button>' +
+            "</div>" +
+            '<div class="gp-advsec gp-advgrid">' +
+              '<label class="gp-field"><span>关系层数</span>' +
+                '<input id="gpDepth" class="gp-num" type="number" min="1" placeholder="默认">' +
+                '<em id="gpDepthHint">关系往外扩展的层数</em></label>' +
+              '<label class="gp-field"><span>最多查询次数</span>' +
+                '<input id="gpSteps" class="gp-num" type="number" min="1" placeholder="默认">' +
+                '<em id="gpStepsHint">模型最多查几次（一次 = 生成 + 查库）</em></label>' +
+            "</div>" +
+            /* 🔴 时间范围是**提问条件**（用户 2026-11-29：「不应该是询问的时候
+               选上时间段嘛，而不是生成了之后去筛选」）：它进提示词约束 SQL，
+               ⛔ 不是画完再在图上筛 —— 那种筛法只会变暗，查不出新东西。 */
+            '<div class="gp-advsec gp-advgrid">' +
+              '<label class="gp-field"><span>起始日期</span>' +
+                '<input id="gpTimeFrom" class="gp-num" type="date">' +
+                '<em>留空 = 不限；会写进取数条件</em></label>' +
+              '<label class="gp-field"><span>截止日期</span>' +
+                '<input id="gpTimeTo" class="gp-num" type="date">' +
+                '<em>只对有时间的表生效</em></label>' +
+            "</div>" +
+          "</div>" +
+          "</div>" +   /* ← .gp-askrow */
           '<div class="gp-note" id="gpNote"></div>' +
         "</div></section>" +
-      '<div class="grid" style="grid-template-columns:minmax(0,1fr) 380px;align-items:start">' +
-        '<section class="card"><div class="card-hd"><h3>实体关系图</h3>' +
-          '<span class="more" id="gpMore">—</span></div>' +
+      '<div class="gp-work" id="gpWork">' +
+        '<section class="card gp-graphcard"><div class="card-hd"><h3>实体关系图</h3>' +
+          /* 右侧：先计数，后导出按钮（跑完才出现；⛔ 跑之前没有「导出半份包」的入口）。 */
+          '<div class="gp-hdright">' +
+            '<span class="more" id="gpMore">—</span>' +
+            '<span class="gp-hdacts" id="gpHdActs"></span>' +
+          "</div></div>" +
           '<div class="card-bd" style="padding:8px 10px">' +
             '<div class="gp-tools">' +
-              '<button type="button" class="btn sm" data-gp="zoomIn">放大</button>' +
-              '<button type="button" class="btn sm" data-gp="zoomOut">缩小</button>' +
-              '<button type="button" class="btn sm" data-gp="reset">复位</button>' +
-              '<button type="button" class="btn sm" data-gp="png">存图</button>' +
+              '<button type="button" class="btn sm" data-gp="reset" title="回到全图视野">复位</button>' +
+              '<button type="button" class="btn sm" data-gp="png" title="把当前这张图存成图片">存图</button>' +
               '<span style="width:8px"></span>' +
               '<input id="gpFind" class="gp-find" placeholder="图内查找：名字 / 号码">' +
               '<button type="button" class="btn sm" id="gpFindGo">查找</button>' +
               '<button type="button" class="btn sm" id="gpFindClear">清除亮</button>' +
-              '<span style="width:8px"></span>' +
-              '<button type="button" class="btn sm gp-chip" id="gpAll">画全量</button>' +
-              '<button type="button" class="btn sm gp-chip" id="gpIsolated">连孤立点</button>' +
-              '<button type="button" class="btn sm gp-chip" id="gpPath">路径模式</button>' +
-              '<button type="button" class="btn sm gp-chip" id="gpTime">时间窗</button>' +
-            "</div>" +
-            '<div class="gp-tools" id="gpTimeBar" hidden>' +
-              '<input type="date" id="gpLo" class="gp-find" style="width:142px"> ~ ' +
-              '<input type="date" id="gpHi" class="gp-find" style="width:142px">' +
-              '<button type="button" class="btn sm" id="gpTimeClear">清除时间窗</button>' +
-              '<span class="gp-note" id="gpTimeNote" style="margin:0"></span>' +
+              /* 低频操作收进「更多」：⛔ 删功能，只是不再一次铺满一排。 */
+              '<div class="gp-menuwrap">' +
+                '<button type="button" class="btn sm" id="gpMenuBtn" aria-expanded="false" aria-controls="gpMenu">更多 ▾</button>' +
+                '<div class="gp-menu" id="gpMenu" hidden>' +
+                  '<div class="gp-menu-t">显示</div>' +
+                  '<button type="button" class="btn sm" data-gp="zoomIn">放大</button>' +
+                  '<button type="button" class="btn sm" data-gp="zoomOut">缩小</button>' +
+                  '<button type="button" class="btn sm gp-chip" id="gpAll">画全量</button>' +
+                  '<button type="button" class="btn sm gp-chip on" id="gpEdgeNames" title="打开时每条关系线都写关系名；关掉后只在小图（≤12 条边）或选中某步时显示">关系名</button>' +
+                  '<button type="button" class="btn sm gp-chip" id="gpIsolated">连孤立点</button>' +
+                  '<div class="gp-menu-t">分析</div>' +
+                  '<button type="button" class="btn sm gp-chip" id="gpPath">路径模式</button>' +
+                "</div>" +
+              "</div>" +
             "</div>" +
             '<div class="gp-pathbar" id="gpPathBar" hidden></div>' +
             '<div id="gpGraph" class="gp-canvas"><div class="empty">图在运行结束时画。</div></div>' +
             '<div class="gp-chips" id="gpChips"></div>' +
-            '<div class="gp-legend" id="gpLegend"></div>' +
           "</div></section>" +
-        '<div class="gp-side">' +
+        '<div class="gp-stepscol">' +
+          /* 中栏 = 步骤列表 + 运行摘要（含负证据明细）+ 三张折叠卡，**自己滚**（页面上不滚）。
+             点一步 ⇒ 右栏弹出一张「步骤详情」卡片（与调度原来的三栏一致）。
+             2026-11-29 用户：「查过但没有」单独一张卡没必要 —— 真没数据放进「研判结论」里一起看。 */
           '<section class="card"><div class="card-hd"><h3>推理步骤</h3>' +
             '<span class="more" id="gpStepTag">—</span></div>' +
-            '<div class="card-bd" id="gpStepList" style="max-height:280px;overflow:auto">' +
-              '<p class="src-note">运行后逐帧出现。</p></div>' +
-            '<div class="card-bd" id="gpStepDetail" style="border-top:1px solid var(--rule-soft)">' +
-              '<p class="src-note">点一步看它的 SQL 与计数。</p></div></section>' +
-          '<section class="card"><div class="card-hd"><h3>这次运行</h3></div>' +
+            '<div class="card-bd" id="gpStepList" style="max-height:42vh;overflow:auto">' +
+              '<p class="src-note">运行后逐帧出现；每一步带它的目的与结果。点一步看右侧详情。</p></div></section>' +
+          '<section class="card"><div class="card-hd"><h3>研判结论</h3></div>' +
             '<div class="card-bd" id="gpConcl" style="font-size:12.5px;line-height:1.7">' +
               '<p class="src-note">结论在运行结束时给。</p></div></section>' +
-          '<section class="card"><div class="card-hd"><h3>已查无（负证据）</h3>' +
-            '<span class="more" id="gpNegTag">—</span></div>' +
-            '<div class="card-bd" id="gpNeg" style="font-size:12.5px;line-height:1.7">' +
-              '<p class="src-note">带意图但 0 行的步会列在这里 —— 「查过没有」与「没查」不是一回事。</p>' +
-              "</div></section>" +
-          '<section class="card"><div class="card-hd"><h3>本次串并候选</h3>' +
-            '<span class="more" id="gpCluTag">—</span></div>' +
+          '<details class="card gp-fold"><summary class="card-hd"><h3>本次串并候选</h3>' +
+            '<span class="more" id="gpCluTag">—</span></summary>' +
             '<div class="card-bd" id="gpClusters" style="font-size:12.5px;line-height:1.7">' +
               '<p class="src-note">串并簇随每次运行现算（不落库）；判断按簇 id 记住。</p>' +
-              "</div></section>" +
-          '<section class="card"><div class="card-hd"><h3>资金链</h3>' +
-            '<span class="more" id="gpFinTag">—</span></div>' +
+              "</div></details>" +
+          /* 🆕 S5 案件相似组：与上方「串并候选」是**两回事** ——
+             上面按「共用同一身份实体」分组（E6），这里按内容/时空/金额打分聚簇（S2/S5）。
+             结果同样随运行下发、不落库；判断按簇 id 记住（同一个决策端点）。 */
+          '<details class="card gp-fold"><summary class="card-hd"><h3>本次案件相似组</h3>' +
+            '<span class="more" id="gpSimTag">—</span></summary>' +
+            '<div class="card-bd" id="gpSimilarity" style="font-size:12.5px;line-height:1.7">' +
+              '<p class="src-note">跑一次之后，这里列出这次聚出的相似案件组（按内容/时空打分）。</p>' +
+              "</div></details>" +
+          '<details class="card gp-fold"><summary class="card-hd"><h3>资金链</h3>' +
+            '<span class="more" id="gpFinTag">—</span></summary>' +
             '<div class="card-bd" id="gpFinance" style="font-size:12.5px;line-height:1.7">' +
-              '<p class="src-note">资金关系来自本次运行的边。</p></div></section>' +
-          '<section class="card"><div class="card-hd"><h3>实体归一候选</h3>' +
-            '<span class="more" id="gpMergeTag">—</span></div>' +
+              '<p class="src-note">资金关系来自本次运行的边。</p></div></details>' +
+          '<details class="card gp-fold"><summary class="card-hd"><h3>实体归一候选</h3>' +
+            '<span class="more" id="gpMergeTag">—</span></summary>' +
             '<div class="card-bd" id="gpMerges" style="font-size:12.5px;line-height:1.7">' +
-              '<p class="src-note">运行后列出疑似同一实体。</p></div></section>' +
-          '<section class="card"><div class="card-hd"><h3>历史运行</h3>' +
-            '<span class="more" id="gpRunTag">读取中…</span></div>' +
-            '<div class="card-bd" id="gpRuns" style="max-height:320px;overflow:auto">' +
-              '<p class="src-note">读取中…</p></div></section>' +
+              '<p class="src-note">运行后列出疑似同一实体。</p></div></details>' +
+          /* 🆕 S8b 参考案例：只查**已审核入库**的案例知识（草稿/已撤下零召回）。
+             功能默认关 ⇒ 先探一次 404，关着就**整块不出现**（⛔ 显示一个空壳）。
+             搜索词默认取用户输入；标签由后端拼（⛔ 前端拼查询、⛔ 传 kb_id）。 */
+          '<details class="card gp-fold" id="gpKnowCard" hidden>' +
+            '<summary class="card-hd"><h3>参考案例</h3>' +
+            '<span class="more" id="gpKnowTag">—</span></summary>' +
+            '<div class="card-bd" id="gpKnowledge" style="font-size:12.5px;line-height:1.7">' +
+              '<div class="gp-tools" style="margin-bottom:6px">' +
+                '<input id="gpKnowQ" class="gp-find" style="width:calc(100% - 74px)" ' +
+                  'placeholder="手法关键词，如：冒充客服 屏幕共享">' +
+                '<button type="button" class="btn sm" id="gpKnowGo">检索</button>' +
+              "</div>" +
+              '<div id="gpKnowOut"><p class="src-note">只查已审核入库的案例；草稿与已撤下的不出现。' +
+                "检索结果只作参考，⛔ 不参与并案判断。</p></div>" +
+              /* 🆕 审核/入库：把 S8a 的后端端点接到屏上。确认并案生成的草稿在这里
+                 改文字、审核入库、丢弃；已入库的可失效（连带删 KB 文档）。
+                 🔴 只有 active 能被检索 —— 草稿不出现不是 bug。 */
+              '<div class="gp-knowrev">' +
+                '<div class="gp-tools" style="margin-bottom:6px">' +
+                  '<span class="src-note" id="gpKnowListTag">案例库：—</span>' +
+                  '<button type="button" class="btn sm" id="gpKnowReload">刷新</button>' +
+                "</div>" +
+                '<div id="gpKnowListMsg"></div>' +
+                '<div id="gpKnowList"><p class="src-note">确认并案后这里出现待审核草稿；' +
+                  "⛔ 未审核的条目不会被检索到。</p></div>" +
+                '<div id="gpKnowEdit" hidden>' +
+                  '<label class="gp-kfield">标题<input id="gpKnowTitle" maxlength="200"></label>' +
+                  '<label class="gp-kfield">摘要<textarea id="gpKnowSummary" rows="3"></textarea></label>' +
+                  '<label class="gp-kfield">处置要点<textarea id="gpKnowPlaybook" rows="4"></textarea></label>' +
+                  '<div class="gp-tools">' +
+                    '<button type="button" class="btn sm" id="gpKnowSave">保存</button>' +
+                    '<button type="button" class="btn sm" id="gpKnowCancel">取消</button>' +
+                  "</div>" +
+                "</div>" +
+              "</div>" +
+            "</div></details>" +
         "</div>" +
+        /* 右栏详情卡：默认不占位（`hidden`），点步骤才出现 —— 页面高度不变、不出现下滑条。 */
+        '<section class="card gp-detailcard" id="gpDetailCard" hidden>' +
+          '<div class="card-hd"><h3>步骤详情</h3>' +
+            '<button type="button" class="btn sm gp-x" id="gpDetailClose" title="收起详情">×</button></div>' +
+          '<div class="card-bd" id="gpStepDetail">' +
+            '<p class="src-note">点左边任意一步，这里显示它的详情：意图、拦截原因、SQL 与参数、结果行。</p>' +
+            "</div></section>" +
+      "</div>" +
       "</div>";
 
     const q = (s) => container.querySelector(s);
@@ -2964,27 +3751,100 @@
       el.textContent = msg || "";
     };
 
+    /* 🆕 S8b 参考案例：DOM 出来后**先探开关**（端点关闭态 404）⇒ 关着整块不出现。 */
+    setupKnowledge();
+
+    /* ── 两个预算：超限时把输入框改成上限 ─────────────────────
+       2026-11-29 用户：「随意输入超过默认值的，还是按照默认值上限来对吗？
+       能不能超过自动改为默认值呢」⇒ 选定「改成上限」。
+       服务端本来就把超限值夹到上限（`session.clamp_budget`），但输入框仍留着
+       99 ⇒ 框里写的和实际跑的不一样。失焦 / 提交前把值改写成**上限**（或下限 1），
+       让框里的数就是这次真正执行的数。
+       🔴 不在输入过程中夹：打「50」会先变成 5，用户没法把数打完。
+       上限来自 `/pack` 的 `budgets`（`el.max`），⛔ 这里不写死数字。 */
+    const BUDGET_LABELS = { gpDepth: "关系层数", gpSteps: "最多查询次数" };
+    function clampBudgetField(el, silent) {
+      if (!el) return "";
+      const raw = String(el.value || "").trim();
+      if (raw === "") return "";          // 空 = 用平台默认，⛔ 别替用户填数字
+      const n = Number(raw);
+      if (!isFinite(n)) { el.value = ""; return ""; }
+      const max = Number(el.max || 0);
+      const min = Number(el.min || 1) || 1;
+      let v = Math.trunc(n);
+      if (max && v > max) v = max;
+      if (v < min) v = min;
+      if (String(v) === raw) return "";
+      el.value = String(v);
+      if (silent) return v;
+      const label = BUDGET_LABELS[el.id] || "这个值";
+      note("「" + label + "」超出可填范围（" + min + (max ? "~" + max : " 起") +
+        "），已自动改为 " + v + "。");
+      return v;
+    }
+    ["gpDepth", "gpSteps"].forEach((id) => {
+      const el = q("#" + id);
+      if (!el) return;
+      ["blur", "change"].forEach((ev) => {
+        el.addEventListener(ev, () => clampBudgetField(el));
+      });
+    });
+
     /* ── 起始实体 ────────────────────────────────────────────── */
+    /** 起始实体的类型下拉：词表来自本空间生效的领域包（`/entity-graph/legend`）。 */
+    function seedTypeOptionsHTML(cur) {
+      const want = String(cur || "");
+      const nodes = ((gs.legend || {}).nodes) || [];
+      const opts = ['<option value="">选择类型…</option>'];
+      let seen = false;
+      nodes.forEach((n) => {
+        const key = String(n.key || "");
+        if (!key) return;
+        if (key === want) seen = true;
+        opts.push('<option value="' + esc(key) + '"' + (key === want ? " selected" : "") +
+          ">" + esc(n.label || key) + "（" + esc(key) + "）</option>");
+      });
+      // 词表里没有的类型（旧种子 / 自定义）也要显示出来 —— ⛔ 静默变成空值。
+      // 词表还没到（异步首读）时只说值本身，⛔ 先断言「词表外」（那还不成立）。
+      if (want && !seen) {
+        const known = !!(gs.legend && (gs.legend.nodes || []).length);
+        opts.push('<option value="' + esc(want) + '" selected>' + esc(want) +
+          (known ? "（词表外）" : "") + "</option>");
+      }
+      return opts.join("");
+    }
     function seedRowHTML(s) {
       return '<div class="gp-seedrow">' +
-        '<input class="gp-input gp-type" data-seed="type" list="gpSeedTypes" maxlength="32" ' +
-          'placeholder="类型键（如 phone）" value="' + esc((s && s.type) || "") + '">' +
+        '<select class="gp-input gp-type" data-seed="type" aria-label="起始实体类型">' +
+          seedTypeOptionsHTML((s && s.type) || "") + "</select>" +
         '<input class="gp-input" data-seed="id" maxlength="200" ' +
           'placeholder="号码 / 账号 / 姓名" value="' + esc((s && s.id) || "") + '">' +
-        '<button type="button" class="btn sm" data-seed-act="rm">×</button></div>';
+        '<button type="button" class="btn sm gp-seedrm" data-seed-act="rm" ' +
+          'title="删掉这个起始实体">×</button></div>';
     }
     function paintSeeds(first) {
       const box = q("#gpSeeds");
       if (!box) return;
-      box.innerHTML = '<datalist id="gpSeedTypes"></datalist>' +
-        (first ? seedRowHTML(first) : "");
+      box.innerHTML = first ? seedRowHTML(first) : "";
       paintSeedTypes();
     }
     function paintSeedTypes() {
-      const dl = q("#gpSeedTypes");
-      if (!dl || !gs.legend) return;
-      dl.innerHTML = (gs.legend.nodes || []).map((n) =>
-        '<option value="' + esc(n.key) + '">' + esc(n.label || n.key) + "</option>").join("");
+      // 词表可能比种子行后到（开屏异步读 `/legend`）⇒ 重填每个下拉，保留当前选中值。
+      container.querySelectorAll('#gpSeeds [data-seed="type"]').forEach((el) => {
+        const cur = String(el.value || "");
+        el.innerHTML = seedTypeOptionsHTML(cur);
+      });
+    }
+    let seedLegendAsked = false;
+    function loadSeedLegend() {
+      if (gs.legend || seedLegendAsked) return;
+      seedLegendAsked = true;
+      getJSON("/api/v1/entity-graph/legend").then(function (out) {
+        if (!gs.legend && out && Array.isArray(out.nodes)) {
+          gs.legend = out;
+          paintSeedTypes();
+        }
+      }).catch(function () { seedLegendAsked = false; });
     }
     function readSeeds() {
       const out = [];
@@ -2998,6 +3858,26 @@
       return out;
     }
     paintSeeds({ type: "phone", id: "" });
+    loadSeedLegend();   // 类型下拉的可选项来自本空间领域包（⛔ 等第一次跑完才有）
+
+    /* 高级选项的开关：按钮在输入框右侧，面板在下方展开（`hidden` 控制）。 */
+    function setAdvOpen(open) {
+      const panel = q("#gpAdv");
+      const btn = q("#gpAdvBtn");
+      if (!panel) return;
+      panel.hidden = !open;
+      if (btn) {
+        btn.classList.toggle("on", !!open);
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+        const car = btn.querySelector(".gp-caret");
+        if (car) car.textContent = open ? "▾" : "▸";
+      }
+    }
+    q("#gpAdvBtn").addEventListener("click", () => {
+      const panel = q("#gpAdv");
+      setAdvOpen(!!(panel && panel.hidden));
+      loadSeedLegend();
+    });
 
     q("#gpAddSeed").addEventListener("click", () => {
       const box = q("#gpSeeds");
@@ -3026,15 +3906,21 @@
       } catch (e) { /* 取不到 token 就用兜底 */ }
       return "white";
     }
+    /* 图上时间高亮 = **这次运行提问时选的范围**（`query_started` 回显）。
+       只把区间完全落在窗外的边变暗（共享规格里 opacity 0.08），⛔ 不删点、⛔ 不重查。
+       一端没选 ⇒ 用日期可表示的极值补齐，共享规格只认两个有限数。 */
     function timeWindow() {
-      if (!gs.timeMode) return null;
-      const lo = String((q("#gpLo") || {}).value || "");
-      const hi = String((q("#gpHi") || {}).value || "");
-      if (!lo || !hi) return null;
-      const a = Date.parse(lo + "T00:00:00");
-      const b = Date.parse(hi + "T23:59:59");
-      if (!Number.isFinite(a) || !Number.isFinite(b) || a > b) return null;
-      return { lo: a, hi: b };
+      const lo = String(gs.timeFrom || "").trim();
+      const hi = String(gs.timeTo || "").trim();
+      if (!lo && !hi) return null;
+      const a = lo ? Date.parse(lo + "T00:00:00") : NaN;
+      const b = hi ? Date.parse(hi + "T23:59:59.999") : NaN;
+      const minMs = -8640000000000000;
+      const maxMs = 8640000000000000;
+      const loMs = Number.isFinite(a) ? a : minMs;
+      const hiMs = Number.isFinite(b) ? b : maxMs;
+      if (loMs > hiMs) return null;
+      return { lo: loMs, hi: hiMs };
     }
     function graphSig(g) {
       const nodes = (g && g.nodes) || [];
@@ -3075,6 +3961,9 @@
         hitSteps: gs.hitSteps,
         showIsolated: q("#gpIsolated") ? q("#gpIsolated").classList.contains("on") : false,
         renderAll: q("#gpAll") ? q("#gpAll").classList.contains("on") : false,
+        // 研判壳默认**每条边都写关系名**（用户看不到线名会以为图没连上）；
+        // 关掉才回到共享模块的老口径（小图 / 选中某步才写）。
+        showEdgeNames: q("#gpEdgeNames") ? q("#gpEdgeNames").classList.contains("on") : true,
         labelHits: gs.labelsHits,
         activeLabels: gs.activeLabels,
         clusters: gs.clusters,
@@ -3090,16 +3979,24 @@
       gpData = (built.option.series && built.option.series[0] && built.option.series[0].data) || [];
       const more = q("#gpMore");
       if (more) {
-        more.textContent = Number(built.drawnCount || 0) + " 点画在图上" +
+        let text = Number(built.drawnCount || 0) + " 点画在图上" +
           (Number(built.hiddenCount || 0) > 0
             ? "（另有 " + Number(built.hiddenCount) + " 点未画）" : "");
+        const titles = [];
+        // 图例长文块删掉后，唯一还要说的一句口径落在悬浮提示里。
+        const strong = ((gs.legend || {}).edges || []).some((e) => !!e.strength);
+        if (strong) titles.push("边宽只在同种关系内可比（跨关系不可比）");
+        // 时间范围在**提问时**选；这里只如实报「变暗了多少条」，
+        // ⛔ 不重查、不删点，计数也只覆盖已画出的边。
+        if (timeWindow() && built.timeStats) {
+          text += " · 窗外 " + Number(built.timeStats.outside) + " 条变暗";
+          titles.push("时间范围以提问时选的为准（" + (gs.timeFrom || "不限") + " ~ " +
+            (gs.timeTo || "不限") + "）；窗外只是变暗、不删点，无时间的边始终显示。"
+            + "只统计已画出的边。");
+        }
+        more.textContent = text;
+        more.title = titles.join("；");
       }
-      const tn = q("#gpTimeNote");
-      if (tn) tn.textContent = timeWindow() && built.timeStats
-        ? "窗内 " + built.timeStats.inside + " · 跨窗 " + built.timeStats.crossing +
-          " · 窗外 " + built.timeStats.outside + "（变暗）· 无时间 " +
-          built.timeStats.untimed + "（始终显示）— 只统计已画出的边"
-        : (gs.timeMode ? "起止日期不完整 ⇒ 暂不筛" : "");
       const sig = graphSig(gs.graph);
       const same = sig === gs.sig && !!gpChart;
       gs.sig = sig;
@@ -3184,23 +4081,45 @@
     }
 
     /* ── 步骤栏 ──────────────────────────────────────────────── */
+    function negOf(sid) {
+      return (gs.negatives || []).find((n) => n && Number(n.step_id) === Number(sid));
+    }
+    function stateClass(st) {
+      if (st === "ok" || st === "truncated") return " ok";
+      if (st === "denied" || st === "failed") return " bad";
+      return "";
+    }
     function paintSteps() {
       const box = q("#gpStepList");
       if (!box) return;
       if (!gs.order.length) {
-        box.innerHTML = '<p class="src-note">运行后逐帧出现。</p>';
+        box.innerHTML = '<p class="src-note">运行后逐帧出现；每一步带它的目的与结果。</p>';
         return;
       }
       box.innerHTML = gs.order.map((sid) => {
         const r = gs.rows[sid] || {};
         const on = gs.hitSteps.indexOf(Number(sid)) >= 0 || Number(gs.selected) === Number(sid);
         const st = GP_STATE_TEXT[r.state] || r.state || "—";
+        const flags = [];
+        if (negOf(sid)) flags.push('<span class="gp-flag warn" title="带意图但查回 0 行">已查无</span>');
+        if (r.state === "denied") flags.push('<span class="gp-flag bad">被拦</span>');
+        if (r.state === "failed") flags.push('<span class="gp-flag bad">失败</span>');
+        if (r.state === "truncated") flags.push('<span class="gp-flag warn">截断</span>');
+        const meta = [];
+        if (r.state !== "denied" && r.row_count !== undefined) {
+          meta.push(Number(r.row_count || 0) + " 行");
+        }
+        if (r.elapsed_ms !== undefined) meta.push(Number(r.elapsed_ms || 0) + " ms");
+        const purpose = String(r.purpose || "").trim();
         return '<div class="gp-step-row' + (on ? " on" : "") + '" data-step="' + Number(sid) + '">' +
-          '<span class="n">第 ' + Number(sid) + " 步</span>" +
-          "<span>" + esc(st) + "</span>" +
-          '<span class="m">' +
-            (Number(r.row_count || 0) ? Number(r.row_count) + " 行 · " : "") +
-            Number(r.elapsed_ms || 0) + " ms</span></div>";
+          '<div class="gp-step-top"><span class="n">第 ' + Number(sid) + " 步</span>" +
+            '<span class="st' + stateClass(r.state) + '">' + esc(st) + "</span>" +
+            flags.join("") +
+            (meta.length ? '<span class="m">' + esc(meta.join(" · ")) + "</span>" : "") +
+          "</div>" +
+          (purpose ? '<div class="gp-step-p" title="' + esc(purpose) + '">' +
+            esc(purpose) + "</div>" : "") +
+          "</div>";
       }).join("");
       const tag = q("#gpStepTag");
       if (tag) {
@@ -3209,34 +4128,147 @@
         tag.textContent = used + " 步" + (dropped ? " +" + dropped + " 步未跑" : "");
       }
     }
+    /* 结果行最多只带前 20 行（后端 `_MAX_DRAWER_ROWS`）—— 表头按 `columns`，
+       没给 columns 时退回第一行的键；行数超出要**写明只显示了前几行**。 */
+    function resultTable(r) {
+      const rows = Array.isArray(r.rows) ? r.rows : [];
+      if (!rows.length) return "";
+      const cols = (Array.isArray(r.columns) && r.columns.length)
+        ? r.columns.slice() : Object.keys(rows[0] || {});
+      if (!cols.length) return "";
+      const head = "<tr>" + cols.map((c) => "<th>" + esc(c) + "</th>").join("") + "</tr>";
+      const body = rows.slice(0, 20).map((row) =>
+        "<tr>" + cols.map((c) => {
+          const v = row[c];
+          return "<td>" + esc(v === undefined || v === null ? "" : v) + "</td>";
+        }).join("") + "</tr>").join("");
+      const total = Number(r.row_count || rows.length);
+      const more = total > rows.length
+        ? '<p class="gp-kv">只显示前 ' + rows.length + " 行（这一步共 " + total + " 行）。</p>" : "";
+      return '<div class="gp-tablewrap"><table class="gp-table"><thead>' + head +
+        "</thead><tbody>" + body + "</tbody></table></div>" + more;
+    }
+    function noRowsText(r) {
+      if (r.state === "denied") return "被拒绝，没有执行，所以没有结果行。";
+      if (r.state === "failed") return "执行失败，没有结果行。";
+      if (r.state === "queued" || r.state === "running") return "这一步还没跑完。";
+      if (r.state === "empty") return "查询成功但返回 0 行 —— 这是「没有数据」，不是失败。";
+      if (r.state === "ok" || r.state === "truncated") return "（这一步没有结果行）";
+      return "";
+    }
     function paintDetail() {
       const box = q("#gpStepDetail");
       if (!box) return;
       const r = gs.rows[gs.selected];
       if (!r) {
-        box.innerHTML = '<p class="src-note">点一步看它的 SQL 与计数。</p>';
+        box.innerHTML = '<p class="src-note">点一步看详情：意图、拦截原因、SQL 与参数、结果行。</p>';
         return;
       }
       const st = GP_STATE_TEXT[r.state] || r.state || "—";
+      const neg = negOf(r.step_id);
       const parts = [];
-      parts.push("<p><b>第 " + Number(r.step_id) + " 步</b> · " + esc(st) +
-        " · " + Number(r.row_count || 0) + " 行 · " + Number(r.elapsed_ms || 0) + " ms" +
-        (r.llm_ms ? " · 模型 " + Number(r.llm_ms) + " ms" : "") + "</p>");
+      parts.push('<div class="gp-detail-h">第 ' + Number(r.step_id) + " 步 · " + esc(st) + "</div>");
+      const meta = [];
+      if (r.state !== "denied" && r.row_count !== undefined) meta.push(Number(r.row_count || 0) + " 行");
+      if (r.elapsed_ms !== undefined) meta.push("耗时 " + Number(r.elapsed_ms || 0) + " ms");
+      if (r.llm_ms) meta.push("模型 " + Number(r.llm_ms) + " ms");
+      if (r.advances_depth === true) meta.push("推进一跳");
+      if (r.advances_depth === false) meta.push("回连（不推进）");
+      if (meta.length) parts.push('<div class="gp-kv">' + esc(meta.join(" · ")) + "</div>");
       if (r.purpose) parts.push("<p>" + esc(r.purpose) + "</p>");
+      if (neg && neg.intent) {
+        parts.push('<p class="gp-intent"><b>意图：</b>' + esc(neg.intent) +
+          " —— 这一步查回了 0 行（「查过没有」≠「没查」）。</p>");
+      }
       if (r.verdict && (r.verdict.message || r.verdict.code)) {
-        parts.push('<p class="gp-note bad">被拦：' + esc(r.verdict.message || r.verdict.code) + "</p>");
+        parts.push('<p class="gp-note bad">被拦' +
+          (r.verdict.gate ? "（闸门：" + esc(r.verdict.gate) + "）" : "") + "：" +
+          esc(r.verdict.message || r.verdict.code) + "</p>");
+      }
+      if (r.hints && r.hints.length) {
+        parts.push('<ul class="gp-hints">' +
+          r.hints.map((h) => "<li>" + esc(h) + "</li>").join("") + "</ul>");
       }
       if (r.cause) {
-        parts.push('<p class="gp-note bad">失败归因：' +
-          esc(GP_CAUSE_TEXT[r.cause] || r.cause) + "</p>");
+        parts.push('<p class="gp-note bad">失败归因：' + esc(GP_CAUSE_TEXT[r.cause] || r.cause) +
+          (r.cause_detail ? " —— " + esc(r.cause_detail) : "") + "</p>");
       }
       if (r.truncated) parts.push('<p class="gp-note">结果被截断，只返回了前一部分行。</p>');
+      if (Number(r.trimmed_count || 0)) {
+        parts.push('<p class="gp-note">另有 ' + Number(r.trimmed_count) +
+          " 列被列级权限裁掉（列名本身不下发）。</p>");
+      }
+      const nr = noRowsText(r);
+      if (nr) parts.push('<p class="gp-kv">' + esc(nr) + "</p>");
       if (r.sql) parts.push('<pre class="gp-pre">' + esc(r.sql) + "</pre>");
+      const params = r.params && Object.keys(r.params).length
+        ? JSON.stringify(r.params, null, 2) : "";
+      if (params) {
+        parts.push('<p class="gp-kv">参数：</p><pre class="gp-pre">' + esc(params) + "</pre>");
+      }
+      parts.push(resultTable(r));
       box.innerHTML = parts.join("");
     }
 
+    /* 详情卡：点步骤才出现（与调度原来的三栏一致）。卡是**右栏新增一列**，
+       关掉就收回 ⇒ 图谱页按视口定高，不产生页面下滑条。 */
+    function gpFit() { if (gpChart) gpChart.resize(); }
+    function hideDetail() {
+      const card = q("#gpDetailCard");
+      if (card) card.hidden = true;
+      const work = q("#gpWork");
+      if (work) work.classList.remove("has-detail");
+    }
+    function openDetail(sid) {
+      gs.selected = sid;
+      gs.hitSteps = [sid];
+      const card = q("#gpDetailCard");
+      if (card) card.hidden = false;
+      const work = q("#gpWork");
+      if (work) work.classList.add("has-detail");
+      paintSteps();
+      paintDetail();
+      redraw();
+      requestAnimationFrame(gpFit);
+    }
+    function closeDetail() {
+      hideDetail();
+      gs.selected = 0;
+      gs.hitSteps = [];
+      paintSteps();
+      paintDetail();
+      redraw();
+      requestAnimationFrame(gpFit);
+    }
+
     /* ── 结论 / 负证据 ───────────────────────────────────────── */
+    /* 导出按钮挂「实体关系图」卡头右侧（用户 2026-11-29：「运行完了之后…放在这边…
+       研判结论里面就不要出现了」）。🔴 只有 `done` 才画 —— 跑之前没有半份包可导。
+       `data-sig` 防重画：概括后到时 `paintConcl` 会再调一次，若此时正在导出，
+       重画会把禁用态与「导出中」提示一起抹掉（静默回到可点状态）。 */
+    function paintHdActs() {
+      const box = q("#gpHdActs");
+      if (!box) return;
+      const d = gs.done;
+      if (!d) {
+        box.innerHTML = "";
+        box.removeAttribute("data-sig");
+        return;
+      }
+      const brief = d.brief && String(d.brief).trim();
+      const sig = brief ? "b" : "n";
+      if (box.getAttribute("data-sig") === sig && box.innerHTML) return;
+      box.setAttribute("data-sig", sig);
+      box.innerHTML = (brief
+        ? '<button type="button" class="btn sm" data-gp="brief"' +
+          ' title="下载这次运行的取证摘要（Markdown）">下载取证摘要（.md）</button>'
+        : '<span class="gp-note" title="这次运行的 brief 为空">无取证摘要</span>') +
+        '<button type="button" class="btn sm" data-gp="zip"' +
+        ' title="把这次运行的证据打成一个 zip">导出证据包（zip）</button>' +
+        '<span class="gp-out-note" id="gpOutNote"></span>';
+    }
     function paintConcl() {
+      paintHdActs();
       const box = q("#gpConcl");
       if (!box) return;
       const d = gs.done;
@@ -3244,42 +4276,71 @@
       const term = d.termination || {};
       const stats = d.stats || {};
       const parts = [];
+
+      /* 简要概括（模型写，100~150 字）：先读一段人话，再看下面逐条明细。
+         三态分开说 —— 生成中 / 失败 / 不可用，⛔ 失败时静默退回「像没这个功能」。 */
+      if (gs.narrState === "loading") {
+        parts.push('<p class="gp-narr gp-narr-wait">正在生成简要概括…</p>');
+      } else if (gs.narr) {
+        parts.push('<p class="gp-narr">' + esc(gs.narr) + "</p>");
+      } else if (gs.narrState === "failed") {
+        parts.push('<p class="gp-note">简要概括没有生成（' +
+          esc(gs.narrErr || "模型调用失败") + "），下面的数字与步骤不受影响。</p>");
+      } else if (gs.narrState === "unavailable") {
+        parts.push('<p class="gp-note">简要概括不可用（本次运行没有写入运行台账）。</p>');
+      }
+
+      /* 先给一句人话总结（用户要求「除了附件外先总结一下」）：
+         跑了几步、图上拿到多少、用时多久，然后把「查过但没有 / 被拦 / 失败 / 截断」摊开。
+         ⛔ 不要只堆 stats 字段 —— 那些数字不带解释，读的人不知道意味着什么。 */
+      const counts = { empty: 0, denied: 0, failed: 0, truncated: 0 };
+      gs.order.forEach((sid) => {
+        const st = (gs.rows[sid] || {}).state;
+        if (counts[st] !== undefined) counts[st] += 1;
+      });
+      const negs = (gs.negatives || []).length;
+      const used = gs.order.length || Number(stats.steps_used || 0);
+      const custom = Number(stats.custom_edges || 0);
+      parts.push("<p><b>共 " + used + " 步</b>，图上得到 <b>" + Number(stats.nodes || 0) +
+        "</b> 个实体、<b>" + Number(stats.edges || 0) + "</b> 条关系" +
+        (custom ? "（其中 " + custom + " 条是模型自选的）" : "") +
+        "，用时 " + esc(fmtRunMs(stats.elapsed_ms)) + "。</p>");
+      const aside = [];
+      if (negs) aside.push(negs + " 步查过但没有数据");
+      if (counts.denied) aside.push(counts.denied + " 步被策略拦截");
+      if (counts.failed) aside.push(counts.failed + " 步失败");
+      if (counts.truncated) aside.push(counts.truncated + " 步结果被截断");
+      if (aside.length) parts.push('<p class="gp-kv">其中：' + esc(aside.join(" · ")) + "。</p>");
+      /* 负证据明细就放在这里（用户：「如果真没有，在『这次运行』不也可以展示吗」）：
+         这不再是单独一张卡，但「查了、没有」这件事仍然逐条可见、可点开详情。 */
+      if (negs) {
+        parts.push('<p class="gp-kv">查过但没有数据的步骤（这些步骤<b>查了</b>、但确实<b>没有数据</b> ——' +
+          "「查过没有」不等于「没查」。点一条打开那一步的详情）：</p>");
+        parts.push((gs.negatives || []).map((n) => {
+          const sid = Number(n.step_id || 0);
+          const label = (sid ? "#" + sid + " " : "") +
+            esc(n.intent || n.purpose || n.question || "（没写意图）") +
+            (n.row_count !== undefined ? ' <span class="gp-note" style="margin:0">（' +
+              Number(n.row_count) + " 行）</span>" : "");
+          return sid
+            ? '<div class="gp-neg-item" data-negstep="' + sid +
+              '" title="打开第 ' + sid + ' 步的详情">· ' + label + "</div>"
+            : "<p>· " + label + "</p>";
+        }).join(""));
+      }
       parts.push("<p><b>终止：</b>" + esc(term.message || term.reason || "—") + "</p>");
-      parts.push("<p>节点 " + Number(stats.nodes || 0) + " · 边 " + Number(stats.edges || 0) +
-        " · 自选边 " + Number(stats.custom_edges || 0) + "<br>用掉 " +
-        Number(stats.steps_used || 0) + " 步 · " + Number(stats.elapsed_ms || 0) + " ms" +
-        (stats.prompt_version ? " · 提示词 " + esc(stats.prompt_version) : "") + "</p>");
       if (Number(stats.unresolved || 0)) {
         parts.push('<p class="gp-note">还有 ' + Number(stats.unresolved) +
           " 条边两端没同时出现（悬挂），⛔ 它们不在图上。</p>");
       }
-      if (d.summary) parts.push("<p>" + esc(d.summary) + "</p>");
-      if (d.brief && String(d.brief).trim()) {
-        parts.push('<button type="button" class="btn sm" data-gp="brief">下载取证摘要（.md）</button>');
-      } else {
-        parts.push('<p class="gp-note">这次没有取证摘要（brief 为空）。</p>');
+      if (d.summary) parts.push('<p class="gp-kv"><b>模型结论：</b>' + esc(d.summary) + "</p>");
+      if (stats.prompt_version) {
+        parts.push('<p class="gp-kv">提示词版本：' + esc(stats.prompt_version) + "</p>");
       }
+      /* ⛔ 附件按钮不在这里 —— 已搬到图卡头 `#gpHdActs`（`paintHdActs`），
+         结论栏只留文字：跑完一眼就能在图上找到导出入口，不用滚到下面找。 */
       box.innerHTML = parts.join("");
     }
-    function paintNegatives() {
-      const box = q("#gpNeg");
-      if (!box) return;
-      const tag = q("#gpNegTag");
-      const items = gs.negatives || [];
-      if (tag) tag.textContent = items.length ? items.length + " 项" : "0 项";
-      if (!items.length) {
-        box.innerHTML = '<p class="src-note">这次没有被查过且确认为空的步。</p>';
-        return;
-      }
-      box.innerHTML = items.map((n) => {
-        const sid = Number(n.step_id || 0);
-        return '<p>· ' + (sid ? "#" + sid + " " : "") +
-          esc(n.intent || n.purpose || n.question || "（没写意图）") +
-          (n.row_count !== undefined ? ' <span class="gp-note" style="margin:0">（' +
-            Number(n.row_count) + " 行）</span>" : "") + "</p>";
-      }).join("");
-    }
-
     /* ── 图例 / 标签 / 串并 芯片 ─────────────────────────────── */
     function paintChips() {
       const box = q("#gpChips");
@@ -3317,18 +4378,9 @@
       }
       box.innerHTML = chips.join("");
     }
-    function paintLegendText() {
-      const box = q("#gpLegend");
-      if (!box) return;
-      const lg = gs.legend;
-      if (!lg) { box.textContent = ""; return; }
-      const nodes = (lg.nodes || []).map((n) => esc(n.label || n.key));
-      const edges = (lg.edges || []).map((e) => esc(e.label || e.key));
-      const strong = (lg.edges || []).some((e) => !!e.strength);
-      box.innerHTML = (nodes.length ? "实体：" + nodes.join(" / ") : "") +
-        (edges.length ? "<br>关系：" + edges.join(" / ") : "") +
-        (strong ? "<br>边宽只在同种关系内可比（跨关系不可比）。" : "");
-    }
+    /* 图例长文块已删（2026-11-29 用户：「为啥下方又这么一大段乱七八糟的…是不是可以删掉」）：
+       它列的是**领域包全量**实体/关系（多数没出现在本次图里），既占高度又不回答「这张图里有什么」。
+       只留图宽口径那句，作为 `#gpMore` 的 `title`（见 draw）。 */
 
     /* ── 实体归一 ────────────────────────────────────────────── */
     function nodeLabel(id) {
@@ -3445,13 +4497,40 @@
 
     /* ── 本次串并候选（簇随运行现算，判断落库） ───────────────── */
     const CLU_TEXT = { confirmed: "已确认并案", excluded: "已排除" };
+    /** S5 相似组（`done.similarity.clusters`；没跑 / 没聚出 ⇒ `[]`）。 */
+    function simClusters() {
+      const sim = gs.similarity;
+      return sim && sim.evaluated !== false && Array.isArray(sim.clusters)
+        ? sim.clusters : [];
+    }
+    /** 按簇 id 找成员案件 id：实体簇取 `cases`（`case:100` ⇒ `"100"`），
+     *  相似组取 `members[].case_id`。找不到 ⇒ `undefined`（POST 时**不**带 members，
+     *  服务端保留旧值；⛔ 发 `[]` 会把之前记下的成员抹掉）。 */
+    function clusterMembers(cid) {
+      const c = (gs.clusters || []).find((x) => x.id === cid);
+      if (c) {
+        return (c.cases || []).map((x) => String(x).replace(/^[A-Za-z_]+:/, ""))
+          .filter(Boolean);
+      }
+      const s = simClusters().find((x) => x.id === cid);
+      if (s) {
+        return (s.members || [])
+          .map((m) => (m && m.case_id !== undefined && m.case_id !== null
+            ? String(m.case_id) : ""))
+          .filter(Boolean);
+      }
+      return undefined;
+    }
     async function loadClusterDecisions() {
-      const ids = (gs.clusters || []).map((c) => c.id).filter(Boolean);
+      // 实体簇与 S5 相似组共用同一个决策端点（id 形状相同：`cluster:<8hex>`）。
+      const ids = Array.from(new Set(
+        (gs.clusters || []).map((c) => c.id).filter(Boolean)
+          .concat(simClusters().map((c) => c.id).filter(Boolean))));
       gs.clusterDecOk = true;
       gs.clusterErr = "";
       if (!ids.length) {
         gs.clusterDecisions = {};
-        paintClusters();
+        paintClusterBlocks();
         return;
       }
       try {
@@ -3469,7 +4548,7 @@
         gs.clusterErr = "读取处置记录失败（" + ((e && e.message) || e) +
           "）—— ⛔ 不把未知画成「待确认」。";
       }
-      paintClusters();
+      paintClusterBlocks();
     }
     function paintClusters() {
       const box = q("#gpClusters");
@@ -3527,17 +4606,481 @@
         ? '<p class="gp-note">另有 ' + gs.clustersTruncated + " 组未下发（单次上限）。</p>" : "";
       box.innerHTML = head + list + trunc;
     }
+
+    /* ── 🆕 S8b 参考案例（案例知识检索）─────────────────────────
+       三态分开画：`degraded`（没查成）≠ `done` 且 0 条（查了，没有）。
+       ⛔ 关闭态不出现块（服务端 404 ⇒ `hidden`），不是「0 条」。
+       🔴 请求体只有关键词：`kb_id` 由服务端固定（传了也不认）。 */
+    const KB_SRC = {
+      cluster: "已确认串并案", case: "已破案件", doc: "判决书", manual: "人工撰写",
+    };
+    const KB_DIM = {
+      script: "话术", channel: "渠道", tool: "工具", pressure: "施压",
+      escape: "脱身", target: "目标", rhythm: "节奏",
+    };
+    async function setupKnowledge() {
+      const card = q("#gpKnowCard");
+      if (!card) return;
+      const probe = await fetchSafe("/api/v1/entity-graph/knowledge/entries?limit=1");
+      if (!probe.ok) {
+        if (/HTTP\s*404/.test(String(probe.error || ""))) {
+          card.hidden = true;   // 🔴 关闭态：整块不出现（⛔ 画成空壳 / 0 条）
+          return;
+        }
+        card.hidden = false;
+        gs.knowledge.state = "error";
+        gs.knowledge.err = probe.error || "HTTP 错误";
+        paintKnowledge();
+        return;
+      }
+      card.hidden = false;
+      const go = q("#gpKnowGo");
+      const inp = q("#gpKnowQ");
+      const run = () => searchKnowledge((inp && inp.value) || "");
+      if (go) go.addEventListener("click", run);
+      if (inp) inp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); run(); }
+      });
+      wireKnowledgeReview();
+      loadKnowledgeEntries();
+      paintKnowledge();
+    }
+    async function searchKnowledge(text) {
+      const k = gs.knowledge;
+      k.query = String(text || "").trim();
+      if (!k.query) { k.state = "idle"; k.err = ""; paintKnowledge(); return; }
+      k.state = "loading"; k.err = ""; k.degraded = null;
+      paintKnowledge();
+      /* 🔴 只发关键词；`kb_id` 不在请求体里 —— scope 由服务端固定。 */
+      const r = await postSafe("/api/v1/entity-graph/knowledge/search",
+        { query: k.query, top_k: 5 });
+      if (gs.knowledge !== k) return;   // 页面已重建（离开/重进）
+      if (!r.ok) {
+        if (r.status === 404) {
+          const card = q("#gpKnowCard");
+          if (card) card.hidden = true;
+          return;
+        }
+        k.state = "error";
+        k.err = r.error || ("HTTP " + r.status);
+        paintKnowledge();
+        return;
+      }
+      const d = r.data || {};
+      if (d.ok === false) {
+        k.state = "degraded";
+        k.degraded = d.degraded || {};
+        k.items = [];
+      } else {
+        k.state = "done";
+        k.degraded = null;
+        k.items = Array.isArray(d.items) ? d.items : [];
+      }
+      paintKnowledge();
+    }
+    function paintKnowledge() {
+      const out = q("#gpKnowOut");
+      if (!out) return;
+      const k = gs.knowledge || {};
+      const tag = q("#gpKnowTag");
+      const setTag = (t) => { if (tag) tag.textContent = t; };
+      if (k.state === "loading") {
+        setTag("检索中");
+        out.innerHTML = '<p class="gp-note">检索中…</p>';
+        return;
+      }
+      if (k.state === "error") {
+        setTag("检索失败");
+        out.innerHTML = '<p class="gp-note bad">' + esc(k.err || "检索失败") + "</p>" +
+          '<p class="src-note">这是<b>没查成</b>，不是「没有参考案例」。</p>';
+        return;
+      }
+      if (k.state === "degraded") {
+        const dg = k.degraded || {};
+        setTag("不可用");
+        out.innerHTML = '<p class="gp-note warn">' +
+          esc(dg.message || dg.reason || "检索不可用") + "</p>" +
+          '<p class="src-note">原因码：' + esc(dg.reason || "—") + "</p>";
+        return;
+      }
+      if (k.state !== "done") {
+        setTag("—");
+        out.innerHTML = '<p class="src-note">只查已审核入库的案例；草稿与已撤下的不出现。' +
+          "检索结果只作参考，⛔ 不参与并案判断。</p>";
+        return;
+      }
+      setTag(k.items.length ? k.items.length + " 条" : "0 条");
+      if (!k.items.length) {
+        out.innerHTML = '<p class="src-note">没有匹配的已入库案例 —— ' +
+          "0 条是一个结果，不是失败。</p>";
+        return;
+      }
+      out.innerHTML = k.items.map((it) => {
+        const tags = Object.keys(it.tags || {}).map((x) =>
+          "<span>" + esc(KB_DIM[x] || x) + " <b>" + esc(it.tags[x]) + "</b></span>").join("");
+        return '<div class="gp-sim"><div class="h"><b>' +
+          esc(it.title || "（无标题）") + "</b>" +
+          '<span class="n">' + Number(it.score || 0).toFixed(2) + "</span></div>" +
+          '<div class="mem">' + esc(KB_SRC[it.source_kind] || it.source_kind || "来源") +
+            " · " + Number(it.source_case_count || 0) + " 起</div>" +
+          '<div class="mem">' + esc(it.snippet || "") + "</div>" +
+          (tags ? '<div class="ev">' + tags + "</div>" : "") +
+          "</div>";
+      }).join("");
+    }
+
+    /* ── 🆕 S8b 审核/入库（把 S8a 端点接到屏上）─────────────────────
+       🔴 列表只列 draft / active：服务端保留 retired 做审计，但屏上**不该**再出现
+       已失效条目（⛔ 当成还能操作的条目）。
+       🔴 「丢弃草稿」**不能用 `delSafe`** —— 它把 404 当成功，条目不存在时也会
+       显示「已丢弃」；这里必须走严格 DELETE。 */
+    async function deleteKnowledgeEntry(url) {
+      try {
+        const r = await fetch(url, { method: "DELETE", credentials: "same-origin" });
+        let d = null;
+        try { d = await r.json(); } catch (_e) { d = null; }
+        if (!r.ok) {
+          const raw = d && d.detail;
+          return { ok: false, status: r.status,
+            error: typeof raw === "string" && raw ? raw : "HTTP " + r.status };
+        }
+        return { ok: true, status: r.status, data: d };
+      } catch (e) {
+        return { ok: false, status: 0, error: (e && e.message) || "网络错误" };
+      }
+    }
+    async function loadKnowledgeEntries() {
+      const k = gs.knowledge;
+      if (!k) return;
+      k.listState = "loading"; k.listErr = ""; k.listMsg = "";
+      paintKnowledgeReviews();
+      const r = await fetchSafe("/api/v1/entity-graph/knowledge/entries?limit=100");
+      if (gs.knowledge !== k) return;   // 页面已重建
+      if (!r.ok) {
+        if (/HTTP\s*404/.test(String(r.error || ""))) {
+          const card = q("#gpKnowCard");
+          if (card) card.hidden = true;   // 关闭态：整块消失，⛔ 画成 0 条
+          return;
+        }
+        k.listState = "error";
+        k.listErr = r.error || "读取案例库失败";
+        paintKnowledgeReviews();
+        return;
+      }
+      const items = (r.data && Array.isArray(r.data.items)) ? r.data.items : [];
+      /* 🔴 失效条目服务端还留着（审计），但屏上不列 —— 它们已经不能操作。 */
+      k.entries = items.filter((x) => x && x.status !== "retired");
+      k.listState = "done";
+      paintKnowledgeReviews();
+    }
+    function paintKnowledgeReviews() {
+      const box = q("#gpKnowList");
+      if (!box) return;
+      const k = gs.knowledge || {};
+      const tag = q("#gpKnowListTag");
+      const msg = q("#gpKnowListMsg");
+      const list = Array.isArray(k.entries) ? k.entries : [];
+      const drafts = list.filter((x) => x.status === "draft");
+      const actives = list.filter((x) => x.status === "active");
+      if (tag) tag.textContent = "案例库：待审核 " + drafts.length + " · 已入库 " + actives.length;
+      if (msg) {
+        msg.innerHTML = k.listErr
+          ? '<p class="gp-note bad">' + esc(k.listErr) + "</p>"
+          : (k.listMsg ? '<p class="gp-note">' + esc(k.listMsg) + "</p>" : "");
+      }
+      if (k.listState === "loading" && !list.length) {
+        box.innerHTML = '<p class="gp-note">读取中…</p>';
+        return;
+      }
+      if (k.listState === "error" && !list.length) {
+        box.innerHTML = '<p class="src-note">列表没读成 —— ⛔ 不要当成「没有草稿」。</p>';
+        return;
+      }
+      if (!list.length) {
+        box.innerHTML = '<p class="src-note">还没有案例知识条目。确认并案后会自动生成' +
+          "待审核草稿。</p>";
+        return;
+      }
+      const dis = k.busy ? " disabled" : "";
+      box.innerHTML = list.map((it) => {
+        const src = KB_SRC[it.source_kind] || it.source_kind || "来源";
+        const n = Number(it.case_count || 0) + " 起";
+        const head = '<div class="h"><b>' + esc(it.title || "（无标题）") + "</b>" +
+          '<span class="n">' + n + "</span></div>";
+        const kid = esc(String(it.id || ""));
+        if (it.status === "draft") {
+          return '<div class="gp-krow draft">' + head +
+            '<div class="mem">' + esc(src) + ' · <span class="gp-kstatus">待审核</span>' +
+              " · 审核入库后才会被检索到</div>" +
+            '<div class="acts">' +
+              '<button type="button" class="btn sm" data-kact="approve" data-kid="' + kid + '"' + dis + ">审核入库</button>" +
+              '<button type="button" class="btn sm" data-kact="edit" data-kid="' + kid + '"' + dis + ">编辑</button>" +
+              '<button type="button" class="btn sm" data-kact="discard" data-kid="' + kid + '"' + dis + ">丢弃草稿</button>" +
+            "</div></div>";
+        }
+        const missing = it.doc_missing === true;
+        return '<div class="gp-krow">' + head +
+          '<div class="mem">' + esc(src) + ' · <span class="gp-kstatus ' +
+            (missing ? "missing" : "active") + '">' +
+            (missing ? "文档缺失" : "已入库") + "</span>" +
+            (missing
+              ? " · ⚠️ 状态是已入库但 KB 文档不在，检索不到"
+              : " · 可以被检索到") +
+          "</div>" +
+          '<div class="acts">' +
+            '<button type="button" class="btn sm" data-kact="retire" data-kid="' + kid + '"' + dis + ">失效</button>" +
+          "</div></div>";
+      }).join("");
+    }
+    function openKnowEdit(id) {
+      const k = gs.knowledge || {};
+      const it = (k.entries || []).find((x) => x.id === id);
+      if (!it) return;
+      k.editId = id;
+      const t = q("#gpKnowTitle");
+      const s = q("#gpKnowSummary");
+      const p = q("#gpKnowPlaybook");
+      if (t) t.value = it.title || "";
+      if (s) s.value = it.summary || "";
+      if (p) p.value = it.playbook || "";
+      const form = q("#gpKnowEdit");
+      if (form) {
+        form.hidden = false;
+        if (form.scrollIntoView) form.scrollIntoView({ block: "nearest" });
+      }
+      if (t) t.focus();
+    }
+    function closeKnowEdit() {
+      const k = gs.knowledge;
+      if (k) k.editId = "";
+      const form = q("#gpKnowEdit");
+      if (form) form.hidden = true;
+    }
+    async function saveKnowEdit() {
+      const k = gs.knowledge;
+      if (!k || !k.editId || k.busy) return;
+      const id = k.editId;
+      const val = (sel) => { const el = q(sel); return el ? String(el.value || "") : ""; };
+      const body = {
+        title: val("#gpKnowTitle"), summary: val("#gpKnowSummary"),
+        playbook: val("#gpKnowPlaybook"),
+      };
+      k.busy = true; k.listErr = ""; k.listMsg = "";
+      paintKnowledgeReviews();
+      const r = await putSafe(
+        "/api/v1/entity-graph/knowledge/entries/" + encodeURIComponent(id), body);
+      if (gs.knowledge !== k) return;
+      k.busy = false;
+      if (!r.ok) {
+        k.listErr = r.status === 404
+          ? "条目不存在（可能已被处理）——刷新后再看"
+          : (r.error || "HTTP " + r.status);
+        paintKnowledgeReviews();
+        return;
+      }
+      closeKnowEdit();
+      await loadKnowledgeEntries();
+      k.listMsg = "已保存。";
+      paintKnowledgeReviews();
+    }
+    async function knowReviewAction(act, id) {
+      const k = gs.knowledge;
+      if (!k || !id || k.busy) return;
+      const base = "/api/v1/entity-graph/knowledge/entries/" + encodeURIComponent(id);
+      k.busy = true; k.listErr = ""; k.listMsg = "";
+      paintKnowledgeReviews();
+      let r;
+      if (act === "approve") r = await postSafe(base + "/approve", {});
+      else if (act === "retire") r = await postSafe(base + "/retire", {});
+      else if (act === "discard") r = await deleteKnowledgeEntry(base);
+      else { k.busy = false; return; }
+      if (gs.knowledge !== k) return;
+      k.busy = false;
+      if (!r.ok) {
+        k.listErr = r.status === 404
+          ? "条目不存在（可能已被处理）——刷新后再看"
+          : (r.error || "HTTP " + r.status);
+        paintKnowledgeReviews();
+        return;
+      }
+      await loadKnowledgeEntries();
+      k.listMsg = act === "approve"
+        ? "已入库：文档处理完成后即可被检索。"
+        : (act === "retire" ? "已失效：检索立刻查不到。" : "草稿已丢弃。");
+      paintKnowledgeReviews();
+    }
+    function wireKnowledgeReview() {
+      const reload = q("#gpKnowReload");
+      if (reload) reload.addEventListener("click", () => loadKnowledgeEntries());
+      const save = q("#gpKnowSave");
+      if (save) save.addEventListener("click", () => saveKnowEdit());
+      const cancel = q("#gpKnowCancel");
+      if (cancel) cancel.addEventListener("click", () => closeKnowEdit());
+      const wrap = q("#gpKnowledge");
+      if (!wrap) return;
+      wrap.addEventListener("click", async (e) => {
+        const btn = e.target && e.target.closest ? e.target.closest("[data-kact]") : null;
+        if (!btn || btn.disabled) return;
+        const act = btn.getAttribute("data-kact");
+        const id = btn.getAttribute("data-kid") || "";
+        if (act === "edit") { openKnowEdit(id); return; }
+        if (act === "cancel") { closeKnowEdit(); return; }
+        if (act === "approve" && !window.confirm(
+          "审核入库：摘要与处置要点会写进本空间的案例知识库，之后可被检索。继续？")) return;
+        if (act === "discard" && !window.confirm("丢弃这份草稿？丢弃后不会进知识库。")) return;
+        if (act === "retire" && !window.confirm(
+          "失效会删掉知识库里的这份文档（连带向量），检索立刻查不到。继续？")) return;
+        await knowReviewAction(act, id);
+      });
+    }
+
+    /* ── 🆕 S5 本次案件相似组（`done.similarity`） ─────────────────
+       🔴 三种空态分开画（与后端三态一一对应）：
+       - `gs.similarity === null` ⇒ **没跑**（开关关 / 服务端旧版本）；
+       - `evaluated === false` ⇒ 跑了但**没跑成**（降级原因原文照抄）；
+       - `evaluated === true` 且 `clusters: []` ⇒ 跑了，**0 组**（合法结论）。
+       ⛔ 三者都画成「没有相似案件」就是把未知说成已知。 */
+    const SIM_TEXT_MODE = {
+      embedding: "语义向量", bigram: "字面 bigram（嵌入未启用 / 失败）",
+    };
+    const SIM_DIM = { method: "手法", time: "时间", space: "地点", place: "地点",
+      text: "陈述", amount: "金额", target: "对象", actor: "团伙" };
+    /* 🆕 S3 隐性特征（默认关）：只有开关打开时后端才下发 `features_status` / `implicit`。
+       🔴 没并入**不是**「没有隐性特征」——抽成但没合并要写清原因码，⛔ 静默省略。 */
+    function implicitNote(sim) {
+      const st = sim.features_status;
+      if (!st) return "";
+      const im = sim.implicit || {};
+      const n = Number(im.extracted || 0);
+      if (st === "skipped_budget") {
+        return '<p class="gp-note warn">隐性特征本次<b>没有抽</b>：' +
+          esc(im.reason || "超出预算") + "</p>";
+      }
+      if (im.used) {
+        return '<p class="gp-sim-meta">隐性特征：已并入手法维度（' + n +
+          " 起 · 缓存命中 " + Number(im.cache_hits || 0) +
+          " · 模型调用 " + Number(im.llm_calls || 0) + "）</p>";
+      }
+      const why = st === "partial"
+        ? "有 " + Number(im.failed || 0) + " 起没抽成" : "抽取失败";
+      return '<p class="gp-note warn">隐性特征<b>未并入</b>（只用手法词表）：' +
+        why + " · 抽成 " + n + " 起" +
+        (im.reason ? " · 原因码 " + esc(im.reason) : "") + "</p>";
+    }
+    function paintSimilarity() {
+      const box = q("#gpSimilarity");
+      if (!box) return;
+      const tag = q("#gpSimTag");
+      const setTag = (t) => { if (tag) tag.textContent = t; };
+      if (!gs.done) {
+        setTag("—");
+        box.innerHTML = '<p class="src-note">跑一次之后，这里列出这次聚出的相似案件组。</p>';
+        return;
+      }
+      const sim = gs.similarity;
+      if (!sim) {
+        setTag("未开启");
+        box.innerHTML =
+          '<p class="src-note">本次运行<b>没有</b>案件相似度结果：功能开关默认关' +
+          "（平台配置「研判图谱：案件串并相似度开关」，或本空间配置覆盖）。" +
+          "⛔ 这不是「没有相似案件」，是<b>没算</b>。</p>";
+        return;
+      }
+      if (sim.evaluated === false) {
+        setTag("未跑成");
+        const dg = sim.degraded || {};
+        box.innerHTML =
+          '<p class="gp-note bad">本次未产出相似组：' +
+            esc(dg.message || dg.reason || "未知原因") + "</p>" +
+          '<p class="src-note">原因码：' + esc(dg.reason || "—") + "</p>";
+        return;
+      }
+      const list = simClusters();
+      setTag(list.length ? list.length + " 组" : "0 组");
+      const p = sim.params || {};
+      const src = sim.source || {};
+      const meta = [
+        "读入 " + Number(sim.case_count || 0) + " 起案件",
+        list.length + " 组",
+        "噪声 " + Number(sim.noise_count || 0) + " 起",
+        Number(sim.edge_count || 0) + " 条候选边",
+        src.window_days ? "近 " + Number(src.window_days) + " 天" : "",
+        "文本 " + (SIM_TEXT_MODE[sim.text_mode] || sim.text_mode || "—"),
+      ].filter(Boolean).join(" · ");
+      const tail = [];
+      if (p.eps !== undefined) tail.push("阈值 " + p.eps);
+      if (p.min_pts !== undefined) tail.push("邻域 " + p.min_pts);
+      if (p.max_space_km) tail.push("空间 " + p.max_space_km + " km");
+      const degrade = sim.degraded
+        ? '<p class="gp-note warn">' + esc(sim.degraded.message || sim.degraded.reason) + "</p>"
+        : "";
+      const head = '<p class="gp-sim-meta">' + esc(meta) + "</p>" +
+        (tail.length
+          ? '<p class="gp-sim-meta">服务端实参：' + esc(tail.join(" · ")) + "</p>" : "") +
+        degrade + implicitNote(sim);
+      if (!list.length) {
+        box.innerHTML = head + '<p class="src-note">这次没有案件达到相似阈值 —— ' +
+          "0 组是一个结果，不是失败。</p>";
+        return;
+      }
+      const errLine = !gs.clusterDecOk
+        ? '<p class="gp-note bad">处置读取失败（⛔ 不把未知画成「待确认」）</p>' : "";
+      box.innerHTML = head + errLine + list.map((c) => {
+        const it = gs.clusterDecisions[c.id];
+        const dec = it ? it.decision : "";
+        const open = gs.clusterOpen === c.id;
+        const dis = gs.clusterBusy === c.id ? " disabled" : "";
+        const ev = (c.evidence || []).map((e) =>
+          "<span>" + esc(SIM_DIM[e.key] || e.label || e.key) +
+          " <b>" + Number(e.weight || 0).toFixed(2) + "</b>×" +
+          // 缺数据（`score: null`）画「—」，⛔ 画 0.00（那是「不相似」不是「没录」）。
+          (e.score == null ? "—" : Number(e.score).toFixed(2)) + "</span>").join("");
+        const members = open
+          ? '<div class="mem">' + ((c.members || []).map((m) =>
+            '<span class="c">· 案件 ' + esc(String(m.case_id).replace(/^[A-Za-z_]+:/, "")) +
+            " · 与中心 " + Math.round(Number(m.edge_to_center || 0) * 100) + "%</span>")
+            .join("") || '<span class="c">成员明细缺失</span>') + "</div>"
+          : "";
+        return '<div class="gp-sim">' +
+          '<div class="h"><b>' + esc(c.label || c.id) + "</b> · " +
+            Number(c.size || 0) + " 起" +
+            '<span class="n">内聚 ' + Math.round(Number(c.cohesion || 0) * 100) + "%" +
+            " · 置信 " + Math.round(Number(c.confidence || 0) * 100) + "%</span></div>" +
+          (ev ? '<div class="ev">' + ev + "</div>" : "") +
+          (dec ? '<div class="mem">处置：' + esc(CLU_TEXT[dec] || dec) + "</div>" : "") +
+          '<div class="acts">' +
+            '<button type="button" class="btn sm" data-cact="confirmed" data-cid="' +
+              esc(c.id) + '"' + dis + ">确认并案</button>" +
+            '<button type="button" class="btn sm" data-cact="excluded" data-cid="' +
+              esc(c.id) + '"' + dis + ">排除</button>" +
+            (dec ? '<button type="button" class="btn sm" data-cact="clear" data-cid="' +
+              esc(c.id) + '"' + dis + ">转待核</button>" : "") +
+            '<button type="button" class="btn sm" data-cact="more" data-cid="' +
+              esc(c.id) + '">' + (open ? "收起成员" : "成员明细") + "</button>" +
+          "</div>" + members + "</div>";
+      }).join("");
+    }
+    /** 两块共用一个 `gs.clusterOpen` / `gs.clusterDecisions` ⇒ 任何处置/展开都一起重画。 */
+    function paintClusterBlocks() {
+      paintClusters();
+      paintSimilarity();
+    }
     async function setClusterDecision(cid, decision) {
       if (!cid || gs.clusterBusy) return;
       gs.clusterBusy = cid;
       gs.clusterErr = "";
-      paintClusters();
+      paintClusterBlocks();
       try {
+        // 🆕 S5：带上簇成员（案件 id）—— S6 离线回测靠它把决策还原成标注对。
+        // `clusterMembers` 找不到 ⇒ **不带**这个键（服务端保留旧值；⛔ 发 [] 会抹掉）。
+        const body = { cluster_id: cid, decision: decision, note: "" };
+        const mem = clusterMembers(cid);
+        if (mem && mem.length) body.members = mem;
         const r = await fetch("/api/v1/investigation/clusters/decision", {
           method: "POST",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ cluster_id: cid, decision: decision, note: "" }),
+          body: JSON.stringify(body),
         });
         let j = null;
         try { j = await r.json(); } catch (e) { /* 非 JSON */ }
@@ -3548,14 +5091,14 @@
         gs.clusterErr = "保存失败：" + ((e && e.message) || e);
       } finally {
         gs.clusterBusy = "";
-        paintClusters();
+        paintClusterBlocks();
       }
     }
     async function clearClusterDecision(cid) {
       if (!cid || gs.clusterBusy) return;
       gs.clusterBusy = cid;
       gs.clusterErr = "";
-      paintClusters();
+      paintClusterBlocks();
       try {
         const r = await fetch("/api/v1/investigation/clusters/decisions/" +
           encodeURIComponent(cid), { method: "DELETE", credentials: "same-origin" });
@@ -3574,7 +5117,7 @@
         gs.clusterErr = "转待核失败：" + ((e && e.message) || e);
       } finally {
         gs.clusterBusy = "";
-        paintClusters();
+        paintClusterBlocks();
       }
     }
 
@@ -3632,76 +5175,10 @@
           "结果图不落库：刷新后要重新跑一次才有数据。</p>";
     }
 
-    /* ── 历史运行 ────────────────────────────────────────────── */
+    /* ── 耗时格式 ────────────────────────────────────────────── */
     function fmtRunMs(ms) {
       const v = Number(ms) || 0;
       return v >= 10000 ? (v / 1000).toFixed(1) + " s" : v + " ms";
-    }
-    function fmtRunTime(iso) {
-      if (!iso) return "—";
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16).replace("T", " ");
-      const p = (n) => String(n).padStart(2, "0");
-      return p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " +
-        p(d.getHours()) + ":" + p(d.getMinutes());
-    }
-    function runStateText(r) {
-      if (r.primary_cause) return GP_CAUSE_TEXT[r.primary_cause] || r.primary_cause;
-      if (r.termination === "complete") return "完成";
-      return GP_STATE_TEXT[r.termination] || r.termination || "—";
-    }
-    async function loadRuns() {
-      const box = q("#gpRuns");
-      if (!box) return;
-      const tag = q("#gpRunTag");
-      try {
-        const r = await fetch("/api/v1/entity-graph/runs?limit=50", { credentials: "same-origin" });
-        if (!r.ok) {
-          box.innerHTML = '<p class="src-note">读取失败（HTTP ' + r.status + "）</p>";
-          if (tag) tag.textContent = "读取失败";
-          return;
-        }
-        const j = await r.json();
-        const items = Array.isArray(j.items) ? j.items : [];
-        if (tag) {
-          tag.textContent = (j.retention_days > 0 ? "保留 " + j.retention_days + " 天 · " : "") +
-            "共 " + (Number(j.total) || items.length) + " 条";
-        }
-        if (!items.length) {
-          box.innerHTML = '<p class="src-note">' +
-            (j.enabled === false ? "运行台账已关闭（平台配置）" : "还没有运行记录") + "</p>";
-          return;
-        }
-        box.innerHTML = items.map((r) => {
-          const open = !!gs.runsOpen[r.id];
-          const counts = [];
-          if (r.denied_steps) counts.push("策略拦截 " + r.denied_steps);
-          if (r.failed_steps) counts.push("失败 " + r.failed_steps);
-          if (r.empty_steps) counts.push("空结果 " + r.empty_steps);
-          return '<div class="gp-run" data-run="' + esc(String(r.id)) + '">' +
-            '<div class="top"><span class="gp-note" style="margin:0">' +
-              fmtRunTime(r.created_at) + "</span>" +
-              '<span class="q" title="' + esc(r.question || "") + '">' +
-              esc(r.question || "（无问题）") + "</span>" +
-              "<span>" + esc(runStateText(r)) + "</span></div>" +
-            '<div class="meta"><span>' + Number(r.steps_used || 0) + " 步" +
-              (r.steps_dropped ? "+" + r.steps_dropped : "") + "</span><span>" +
-              fmtRunMs(r.elapsed_ms) + "</span>" +
-              (counts.length ? "<span>" + esc(counts.join(" · ")) + "</span>" : "") +
-              "</div>" +
-            (open
-              ? '<div class="meta"><span>终止：' + esc(r.termination || "—") + "</span>" +
-                (r.username ? "<span>发起：" + esc(r.username) + "</span>" : "") +
-                "<span>节点 " + Number(r.nodes || 0) + " · 边 " + Number(r.edges || 0) + "</span>" +
-                "<span>模型 " + fmtRunMs(r.llm_ms) + "</span>" +
-                "<span>提示词 " + esc(r.prompt_version || "—") + "</span></div>"
-              : "") +
-            "</div>";
-        }).join("");
-      } catch (e) {
-        box.innerHTML = '<p class="src-note">读取失败：' + esc((e && e.message) || e) + "</p>";
-        if (tag) tag.textContent = "读取失败";
-      }
     }
 
     /* ── 路径 ────────────────────────────────────────────────── */
@@ -3780,7 +5257,37 @@
       el.classList.toggle("on");
       return el.classList.contains("on");
     }
+    /* 「更多」面板（2026-11-29 用户：「信息量有点大，哪些是必须要的呢」）：
+       第一排只留**每次看图都要用**的四样（复位 / 存图 / 图内查找 / 更多；
+       缩放靠滚轮或菜单里的放大缩小）；其余是低频开关，收进这里。
+       ⛔ 不是删功能：`#gpAll` / `#gpIsolated` / `#gpEdgeNames` / `#gpPath`
+       的 id 与事件都没动，只是换了位置。
+       🆕 时间范围**不再在这里**：它是提问条件（高级选项里的起止日期），
+       画完只自动把窗外边变暗，没有「画完再筛」的面板。 */
+    const gpMenuBtn = q("#gpMenuBtn");
+    const gpMenu = q("#gpMenu");
+    function setMenu(open) {
+      if (!gpMenu || !gpMenuBtn) return;
+      gpMenu.hidden = !open;
+      gpMenuBtn.classList.toggle("on", !!open);
+      gpMenuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+    if (gpMenuBtn) {
+      gpMenuBtn.addEventListener("click", (e) => {
+        e.stopPropagation();          // 别让下面的 container 处理器立刻把菜单关掉
+        setMenu(gpMenu.hidden);
+      });
+    }
+    if (gpMenu) {
+      // 点菜单里的任何一项（开关 / 放大 / 时间窗）都收起 —— 状态仍留在 chip 的 `on` 上。
+      gpMenu.addEventListener("click", () => setMenu(false));
+    }
     container.addEventListener("click", (e) => {
+      // 点菜单外面收起（菜单里那一项自己会收）。`closest` 兜住按钮里的文字节点。
+      if (gpMenu && !gpMenu.hidden) {
+        const inside = e.target.closest ? e.target.closest(".gp-menuwrap") : null;
+        if (!inside) setMenu(false);
+      }
       const g = e.target.closest ? e.target.closest("[data-gp]") : null;
       if (g) {
         const act = g.getAttribute("data-gp");
@@ -3809,6 +5316,8 @@
           const raw = (q("#gpRawId") || {}).textContent || "";
           if (!type) { note("这个点没有实体类型，不能当起点（种子要「类型 + 值」两条）", true); return; }
           paintSeeds({ type: type, id: raw });
+          // 参数默认收起 ⇒ 填完必须展开，否则用户看不见刚填的起点。
+          setAdvOpen(true);
           note("已把「" + raw + "」填成起点 —— 点「开始研判」才会开跑。");
         } else if (act === "clearFocus") {
           gs.focus = null;
@@ -3831,6 +5340,9 @@
           a.click();
           a.remove();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } else if (act === "zip") {
+          // 导出体 = 这次运行的 `done` 原样（见 evidencePayload）。按钮在导出中禁用。
+          exportEvidencePack(gs.done, g, q("#gpOutNote"));
         }
         return;
       }
@@ -3867,12 +5379,7 @@
       }
       const st = e.target.closest ? e.target.closest("[data-step]") : null;
       if (st && st.classList.contains("gp-step-row")) {
-        const sid = Number(st.getAttribute("data-step"));
-        gs.selected = sid;
-        gs.hitSteps = [sid];
-        paintSteps();
-        paintDetail();
-        redraw();
+        openDetail(Number(st.getAttribute("data-step")));
         return;
       }
       const cact = e.target.closest ? e.target.closest("[data-cact]") : null;
@@ -3883,20 +5390,19 @@
         else if (act === "clear") clearClusterDecision(cid);
         else if (act === "more") {
           gs.clusterOpen = gs.clusterOpen === cid ? "" : cid;
-          paintClusters();
+          paintClusterBlocks();
         }
         return;
       }
-      const run = e.target.closest ? e.target.closest("[data-run]") : null;
-      if (run) {
-        const id = run.getAttribute("data-run");
-        gs.runsOpen[id] = !gs.runsOpen[id];
-        loadRuns();
+      const neg = e.target.closest ? e.target.closest("[data-negstep]") : null;
+      if (neg) {
+        openDetail(Number(neg.getAttribute("data-negstep")));
       }
     });
 
     q("#gpAll").addEventListener("click", () => { toggleChip("#gpAll"); redraw(); });
     q("#gpIsolated").addEventListener("click", () => { toggleChip("#gpIsolated"); redraw(); });
+    q("#gpEdgeNames").addEventListener("click", () => { toggleChip("#gpEdgeNames"); redraw(); });
     q("#gpPath").addEventListener("click", () => {
       gs.pathMode = !gs.pathMode;
       q("#gpPath").classList.toggle("on", gs.pathMode);
@@ -3904,37 +5410,6 @@
       if (gpChart) gpChart.dispatchAction({ type: "downplay", seriesIndex: 0 });
       paintFocus();
     });
-    q("#gpTime").addEventListener("click", () => {
-      gs.timeMode = !gs.timeMode;
-      q("#gpTime").classList.toggle("on", gs.timeMode);
-      q("#gpTimeBar").hidden = !gs.timeMode;
-      if (gs.timeMode && gpOptMod && gs.graph) {
-        const b = gpOptMod.graphTimeBounds(gs.graph);
-        if (b) {
-          const ymd = (ms) => {
-            const d = new Date(ms);
-            const p = (n) => String(n).padStart(2, "0");
-            return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
-          };
-          q("#gpLo").value = ymd(b.lo);
-          q("#gpHi").value = ymd(b.hi);
-        } else {
-          note("这批关系不带时间信息（边上没有「首次 / 最近」）—— 时间窗不适用。");
-        }
-      }
-      redraw();
-    });
-    q("#gpLo").addEventListener("change", redraw);
-    q("#gpHi").addEventListener("change", redraw);
-    q("#gpTimeClear").addEventListener("click", () => {
-      gs.timeMode = false;
-      q("#gpTime").classList.remove("on");
-      q("#gpTimeBar").hidden = true;
-      q("#gpLo").value = "";
-      q("#gpHi").value = "";
-      redraw();
-    });
-
     function doFind() {
       if (!gpChart) { note("图还没画好，请稍候", true); return; }
       gpChart.dispatchAction({ type: "downplay", seriesIndex: 0 });
@@ -3951,6 +5426,7 @@
       note("找到 " + idx.length + " / " + gpData.length + " 个点" +
         (idx.length ? "（已高亮，图里一个点都没少）" : " —— 图里没有含这串字的点"));
     }
+    q("#gpDetailClose").addEventListener("click", closeDetail);
     q("#gpFindGo").addEventListener("click", doFind);
     q("#gpFind").addEventListener("keydown", (e) => { if (e.key === "Enter") doFind(); });
     q("#gpFindClear").addEventListener("click", () => {
@@ -3960,8 +5436,14 @@
 
     /* ── 运行 ────────────────────────────────────────────────── */
     function resetRunState() {
+      hideDetail();
+      gpNarrSeq += 1;   // 作废在途的概括请求（它回来时 gs.runId 也已清空）
       gs.done = null;
       gs.graph = null;
+      gs.runId = "";
+      gs.narr = "";
+      gs.narrState = "";
+      gs.narrErr = "";
       gs.rows = {};
       gs.order = [];
       gs.selected = 0;
@@ -3969,7 +5451,9 @@
       gs.focus = null;
       gs.pathMode = false;
       gs.pathPicks = [];
-      gs.timeMode = false;
+      // 上一张图的时间范围也是上一张图的：清掉，等这次 `query_started` 回显。
+      gs.timeFrom = "";
+      gs.timeTo = "";
       gs.activeLabels = [];
       gs.activeCluster = "";
       gs.activeMerge = "";
@@ -3982,13 +5466,13 @@
       gs.clusterOpen = "";
       gs.clusters = [];
       gs.clustersTruncated = 0;
+      // 🆕 S5：上一张图的相似组也是上一张图的 —— 不清会把旧簇画在新图上。
+      gs.similarity = null;
       gs.labelsDefs = [];
       gs.labelsHits = {};
       gs.negatives = [];
       gs.sig = "";
       const pb = q("#gpPath"); if (pb) pb.classList.remove("on");
-      const tb = q("#gpTime"); if (tb) tb.classList.remove("on");
-      const tbar = q("#gpTimeBar"); if (tbar) tbar.hidden = true;
       const pbar = q("#gpPathBar"); if (pbar) { pbar.hidden = true; pbar.textContent = ""; }
     }
 
@@ -3996,7 +5480,10 @@
       const name = evt && evt.event;
       const d = (evt && evt.data) || {};
       if (name === "query_started") {
-        if (d.legend) { gs.legend = d.legend; paintLegendText(); paintSeedTypes(); }
+        if (d.legend) { gs.legend = d.legend; paintSeedTypes(); }
+        // 时间范围以服务端回显为准（空串 = 不限）：画图按它把窗外边变暗。
+        gs.timeFrom = String(d.time_from || "");
+        gs.timeTo = String(d.time_to || "");
         const tag = q("#gpStateTag");
         if (tag) tag.textContent = "进行中";
         const stepTag = q("#gpStepTag");
@@ -4013,8 +5500,12 @@
       }
       if (name === "step_started") {
         const sid = Number(d.step_id || 0);
-        if (!gs.rows[sid]) { gs.rows[sid] = { step_id: sid, state: "queued" }; gs.order.push(sid); }
+        if (!gs.rows[sid]) {
+          gs.rows[sid] = { step_id: sid, state: "queued", purpose: d.purpose || "" };
+          gs.order.push(sid);
+        }
         paintSteps();
+        if (Number(gs.selected) === sid) paintDetail();
         return;
       }
       if (name === "step_sql") {
@@ -4022,16 +5513,20 @@
         const r = gs.rows[sid] || (gs.rows[sid] = { step_id: sid, state: "running" });
         if (d.purpose) r.purpose = d.purpose;
         if (d.sql) r.sql = d.sql;
+        r.params = d.params || {};
         if (r.state === "queued") r.state = "running";
         paintSteps();
+        if (Number(gs.selected) === sid) paintDetail();
         return;
       }
       if (name === "step_verdict") {
         const sid = Number(d.step_id || 0);
         const r = gs.rows[sid] || (gs.rows[sid] = { step_id: sid, state: "queued" });
         r.verdict = { gate: d.gate, code: d.code, message: d.message };
+        r.hints = Array.isArray(d.hints) ? d.hints : [];
         if (r.state === "queued" || r.state === "running") r.state = "denied";
         paintSteps();
+        if (Number(gs.selected) === sid) paintDetail();
         return;
       }
       if (name === "step_result") {
@@ -4040,6 +5535,9 @@
         Object.assign(r, {
           state: d.state, row_count: d.row_count, elapsed_ms: d.elapsed_ms,
           llm_ms: d.llm_ms, truncated: d.truncated, sql: r.sql || d.sql || "",
+          columns: Array.isArray(d.columns) ? d.columns : [],
+          rows: Array.isArray(d.rows) ? d.rows : [],
+          trimmed_count: d.trimmed_count,
         });
         if (d.state === "denied" && !r.verdict) {
           r.verdict = { gate: "shape", code: "denied", message: "被安全策略拒绝" };
@@ -4057,6 +5555,11 @@
 
     function applyDone(d) {
       gs.done = d;
+      gs.runId = String(d.run_id || "");
+      gs.narr = "";
+      gs.narrErr = "";
+      // 台账行 id 在 done 里才有（服务端写完台账才发 done）⇒ 没有就如实说不可用。
+      gs.narrState = gs.runId ? "loading" : "unavailable";
       gs.graph = d.graph || { nodes: [], edges: [], custom_edges: [] };
       gs.negatives = Array.isArray(d.negatives) ? d.negatives : [];
       const lb = d.labels || {};
@@ -4080,6 +5583,10 @@
       const cl2 = d.clusters || {};
       gs.clusters = Array.isArray(cl2.clusters) ? cl2.clusters : [];
       gs.clustersTruncated = Number(cl2.truncated) || 0;
+      /* 🆕 S5：键**在不在**决定三态 —— 开关关 ⇒ `d.similarity` 是 undefined ⇒ null
+         （「没跑」），⛔ 不能当成 `{evaluated:false}`（「跑了没成」）或 0 组。 */
+      gs.similarity = (d.similarity && typeof d.similarity === "object")
+        ? d.similarity : null;
       (d.steps || []).forEach((s) => {
         const sid = Number(s.step_id || 0);
         const r = gs.rows[sid] || (gs.rows[sid] = { step_id: sid });
@@ -4092,9 +5599,17 @@
           elapsed_ms: s.elapsed_ms !== undefined ? s.elapsed_ms : r.elapsed_ms,
           llm_ms: s.llm_ms !== undefined ? s.llm_ms : r.llm_ms,
           truncated: s.truncated, cause: s.cause || r.cause || "",
+          cause_detail: s.cause_detail || r.cause_detail || "",
+          // `done.steps` 也带前 20 行与列名（同 `step_result`）⇒ 详情面板在
+          // 结束之后仍能看结果行，不依赖流里的那一帧是否赶上。
+          columns: Array.isArray(s.columns) && s.columns.length ? s.columns : (r.columns || []),
+          rows: Array.isArray(s.rows) && s.rows.length ? s.rows : (r.rows || []),
+          trimmed_count: s.trimmed_count !== undefined ? s.trimmed_count : r.trimmed_count,
+          hints: (Array.isArray(s.hints) && s.hints.length) ? s.hints : (r.hints || []),
+          advances_depth: s.advances_depth !== undefined ? s.advances_depth : r.advances_depth,
         });
         if (!r.verdict && s.state === "denied" && s.gate) {
-          r.verdict = { gate: s.gate, code: s.code, message: s.message || "" };
+          r.verdict = { gate: s.gate, code: s.code, message: s.message || "", hints: s.hints || [] };
         }
       });
       gs.mode = "done";
@@ -4106,32 +5621,65 @@
       paintSteps();
       paintDetail();
       paintConcl();
-      paintNegatives();
       paintChips();
-      paintClusters();
+      paintClusterBlocks();
       paintFinance();
       paintMerges();
-      paintLegendText();
       paintFocus();
       redraw();
       if (gs.mergeCandidates.length) loadMergeDecisions();
-      if (gs.clusters.length) loadClusterDecisions();
-      loadRuns();                 // 台账是跑完才写的 ⇒ 完成时顺手刷新
+      if (gs.clusters.length || simClusters().length) loadClusterDecisions();
+      // 图与步骤已经画出来了，概括是**后到**的一段文字 ⇒ 不挡渲染、不挡导出。
+      if (gs.runId) loadNarrative(gs.runId);
+    }
+
+    /* ── 简要概括（模型写） ─────────────────────────────────────
+       事实来自服务端台账，前端**只传 run_id**（⛔ 不传统计/文本）。
+       `gpNarrSeq` + `gs.runId` 双闸：换了一次运行后，旧响应回来直接丢弃。 */
+    async function loadNarrative(runId) {
+      const mine = ++gpNarrSeq;
+      try {
+        const r = await fetch(
+          "/api/v1/entity-graph/runs/" + encodeURIComponent(runId) + "/summary",
+          {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { Accept: "application/json" },
+          });
+        const body = await r.json().catch(() => ({}));
+        if (mine !== gpNarrSeq || gs.runId !== runId) return;
+        if (!r.ok) throw new Error(body.detail || ("HTTP " + r.status));
+        gs.narr = String(body.summary || "").trim();
+        gs.narrState = gs.narr ? "ok" : "failed";
+        if (!gs.narr) gs.narrErr = "模型没有返回文字";
+      } catch (e) {
+        if (mine !== gpNarrSeq || gs.runId !== runId) return;
+        gs.narr = "";
+        gs.narrState = "failed";
+        gs.narrErr = (e && e.message) ? String(e.message).slice(0, 120) : "请求失败";
+      }
+      paintConcl();
     }
 
     q("#gpGo").addEventListener("click", async () => {
       const question = String((q("#gpQ") || {}).value || "").trim();
       if (!question) { note("先写一句要研判什么。", true); return; }
       if (gs.mode === "running") return;
+      // 时间范围是**提问条件**（进提示词）；起止颠倒一定查不出东西 ⇒ 早失败。
+      const timeFrom = String((q("#gpTimeFrom") || {}).value || "").trim();
+      const timeTo = String((q("#gpTimeTo") || {}).value || "").trim();
+      if (timeFrom && timeTo && timeFrom > timeTo) {
+        note("起始日期晚于截止日期 —— 改一下再开始。", true);
+        return;
+      }
       gs.mode = "running";
       note("");
       resetRunState();
       paintSteps();
       paintDetail();
       paintConcl();
-      paintNegatives();
       paintChips();
-      paintClusters();
+      paintClusterBlocks();
       paintFinance();
       paintMerges();
       const go = q("#gpGo");
@@ -4145,6 +5693,10 @@
       const tag = q("#gpStateTag");
       if (tag) tag.textContent = "进行中";
 
+      // 提交前再夹一次（点「开始研判」时 blur 未必先跑）：框里发出去的
+      // 就是服务端会用的数，⛔ 让「显示 99、实际跑 5」再出现。
+      clampBudgetField(q("#gpDepth"), true);
+      clampBudgetField(q("#gpSteps"), true);
       const depthV = String((q("#gpDepth") || {}).value || "").trim();
       const stepsV = String((q("#gpSteps") || {}).value || "").trim();
       const body = {
@@ -4152,6 +5704,9 @@
         seeds: readSeeds(),
         depth: depthV === "" ? null : Number(depthV),
         steps: stepsV === "" ? null : Number(stepsV),
+        // 空 ⇒ null（不限）；服务端只收 `YYYY-MM-DD`，写错 400。
+        time_from: timeFrom || null,
+        time_to: timeTo || null,
       };
       gpAbort = new AbortController();
       let doneEvent = null;
@@ -4227,7 +5782,6 @@
     });
 
     paintChips();
-    loadRuns();
   }
 
   // ── 页切换：只接管已接真数据的页，其余页完全不动 ──────────────────
@@ -4236,15 +5790,13 @@
     cockpit: loadCockpit,
     reports: loadReports,
     clusters: loadClusters,
-    workbench: loadWorkbench,
     graph: loadGraphPage,
     plans: loadPlans,
   };
   const originalSwitch = FW.switch.bind(FW);
   FW.switch = function (name) {
     // 换页 = 整个 `#pageContainer` 被重写 ⇒ 旧画布必须销毁，否则 ECharts 抱着
-    // 一棵已经脱离文档的 DOM 继续画。
-    disposeChart();
+    // 一棵已经脱离文档的 DOM 继续画。（2026-11-29 工作台并入图谱页后只剩这一个画布）
     disposeGp();   // 图谱页的画布与在途请求也是「这次页面」的
     clearTopLayoutBtn();   // 顶栏「布局」只属于总览页，换页必须摘
     originalSwitch(name);

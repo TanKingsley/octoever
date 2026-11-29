@@ -27,6 +27,7 @@ agent 时研判没有任何数据可读、也没有运行时可跑。
 
 from __future__ import annotations
 
+import logging
 import math
 from datetime import datetime, time, timedelta
 
@@ -38,6 +39,7 @@ from .deps import get_tenant
 
 #: ⚠️ 聚合器已带 `/api/v1` 前缀（`api/routes.py`）⇒ 这里只写业务前缀。
 router = APIRouter(prefix="/investigation", tags=["investigation"])
+logger = logging.getLogger(__name__)
 
 #: 今天的闸门 = agent（研判跑在它的运行时上）。单卖那天只改这一行 + 归属表。
 _GATE = [Depends(require_module("agent"))]
@@ -454,11 +456,16 @@ def cockpit(request: Request, days: int = 30):
 
 
 class ClusterDecisionRequest(BaseModel):
-    """一次人工处置。`cluster_id` 必须逐字等于 `done.clusters[].id`。"""
+    """一次人工处置。`cluster_id` 必须逐字等于 `done.clusters[].id`。
+
+    🆕 `members` = 该簇的成员案件 id（S6 回测还原标注对用）。缺省 `None` ⇒
+    保留库里已有的成员（⛔ 让一次不带成员的重判把旧成员抹掉）；服务端只验形状。
+    """
 
     cluster_id: str = Field(..., max_length=32)
     decision: str = Field(..., max_length=16)
     note: str = Field("", max_length=255)
+    members: list[str | int] | None = None
 
 
 @router.post("/clusters/decision", dependencies=_GATE)
@@ -466,12 +473,26 @@ def save_cluster_decision(request: Request, req: ClusterDecisionRequest):
     """确认并案 / 排除。同簇覆盖；转待核走 `DELETE`。"""
     from ..utils.entity_graph_cluster_store import decide
 
+    tenant_id = get_tenant(request)
+    username = request.scope.get("username", "")
     try:
-        row = decide(get_tenant(request), request.scope.get("username", ""),
+        row = decide(tenant_id, username,
                      cluster_id=req.cluster_id, decision=req.decision,
-                     note=req.note)
+                     note=req.note, members=req.members)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    # 🆕 S8a 旁路：确认 ⇒ 生成案例知识草稿；排除 ⇒ 撤下已有条目（幂等）。
+    # 🔴 **永不抛**：知识条目是增强，⛔ 让一次草稿失败把处置变成 500。
+    try:
+        from ..entity_graph import case_knowledge as CK
+
+        if req.decision == "confirmed":
+            CK.on_cluster_confirmed(tenant_id, req.cluster_id,
+                                    row.get("members") or [], username=username)
+        else:
+            CK.on_cluster_retired(tenant_id, req.cluster_id, username=username)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("案例知识：处置后同步条目失败（处置已生效）：%s", e)
     return {"ok": True, "item": row}
 
 
@@ -503,6 +524,14 @@ def undo_cluster_decision(request: Request, cluster_id: str):
         raise HTTPException(status_code=400, detail=str(e)) from e
     if not ok:
         raise HTTPException(status_code=404, detail="这个簇还没有处置记录")
+    # 🆕 S8a 旁路：转待核 ⇒ 对应知识条目失效（幂等，找不到 = 正常）。
+    try:
+        from ..entity_graph import case_knowledge as CK
+
+        CK.on_cluster_retired(get_tenant(request), cluster_id,
+                              username=request.scope.get("username", ""))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("案例知识：转待核后失效条目失败（处置已生效）：%s", e)
     return {"ok": True}
 
 
@@ -536,6 +565,9 @@ class PlanRequest(BaseModel):
     db_name: str | None = Field(default=None, max_length=128)
     #: 每天最多跑几次（1~24，默认 1）—— 成本闸，按台账数不按 tick 数。
     max_runs_per_day: int | None = None
+    #: 🆕 数据范围：最近 N 天（0 = 不限）。折算成 `time_from/time_to` 进提示词时间块
+    #: 与串并取数窗口；⛔ 不在这里收绝对日期（定时计划会过期）。
+    recent_days: int | None = Field(default=None, ge=0, le=3650)
     enabled: bool = True
 
 
@@ -621,6 +653,106 @@ async def run_plan_now(request: Request, plan_id: str):
     if plan is None:
         raise HTTPException(status_code=404, detail="这条计划不存在")
     started = await get_investigation_scheduler(tenant_id).run_now(plan)
+    return {"ok": True, **started}
+
+
+# ── 全库串并挖掘（2026-11-29）──────────────────────────────────────────
+# 🔴 与「研判运行顺带算相似度」**是两件事**：那边是开关（跑研判时算不算），
+#    这里是独立任务（没有线索、定期扫全库）。两个开关各自答各自的问题。
+# 🔴 执行身份 = **打开开关的人**（保存时记 `created_by`）；人离场 ⇒ 自动停用，
+#    ⛔ 不回落系统身份（换成别人的列级权限去看同一批案件，簇长得一样）。
+
+
+class MineRequest(BaseModel):
+    """全库挖掘的**可写**字段；创建者与调度状态一律沿用旧值。"""
+
+    enabled: bool = False
+    #: 5 字段 cron（默认每天 02:00 = `0 2 * * *`；星期日写 7）。
+    cron: str = Field(default="0 2 * * *", max_length=64)
+    #: 数据范围：最近 N 天；**0 = 不限（全库）**。超过案件上限时整块降级并说明。
+    recent_days: int = Field(default=0, ge=0, le=3650)
+
+
+def _mine_latest(tenant_id: str) -> dict | None:
+    """挖掘快照的**摘要**（⛔ 不下发 payload：请求体里没有消费方）。"""
+    from ..utils.similarity_snapshot_store import latest_any
+
+    row = latest_any(tenant_id)
+    if row is None:
+        return None
+    payload = row.get("payload") or {}
+    return {
+        "evaluated": row.get("evaluated"),
+        "degraded": row.get("degraded") or "",
+        "case_count": int(row.get("case_count") or 0),
+        "clusters": len(payload.get("clusters") or []),
+        "created_at": (row["created_at"].isoformat()
+                       if row.get("created_at") else ""),
+        "run_by": row.get("run_by") or "",
+    }
+
+
+@router.get("/similarity/mine", dependencies=_GATE)
+def get_similarity_mine(request: Request):
+    """本空间的全库挖掘配置 + 最近一次结果摘要。
+
+    🔴 `latest = None` = **从没挖过**，⛔ 别画成「挖过、0 组」。
+    """
+    from ..entity_graph.similarity_mine import (
+        DEFAULT_CRON, DEFAULT_RECENT_DAYS, get_mine_store,
+    )
+    from ..utils.investigation_plan_store import MAX_RECENT_DAYS
+
+    tenant_id = get_tenant(request)
+    return {
+        "config": get_mine_store(tenant_id).get(tenant_id),
+        "latest": _mine_latest(tenant_id),
+        "default_cron": DEFAULT_CRON,
+        "default_recent_days": DEFAULT_RECENT_DAYS,
+        "max_recent_days": MAX_RECENT_DAYS,
+    }
+
+
+@router.put("/similarity/mine", dependencies=_GATE)
+async def put_similarity_mine(request: Request, req: MineRequest):
+    """保存配置。`enabled=true` 时记下**当前用户**为执行身份（首次保存时）。
+
+    🔴 「关 → 开」的那一次立刻踢一轮，不等 cron：否则开关打开后界面仍说
+    「从没挖过」（要到凌晨 2 点才有结果），用户会以为没生效 —— 这正是用户
+    反馈「怎么还是去研判图谱跑一次」的那条缝。已启用时改时间/范围**不重跑**。
+    """
+    from ..entity_graph.similarity_mine import get_mine_store
+
+    tenant_id = get_tenant(request)
+    username = request.scope.get("username", "")
+    store = get_mine_store(tenant_id)
+    before = store.get(tenant_id)
+    try:
+        saved = store.save(tenant_id, req.model_dump(), username=username)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if saved is None:
+        raise HTTPException(status_code=404, detail="本空间不存在")
+    kicked = False
+    if req.enabled and not before.get("enabled"):
+        from ..entity_graph.scheduler import get_investigation_scheduler
+
+        res = await get_investigation_scheduler(tenant_id).run_mine_now()
+        kicked = bool(res.get("started"))
+    return {"ok": True, "config": saved, "started": kicked}
+
+
+@router.post("/similarity/mine/run", dependencies=_GATE)
+async def run_similarity_mine_now(request: Request):
+    """「立即挖掘一次」：**后台**跑，立即返回。
+
+    🔴 不同步等结果：全库扫描可能几十秒到几分钟，反代 60s 就断；等超时的那次
+    其实还在算（用户会再点一次）。结果落快照，串并屏下一次读取就能看到。
+    """
+    from ..entity_graph.scheduler import get_investigation_scheduler
+
+    tenant_id = get_tenant(request)
+    started = await get_investigation_scheduler(tenant_id).run_mine_now()
     return {"ok": True, **started}
 
 

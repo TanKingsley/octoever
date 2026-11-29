@@ -1,0 +1,273 @@
+{
+  "version": "evolution_v1",
+  "description": "手法演化评测真值：同一 actor 跨阶段共享 ≥4 个不变特征，只换引流渠道/冒充身份/APP 名；硬负样本同类型/同辖区/同月，表面词相似但缺 ≥2 个不变特征。",
+  "case_id_range": [
+    960100,
+    960109
+  ],
+  "case_ids": [
+    960100,
+    960101,
+    960102,
+    960103,
+    960104,
+    960105,
+    960106,
+    960107,
+    960108,
+    960109
+  ],
+  "controlled": [
+    "case_type",
+    "district",
+    "happen_month",
+    "amount_range"
+  ],
+  "stage_gap_days": 35,
+  "negative_policy": "actors 内所有未出现在 evolution_pairs 的成对组合都是负样本；evolution_hard_negative_pairs 只列同类型表面相似的跨组对。",
+  "identity_isolation": {
+    "victim_phone_prefix": "197",
+    "suspect_phone_prefix": "196",
+    "id_card_prefix": "3303",
+    "note": "与 S1 的 199/198/3302 分开；本批无桥接，全部新号。"
+  },
+  "actors": [
+    {
+      "id": "evo_a",
+      "case_type": 1,
+      "invariant_features": [
+        "小额返利",
+        "任务APP",
+        "垫付",
+        "提现失败"
+      ],
+      "changed_features": [
+        "引流渠道",
+        "APP名称"
+      ],
+      "case_ids": [
+        960100,
+        960101,
+        960102
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "case_id": 960100,
+          "channel": "短视频评论区",
+          "app": "快任务",
+          "amount": 28000,
+          "happen": "2026-04-05T22:00:00"
+        },
+        {
+          "stage": 2,
+          "case_id": 960101,
+          "channel": "快递包裹卡片",
+          "app": "乐兼职",
+          "amount": 36000,
+          "happen": "2026-05-10T22:00:00"
+        },
+        {
+          "stage": 3,
+          "case_id": 960102,
+          "channel": "微信群红包",
+          "app": "易派单",
+          "amount": 45000,
+          "happen": "2026-06-14T22:00:00"
+        }
+      ]
+    },
+    {
+      "id": "evo_b",
+      "case_type": 2,
+      "invariant_features": [
+        "订单信息",
+        "屏幕共享",
+        "转账验证",
+        "理赔"
+      ],
+      "changed_features": [
+        "冒充身份",
+        "APP名称"
+      ],
+      "case_ids": [
+        960103,
+        960104,
+        960105
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "case_id": 960103,
+          "channel": "电商客服",
+          "app": "云会议",
+          "amount": 19000,
+          "happen": "2026-04-12T21:00:00"
+        },
+        {
+          "stage": 2,
+          "case_id": 960104,
+          "channel": "快递客服",
+          "app": "讯聊",
+          "amount": 26000,
+          "happen": "2026-05-17T21:00:00"
+        },
+        {
+          "stage": 3,
+          "case_id": 960105,
+          "channel": "银行客服",
+          "app": "开会宝",
+          "amount": 33000,
+          "happen": "2026-06-21T21:00:00"
+        }
+      ]
+    }
+  ],
+  "evolution_pairs": [
+    [
+      960100,
+      960101
+    ],
+    [
+      960100,
+      960102
+    ],
+    [
+      960101,
+      960102
+    ],
+    [
+      960103,
+      960104
+    ],
+    [
+      960103,
+      960105
+    ],
+    [
+      960104,
+      960105
+    ]
+  ],
+  "evolution_expected_edges": [
+    [
+      960100,
+      960101
+    ],
+    [
+      960101,
+      960102
+    ],
+    [
+      960103,
+      960104
+    ],
+    [
+      960104,
+      960105
+    ]
+  ],
+  "evolution_hard_negative_pairs": [
+    [
+      960100,
+      960106
+    ],
+    [
+      960100,
+      960107
+    ],
+    [
+      960104,
+      960108
+    ],
+    [
+      960104,
+      960109
+    ]
+  ],
+  "negative_groups": [
+    {
+      "id": "neg_a",
+      "kind": "negative",
+      "case_type": 1,
+      "against": "evo_a",
+      "against_stage": 1,
+      "shared_surface": [
+        "刷单",
+        "返利",
+        "点赞"
+      ],
+      "missing_invariants": [
+        "小额返利",
+        "任务APP",
+        "垫付",
+        "提现失败"
+      ],
+      "case_ids": [
+        960106,
+        960107
+      ]
+    },
+    {
+      "id": "neg_b",
+      "kind": "negative",
+      "case_type": 2,
+      "against": "evo_b",
+      "against_stage": 2,
+      "shared_surface": [
+        "快递",
+        "理赔",
+        "客服"
+      ],
+      "missing_invariants": [
+        "订单信息",
+        "屏幕共享",
+        "转账验证"
+      ],
+      "case_ids": [
+        960108,
+        960109
+      ]
+    }
+  ],
+  "buckets": [
+    {
+      "kind": "evolution",
+      "id": "evo_a",
+      "case_ids": [
+        960100,
+        960101,
+        960102
+      ]
+    },
+    {
+      "kind": "evolution",
+      "id": "evo_b",
+      "case_ids": [
+        960103,
+        960104,
+        960105
+      ]
+    },
+    {
+      "kind": "negative",
+      "id": "neg_a",
+      "case_ids": [
+        960106,
+        960107
+      ],
+      "against": "evo_a",
+      "against_stage": 1
+    },
+    {
+      "kind": "negative",
+      "id": "neg_b",
+      "case_ids": [
+        960108,
+        960109
+      ],
+      "against": "evo_b",
+      "against_stage": 2
+    }
+  ]
+}

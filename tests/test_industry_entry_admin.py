@@ -241,9 +241,10 @@ MUTATIONS = [
      '      var pid = String((d && d.pack && d.pack.pack_id) || "");',
      "tests/test_investigation_industry_entry.py::test_clean_entry_auto_enters_configured_industry"),
 
-    ("I5 壳顶栏又给出「切换行业」（与「行业=空间属性」矛盾，且是死链）",
-     "src/octoever/static/investigation-dist/index.html",
-     '<a class="industry-switch" href="/"',
-     '<a class="industry-switch" href="/investigation?pick=1"',
-     "tests/test_investigation_industry_entry.py::test_shell_topbar_returns_to_workbench"),
+    ("I5 左下角「返回工作台」做成「切换行业」死链",
+     "src/octoever/static/investigation-dist/framework/framework.js",
+     '<a class="side-back" href="/"',
+     '<a class="side-back" href="/investigation?pick=1"',
+     "tests/test_investigation_industry_entry.py::"
+     "test_shell_returns_to_workbench_from_sidebar"),
 ]

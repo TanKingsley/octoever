@@ -1,0 +1,309 @@
+{
+  "version": "evolution_v2",
+  "description": "语义改写版演化真值（S1b-v2）：与 v1 同一组不变概念，但每个阶段换一种说法，actor 叙述不共享字面手法词；硬负样本保留字面入口词、缺 ≥2 个不变概念。",
+  "case_id_range": [
+    960200,
+    960209
+  ],
+  "case_ids": [
+    960200,
+    960201,
+    960202,
+    960203,
+    960204,
+    960205,
+    960206,
+    960207,
+    960208,
+    960209
+  ],
+  "controlled": [
+    "case_type",
+    "district",
+    "happen_month",
+    "amount_range"
+  ],
+  "stage_gap_days": 35,
+  "negative_policy": "actors 内所有未出现在 evolution_pairs 的成对组合都是负样本；evolution_hard_negative_pairs 只列同类型表面相似的跨组对。",
+  "identity_isolation": {
+    "victim_phone_prefix": "195",
+    "suspect_phone_prefix": "193",
+    "id_card_prefix": "3304",
+    "note": "与 S1（199/198/3302）和 v1（197/196/3303）分开；全部新号。"
+  },
+  "actors": [
+    {
+      "id": "evo2_a",
+      "case_type": 1,
+      "invariant_features": [
+        "early_payout",
+        "task_client",
+        "advance_payment",
+        "withdrawal_blocked"
+      ],
+      "changed_features": [
+        "引流渠道",
+        "APP名称"
+      ],
+      "case_ids": [
+        960200,
+        960201,
+        960202
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "case_id": 960200,
+          "channel": "短视频评论区",
+          "app": "快任务",
+          "amount": 32000,
+          "happen": "2026-04-05T22:30:00",
+          "invariants": {
+            "early_payout": "头两笔本金和几十块好处费都顺利到账",
+            "task_client": "装了一个叫“快任务”的接单软件",
+            "advance_payment": "自己先掏钱做了几笔小额单",
+            "withdrawal_blocked": "系统提示额度不足取不出来"
+          }
+        },
+        {
+          "stage": 2,
+          "case_id": 960201,
+          "channel": "快递包裹卡片",
+          "app": "乐兼职",
+          "amount": 41000,
+          "happen": "2026-05-10T22:30:00",
+          "invariants": {
+            "early_payout": "最初几次的本金连同说好的酬劳都退了回来",
+            "task_client": "被引导安装“乐兼职”派单程序",
+            "advance_payment": "按指示先自垫一笔本金领任务",
+            "withdrawal_blocked": "账户被冻结，对方说要补齐差额才给解冻"
+          }
+        },
+        {
+          "stage": 3,
+          "case_id": 960202,
+          "channel": "微信群红包",
+          "app": "易派单",
+          "amount": 50000,
+          "happen": "2026-06-14T22:30:00",
+          "invariants": {
+            "early_payout": "开头两三单回报很快",
+            "task_client": "下载“易派单”做任务客户端",
+            "advance_payment": "要自己先把货款转过去",
+            "withdrawal_blocked": "显示通道维护无法结算"
+          }
+        }
+      ]
+    },
+    {
+      "id": "evo2_b",
+      "case_type": 2,
+      "invariant_features": [
+        "order_details",
+        "compensation_pretext",
+        "screen_share",
+        "transfer_verify"
+      ],
+      "changed_features": [
+        "冒充身份",
+        "APP名称"
+      ],
+      "case_ids": [
+        960203,
+        960204,
+        960205
+      ],
+      "stages": [
+        {
+          "stage": 1,
+          "case_id": 960203,
+          "channel": "电商售后",
+          "app": "云会议",
+          "amount": 22000,
+          "happen": "2026-04-12T21:30:00",
+          "invariants": {
+            "order_details": "把她在店里买的东西、收货地址说得一清二楚",
+            "compensation_pretext": "说商品有瑕疵要双倍赔款",
+            "screen_share": "打开手机投屏",
+            "transfer_verify": "转一笔钱确认收款账户是本人的"
+          }
+        },
+        {
+          "stage": 2,
+          "case_id": 960204,
+          "channel": "快递公司",
+          "app": "讯聊",
+          "amount": 29000,
+          "happen": "2026-05-17T21:30:00",
+          "invariants": {
+            "order_details": "连她的下单明细、快递单号都能报出来",
+            "compensation_pretext": "讲包裹在路上丢了要赔",
+            "screen_share": "把手机画面共享过去",
+            "transfer_verify": "以确认身份为由让她先转钱过去"
+          }
+        },
+        {
+          "stage": 3,
+          "case_id": 960205,
+          "channel": "银行工作人员",
+          "app": "开会宝",
+          "amount": 38000,
+          "happen": "2026-06-21T21:30:00",
+          "invariants": {
+            "order_details": "准确说出她的消费记录和最近一笔付款时间",
+            "compensation_pretext": "称账户异常要先行退款",
+            "screen_share": "让对方看着操作",
+            "transfer_verify": "转钱证明卡在本人手里"
+          }
+        }
+      ]
+    }
+  ],
+  "evolution_pairs": [
+    [
+      960200,
+      960201
+    ],
+    [
+      960200,
+      960202
+    ],
+    [
+      960201,
+      960202
+    ],
+    [
+      960203,
+      960204
+    ],
+    [
+      960203,
+      960205
+    ],
+    [
+      960204,
+      960205
+    ]
+  ],
+  "evolution_expected_edges": [
+    [
+      960200,
+      960201
+    ],
+    [
+      960201,
+      960202
+    ],
+    [
+      960203,
+      960204
+    ],
+    [
+      960204,
+      960205
+    ]
+  ],
+  "evolution_hard_negative_pairs": [
+    [
+      960200,
+      960206
+    ],
+    [
+      960200,
+      960207
+    ],
+    [
+      960204,
+      960208
+    ],
+    [
+      960204,
+      960209
+    ]
+  ],
+  "negative_groups": [
+    {
+      "id": "neg2_a",
+      "kind": "negative",
+      "case_type": 1,
+      "against": "evo2_a",
+      "against_stage": 1,
+      "shared_surface": [
+        "短视频",
+        "做单",
+        "保证金"
+      ],
+      "missing_invariants": [
+        "early_payout",
+        "withdrawal_blocked"
+      ],
+      "case_ids": [
+        960206,
+        960207
+      ]
+    },
+    {
+      "id": "neg2_b",
+      "kind": "negative",
+      "case_type": 2,
+      "against": "evo2_b",
+      "against_stage": 2,
+      "shared_surface": [
+        "快递",
+        "短信",
+        "银行卡"
+      ],
+      "missing_invariants": [
+        "order_details",
+        "screen_share",
+        "transfer_verify"
+      ],
+      "case_ids": [
+        960208,
+        960209
+      ]
+    }
+  ],
+  "buckets": [
+    {
+      "kind": "evolution",
+      "id": "evo2_a",
+      "case_ids": [
+        960200,
+        960201,
+        960202
+      ]
+    },
+    {
+      "kind": "evolution",
+      "id": "evo2_b",
+      "case_ids": [
+        960203,
+        960204,
+        960205
+      ]
+    },
+    {
+      "kind": "negative",
+      "id": "neg2_a",
+      "case_ids": [
+        960206,
+        960207
+      ],
+      "against": "evo2_a",
+      "against_stage": 1
+    },
+    {
+      "kind": "negative",
+      "id": "neg2_b",
+      "case_ids": [
+        960208,
+        960209
+      ],
+      "against": "evo2_b",
+      "against_stage": 2
+    }
+  ],
+  "variant": "v2",
+  "literal_terms": "none"
+}

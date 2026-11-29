@@ -48,6 +48,7 @@ dependencies = [
     "json-repair>=0.30.0,<1.0.0",
 
     # ---- Embedding ----
+    # 串并案 S2 的四维打分是纯 `math`（无 numpy）——别把传递依赖写成直接依赖。
     "sentence-transformers>=3.0.0,<4.0.0",
 
     # ---- 语音输入（ASR 侧车：src/octoever/asr_service.py） ----

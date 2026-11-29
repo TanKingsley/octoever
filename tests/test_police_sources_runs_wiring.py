@@ -332,21 +332,98 @@ def test_side_user_is_real_identity_not_a_fabricated_name():
 
 
 def test_clusters_page_points_to_the_in_page_decision_area():
-    """串并屏的候选簇处置入口 = 工作台右栏「候选簇处置」（2026-11-28 搬进壳）。
+    """串并屏的候选簇处置入口 = 研判图谱页右栏「本次串并候选」。
+
+    2026-11-29 工作台并入图谱页：导航里不再有「研判工作台」，
+    处置区就是图谱页右栏那张卡（簇随 done 现算，判断按簇 id 记录）。
 
     历史两版都不能回来：
-    ① 「去研判工作台看图处置」—— 壳的工作台图上不画簇、也不能点选；
-    ② 「去智能调度 → 研判图谱」—— 处置区现在已经搬进壳内，再把人送出去就是绕路。
+    ① 「去研判工作台看图处置」—— 那个入口已经不存在；
+    ② 「去智能调度 → 研判图谱」—— 处置区在壳内，再把人送出去就是绕路。
     """
     src = _src()
     assert "在图上看簇再处置" not in src, (
         "串并屏又把用户指去壳里不存在的「看图处置」入口")
     assert "图上就能看到簇" not in src, (
-        "壳的工作台不画簇（option 只收 graph+legend），这句话是假的")
-    assert src.count("「候选簇处置」") >= 3, (
-        "串并屏三处引导都要指向壳内的处置区（工作台右栏「候选簇处置」）")
+        "图谱页的簇是右栏清单（图上只描边），这句话是假的")
+    assert "「研判工作台」跑一次" not in src, (
+        "工作台已于 2026-11-29 并入研判图谱 —— 屏上不该再让用户去那里跑")
+    assert src.count("「本次串并候选」") >= 3, (
+        "串并屏三处引导都要指向研判图谱页右栏「本次串并候选」")
     assert "智能调度 → 研判图谱" not in src, (
-        "处置已经搬进壳内，串并屏不该再把用户送去调度")
+        "处置已经在壳内，串并屏不该再把用户送去调度")
+
+
+def test_clusters_page_redraws_without_wiping_members():
+    """串并屏就地改判/转待核走同一个决策端点：**新判带成员、改判不带**。
+
+    服务端 `members is None` = 保留库里那份；发 `[]` 会把已记的成员抹掉 ——
+    S6 回测靠这份成员还原标注对，抹掉就断了，而且**零报错**。
+    首判（候选簇第一次处置）反过来**必须**带：那时库里没有可保留的那份。
+    对照：研判图谱右栏那张卡**总是**带 `members`（簇成员就在内存里）。
+    """
+    src = _src()
+    assert 'postSafe("/api/v1/investigation/clusters/decision"' in src, (
+        "串并屏改判没走决策端点")
+    assert 'cluster_id: cid, decision: act, note: (row && row.note) || "",' in src, (
+        "串并屏改判的 body 形状变了 —— 确认没有夹带 members")
+    assert "const mem = (item && item.members) || [];" in src, (
+        "首判（候选簇第一次处置）没从候选簇取成员 —— S6 回测拿不到案件对")
+    assert "body.members = mem;" in src, (
+        "首判的成员取到了却没发出去")
+    assert "if (mem.length < 2)" in src, (
+        "成员不足时仍会发请求 —— 服务端 400，但界面会显示成「保存失败」而不是原因")
+    assert "members: []" not in src, (
+        "串并屏改判发了空成员数组 —— 会把库里已记的成员抹掉")
+    assert 'delSafe("/api/v1/investigation/clusters/decisions/" +' in src, (
+        "串并屏「转待核」没走 DELETE（转待核 = 删行）")
+    assert "function cluChips(members)" in src, "成员 chips 没画出来"
+    assert "body.members = mem;" in src, (
+        "图谱页那张卡的改判**必须**带 members（与串并屏相反）")
+
+
+def test_clusters_page_lists_real_candidates_with_three_states():
+    """左栏列**真候选簇**（`/entity-graph/similarity/candidates`），三态分开写。
+
+    会话 2026-11-29：候选簇以前只在研判图谱右栏，串并屏只能读处置留痕。
+    现在把最近一次运行落库的瘦身簇拉回来，就地确认/排除。
+    """
+    src = _src()
+    assert 'fetchSafe("/api/v1/entity-graph/similarity/candidates")' in src, (
+        "串并屏没读候选簇端点 —— 左栏又只剩处置留痕")
+    assert "function candidateCard(c)" in src, "候选簇卡片没画"
+    # 卡片 = 手法标题 + 大字相似度 + 建议药丸；⛔ 成员编号 / 四维分值 / 卡内按钮
+    card = src.split("function candidateCard", 1)[1].split("function decisionCard", 1)[0]
+    assert "cluTitle(c)" in card, "卡片标题没走共同手法词（会退回空泛的「手法相似」）"
+    assert "cluScore(c.confidence)" in card, "右上角没画相似度"
+    assert "cluPill(c, n)" in card, "没画建议药丸"
+    for dead in ("cluChips(", "cluEvidence(", "data-clu-act=", "内聚 "):
+        assert dead not in card, f"候选卡里又出现了「{dead}」（用户要求卡片只做展示）"
+    # 三态：false / null / true-0组 各自一句话，⛔ 合并成"0 组"
+    assert "d.evaluated === false" in src and 'd.evaluated !== true' in src, (
+        "候选簇三态被合并了 —— 「没跑」会被画成「0 组」")
+    assert "0 组是合法结论" in src, "true + 0 组 的合法结论没有说清楚"
+    assert "降级 ≠ 0 组" in src, "降级态没有与 0 组区分"
+    # 合并列表：簇 id 相同取候选那条，历史行单独保留
+    assert "rank = { pending: 0, confirmed: 1, excluded: 2 }" in src, (
+        "合并列表没按「待处置 → 已确认 → 已排除」排")
+
+
+def test_graph_similarity_block_reports_implicit_features_honestly():
+    """S3 隐性特征（默认关）：只有开关开时才有的两个键，界面如实区分三种状态。
+
+    🔴「抽了但没并入」⛔ 静默省略 —— 全量一致才合并，原因码必须露出来。
+    """
+    src = _src()
+    assert "function implicitNote(sim)" in src, "隐性特征提示没画"
+    assert "degrade + implicitNote(sim)" in src, "提示没接进相似组卡的头行"
+    assert 'const st = sim.features_status;' in src
+    assert 'if (!st) return "";' in src, (
+        "开关关时后端不下发这两个键 —— 界面一个字都不该加")
+    assert "隐性特征本次<b>没有抽</b>" in src, "超预算未抽没有如实写"
+    assert "隐性特征<b>未并入</b>（只用手法词表）" in src, (
+        "抽了但没合并被静默省略 —— 会被读成「没有隐性特征」")
+    assert "已并入手法维度" in src, "合并成功没有回显"
 
 
 MUTATIONS = [
@@ -367,10 +444,24 @@ MUTATIONS = [
 
     ("SW9 串并屏把用户指回壳里没有的「看图处置」",
      "src/octoever/static/investigation-dist/packs/police/live.js",
-     '"候选簇不落库：先在「研判工作台」跑一次，候选簇会列在右栏「候选簇处置」里，" +',
-     '"候选簇不落库，得先在「研判工作台」跑一次研判，在图上看簇再处置。" +',
+     '"候选簇随最近一次研判运行生效：先在「研判图谱」跑一次，候选簇会列在右栏「本次串并候选」里，" +',
+     '"候选簇不落库，得先在「研判图谱」跑一次研判，在图上看簇再处置。" +',
      "tests/test_police_sources_runs_wiring.py::"
      "test_clusters_page_points_to_the_in_page_decision_area"),
+
+    ("SW13 首判候选簇不带成员（S6 回测断粮、零报错）",
+     "src/octoever/static/investigation-dist/packs/police/live.js",
+     "        const mem = (item && item.members) || [];",
+     "        const mem = [];",
+     "tests/test_police_sources_runs_wiring.py::"
+     "test_clusters_page_redraws_without_wiping_members"),
+
+    ("SW14 隐性特征没并入时静默省略（被读成「没有隐性特征」）",
+     "src/octoever/static/investigation-dist/packs/police/live.js",
+     "'<p class=\"gp-note warn\">隐性特征<b>未并入</b>（只用手法词表）：'",
+     "'<p class=\"gp-note warn\">隐性特征：'",
+     "tests/test_police_sources_runs_wiring.py::"
+     "test_graph_similarity_block_reports_implicit_features_honestly"),
 
 
     ("SW8 公安包侧栏退回写死的编造身份",
@@ -412,6 +503,13 @@ MUTATIONS = [
      "    <!-- 数据源健康由 live.js 的 loadSourceHealth 开屏时按",
      "    <!-- 数据源健康由 `live.js::loadSourceHealth` 开屏时按",
      "tests/test_police_sources_runs_wiring.py::test_shell_scripts_parse"),
+
+    ("SW12 串并屏改判发 `members: []`（把库里已记的成员抹掉，S6 回测断粮）",
+     "src/octoever/static/investigation-dist/packs/police/live.js",
+     '        cluster_id: cid, decision: act, note: (row && row.note) || "",',
+     '        cluster_id: cid, decision: act, note: (row && row.note) || "", members: [],',
+     "tests/test_police_sources_runs_wiring.py::"
+     "test_clusters_page_redraws_without_wiping_members"),
 
     ("SW7 警方包 views.js 又自己 init（首屏早于 live.js 包装 ⇒ 停在演示卡）",
      "src/octoever/static/investigation-dist/packs/police/views.js",

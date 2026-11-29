@@ -7,6 +7,7 @@ from datetime import datetime
 
 from sqlalchemy import (Boolean, DateTime, Float, ForeignKey, Index, Integer,
                         JSON, String, Text, UniqueConstraint)
+from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base
@@ -158,6 +159,22 @@ class EntityGraphRun(Base):
         Boolean, nullable=True, default=None)
     #: 没判标签的原因（`done.labels.skipped[].reason`，多条用「；」拼，截 200）。
     labels_reason: Mapped[str] = mapped_column(String(200), default="")
+    #: 🆕 S5 串并相似度三态：**可空** —— `NULL` = 这次没跑（开关关 / 升级前的老行），
+    #: ⛔ 当成 `False`（那会把「没跑」读成「跑了但一个簇都没有」）。
+    similarity_evaluated: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, default=None)
+    #: 本次聚出的簇数 / 读到的案件数（`evaluated=True` 时有效；0 是合法结论）。
+    similarity_clusters: Mapped[int] = mapped_column(Integer, default=0)
+    similarity_cases: Mapped[int] = mapped_column(Integer, default=0)
+    #: 降级原因（`done.similarity.degraded.reason`；空串 = 没降级）。
+    similarity_degraded: Mapped[str] = mapped_column(String(32), default="")
+    #: 🆕 S5 串并候选簇的**瘦身** JSON（只留簇 id / 成员案件 id / 依据 / 参数）：
+    #: 串并屏要能列出上次的真候选簇并就地处置，而结果图本来不落库。
+    #: ⛔ 这是「结果图不落库」的**唯一例外**，只存相似簇、不存节点/边/行样本；
+    #: 列表端点**不下发**这一列（`_row_dict` 不含它），只有 candidates 端点读。
+    #: 空串 = 这次没跑成 / 没开 + 升级前的老行（NULL）。
+    similarity_payload: Mapped[str] = mapped_column(
+        Text().with_variant(LONGTEXT, "mysql"), default="")
     #: 🆕 A9 来源：`manual`（人点的 / 对话里调的）/ `schedule`（定时计划）。
     trigger: Mapped[str] = mapped_column(String(16), default="manual")
     #: 🆕 A9 计划 id（手工运行 = 空串）。每日上限按它数今天的台账行。
@@ -187,6 +204,48 @@ class EntityGraphRun(Base):
         DateTime, default=None, index=True)
 
 
+class EntityGraphSimilaritySnapshot(Base):
+    """🆕 2026-11-29 **全库串并挖掘**的结果快照 —— 与研判运行台账**分表**。
+
+    ## 为什么不分到 `entity_graph_runs`
+
+    挖掘是「没有线索、定期扫全库」的独立任务：不建图、不调模型、没有起始实体。
+    把它写成台账行会让驾驶舱的**运行数 / 步数 / 失败率**三个分母一起变味
+    （一条 0 步的"运行"会拉低平均步数、混进失败率统计），而那三个口径是驾驶舱
+    和预警流共用的。⇒ 单独一张表，只服务串并屏。
+
+    ## 三态，与 `done.similarity` 一一对应
+
+    - `evaluated=True` + `payload`：真算出候选簇（`clusters=[]` 合法）；
+    - `evaluated=False` + `degraded`：跑了没成（表不可见 / 超上限 / 闸门拒…）；
+    - 没有行：**从没挖过**（⛔ 与「挖过、0 组」不是一回事）。
+
+    🔴 `payload` 只存瘦身版（与台账的 `similarity_payload` 同一口径，
+    `trim_similarity_payload`），⛔ 节点/边/行样本。列类型 `LONGTEXT`
+    （MySQL `TEXT` 只 64KB，簇多时**静默截断**成坏 JSON）。
+    """
+    __tablename__ = "entity_graph_similarity_snapshots"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, default=None, index=True)
+    #: 触发这次挖掘的身份（创建者 / 点「立即挖掘」的人）；离场后任务停用。
+    run_by: Mapped[str] = mapped_column(String(64), default="")
+    #: `mine`（定时）/ `manual`（立即挖掘一次）。⛔ 不复用台账的 `schedule` 字样。
+    trigger: Mapped[str] = mapped_column(String(16), default="mine")
+    #: **可空**：`NULL` = 升级前的老行（本表新建，正常不会出现）。
+    evaluated: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, default=None)
+    #: 降级原因码（`degraded.reason`）；空串 = 没降级。
+    degraded: Mapped[str] = mapped_column(String(32), default="")
+    case_count: Mapped[int] = mapped_column(Integer, default=0)
+    #: 瘦身候选簇 JSON；只有 `evaluated=True` 才写，降级行留 `NULL`。
+    payload: Mapped[str | None] = mapped_column(
+        Text().with_variant(LONGTEXT, "mysql"), nullable=True)
+
+
 class EntityGraphClusterDecision(Base):
     """🆕 2026-11-22 串并案处置（专题屏）—— 人工「确认并案 / 排除」的留痕。
 
@@ -210,6 +269,53 @@ class EntityGraphClusterDecision(Base):
     decision: Mapped[str] = mapped_column(String(16), nullable=False, default="")
     username: Mapped[str] = mapped_column(String(64), default="")
     note: Mapped[str] = mapped_column(String(255), default="")
+    #: 🆕 S5/S6 簇成员（JSON 数组，**案件 id**）：S6 离线回测靠它把决策还原成标注对。
+    #: 🔴 服务端手里没有图 ⇒ **验不了真伪**，只做形状/上限校验（见 `cluster_store`）。
+    members: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
+class EntityGraphCaseKnowledge(Base):
+    """🆕 S8a 案例知识条目 —— **元数据索引**，正文真值在 KB 文档里。
+
+    🔴 **不存正文副本**：`summary` / `playbook` 是**入库前**的草稿字段；`active`
+    之后真值 = 专用 KB 里那份 Markdown（`doc_id`）。两处都存正文 = 迟早不一致。
+    🔴 `source_refs`（簇 id / 案件 id）**只进元数据，⛔ 进可检索文本** ——
+    检索不该能按身份证号/案件号把条目召回。
+    🔴 去重键 = `sha256(排序后的 case_ids)`，⛔ 用 `cluster_id`：簇 id 只在成员
+    完全一样时稳定，用它会重复入库（`case_knowledge.dedupe_key`）。
+    🔴 `draft` / `retired` **零召回**：检索面只认 `active`（R4）。
+    """
+
+    __tablename__ = "entity_graph_case_knowledge"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "dedupe_key",
+                         name="uq_eg_case_knowledge_tenant_dedupe"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    #: `cluster` | `case` | `doc` | `manual`（v1 实际只产生 `cluster`）。
+    source_kind: Mapped[str] = mapped_column(String(16), default="cluster")
+    #: 来源 JSON：`{"cluster_id": "...", "case_ids": [...]}`。⛔ 进检索文本。
+    source_refs: Mapped[str] = mapped_column(Text, default="")
+    title: Mapped[str] = mapped_column(String(200), default="")
+    #: 七维隐性特征键值 JSON（枚举复用 `implicit_features.IMPLICIT_SCHEMA`）。
+    tags: Mapped[str] = mapped_column(Text, default="")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    playbook: Mapped[str] = mapped_column(Text, default="")
+    #: 指向专用 KB 里的 Markdown（`active` 后才有；草稿为空串）。
+    doc_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    kb_id: Mapped[str] = mapped_column(String(12), default="")
+    #: `draft` | `active` | `retired`（只有 `active` 可召回）。
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                        default="draft", index=True)
+    dedupe_key: Mapped[str] = mapped_column(String(64), default="", index=True)
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    reviewed_by: Mapped[str] = mapped_column(String(64), default="")
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
@@ -613,6 +719,24 @@ def ensure_entity_graph_merges_table(engine) -> bool:
     return True
 
 
+def ensure_entity_graph_similarity_snapshots_table(engine) -> bool:
+    """缺 `entity_graph_similarity_snapshots` 表时按模型建表（幂等，跨 SQLite/MySQL）。
+
+    🔴 缺表的失败形态是**静默**的：挖掘本身 fail-soft（只记 warning），串并屏读
+    `latest_similarity` 也只当"没有快照"——用户看到的是「还没挖过」，而真实原因
+    是表不存在（日志里只有 1146）。⇒ 必须和 `entity_graph_runs` 一样有这条腿。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "entity_graph_similarity_snapshots" in inspector.get_table_names():
+        return False
+    EntityGraphSimilaritySnapshot.__table__.create(engine)
+    logger.info("🧾 entity_graph_similarity_snapshots 表已创建"
+                "（幂等兜底：全库串并挖掘快照）")
+    return True
+
+
 def ensure_entity_graph_runs_table(engine) -> bool:
     """缺 `entity_graph_runs` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
 
@@ -718,6 +842,44 @@ def ensure_entity_graph_run_labels_columns(engine) -> bool:
     return True
 
 
+#: S5 台账四列：三态 + 簇数 + 案件数 + 降级原因（`evaluated` 可空，⛔ 补默认值）。
+_SIMILARITY_RUN_COLS = [
+    ("similarity_evaluated", "BOOLEAN"),
+    ("similarity_clusters", "INTEGER NOT NULL DEFAULT 0"),
+    ("similarity_cases", "INTEGER NOT NULL DEFAULT 0"),
+    ("similarity_degraded", "VARCHAR(32) NOT NULL DEFAULT ''"),
+]
+
+
+def ensure_entity_graph_run_similarity_columns(engine) -> bool:
+    """给已有 `entity_graph_runs` 补 S5 串并四列（幂等，跨 SQLite/MySQL）。
+
+    🔴 缺这一腿 ⇒ 重启后读台账当场 `AttributeError`（总览/驾驶舱一起 500）。
+    `similarity_evaluated` **刻意可空**：老行/开关关 = `NULL` = 未知，⛔ 回填 `False`。
+    迁移 `c1e3f5a7b9d2`（四列）+ `d3e5f7a9c1b2`（候选簇 JSON）是另一条腿。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    if "entity_graph_runs" not in inspector.get_table_names():
+        return False
+    existing = {c["name"] for c in inspector.get_columns("entity_graph_runs")}
+    pending = [(n, ddl) for n, ddl in _SIMILARITY_RUN_COLS if n not in existing]
+    # 🆕 候选簇 JSON 列：MySQL 用 LONGTEXT（TEXT 只 64KB，20 个簇可能超），
+    # SQLite 用 TEXT。⛔ 别降到 TEXT —— 超长会**静默截断**，读回来是坏 JSON。
+    if "similarity_payload" not in existing:
+        pending.append(("similarity_payload",
+                        "LONGTEXT" if engine.dialect.name == "mysql" else "TEXT"))
+    if not pending:
+        return False
+    with engine.connect() as conn:
+        for name, ddl in pending:
+            conn.execute(sa_text(
+                f"ALTER TABLE entity_graph_runs ADD COLUMN {name} {ddl}"))
+    logger.info("🧾 entity_graph_runs.similarity_* 列已补（幂等兜底：串并相似度）")
+    return True
+
+
 def ensure_inv_alerts_table(engine) -> bool:
     """缺 `inv_alerts` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
 
@@ -773,6 +935,47 @@ def ensure_entity_graph_cluster_decisions_table(engine) -> bool:
         return False
     EntityGraphClusterDecision.__table__.create(engine)
     logger.info("🧩 entity_graph_cluster_decisions 表已创建（幂等兜底：串并案处置）")
+    return True
+
+
+def ensure_entity_graph_cluster_decision_members_column(engine) -> bool:
+    """给已有 `entity_graph_cluster_decisions` 补 `members`（幂等，跨 SQLite/MySQL）。
+
+    🔴 缺这一腿 ⇒ S6 回测导出拿不到簇成员（`members` 恒空），
+    只能靠"再跑一遍当前图"猜 —— 而簇成员随时会变（那是静默错标，比 500 更难查）。
+    老行留空串 = 没记成员（⛔ 回填假成员）。迁移 `c1e3g5i7k9m2` 是另一条腿。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    if "entity_graph_cluster_decisions" not in inspector.get_table_names():
+        return False
+    existing = {c["name"] for c in inspector.get_columns(
+        "entity_graph_cluster_decisions")}
+    if "members" in existing:
+        return False
+    with engine.connect() as conn:
+        conn.execute(sa_text(
+            "ALTER TABLE entity_graph_cluster_decisions ADD COLUMN members TEXT"))
+    logger.info("🧩 entity_graph_cluster_decisions.members 列已补"
+                "（幂等兜底：S6 回测的簇成员）")
+    return True
+
+
+def ensure_entity_graph_case_knowledge_table(engine) -> bool:
+    """缺 `entity_graph_case_knowledge` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    🔴 元库有 `alembic_version` ⇒ `create_all` 跳过；缺表时**确认并案照常成功**
+    （草稿写入是旁路 fail-soft），但「案例知识」永远空、且没有任何报错指向这里。
+    迁移 `e8a1c3d5f7b9` 是另一条腿。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "entity_graph_case_knowledge" in inspector.get_table_names():
+        return False
+    EntityGraphCaseKnowledge.__table__.create(engine)
+    logger.info("🧩 entity_graph_case_knowledge 表已创建（幂等兜底：案例知识条目）")
     return True
 
 

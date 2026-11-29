@@ -8,8 +8,9 @@
 - 没选行业 / 未登录 / 模块关 / 读失败 ⇒ 画**行业选择页**（这一档 ⛔ 不猜行业）；
 - `?pick=1` = **强制**选择页 —— 只给「包不可用」页的「← 返回行业选择」用
   （否则干净入口会按配置直接回到原行业，那个链接等于死链）；
-- 壳顶栏**只有「← 返回工作台」**，不再放「切换行业」（行业是空间属性，
-  换行业 = 换空间账号；在壳里点「切换」只会回到原行业）。
+- 壳**左下角有「← 返回工作台」**（2026-11-29 从顶栏搬下来，占用原「档案台」格子），
+  不再放「切换行业」（行业是空间属性，换行业 = 换空间账号；
+  在壳里点「切换」只会回到原行业）。
 
 点「进入」= `/investigation?pack=<id>`，boot.js 动态注入 `packs/<dir>/` 再 init。
 
@@ -40,6 +41,7 @@ REGISTRY = SHELL / "packs/registry.js"
 BOOT = SHELL / "boot.js"
 HTML = SHELL / "index.html"
 CSS = SHELL / "launcher.css"
+FWJS = SHELL / "framework/framework.js"
 
 
 def _entries() -> list[dict]:
@@ -137,21 +139,26 @@ def test_clean_entry_auto_enters_configured_industry():
         "读失败（未登录 401 / 模块关 403 / 超时）没有回落选择页")
 
 
-def test_shell_topbar_returns_to_workbench():
-    """壳顶栏只回工作台：行业是空间属性，换行业 = 换空间账号（2026-11-28 拍板）。
+def test_shell_returns_to_workbench_from_sidebar():
+    """壳只回工作台：行业是空间属性，换行业 = 换空间账号（2026-11-28 拍板）。
+
+    2026-11-29 用户：「返回工作台，我建议替换掉目前左下角那个所谓的档案台」
+    ⇒ 链接从顶栏搬到左下角（`framework.js::mountPaletteSwitch` 挂载）。
 
     ⛔ 别再放「切换行业」：干净入口会按空间配置直接进壳，点了只会回到原行业。
     """
+    fw = FWJS.read_text(encoding="utf-8")
+    assert '<a class="side-back" href="/"' in fw, (
+        "左下角没有「← 返回工作台」")
+    assert "返回工作台" in fw
     html = HTML.read_text(encoding="utf-8")
-    assert 'class="industry-switch" href="/"' in html, (
-        "壳顶栏没有「← 返回工作台」")
-    assert "返回工作台" in html
-    # 只判**链接正文**：顶栏那段的注释里会解释「为什么撤掉切换行业」，不能连注释一起判
+    # 顶栏里不能再有返回链接（那一条在非总览页整页不显示 ⇒ 链接等于没了）
+    topbar = html.split('class="topbar"', 1)[1].split("</header>", 1)[0]
+    assert "industry-switch" not in topbar and "side-back" not in topbar, (
+        "返回工作台又排回顶栏了 —— 顶栏只在总览页显示，其它页会失去回工作台的入口")
+    # 只判**链接正文**：注释里会解释「为什么撤掉切换行业」，不能连注释一起判
     assert "⇄ 切换行业</a>" not in html, (
         "壳顶栏又出现了「切换行业」—— 在已选行业的空间里它只会跳回原行业（死链）")
-    # 2026-11-29 用户：「铃铛和返回工作台换个位置」⇒ 铃铛在左、回工作台在最右
-    assert html.index('class="bell"') < html.index('class="industry-switch"'), (
-        "铃铛与返回工作台又换回去了（用户要铃铛在左、回工作台在最右）")
 
 
 def test_pack_error_page_keeps_picker_escape():
@@ -177,8 +184,10 @@ def test_index_uses_registry_and_boot():
     assert not re.search(r'packs/police/(manifest|data|views|live)\.js', html), (
         "index.html 还写死着公安包 —— 换行业包的入口就没了")
     assert 'launcher.css' in html
-    assert 'href="/" title="返回工作台；行业在「空间管理」里改"' in html, (
-        "壳顶栏没有「← 返回工作台」")
+    assert 'href="/" title="返回工作台；行业在「空间管理」里改"' not in html, (
+        "返回工作台又写回 index.html 顶栏了 —— 它挂在框架侧栏（framework.js），"
+        "顶栏只在总览页显示，其它页会失去这个入口")
+    assert '<a class="side-back" href="/"' in FWJS.read_text(encoding="utf-8")
     # 诚实性属性（pytest 抠文案用）不能删
     assert "data-live-pages=" in html and "data-live-text=" in html
 
@@ -218,12 +227,13 @@ MUTATIONS = [
      '<script src="/static/investigation-dist/packs/police/manifest.js"></script>',
      "tests/test_investigation_industry_entry.py::test_index_uses_registry_and_boot"),
 
-    ("M6 铃铛又排到返回工作台右边（用户要求反过来的顺序）",
+    ("M6 返回工作台又排回顶栏（顶栏只在总览页显示 ⇒ 其它页入口消失）",
      "src/octoever/static/investigation-dist/index.html",
      '        <span class="bell"',
      '        <a class="industry-switch" href="/" title="返回工作台">返回工作台</a>\n'
      '        <span class="bell"',
-     "tests/test_investigation_industry_entry.py::test_shell_topbar_returns_to_workbench"),
+     "tests/test_investigation_industry_entry.py::"
+     "test_shell_returns_to_workbench_from_sidebar"),
 
     ("M5 launcher.css 写裸色值（暗色主题翻不过去）",
      "src/octoever/static/investigation-dist/launcher.css",

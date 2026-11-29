@@ -5374,7 +5374,7 @@ async def _entity_graph(args: dict, ctx: ToolCtx) -> str:
     schema = eg_session.snapshot(connector, tenant_id=ctx.tenant_id, role=ctx.role,
                                  datasource_id=ds or "", db_name=db or "",
                                  db_names=dbs)
-    outer = float(getattr(settings, "agent_tool_entity_graph_timeout", 120.0))
+    outer = float(getattr(settings, "agent_tool_entity_graph_timeout", 150.0))
     runner_ctx = RunnerContext(
         tenant_id=ctx.tenant_id, username=ctx.username, role=ctx.role,
         datasource_id=ds or "", db_name=db or "", db_names=dbs,
@@ -5918,7 +5918,7 @@ TOOL_TIMEOUT_SETTING: dict[str, str] = {
     # ⚠️ 与收件人上限是同一个预算的两半，改一边要重算另一边（`config.py` 该字段）。
     "send_notification": "agent_tool_notify_timeout",
     # 🆕 P2-①：`entity_graph` 单配一档。它一次要跑**多轮模型 + 多条只读 SQL**
-    # （步数默认 8），⛔ 不能沿用 KB 那档（30s）—— 实测第 2 步就会被外层掐断。
+    # （步数默认 10、平台上限 30），⛔ 不能沿用 KB 那档（30s）—— 实测第 2 步就会被外层掐断。
     # 🔴 与 `run_subagent` 同一条算式：外层必须**大于**研判自身预算（handler 里
     # `max(20, 本值 - 20)`），否则先到点的是外层，模型拿到的只是一句笼统的超时。
     "entity_graph": "agent_tool_entity_graph_timeout",

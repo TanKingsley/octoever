@@ -27,7 +27,11 @@ window.PACK = {
        `FW.switch` 对没有 page 的 id **静默回首页**（framework.js:346）。 */
     { id: "cockpit", icon: "◔", label: "研判驾驶舱" },
     { id: "graph", icon: "◉", label: "研判图谱" },
-    { id: "workbench", icon: "⛁", label: "研判工作台" },
+    /* 2026-11-29 与「研判工作台」合并：两者调同一个 `/entity-graph/query`、
+       产出同一份三件（步骤 / 图 / 结论），工作台只是少了参数与工具。
+       现在只剩「研判图谱」一屏 —— 一句话 + 开始研判是默认形态，参数折进
+       「高级选项」，证据包导出也搬到了这里。⛔ 别再加回「研判工作台」导航：
+       两个入口会让用户以为它们是两种能力。 */
     { id: "clusters", icon: "⚖", label: "重复警情与串并" },
     { id: "persons", icon: "◎", label: "重点人员与布控" },
     { id: "plans", icon: "↻", label: "自动研判" },

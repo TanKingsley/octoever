@@ -29,7 +29,7 @@ import asyncio
 import logging
 import time as _time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ..crawl.locks import distributed_lock
 from ..utils.cron import cron_match
@@ -92,6 +92,24 @@ def module_ok(tenant_id: str) -> bool:
 
 def _today_start() -> datetime:
     return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)  # noqa: DTZ005
+
+
+def plan_time_range(plan: dict, now: datetime | None = None) -> tuple[str, str]:
+    """计划的「最近 N 天」⇒ `(time_from, time_to)`（`YYYY-MM-DD`；0/缺键 = 两个空串）。
+
+    消费端与手工请求同一条：`RunnerContext.time_from/time_to` ⇒ 提示词的
+    「本次时间范围」块 + 串并取数窗口。⚠️ 计划是 **dict**（`Tenant.config` 存的），
+    ⛔ 按属性取值 —— `getattr(plan, "recent_days", 0)` 对 dict 恒得 0，
+    范围会静默无效且两处都不报错。
+    """
+    try:
+        days = int(plan.get("recent_days") or 0)
+    except (TypeError, ValueError):
+        days = 0
+    if days <= 0:
+        return "", ""
+    today = (now or datetime.now()).date()  # noqa: DTZ005
+    return (today - timedelta(days=days)).isoformat(), today.isoformat()
 
 
 class InvestigationScheduler:
@@ -179,6 +197,71 @@ class InvestigationScheduler:
                 live = asyncio.create_task(self._run(plan))
                 self._live.add(live)
                 live.add_done_callback(self._live.discard)
+
+            # 🆕 全库串并挖掘（与计划共用同一把分布式锁与 tick 相位）。
+            self._tick_mine(now, key)
+
+    #: 挖掘在 `_running` 里的哨兵（计划 id 形如 p+hex，不会撞）。
+    _MINE_SLOT = "@mine"
+
+    def _tick_mine(self, now: _time.struct_time, key: str) -> None:
+        """到点就起一次「无线索、扫全库」的挖掘。⛔ 不依赖研判相似度开关。"""
+        from .similarity_mine import get_mine_store
+
+        store = get_mine_store(self._tenant_id)
+        cfg = store.get(self._tenant_id)
+        if not cfg.get("enabled"):
+            return
+        cron = str(cfg.get("cron") or "")
+        if not cron or not cron_match(cron, now):
+            return
+        if cfg.get("last_fired_key") == key:
+            return
+        if self._MINE_SLOT in self._running:
+            logger.info("🕸️ 上一次全库挖掘还没跑完，本次跳过")
+            return
+        if not store.mark_fired(self._tenant_id, key):
+            return
+        self._running.add(self._MINE_SLOT)
+        live = asyncio.create_task(self._run_mine(trigger="mine"))
+        self._live.add(live)
+        live.add_done_callback(self._live.discard)
+
+    async def _run_mine(self, *, trigger: str) -> None:
+        from .similarity_mine import get_mine_store, run_once
+
+        try:
+            result = await run_once(self._tenant_id, trigger=trigger)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 —— 一次失败只落状态
+            logger.exception("🕸️ 全库挖掘执行异常（tenant=%s）", self._tenant_id)
+            result = {"status": "failed", "error": f"执行异常：{str(e)[:300]}",
+                      "cases": 0, "clusters": 0}
+        finally:
+            self._running.discard(self._MINE_SLOT)
+        if trigger != "mine":
+            return  # 手工试跑不覆盖「定时那次怎么样」（与计划试跑同一条）
+        try:
+            get_mine_store(self._tenant_id).finish(
+                self._tenant_id, status=str(result.get("status") or "failed"),
+                error=str(result.get("error") or ""),
+                cases=int(result.get("cases") or 0),
+                clusters=int(result.get("clusters") or 0),
+                run_at=datetime.now().isoformat(timespec="seconds"),  # noqa: DTZ005
+            )
+        except Exception as e:  # noqa: BLE001 —— 状态写不进去只记日志
+            logger.warning("🕸️ 全库挖掘状态写入失败: %s", e)
+
+    async def run_mine_now(self) -> dict:
+        """「立即挖掘一次」：后台跑，⛔ 不占定时状态（结果落快照）。"""
+        if self._MINE_SLOT in self._running:
+            return {"started": False, "reason": "already_running"}
+        self._running.add(self._MINE_SLOT)
+        live = asyncio.create_task(self._run_mine(trigger="manual"))
+        self._live.add(live)
+        live.add_done_callback(self._live.discard)
+        return {"started": True, "reason": ""}
 
     def _over_daily_cap(self, plan: dict) -> bool:
         """今天的台账条数是否已达计划上限。读失败 ⇒ **不拦**（宁可多跑一次）。"""
@@ -279,6 +362,7 @@ class InvestigationScheduler:
             return "failed", f"起始实体不合法：{e}"
 
         depth, steps, _clamped = session.budgets(plan.get("depth"), plan.get("steps"))
+        time_from, time_to = plan_time_range(plan)
         top_k, max_custom, max_parallel = session.limits()
         datasource_id = str(plan.get("datasource_id") or "")
         db_name = str(plan.get("db_name") or "")
@@ -301,6 +385,7 @@ class InvestigationScheduler:
             dialect=dialect, schema=schema,
             validator=get_validator(dialect=(dialect or None)), executor=executor,
             question=str(plan.get("question") or ""), seeds=seeds,
+            time_from=time_from, time_to=time_to,
             depth=depth, steps=steps, top_k=top_k, max_custom_edges=max_custom,
             max_parallel_steps=max_parallel, relations=session.relations(tenant_id),
             prompt_version=session.prompt_version(),

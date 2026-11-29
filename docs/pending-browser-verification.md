@@ -1,3 +1,209 @@
+559. 🆕 **「相似度构成」改成四组聚合条（手法 / 时空 / 目标 / 人员）+ 一行备注**（2026-11-30；用户：「右侧的进度条，主要展示：手法 / 时空 / 目标 / 人员这四维即可，下方备注依旧还是精简点」；只改 `packs/police/live.js` 的 `renderCluBasis`（新 `GROUPS` 常量 + 组内按各维权重加权平均 + 缺数据整组画虚线态），判据 `tests/test_investigation_shell_mine.py::test_right_column_is_summary_actions_and_cluster_cases` 改断言，变异 N28/N29/N33 重锚、新增 N34（时空只剩时间）、N35（最高档没变深）、N36（点卡跳顶）、N37/N38（左卡数字不分档）、N39（权重行被删）、N40（说明又变成常驻长文）；**纯静态壳，无 `.py` 改动、无需重启**）——⚠️ 浏览器未验，要看这几点（**覆盖第 558 条的第 4 / 6 / 13 小条**）：
+   1. **恰好四根条**：顺序固定为「手法 / 时空 / 目标 / 人员」——手法取 `method`；**时空 = 案发时间与辖区地点的加权平均**；目标取 `target`；人员取 `actor`。⛔ 不再逐维各画一根（旧版会出现时间、地点、手法、陈述四根，且五维/七维时根数跟着变）。
+   2. **每根条的注释**：得分 = 组内按各维权重加权平均（只算**实际有分**的维）；「权重 XX% · 贡献 Y.YY」里的权重是该组**实发**权重之和（v3 下 手法 18% / 时空 29% / 目标 12% / 人员 8%；某维缺数据时该项权重只算有分的部分）。
+   3. **缺数据 ≠ 0 分**：后端下发 `score: null` 的组（当前快照是 v2 口径 ⇒ 「目标」「人员」两根）显示「**缺数据**」+「权重 XX% · 本次未参与打分」、进度条留空（虚线态），⛔ 一根 0% 的条。**重启 :8000 后点「立即挖掘」重跑一次**（快照带 `spec_version: "v3"`）这两根才会填上数字并参与深浅分档。
+   4. **深浅六档**（用户：「10～50算低分，颜色最浅，然后50～70、70～75、75～80、80～85、85以上几个不同的颜色，由浅入深」）：<50% 最浅、50%–70%、70%–75%、75%–80%、80%–85%、≥85% 最重；**同一色相只调不透明度**（.30 / .43 / .56 / .69 / .83 / 1），深色模式下同样由浅入深，相邻两档要能一眼分开；判据是聚合后的组得分，不是单维。70% 起大号数字转深色，≥85% 数字走强调色。
+   5. **加权模型块：常驻权重，说明收进 ⓘ**（同日，用户：「这个要不在加权模型右侧加个svg，悬停时显示这部分内容」「直接显示的应该是各部分维度的权重」）：标题「加权模型」右侧一颗 12px 描边 ⓘ，**鼠标悬停或键盘聚焦**才弹出气泡（向上开、宽度 ≤250px、不撑高卡片）；气泡里两行说明——①「综合分按各维权重相加，达到阈值 eps 0.70 才连边成簇。」②「仅展示手法 / 时空 / 目标 / 人员；陈述、金额计入综合分；过程序列、痕迹 / 关系 / 财物尚未接入（不参与打分）。」**常驻可见的只有一行权重**：「手法 18% · 时空 29% · 目标 12% · 人员 8% · 陈述 25% · 金额 8%」（按本次载荷实算，某维缺数据就不列那一项；六项之和 = 100%）。⛔ 说明长文常驻、⛔ 颜色图例、⛔ 把「陈述/金额」说成没算（它们仍进综合分，只是不上条）。
+   6. **别误伤**：左侧候选卡、研判摘要三段、簇内明细表、处置按钮均不变；四根条 + 备注在默认窗口下**仍不出竖向滚动条**（若出，按第 558 条第 9 款处理：先反馈截图，别缩字）。
+   7. **点卡不跳顶**（同日，用户：「点击随便一张，然后可以看到详情，但是卡片侧怎么跳转到最上面去了」）：把左栏列表往下滚、点任意一张卡 ⇒ 右栏换成该簇详情，**左栏停在原来的滚动位置**；只有切页签（全部 / 待处置 / 已确认 / 已排除）才回到列表顶部。确认/排除后列表重载也应停在原位置附近（除非该簇被移到另一档、筛掉了）。
+   8. **左卡数字也分六档**（同日，用户：「左侧卡片的相似度的数字的颜色，也和刚才进度条一样，分为几个色块」）：右上角相似度大数字与右栏条**同一套边界**（<50 / 50–70 / 70–75 / 75–80 / 80–85 / ≥85），同一色相只在明度上由浅入深（不透明度 .42 / .55 / .68 / .79 / .90 / 1）；相邻档要能一眼分开，深色模式下同样成立。「—」（未知/旧结果）仍是灰字，⛔ 参与分档、⛔ 画成 0%。
+
+558. 🆕 **「簇详情与处置」两张卡：研判摘要改叙述 + 相似度构成重排**（2026-11-30；用户：「研判摘要，我觉得需要文本描述啊，大概200字左右吧。比如什么类型的案件，作案时段啥的，主要关注的是，为啥串并。而不是一些结构化的东西。最好分段展示」+「相似度构成，几块信息需要行高间距大点……上方就是进度条，不同值范围显示颜色尽可能有所差异，比如70以下浅一点，90就更深……下方就是加权模型的注释信息」；改 `packs/police/live.js`（`renderCluSummary` / `renderCluBasis` / `cluAdvice` / `cluTypeText` + `.clu-narr` / `.clu-bar` / `.clu-model` 样式）、`entity_graph/similarity_candidates.py`（簇带 `case_type`）、`utils/entity_graph_run_store.py`（trim 白名单加 `case_type/min_edge/max_edge`）；判据 `test_right_column_is_summary_actions_and_cluster_cases` 扩写 + 变异 N15 重锚、新增 N28；**演示库已重挖**（2026-11-30，558 起 / 20 组，载荷已带新键）；查看只需硬刷新，**之后从界面点挖掘前必须先重启 :8000**）——⚠️ 浏览器未验，要看这几点：
+   1. **摘要三段、无清单**：上卡左栏是**成段文字**，不再是「规模/时间/空间/手法」的键值行。第一段说清「N 起、什么类型、案发于 X 至 Y（同一天会注明）」；第二段以「**为什么串并**」开头，讲**案子本身**——共同说法/手法词、报案陈述是否高度相似、案发地是否集中、报案时段是否有规律、时间跨度是否像持续作案；第三段只留整体相似度、连边阈值与处置建议（内聚/最弱边/簇内平均这些细节在右半「相似度构成」顶部一行，⛔ 在叙述里重复）。
+   2. **类型名**：第一段「均为「刷单返利诈骗」」之类来自码表；码表未登记的码显示「类型 N（字典未登记）」，⛔ 猜名字。
+   3. **历史处置行**：没有当前簇时第三段如实写「只剩处置记录（无明细与依据），相似强度未知」，⛔ 出现 0% 或虚构依据。
+   4. **依据条分档**：四维各一块（间距明显加大）：名称 + 右侧大号百分比；进度条按得分分深浅——**<70% 最浅、70%–90% 中、≥90% 最深**；深色模式下同样能分出三档（只调强调色不透明度，不换色相）。
+   5. **每维注释**：「权重 XX% · 贡献 Y.YY」一行灰字。
+   6. **加权模型块 = 一句话**：条下方一行灰字「两起警情的相似度 = 案发时间 25% + 辖区地点 15% + 作案手段 25% + 报案陈述 35%（按本结果实发），按权重相加，达到阈值 eps 0.70 才连边成簇」；**没有颜色图例、没有得分口径长文**（用户：「简短一点，什么颜色就不需要了吧，一句话说明加权模型的权重不就行了吗」）。
+   7. **别误伤**：左栏候选卡、明细表不变；旧快照（无 `case_type`）第一段只是少了类型名，⛔ 文案崩掉或显示 `undefined`。
+   8. **卡底折叠块已撤**（同日，用户：「确认过的簇为什么会消失……这个是不是可以删掉了啊」）：上卡按钮与来源行下面**不再有**「确认过的簇为什么会消失」折叠块；同一事实挪到标题右侧状态标签（待确认/已确认/已排除）的**悬停提示**——鼠标停上去才出现「判断按簇 id（成员编号的哈希）记住：成员一变，id 就变……」。⛔ 「转待核」的后果仍由点击后的确认框说明（「转待核会删掉这个簇的处置记录」）。
+   9. **「簇详情与处置」不滚**（同日，用户：「簇详情与处置不需要有下滑按钮吧」）：默认窗口（≥1180px 两栏布局）下，上卡内**不应出现竖向滚动条**，摘要三段 + 四个按钮 + 来源行与右侧四维条 + 一句话注释都在一屏内；为此行高 1.95→1.8、段距 10→8px、条间距 18→13px、加权注释收成一句。⚠️ 第 13 条又在这块加了一行「当前覆盖」，若因此出滚动条，同样按这条处理（反馈截图，别缩字）。⚠️ 若某分辨率下仍出滚动条，是高度预算不足，**别把文字再缩到看不清**，先反馈截图。
+   10. **台账标题右侧的「上次更新时间」**（同日，用户：「串并处置台账 标题右侧把上次更新时间显示出来吧」）：左卡标题行右侧显示「候选 N · 已处置 M 条 · **更新于 MM-DD HH:mm**」；时刻取候选快照 `mined_at` / 研判运行 `created_at` / 最近一条处置 `updated_at` 三者较新者，⛔ 用「现在」冒充。确认/排除一簇后应**立刻变成本次操作时间**；从没挖过也没处置过时不显示时刻（只有数量）。
+   11. **处置按钮加大**（同日，用户：「簇详情与处置 里面的几个按钮弄大点吧」）：四个按钮（确认串并 / 转待核 / 排除重复 / 生成串并报告）字号 12→13.5px、内边距 3×9→8×18px、高约 34px，默认 65% 栏宽下**排成一行不折行**；「生成串并报告」仍是禁用态（灰），「转待核」无处置记录时仍禁用。⛔ 全局 `.btn.sm` 不变（其它屏不受影响）。
+   12. **第二段改讲「为什么串并」**（同日，用户：「这个更多是对指标的解读，我需要的是为什么要串并的解释啊」）：摘要第二段**不再出现**「四维中贡献最大的是「报案陈述」（得分 0.91 × 权重 35%），其次…」这类指标解读；改成案子层面的话——「原文里反复出现同一套说法——「私下转账」「保证金」「不发货」；报案陈述的经过高度相似，话术和步骤基本一致；案发地集中在「延安路」一带（10/18）；前后拉开 160 天，更像持续作案的系列案件，而不是偶然重合」。只有一条理由时结尾如实说「单看这一点还不足以定案，建议人工核对」，⛔ 硬说「这几方面同时吻合」。⚠️ 陈述/地点/时段三句都是**按门槛出现**的（陈述维度 ≥0.85/≥0.7、地点集中 ≥50%、时段集中 ≥60%、跨度 ≥30 天），不满足就不写。
+   13. **加权模型如实写覆盖范围**（同日，用户指出四维（时间/地点/手法/陈述）对串并案意义有限，提出「核心四维 / LLM 增强维 / 证据关联维」三层设想；用户选定：**先如实标注 + 另出设计稿，不动相似度引擎**）：加权模型块在公式那一句下面**多一行灰字**——「当前覆盖：手法 / 时空 / 陈述语义；目标·人员、过程序列、对象画像、痕迹 / 关系 / 财物尚未接入 —— 未算的维度不参与打分。」⛔ 把计划中的维度说成已算；⛔ 写「支持」而不写「尚未接入」。判据 `test_right_column_is_summary_actions_and_cluster_cases` 加了 `"尚未接入"` / `"未算的维度不参与打分"` 两条断言，变异 N33（改成「已接入」）验证会红。分层设计稿见 `docs/case-similarity-model-layers.md`。
+
+557. 🆕 **簇内警情明细改成真表格 + 表头排序**（2026-11-29；用户：「簇内警情明细，里面使用表格类型，需要有列明，并且列名可以支持排序的」；只改 `packs/police/live.js`：`CLU_COLS` / `cluSortBriefs` / `renderCluCases` 重写 + `onCluCasesClick` 监听绑在 `.card-bd` 容器上 + `cluState.sort`；判据 `test_cluster_case_table_is_a_real_table_with_sortable_headers` + 变异 N26/N27，N13 同步到新 `<td>` 标记；**同日追加：行高按用户要求加高到 1.5 倍（`td` 上下内边距 6→14px，行高 31.6→47.6px）**；**同日第二批：列名改「概要 / 相似度」、明细卡右上角加「N 起」、排序加第三档恢复默认**，为此后端 `similarity_candidates._case_summary`（原文截句，剥「报案人X称：」与开头时间套话）+ `entity_graph_run_store` trim 带 `summary` 键，演示库**已重挖**（2026-11-29 23:5x，558 起 / 20 组）；**纯静态壳 + 快照只读 ⇒ 看新数据不用重启，但之后从界面点挖掘前必须重启 :8000**）——⚠️ 浏览器未验，要看这几点：
+   1. **真表格**：右下卡是 `<table>`，表头「案件编号 / 时间 / 地点 / **概要** / **相似度**」一直可见；表格区域滚动时**表头贴顶不滚走**（sticky，底色 `--surface-2` 与卡底可辨）。
+   2. **点列名排序（三态）**：点「相似度」⇒ 高分在前 → 再点反向 → **第三次恢复默认**（箭头回到灰色 `↕`、行回到服务端顺序）；「时间/地点/概要」先升序；「案件编号」先降序。当前排序列字与箭头变强调色。
+   3. **概要列**：显示的是**警情原文**（如「其通过闲鱼购买相机，对方发来商品链接并称…」），不是一串手法词；旧快照没有 `summary` 时回落手法词、⛔ 整列变「—」。
+   4. **右上角规模**：明细卡标题行右边显示「**N 起**」（全簇规模）；空态显示「选中簇」。
+   5. **缺值沉底**：相似度为「—」（0 分，无直连边）的行**无论升降序都在最后**，⛔ 升序时顶到第一行。
+   6. **默认不动**：进屏时是服务端顺序；换一个簇**保留**同一排序；「另有 N 起未列出」的提示要写明「排序只在这些行内进行」。
+   7. **别误伤**：左栏候选卡、右栏摘要/依据两张卡不受影响；表格窄屏（<1180px 单列布局）不横向溢出。
+
+556. 🆕 **串并候选卡视觉重排（标题楷体 / 相似度加口径小字 / 卡片留白）**（2026-11-29；用户：「卡片内部标题字体稍大一点，然后相似度下方加中文相似度，字体小点显示即可。然后卡片渲染弄好看点。标题我希望用楷体或者等宽字体」；只改 `packs/police/live.js` 的 `ensureCluStyle` + `cluScore`，判据 `tests/test_investigation_shell_mine.py` 收 3 条 + 变异 N24/N25；**纯静态壳，无 `.py` 改动、无需重启**；**同日追加：标题字号 16.5→18px（用户：「左边卡片的标题名称字体再大点」）**）——⚠️ 浏览器未验，要看这几点：
+   1. **标题**：左栏候选卡标题是**楷体**（macOS `Kaiti SC` / Windows `KaiTi`，Linux 回落 serif），字号 **18px**、单行不挤；真机确认「缴纳保证金·私下转账」这类 9~11 字标题不换行、不被右上角分数压到。
+   2. **相似度**：右上角 26px 大数字 + `%`，**正下方**一行 10.5px 灰字「相似度」；未知仍是「—」+ 同一行小字（⛔ 画成 0%）。历史处置行同样有这行小字。
+   3. **卡片观感**：内边距加大（15/16/14）、圆角 12px、候选卡左侧 3px 强调色竖条（非候选卡留同宽透明边 ⇒ 两列左边缘对齐）、标签与药丸上下留白不粘连；深色模式下灰字「相似度」可读（对比度分母是 `--c-bg` 非 `--c-surface`）。
+   4. **别误伤**：金融 / 口岸包的 `.cluster-item` 卡片**不受影响**（新规则全部带 `.clu-grid` 前缀）。
+
+555. 🆕 **全库串并挖掘（无线索、定期扫全库）· 角色信息设置窗新增「全库串并挖掘」分组**（2026-11-29；用户：「我是希望它自动去挖掘，手动研判是针对已有线索…基于全库的数据去发现挖掘」；后端 `entity_graph/similarity_mine.py`（配置 store + `run_once`）/ `entity_graph/scheduler.py`（`_tick_mine` / `run_mine_now`，与计划共用分布式锁）/ `utils/similarity_snapshot_store.py` + `models/utilities.py`（新表 `entity_graph_similarity_snapshots` + 启动建表腿）/ `utils/entity_graph_run_store.py`（`latest_similarity` 合并两源）/ `api/routes_investigation.py`（`GET/PUT /similarity/mine`、`POST /similarity/mine/run`）/ `alembic/versions/f9b2d4e6a8c1_*.py`；前端 `framework/framework.js`（`loadMineSection` / `paintMine` / `_mineAction` / `_mineSave` / `_mineRunNow`；`PUT` 返回 `started` 时提示「已保存并开始第一次扫描」）/ `framework/framework.css`（`.plan-edit[hidden]` + 设置窗视觉重排：520px 宽、分节细线 + 强调色竖条、主按钮「浅底强调色字」、输入框聚焦描边、状态行独立成块可换行）/ `packs/police/live.js`（串并屏空态与横幅主入口改为自动挖掘；「没跑过研判」但有挖掘结果时右卡改口，不再说「没有候选簇」）；**「关 → 开」保存时后端立刻踢一轮首扫**（`PUT` 改 async，`before.enabled` 判转换）；判据 `tests/test_investigation_similarity_mine.py` 12 条 + 变异 M1~M10、`tests/test_investigation_shell_mine.py` 13 条 + 变异 N1~N11、`tests/test_investigation_shell_palette.py` 收紧 1 条 + 变异 PD6/PD8、`tests/test_alembic_entity_graph_similarity_snapshots_migration.py` 4 条 + 变异 F1~F3；**有 `.py` 改动 ⇒ 请重启 :8000；静态壳无构建**）—— ⚠️ 浏览器未验，六件事要实际点一遍：
+   1. **入口与形态**：左下角账号 → 页面正中窗口（520px 宽、圆角 + 轻阴影 + 背景微模糊；标题下有一行说明「配色只影响你自己的屏；定时研判与全库挖掘按空间保存」），配色 / 定时研判下面出现「**全库串并挖掘**」分组（分组标题前有一小截强调色竖条、上方一条分隔细线）；点「设置」展开后能看到：说明句（无需线索、不建图、不调模型）、启用勾选、cron 输入 + 4 个预设（每天 02:00 / 每天 08:00 / 每 6 小时 / 每周一 02:00）、数据范围（0 = 不限 = 全库）、「立即挖掘一次」「保存」（保存是浅底强调色描边的主按钮）。**再点一次「设置」表单必须收起**（此前 `.plan-edit` 的 `display:flex` 盖掉 `hidden`，表单一直摊着）。
+   2. **开屏不读、展开才读**：刷新页面 Network 里**没有** `GET /api/v1/investigation/similarity/mine`；第一次展开窗口才出现，之后每次展开重读。
+   3. **从没挖过**：状态行是标题下方**独立一行**（可换行、不被省略号截断），显示「结果：从没挖过（还没有任何结果，不等于 0 组）」+「定时：等待首次触发」；⛔ 不能显示「聚出 0 组」。失败时这一行变红。
+   4. **立即挖一次**：点它 ⇒ `POST /api/v1/investigation/similarity/mine/run` 返回 `started=true`，提示「已开始挖掘…」；再连点 ⇒ 若上一次未完，提示「上一次挖掘还在跑 —— 本次没有重复启动」（⛔ 说成已开始）。跑完到「重复警情与串并」刷新：左栏出现候选簇，横幅显示「读入 N 起，聚出 M 组」；研判图谱那一次运行**没有**发生时也必须能看到（这是本批的核心）。
+   5. **保存与三态**：打开启用 + 范围 0 → 保存 ⇒ `PUT /api/v1/investigation/similarity/mine` body 带 `{enabled, cron, recent_days}`；**若是「关 → 开」，响应 `started=true`、提示「已保存，并已开始第一次扫描」，不用等凌晨**（已启用时改时间/范围不重跑）；保存后状态行立刻更新；保存失败时服务端 `detail` 要显示出来、表单不收起。若全库案件超过 800 ⇒ 状态行显示「最近一次未跑成：too_many_cases」，串并屏横幅显示原因码，⛔ 不是「0 组」。
+   6. **执行身份**：用 A 账号打开开关，换 B 账号看设置 ⇒ 「保存」不会把执行身份改成 B（只有第一次**启用**时记下的人生效）；A 离开空间后下一次触发应自动停用并在状态行说明原因（不会用系统身份继续扫）。
+   ⚠️ 默认关闭（成本面）；「研判运行顺带算相似度」仍是另一个开关，两个都开才会在研判右栏与串并屏同时出现结果。清理：快照表每租户只留最近 20 份。
+   📌 **本机已为 `default` 空间以 `admin` 身份打开**（`entity_graph_mine = {enabled: true, cron: "0 2 * * *", recent_days: 0}`），并已手工跑过首扫：**读入 558 起、聚出 20 组**（`bigram`/本地嵌入，无模型费用）。串并屏刷新即可看到，⛔ 不需要再跑研判图谱。
+   ⚠️「关 → 开 即刻首扫」是本轮新增的 `.py`（`PUT` 改 async）⇒ **重启 :8000 后才生效**；已挖出的结果不依赖它。
+   🆕 **左右栏重排（同日，用户：「左侧宽度再加一半……右侧上下两部分：上部分详情+研判摘要+操作按钮，右边相似度构成，这两块一张卡；下方簇内警情明细」；再补「上下各一半区域，页面整体不要滚，左侧台账内部卡片可以滚」）**：整屏高度锁 `calc(100vh - 30px)`（**只减 content 自己的上 padding 22 + 下 padding 8**；⚠️ 2026-11-29 初版写成 `calc(100vh - 86px)`，多减了顶栏 56 —— 本页顶栏被 `framework.js::switch` 隐藏，结果底部空出 56px，用户实测「底部空隙太大」⇒ 已改，判据 N17），`.content:has(.clu-grid){overflow:hidden;padding-bottom:8px}` ⇒ **页面本身不出滚动条、底部留白收紧**；右栏上下两张卡各占 **50%（`grid-template-rows:1fr 1fr`）**，右侧两张卡的 `.card-bd` 内部 `overflow-y:auto`；**左栏台账改成「上半截固定 + 只有列表滚」**（用户：「上方的卡片能不能固定不要滑动，滑动的只是下方的具体卡片」）：统计条 / 来源提示 / 筛选页签进 `.clu-fixed`（`flex:none`），候选项列表进 `.clu-scroll`（`flex:1;min-height:0;overflow-y:auto`），左卡 `.card-bd` 自身 `overflow:hidden`、内边距交给两段；空态长文案同骨架（否则被裁）。判据 N18。左栏 `340px → 510px`（`.clu-grid`），右栏单列两张卡——
+   · 🆕 **台账卡重做（同日，用户：「标题需要有实质信息啊，你比如手法相似，那么究竟是什么手法呢」「内部的案件编号……不需要展示吧」「右上角应该是对应的相似度，需要字体大点」「操作按钮不需要，只需要建议，用提示药丸，显示建议与几起警情」）**：卡片 = ① 标题（服务端 `build_candidates` 从**簇心案件原文**截的一段手法短语，目标 8~15 字，如「破坏U型锁入室盗窃」——⛔ 模型总结、⛔ 词表拼接；剥句首主语（嫌疑人/被害人/经查…）、遇标点停；截不出则回落 `methods` 词、再回落 label）② 右上角大字相似度 `.clu-score`（24px，未知画 `—`）③ 一行概况（`time_from ~ time_to` + 辖区）④ **重点标签**（`.clu-tags`：贡献最大的一维「手法吻合 0.92」/「深夜 6/10」或「跨 4 个时段」/「文一西路 5/10」或「分布 3 个地点」，按服务端 `evidence`+`time_buckets`+`streets` 现拼，不同簇自然不同）⑤ 一颗建议药丸（≥85% 建议并案 / ≥75% 建议复核 / 其余建议人工研判 / 无置信度=证据不足，后接「N 起警情」）。**卡片里不再有**成员编号 chips、四维 `0.25×0.51` 分值、确认/排除按钮（处置只在右栏）。旧快照没有 `methods/districts/time_*` ⇒ 标题回落 label、概况只有件数 ⇒ **需重启后重新挖掘一次**。判据 `test_ledger_card_is_title_score_and_suggestion_only`（含 N22/N23）/ `test_cluster_title_is_a_phrase_from_the_case_text` + N19/N20/N21/P4~P7。
+   · **上卡「簇详情与处置」**：左半是**研判摘要**（规模 / 时间跨度 / 空间分布 / 共同手法 top3 / 最像的一维 / 置信·内聚，全部由 `member_briefs` + `evidence` 现算，⛔ 不写「同一团伙」这类结论）+ 四个按钮（确认串并 / 转待核[无记录时禁用] / 排除重复 / 生成串并报告[禁用并注明未接出件]）+ 一行来源三态；右半是**相似度构成**（四维 `权重 × 得分` 条）；上卡内左右两栏按 **65% / 35%**（`minmax(0,1.3fr) minmax(0,0.7fr)`）。
+   · **下卡「簇内警情明细」**：宽表 `编号 / 时间 / 地点 / 手法 / 与簇心`（数据来自瘦身载荷新增的 `member_briefs`，`build_candidates()` 从已算特征里带出，**零模型调用**）。
+   点左栏卡片即换选中（默认第一条「待处置」）；机制六步卡、独立扫描卡与「处置口径」卡撤掉（"簇 id 会变"移进上卡 `<details>`）。历史处置行没有校验数 ⇒ 摘要写「只剩处置记录（无明细与依据）」，⛔ 不画 0%。
+   判据：`tests/test_investigation_shell_mine.py` 15 条 / 变异 N12~N15、`tests/test_entity_graph_similarity_ledger.py` +2 条 / 变异 P1~P2、`tests/test_entity_graph_similarity.py` +2 条 / 变异 P3。**有 `.py` 改动 ⇒ 重启 :8000；重启后要再点一次「立即挖掘一次」**——旧快照只有成员编号，明细表会如实写「只存了成员编号（旧结果）」。
+   ⚠️ 明细只列前 60 起/簇，超出时屏上写「另有 N 起未列出」（不静默截断）；`members` 仍是**纯 id 数组**，首判提交形状不变。「生成串并报告」**未接**：仓里没有从簇出报告的端点（报告出件走「报告」屏的自由生成，需目标卡+规划两步），已按禁用+说明呈现，⛔ 别做成点了没反应的假按钮。
+   · 🆕 **演示库警情叙述（同日，用户：「报警内容、警情信息，都是一大段文本的，文字大概在100～300字符左右」）**：原来 `case_report.report_content` 2078 条里 2075 条是同一句 24 字样板，而它正是**相似度文本的第一来源**（`case_text_sql` COALESCE 顺序：报案正文 → 受害人描述 → 摘要）⇒ 先前所有案件「文本相似」恒等、卡片标题只能退回手法词。`scripts/seed_demo_case_db.py` 新增 `case_narrative()`（按案件类型 10 套三段式模板，随机数由 `case_id` 派生）+ `_backfill_narratives()`（只补 `<100` 字的行 ⇒ 幂等），已跑：报案正文 2075 条 / 受害人描述 2123 条，现为 **100~204 字、平均 170、逐案不同**（3 条原有长文本保留）。判据 `tests/test_demo_seed_narratives.py` 4 条。**看效果仍需重启 :8000 后「立即挖掘一次」**；⚠️ 文本维度有了真实内容后，同类型同辖区案件更容易过 `eps=0.70`（演示阈值不是真实标定）。`case_info.case_summary` 未改（它是摘要，且被 `_normalize_case_types` 每次重写）。
+
+554. 🆕 **账号弹窗升级为「显示 + 定时研判」设置面板 · 计划「数据范围（最近 N 天）」（2026-11-29；用户：「这个设置，我建议是放在角色信息里面，角色信息点击后有个编辑窗口，而不是现在只显示背景色彩」；`framework/framework.js`（`mountPaletteSwitch` 改 `role="dialog"`、`loadPlanSection` / `paintPlans` / `_planItemHTML` / `_planAction` / `_planSave` / `escHtml`）、`framework/framework.css`（`.palette-sec-hd` / `.plan-*`，菜单 `max-height` + `overflow:auto`）、`framework/inv-ops.js`（计划表单 `#plRecent` + 卡片「范围：」）、后端 `utils/investigation_plan_store.py`（`recent_days` 0~3650）、`entity_graph/scheduler.py`（`plan_time_range` → `RunnerContext.time_from/time_to`）、`entity_graph/similarity_run.py`（按请求时间范围取数）、`api/routes_investigation.py`（`PlanRequest.recent_days`）；判据 `tests/test_investigation_shell_palette.py` 新 5 条 + `tests/test_investigation_shell_plans.py` 新 1 条 + `tests/test_investigation_plans.py` 新 4 条 + `tests/test_entity_graph_similarity_run.py` 新 2 条；变异 PD1~PD7 / P9 / P10（plans）/ S5-T1~T2；**有 `.py` 改动 ⇒ 请重启 :8000；静态壳无构建**）—— ⚠️ 浏览器未验，六件事要实际点一遍：
+   1. **账号行 + 窗口形态**：侧栏底部账号行是**头像在左、名字/角色在右**（左对齐、长名字省略号；⛔ 竖排居中）。点它 ⇒ **页面正中**弹出带遮罩的编辑窗口（标题「显示与研判设置」+ 右上角 ×），里面有「显示（配色）」与「定时研判」两个分组（⛔ 只有配色菜单、⛔ 贴侧栏底边弹）；内容多于视口时**窗口自己滚**；点 × / 点遮罩空白处 / Esc 都能关，关掉后**页面能正常点**（⚠️ 遮罩漏 `[hidden]{display:none}` 时会变成一层点不透的透明层，零报错）。
+   2. **开屏不打计划接口**：刷新页面，Network 里**没有** `GET /api/v1/investigation/plans`；第一次展开面板才出现（之后每次展开都重读）。
+   3. **有一～两条计划**：每条显示 名称 · `每天 07:30` 这类触发时间（认不出就原样显示 cron）· `范围 最近 N 天 / 不限` · `已暂停`；点「编辑」就地展开：cron 输入框 + 4 个预设（每天 07:30 / 每天 09:00 / 工作日 08:30 / 每周一 08:00）+ 数据范围 + 启用勾选 + 保存。
+   4. **保存**：改范围 7 天 → 保存 ⇒ `POST /api/v1/investigation/plans` body **带 `name/question/cron/seeds/max_runs_per_day/recent_days/enabled` 全部字段**（漏一个就被整条替换清空），列表重读后显示「范围 最近 7 天」；计划名里打 `"<b>x</b>"` 保存后 ⇒ 卡片**原样显示文字**、不变成粗体/不拆版（转义）。
+   5. **读失败 ≠ 没有计划**：用无权限角色（或停掉后端）展开 ⇒ 写「本空间没有开通研判模块（或当前角色看不到计划）—— 这不等于「没有计划」。」或「读取计划失败：HTTP xxx」，⛔ 显示「本空间还没有自动研判计划」；后端真没计划时才显示那句空态。
+   6. **数据范围真的生效**：同时把范围设 7 天与 0（不限）各跑一次定时/试跑 ⇒ 研判请求里的时间范围应分别是「近 7 天」与包默认（公安 180 天），且串并取数的 SQL 上界跟着变（运行台账 `source.since` / 右栏「本次案件相似组」）。
+   ⚠️ 面板里**只改频次/时间点/范围/启用**；新建、试跑、删除仍在「自动研判」页（「管理全部计划 →」只在有该页的行业包里出现）。
+
+553. 🆕 **研判图谱右栏第 5 块「案例知识检索 + 审核/入库」（S8b，2026-11-29；`entity_graph/case_knowledge.py`（`search`）/ `api/routes_entity_graph.py`（`POST /knowledge/search`、`/knowledge/entries…`）/ `models/utilities.py` + 迁移 `e8a1c3d5f7b9`（S8a 表）/ `packs/police/live.js`（`setupKnowledge` / `searchKnowledge` / `paintKnowledge` / `loadKnowledgeEntries` / `paintKnowledgeReviews` / `knowReviewAction`）；判据 `tests/test_entity_graph_case_knowledge_search.py` 9 条 + 变异 S8b-1~9；**有 `.py` 改动 ⇒ 请重启 :8000；静态壳无构建**）—— ⚠️ 浏览器未验，五件事要实际点一遍：
+   1. **开关关（默认）**：研判页右栏**不该**出现「案例知识检索」卡 —— 前端先探 `GET /knowledge/entries?limit=1`，404 就整块 `hidden`（⛔ 出现空壳或「0 条」）；
+   2. **开关开、还没有入库条目**：卡**在**，下半「案例库：待审核 0 · 已入库 0」+ 空态一句；输入关键词点「检索」⇒ 应出琥珀提示「本空间还没有已入库的案例知识…」+ 原因码 `kb_not_configured`（⛔ 写成「0 条」）；
+   3. **审核入库**：在「重复警情与串并」确认一簇 → 回研判页「刷新」⇒ 出现**待审核**行（虚线边）→ 点「编辑」改标题/摘要/处置要点 → 保存 → 点「审核入库」并确认 ⇒ 行变「已入库」；检索该关键词应出结果卡：标题 / 来源（`确认并案`）/ `N 起` / 分数 / 摘要，**且草稿与已撤下的条目绝不出现**；
+   4. **丢弃与失效**：另造一份草稿点「丢弃草稿」⇒ 行消失（⛔ 残留）；对已入库行点「失效」⇒ 行消失、检索立刻查不到；对照接口直调一个不存在的 id 丢弃 ⇒ 界面**必须报错**，⛔ 显示「已丢弃」；
+   5. **查不到**：合法空 ⇒ 写「没有匹配的已入库案例 —— 0 条是一个结果，不是失败。」；检索异常 ⇒ 写「这次没查成」+ 原因，⛔ 两者不能长得一样。
+   ⚠️ 编辑 v1 **只改 title/summary/playbook**，tags 仍由后端生成（屏上不给改）。S8b 未跑真实检索质量（recall@k 归 S8c）。
+
+552. 🆕 **研判图谱右栏「本次案件相似组」· 隐性特征状态行**（2026-11-29；`packs/police/live.js`（`implicitNote`）/ `entity_graph/implicit_features.py` / `similarity_run.py`；判据 `tests/test_entity_graph_implicit_features.py` 10 条 + `tests/test_entity_graph_similarity_run.py` 新 3 条 + `tests/test_police_sources_runs_wiring.py` 新 1 条 + 变异 S3-1~4 / SW14；**有 `.py` 改动 ⇒ 请重启 :8000；静态壳无构建**）—— ⚠️ 浏览器未验，三件事要实际点一遍：
+   1. **开关关（默认）**：相似组卡里**不该**多出任何「隐性特征」行（后端不下发那两个键）——加了一行字就是错的；
+   2. **开关开、抽成**：应出现一行灰字 `隐性特征：已并入手法维度（N 起 · 缓存命中 H · 模型调用 C）`；
+   3. **开关开、超预算 / 抽失败**：应出现琥珀字 `隐性特征本次没有抽：<原因>` 或 `隐性特征未并入（只用手法词表）：有 M 起没抽成 · 抽成 N 起 · 原因码 …`，且**簇照样画出来**（隐性特征是增强面，⛔ 不许阻断）。
+   ⚠️ 本批**没有跑真实模型**（付费调用另行授权）⇒ 上面第 2/3 种状态只能靠改开关 + 阈值观察，真效果未证。
+
+551. 🆕 **串并屏 · 列出最近一次运行的**真候选簇**（2026-11-29；`models/utilities.py`（`similarity_payload` 列 + `ensure_*` 补列腿） / `utils/entity_graph_run_store.py`（`trim_similarity_payload` / `latest_similarity` / `record` 落 JSON） / `api/routes_entity_graph.py`（`GET /entity-graph/similarity/candidates`） / `alembic/versions/d3e5f7a9c1b2_*.py` / `packs/police/live.js`；判据 `tests/test_entity_graph_similarity_ledger.py` 新 3 条 + `tests/test_entity_graph_runs.py` 新 1 条 + `tests/test_alembic_entity_graph_similarity_migration.py` 新 1 条 + `tests/test_police_sources_runs_wiring.py` 新 1 条 + 变异 SW9/SW12/SW13；**有 `.py` 改动 ⇒ 请重启 :8000；静态壳无构建**）—— ⚠️ 浏览器未验**：
+     · **改了什么**：候选簇以前只随 `done` 帧现算、脚本一刷新就没，串并屏只能读处置留痕。现在每次运行把**瘦身候选簇**（簇 id / 名称 / 规模 / 置信 / 内聚 / 成员案件 id / 四维依据 + `params` / `case_count`）落进台账新列 `similarity_payload`（⛔ 不存节点、边、行样本；MySQL 用 `LONGTEXT`），串并屏左栏把它们列成「待处置」真对象，可就地确认/排除。
+     · **要验**：① 开相似度开关 → 在「研判图谱」跑一次 → 回到「重复警情与串并」：左栏顶部「本次候选簇 N / 待处置 M / 已确认 / 已排除」，候选卡有名称、`成员 N 起 · 置信 xx% · 内聚 x.xx`、成员 chips、`权重×得分` 药丸；② 点「确认并案」⇒ Network `POST /api/v1/investigation/clusters/decision`，body **带 `members`**（字符串案件 id 数组，≥2）；再点「排除」/「转待核」⇒ body **不带 `members`**（改判保留库里那份）、转待核走 `DELETE`；③ 三态横幅：开关关/没跑 ⇒「最近一次运行没有相似度结果」（⛔ 不是「0 组」），降级 ⇒ 原因码，算过但无相似 ⇒「0 组是合法结论」；④ 刷新页面后候选仍在（读的是台账，不是内存）；⑤ 历史处置行（这次候选里没有的旧簇）仍列在「全部」里，标题仍是 `簇 <code>id</code>`。
+     · **口径**：`latest_similarity` 取**最近一条带 JSON 的行**（开关关几天再打开，上次候选仍有效），⛔ 不是「最近一行」；`/runs` 列表**不下发** `similarity_payload`（列表形状不变）；迁移 `d3e5f7a9c1b2` 接在 `c1e3f5a7b9d2` 后，老行 `NULL` = 没有候选簇，⛔ 回填。
+
+550. 🆕 **研判壳 · 「重复警情与串并」整页重设计（2026-11-29；`packs/police/views.js` 的 `clusters()` 骨架 + `live.js` 的 `ensureCluStyle` / `cluChips` / `decisionCard` / `paintCluList` / `renderCluRun` / `renderCluFlow` / `onCluClick` / `delSafe` / `loadClusters`；判据 `tests/test_police_sources_runs_wiring.py` 新 1 条 + 变异 SW12；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）—— ⚠️ 浏览器未验**：
+     · **左卡「串并处置台账」= 真数据**：顶部 4 格统计（处置过的簇 / 已确认 / 已排除 / 涉及案件去重，旧记录没成员时写「涉及案件（未记）」）；下面三个页签（全部/已确认/已排除）只做前端筛选；每张卡显示簇 id、状态标签、`成员 N 起 · 处置人 · 时间`、成员 chips（**前 12 个 + 剩余数**；旧行写「这次处置没记成员」）、备注，以及**就地按钮**：确认并案 / 排除 / 转待核。
+     · **要验**：① 统计条四个数字与后端 `/clusters/decisions` 一致（尤其「涉及案件去重」；老行没有 `members` ⇒ 显示「未记」）；② 点页签能筛选且计数正确；③ 点「确认并案/排除」⇒ Network `POST /api/v1/investigation/clusters/decision`，body 只有 `cluster_id/decision/note`、**⛔ 不带 `members`**（带了空数组会抹掉库里旧成员）；④ 点「转待核」⇒ 先弹确认框，再 `DELETE /clusters/decisions/<id>`，卡从列表消失，统计条跟着减；⑤ 失败时卡顶出现红色提示、按钮恢复可点。
+     · **右栏三卡**：①「最近一次研判」= 运行台账统计 + 相似度**三态**（已算 N 起 M 组 / 未跑成+原因码 / 未跑），⛔ 未跑不能画成 0 组；②「串并是怎么算出来的」= 六步机制说明（取数/抽特征/算相似/分组/处置/回测）；③「处置口径」= 覆盖、转待核=删行、簇 id 成员一变就变。
+     · **幂等**：处置后前端会重跑 `loadClusters`，此时左卡标题已是「串并处置台账」⇒ 标题查找**两种都认**，⛔ 旧版只认原题会导致处置后整屏空白。
+     · **口径**：这一屏**读不到候选簇明细**（候选随每次运行的 `done` 下发、不落库）⇒ 空态与右上都要把人指去「研判图谱」右栏「本次串并候选」，⛔ 编一份候选簇。
+
+549. 🆕 **研判 S5 · 案件相似度上屏（`done.similarity`，2026-11-29；`entity_graph/similarity_run.py` / `domain_pack.py` / `session.py` / `config.py` / `settings_registry.py` / `utils/entity_graph_run_store.py` / `utils/entity_graph_cluster_store.py` / `models/utilities.py` / `models/base.py` / `alembic/versions/c1e3f5a7b9d2_*.py` / `api/routes_investigation.py` / `packs/police/live.js` / `views.js` / `data.js`；判据 `tests/test_entity_graph_similarity_run.py` 8 + `tests/test_entity_graph_similarity_ledger.py` 7 + `tests/test_alembic_entity_graph_similarity_migration.py` 4 + `tests/test_investigation_shell_graph.py` 新 1 条与变异 S5-1；**有 `.py` 改动 ⇒ 需重启 :8000；静态壳无构建**）—— ⚠️ 浏览器未验**：
+     · **要验的四件事**：① 平台配置打开「研判图谱：案件串并相似度开关」后跑一次 ⇒ 右栏「本次案件相似组」展开能看到组卡（标题旁「N 组」），组卡里的 `权重×得分` 与后端 `params` 一致；② 开关关 ⇒ 该卡写「本次运行**没有**案件相似度结果…是没算」（⛔ 不能是「0 组」）；③ 案件数超上限/案件表不可见 ⇒ 写「未跑成」+ 原因码（`too_many_cases` / `table_not_visible`…）；④ 点「确认并案」⇒ Network 里 POST body **带 `members`**（案件 id 数组），串并屏「最近一次」行出现「读入 N 起，聚出 M 组」。
+     · **三态纪律**：`done` 里没有 `similarity` 键 = 没跑（台账 `similarity_evaluated=NULL`）；`evaluated:false` = 跑了没成（原因码）；`evaluated:true` + `clusters:[]` = 合法 0 组。⛔ 三者画成同一种空态就是把未知说成已知。
+     · **串并屏换壳**：`views.js::clusters` 的「簇 C-021 成员明细」与「串并依据 · 四维权重 35/25/20/20」已撤（那是编的）；`data.js` 的 `clusters/clusterMembers/clusterWeights` 三键一并删除。卡片外壳与 `重复警情聚类 · 串并研判` 标题保留（`loadClusters` 靠它找卡）。
+     · **口径**：取数窗口 = 领域包 `max_days`（公安 180 天），超过 `entity_graph_similarity_max_cases`（默认 800）**整块降级、不采样**；嵌入失败 ⇒ `text_mode=bigram` 并如实回报。
+
+548. 🆕 **研判壳 · 研判图谱三栏化：点步骤 → 右侧详情卡；整页按视口定高、不出下滑条**（2026-11-29 用户两轮：「运行之后能看到每一步的具体信息、可看到详情，目前信息有点冗余而且杂乱」→「点击具体步骤应该在右侧出来一张卡片，展示详情。然后整体图谱这个页面不要下划按钮」；`packs/police/live.js` 的 `ensureGpStyle` / 页面骨架 / `paintSteps` / `paintDetail` / `openDetail` / `handleEvent` / `applyDone`；判据 `tests/test_investigation_shell_graph.py` 新增 3 条 + M4~M8；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
+     · **步骤行两行化**：第一行「第 N 步 · 状态（成功绿 / 失败红）· 标记 · 行数/耗时」，第二行是这一步的 **purpose**（原来 purpose 只在详情里，列表上全是「第 3 步 · 完成 · 12 ms」，看下来不知道在查什么）。标记：`已查无`（负证据，琥珀）/ `被拦` / `失败`（红）/ `截断`（琥珀）。
+     · **详情 = 右栏独立一列卡片（与调度原来的三栏一致）**：`.gp-work` 默认两栏（图 | 步骤 340px）；点任意一步 ⇒ `has-detail` 切三栏（图 | 步骤 320px | 详情 380px），详情卡默认 `hidden`、`#gpDetailClose` 关掉后图重新变宽；重跑时 `resetRunState()` 自动收起。**⛔ 不再自动选中步骤**（只有点才开卡，跑的时候图保持宽）。
+     · **详情内容**：步号+状态 → 行数 / 耗时 / 模型耗时 / 推进或回连 → purpose → 意图（负证据的 `intent`，并写明「查回 0 行 ≠ 没查」）→ 闸门 + `hints` 列表 → 失败归因（`cause` + `cause_detail`）→ 截断 / 被列级权限裁掉的列数 → **SQL + 绑定参数** → **结果行表格**（后端 `_MAX_DRAWER_ROWS=20`，超出写明「只显示前 N 行」）。「没有结果行」三态分开说：被拒 ≠ 失败 ≠ 0 行。
+     · **数据原本就在流里，是壳没接**：`step_sql` 带 `params`、`step_result` 带 `columns/rows/trimmed_count`、`done.steps` 也带前 20 行与 `hints/cause_detail`；壳原先只存 purpose/sql/state/row_count/elapsed_ms/llm_ms ⇒ 这次只补前端存储与渲染，⛔ 没改后端。
+     · **页面不滚**：`.gp-page{height:calc(100vh - 100px)}`（56px 顶栏 + `.content` 上下 22px），中栏 `.gp-stepscol` 自己 `overflow-y:auto`，画布由固定 520px 改 `flex:1`（`min-height:220px`）。详情卡开合后 `requestAnimationFrame(gpFit)` ⇒ `echarts.resize()`。
+     · **中栏瘦身**：步骤列表 / 研判结论（原「这次运行」，2026-11-29 用户：「这个可以改个名称嘛」⇒ 改名）常开，串并 / 资金链 / 实体归一 **3 张** `<details class="card gp-fold">` 默认折叠（计数照填）。原「已查无（负证据）」独立卡也已取消 —— 明细并进「这次运行」的总结面（见第三轮）。
+     · **画布下方图例长文整块删除**（用户第三轮：「为啥下方又这么一大段乱七八糟的：实体：… 关系：… 是不是可以删掉」）：原 `paintLegendText` 列的是领域包**全量**实体与关系（多数并不在本次图里），占高度又不回答「这张图里有什么」。现在只剩 `#gpMore` 的 `title`「边宽只在同种关系内可比（跨关系不可比）」（仅当边带强度），`#gpLegend` / `.gp-legend` / `paintLegendText` 全删；`gs.legend` 仍供「起始实体」数据列表。M9 钉住。
+     · **已做的验证**（含第三轮后终值）：`test_investigation_shell_graph.py` **25 passed**；`test_investigation_shell_workbench_actions.py` + `test_police_sources_runs_wiring.py` **18 passed**；M4（步骤行不显示目的）/ M5（折叠卡摊回常开）/ M5b（历史运行卡回来）/ M6（丢掉 `step_sql` 参数）/ M7（点步骤不切三栏）/ M8（详情卡默认占一列）/ M9（图例长文挂回）/ M10（这次运行只堆 stats）/ M11（失败步不进总结）/ M12（负证据点不开）/ M13（负证据明细从总结消失）逐条如期红、逐字节还原、还原后复跑绿；`node --check live.js` 绿。
+     · **2026-11-29 第三轮（用户：「右侧的历史运行有必要展示嘛？都打不开，我觉得就没有必要了啊。另外就是下面这两个：这次运行：除了附件外能不能先总结一下呢 已查无（负证据）：不清楚是啥意义」）**：
+       - **删「历史运行」卡**：它只把 `/api/v1/entity-graph/runs` 的元数据就地摊开（`gs.runsOpen`），点开也**进不去那一次运行**；运行台账在总览/驾驶舱另有独立入口。⇒ 整车删掉：`<details>` 块（`#gpRuns`/`#gpRunTag`）、`loadRuns()` 及三处调用、`[data-run]` 点击分支、`gs.runsOpen`、`.gp-run*` 样式、`fmtRunTime`/`runStateText`。`fmtRunMs` 保留（结论卡要用）。
+       - **「研判结论」（原「这次运行」）先给总结再给附件**：`paintConcl()` 先写一句人话 —— 「共 N 步，图上得到 X 个实体、Y 条关系（含 Z 条模型自选），用时 T」；再补「其中：n 步查过但没有数据 · n 步被策略拦截 · n 步失败 · n 步结果被截断」（**只列非零项**，计数从 `gs.order`/`gs.rows` 的 state 与 `gs.negatives` 现算，⛔ 不从 `stats` 猜）；然后终止原因、悬挂边、模型结论、提示词版本；**最后**才是「取证摘要 .md / 证据包 zip」。M10（又只堆 stats）/ M11（失败步不进总结）钉住。
+       - **负证据不再单开一张卡**（用户紧接着追问：「查过但没有…我在想是不是可以不要，如果真没有，在『这次运行』不是也可以展示的吗」）：删掉「查过但没有」整张卡（`#gpNeg`/`#gpNegTag`/`paintNegatives()` 及其调用），明细改为 `paintConcl()` 的 `negs` 分支 —— 计数行下方写明「查过但没有数据的步骤（这些步骤**查了**、但确实**没有数据** ——『查过没有』不等于『没查』。点一条打开那一步的详情）」，逐条仍带 `data-negstep`，点一条 ⇒ 右栏详情卡打开那一步（与点步骤同一路径）。M12（条目点不开）/ M13（明细从总结里消失）钉住。
+     · **2026-11-29 第四轮（用户：「高级选项还是放在输入框右侧吧，这个选项的表单也要好好优化美化下」）**：
+       - **位置**：输入行改为 `.gp-askline` = 左 `textarea` + 右 `.gp-askacts` 操作列（**主操作在上**：`开始研判` → `高级选项` → `停止`）；原提示「真跑一次会调用模型并消耗额度；结果图不落库，刷新即丢」按用户要求删除。`<details class="gp-adv">` 整个撤掉，换成 `<div class="gp-advpanel" id="gpAdv" hidden>`，由 `setAdvOpen(open)` 统一切 `hidden`/`aria-expanded`/`▸▾`；图上「当起点」回填后仍 `setAdvOpen(true)`。
+       - **表单重排**：面板内分两段 —— ①「起始实体」（标签 + 说明「每个实体要『类型 + 值』两条」+ 三列网格 `140px / 1fr / 32px` 的种子行 + 左对齐的「+ 添加起始实体」）；②「跳数 / 步数」两列 `.gp-field`（标签 + 数字框 + 一句解释「关系往外扩展的层数 / 模型最多查几步」）。输入框底色用 `--panel` 压在 `--surface-2` 面板上，聚焦描边走 `--accent`；删除按钮悬停变红。面板 `[hidden]{display:none}`（`display:flex` 会盖掉 UA 的 hidden）。
+       - **判据/变异同步**：`test_advanced_params_are_collapsed_and_reopen_on_seed_fill` 改为断言 `.gp-askline`、`gpAdvBtn` 在 `gpQ` 之后、面板默认 `hidden`、`setAdvOpen(true)`、五处表单分组片段；M2 改成「面板常开」、M3 改成「当起点后不展开」。
+     · **2026-11-29 第五轮（用户：「跳数、步数。能不能改下名称啊。然后默认值显示出来，不然不知道多少」）**：
+       - **改名**：`跳数` → **`关系层数`**，`步数` → **`最多查询次数`**（后者提示「一次 = 生成 + 查库」）。后端台账/终止消息里的「跳数预算」「步数」不变（那是运行口径，不是表单标签）。
+       - **默认值与上限显示**：`GET /api/v1/entity-graph/pack` 新增 `budgets`（`depth / steps / max_depth / max_steps`，由新函数 `entity_graph/session.py::budget_limits()` 每次现读平台配置；`budgets()` 改为复用它，避免两份口径）。壳在 `loadPackIdentity` 里回填：输入框 `placeholder="默认 N"`、`max="上限"`、`title="不填就用平台默认 N（上限 M）"`，字段说明追加「（默认 N，上限 M）」。🔴 **壳里 ⛔ 写死 2 / 8** —— 平台配置可改，写死会与真正执行值静默分叉。读不到 `/pack` 时保留「默认」两个字，不猜数字。
+       - **判据/变异**：`test_advanced_params_are_collapsed_and_reopen_on_seed_fill` 增补改名与回填断言；`test_entity_graph_pack_identity.py` 新增 `test_pack_endpoint_exposes_budget_defaults`（形状 + 与 `budget_limits()` 逐值相等）；M14（默认值不回填）/ PK4（端点不下发 budgets）钉住。
+       - 🔴 **本批改了 `.py`（`session.py` / `routes_entity_graph.py`）⇒ 请重启 :8000**；未重启时 `/pack` 没有 `budgets`，表单只显示「默认」。
+     · **第六轮（2026-11-29 用户：「起始实体这个类型能不能也变成可选的呢」）**：类型从自由输入 + `<datalist>` 改为 `<select>`。
+       - 可选项 = 本空间**生效**领域包的节点类型，标签形如 `手机号（phone）`；首项「选择类型…」（值 `""`）。
+       - 🔴 **开屏就异步读 `GET /api/v1/entity-graph/legend`**（`loadSeedLegend()`，开屏一次 + 展开「高级选项」时补读）——⛔ 只靠 `query_started` 带图例的话，**第一次研判之前下拉没有任何选项**（端点 docstring 里记的就是这个失败模式）。
+       - 词表外的当前值（旧种子 / 自定义）显示为 `xxx（词表外）` 并保持选中 ⇒ ⛔ 静默变成空值。词表后到（异步）时重填每个下拉并保留选中值。
+       - 判据：`test_advanced_params_are_collapsed_and_reopen_on_seed_fill` 增补 select/词表外/legend 读取断言；M15（select 退回 input）。
+       - ⚠️ 未验（浏览器）：140px 列宽下 `手机号（phone）` 是否被截断到看不清、深色模式原生下拉箭头与 `background:var(--panel)` 的观感、macOS 原生 select 弹层配色。
+     · **第七轮（2026-11-29 用户：「研判结论会不会过于简单，只是描述了一下而已，我觉得需要调用模型，简要概括下吧」/「大概 100～150 个字，不能太多」）**：
+       - 「研判结论」顶部先放一段**模型写的中文概括**（100~150 字，覆盖步数/实体/关系/耗时与本次基本情况），后面才是原有统计、异常、负证据、附件。
+       - 后端 `POST /api/v1/entity-graph/runs/{run_id}/summary`：事实**只读本空间台账行**（问题/规模/终止/步骤目的），🔴 前端只传 `run_id`，⛔ 不传统计或文本（否则任意文本可进计费模型）；即便开了 `keep_sql`，概括也**不取 SQL**。
+       - `done.run_id` = 台账行 id（`session._record_run` 写入后带进 `done`）；台账未启用/写失败 ⇒ 前端如实显示「简要概括不可用」。模型失败 ⇒ 503，前端显示「没有生成」+ 原因，⛔ 不编一句总结。
+       - 图与步骤先画出来，概括后到（生成中/失败/不可用三态）；重跑后旧响应由 `gpNarrSeq` + `gs.runId` 双闸丢弃。
+       - 判据：`tests/test_entity_graph_runs.py` 新增 6 条（提示词不含 SQL/行样本、清理截断、跨空间 404、成功/503、台账 id 带回、`iter_events` 把 id 放进 done）；壳判据 + M16/M17。
+       - 🔴 **本批改了 `.py`（`session.py` / `routes_entity_graph.py` / `entity_graph_run_store.py` / 新 `entity_graph/narrate.py`）⇒ 请重启 :8000**；未重启时 `/runs/{id}/summary` 404。每次生成概括都会调用模型（计费标签 `entity_graph`）。
+       - ⚠️ 未验（浏览器）：概括后到时结论卡是否跳动/遮挡附件按钮；长概括（截到 200 字）在窄栏（340px）的换行；模型失败时 503 文案的表现；台账关闭时「不可用」文案。
+     · **第八轮（2026-11-29 用户：「为啥现在图上边关系没有显示出来呢」→ 澄清「有连线，但没写关系名称」）**：研判图默认在每条关系线上写关系名。
+       - 根因：共享图谱规格 `framework/entity-graph-option.js` 只在**小图（边 ≤12）**或**选中某步**时显示边标签 ⇒ 图上几十条边就是一片没名字的线（画布下方那份关系图例早先也已删掉）。
+       - 共享模块加参数 `showEdgeNames`（🔴 **默认 `false`** ⇒ 对话内嵌卡口径逐字节不变），研判壳工具条新增「关系名」开关并**默认打开**、显式传 `true`；关掉即回到老口径。
+       - 判据：`test_edge_names_are_written_on_the_line_by_default`（默认开 / 参数接线 / 点击重画 / 共享模块默认 false / 壳内副本与上游逐字节一致）+ M18（模块不认参数）/ M19（壳没接线）。
+       - **零 `.py` 改动 ⇒ 不用重启**（静态壳无构建，浏览器强刷即可）。
+       - ⚠️ 未验（浏览器）：大图（几十~120 条边）全写关系名时的糊成一片程度与是否要自动降级、边标签与节点标签互相压住的观感、深色模式下 `textBorderWidth:2` 光晕在密集线上的噪点感、「关系名」按钮在 1280 宽工具条上是否换行。
+     · **第九轮（2026-11-29 用户：「点击高级选项，表单是在输入框下方展示的…能不能在右侧展示，就输入框右侧」）**：高级选项面板从输入行下方改为**输入行右侧**。
+       - 结构：新增 `.gp-askrow{display:flex;align-items:stretch}`，一行三块 = 输入框（flex:1）| 操作列（116px）| 面板（`flex:0 0 400px`，`max-height:340px` 内滚）；面板仍默认 `hidden`，收起时不占位。
+       - 🆕 **同批第二修**（用户：「增加起始实体，整体高度会变高，但是输入框高度不变我觉得视觉体验不好」）：`align-items` 从 `flex-start` 改 **`stretch`**，面板加种子长高时输入框与操作列跟着拉高（`.gp-askline` 内部本来就是 stretch）；M22 钉住。
+       - 窄屏 ≤1180：`.gp-askrow` 换行，面板整块下一行占满宽（退回旧观感，⛔ 不把输入框压没）。
+       - 判据：`test_advanced_params_are_collapsed_and_reopen_on_seed_fill` 增补 askrow/CSS/面板位于行内且在闭合之前 + M20（`.gp-askrow` 退回 `display:block`）。
+       - **零 `.py` 改动 ⇒ 不用重启**（静态壳无构建）。
+       - ⚠️ 未验（浏览器）：面板 400px 在 1280/1440 宽下与 116px 操作列并排后输入框的实际宽度（长 placeholder 是否被压成两行）；`max-height:340px` + 5 个种子行时的内滚条观感；1180 临界宽度处换行时的跳变；面板与输入框顶部对齐（`align-items:flex-start`）后操作列三颗按钮的垂直位置；深色模式下面板 `--surface-2` 与卡底的层次。
+     · **第十轮（2026-11-29 用户：「关系层数、最多查询次数…随意输入超过默认值的，还是按照默认值上限来对吗？能不能超过自动改为默认值呢」→ 选定「改成上限」）**：两个预算框超限自动改写。
+       - 原行为：服务端 `session.clamp_budget` 把超上限的值**静默夹到上限**（当时的默认 2/8、上限 5/20），运行开始提示「预算被夹到上限」；但输入框仍显示原值 ⇒ 框里 99、实际跑 5。超过默认但在上限内照常按填的数跑。
+       - 🆕 **同批改了出厂默认值**（用户：「关系层数默认为 5，最大调整为 8；查询次数默认 10，最大 30」）：`config.py` 四个键 + `session.budget_limits` 回落值；对话里 `agent_tool_entity_graph_timeout` 120→150 同步（步数变多，外层预算不跟着抬 ⇒ 最后一步常跑不完）。🔴 **本批改了 `.py` ⇒ 请重启 :8000**；若「平台配置 › 研判图谱」里存过覆盖值，覆盖值仍优先（要新默认就点「恢复默认」或把四个数改成 5/8/10/30）。
+       - 现行为：失焦 / 变更 / 点「开始研判」时，`clampBudgetField()` 把框内值改写为**上限**（低于下限改 1；非数字清空），并在 `#gpNote` 说明一句；🔴 不在输入过程中夹（打「50」会先变成 5），上限仍只认 `/pack` 的 `el.max`。
+       - 判据：`test_advanced_params_are_collapsed_and_reopen_on_seed_fill` 增补夹值函数/两个框接线/提交前夹值早于读值 + M21（删掉 `v = max`）。
+       - **零 `.py` 改动 ⇒ 不用重启**。
+       - ⚠️ 未验（浏览器）：改写的提示是否在点开始时被 `note("")` 抢掉；`type=number` 下粘贴小数/负数的改写；浏览器原生 `max` 校验气泡与自动改写是否打架。
+     · **第十一轮（2026-11-29 用户：「信息量有点大，哪些是必须要的呢」）**：图工具条去拥挤。
+       - 第一排只留**每次看图都用**的四样：复位 / 存图 / 图内查找 / 更多 ▾（缩放走滚轮或菜单）。
+       - 低频开关收进「更多 ▾」浮层：放大 / 缩小 / 画全量 / 关系名 / 连孤立点 / 路径模式 / 时间窗；点菜单项或点外面收起，chip 的 `on` 状态保留。🔴 **没有删任何功能**，所有 id 与事件原样。
+       - 判据：`test_toolbar_keeps_only_daily_controls_and_menu_holds_the_rest` + M23（菜单默认展开）/ M24（点外面不收起）。
+       - **零 `.py` 改动 ⇒ 不用重启**。
+       - ⚠️ 未验（浏览器）：菜单浮层在画布上方（`z-index:30`）与卡片阴影的层次、1280 宽第一排（复位+存图+150px 查找框+查找+清除亮+更多）是否挤成两行、深色模式菜单底与卡底的对比、菜单盖住画布时点「放大」后 z 序是否仍正确、菜单展开时点画布节点是否只收菜单不误触详情。
+     · **第十二轮（2026-11-29 用户：「我觉得除了研判总览顶部有一个搜索框，以及铃铛外，其他 tab 页面不需要吧」→ 澄清「应该只有研判总览里面有，其他页面不需要顶部这些信息。然后返回工作台，我建议替换掉目前左下角那个所谓的档案台，毕竟现在点击个人信息就是更换档案台风格啊」）**：顶栏只在「研判总览」出现；「返回工作台」从顶栏搬到左下角，占用原「档案台」配色按钮那一格。
+       - `framework.js::switch()` 按当前页切**整条顶栏**（搜索 + 铃铛）显隐：`overview` 显示、其余页藏；🔴 用**内联 `display`**，⛔ `hidden` 属性 —— `.topbar{display:flex}` 会盖掉隐藏属性（写了等于没写、顶栏照样在）。
+       - 左下角：`mountPaletteSwitch()` 在侧栏底部（`sidebarFoot` 之后）挂 `<a class="side-back" href="/">← 返回工作台</a>`，样式进 `framework.css`（`.side-back`，只用 token）。**配色菜单保留**，可见入口只剩账号行（`#sideUser` 的点击委托照旧；另补 `role=button` / `tabindex` / `aria-haspopup` / `aria-expanded` 与 Enter/Space）。原「档案台」按钮 `#paletteBtn` 不再渲染（`paintPaletteSwitch` 对它是空判）。
+       - 🆕 **同日第二刀（用户：「返回工作台按钮设计一下，现在不太搭」→「居中更好吧」）**：第一版是带边框的小方块，贴在账号块下面像临时的；改成**侧栏整行**——`.palette-side` 去左右内边距，`.side-back` 用 `border-top` 分隔线 + 整行 `padding:9px 16px` + hover `background:var(--side-hover)`（与 `.nav-item` 同一套 token），箭头 hover 左移 2px；**内容居中**（`justify-content:center`，左对齐在 216px 侧栏里像导航残项）；配色菜单加 `margin:0 8px` 内收（`left/right:0` 不变，向上开）。判据 `test_side_back_looks_like_a_sidebar_row` + TB6（去 hover 底色）/ TB7（退回左对齐）。
+       - 🆕 **同日第三刀（用户：「个人信息以及数据源都居中试试」→「有点难看，你想想怎么美观点」）**：最终形态 = **竖排账号卡** `.user{flex-direction:column;align-items:center;gap:7px}`（头像在上、名字/角色在下，角色小一号）+ hover 一层 `.user:hover{background:var(--side-hover)}`（账号行是配色菜单入口，要有可点感）；`.sidebar-foot{text-align:center;padding:16px 14px}`；数据源短标签改成 `display:flex;justify-content:center;gap:5px`、**不再自带上分隔线**（只留「返回工作台」那条，否则 216px 页脚被两条线切碎）。判据 `test_sidebar_foot_is_centered`（竖排+居中+数据源行无 border-top）+ TB8（退回横排）/ TB9（页脚左对齐）/ TB10（数据源行加回分隔线）。
+       - 🆕 **同日第四刀（用户：「研判图谱等其他 tab 页把顶部的信息删掉之后，下方的表格、卡片等内容是不是需要重新布局下呢。你比如图谱里面实体关系图下方突然距离底部空距太大了」）**：顶栏消失后，**整屏页的高度算式**要同步去掉 56px 顶栏项 —— 框架 `.workbench` `calc(100vh - 56px - 44px)` → `calc(100vh - 44px)`；金融/港口 `.workbench` `…- 56px - 44px - 30px - 48px` → `…- 44px - 30px - 48px`；公安 `.gp-page` `calc(100vh - 100px)` → `calc(100vh - 44px)`；三包报告库列表 `max-height:calc(100vh - 232px)` → `calc(100vh - 176px)`。其余 tab 是流式卡片（`.content` 自己滚），顶栏消失后自然多出 56px，不需要单独改布局。判据 `test_full_height_pages_do_not_reserve_the_hidden_topbar` + TB11（工作台）/ TB12（报告库列表）；`test_investigation_shell_graph.py` 的 gp-page 断言更新 + M25。相关四份 **58 passed**。
+       - Ctrl+K 先判顶栏可见性：藏了就直接返回（不拦快捷键、不把焦点吸进看不见的输入框）。
+       - 判据：`tests/test_investigation_shell_topbar.py`（顶栏只在 overview / 内联 display 非 hidden / 守卫在 `focus()` 之前 / 三入口顶栏都还有铃铛 / `side-back` 挂在侧栏且三入口顶栏不含返回链接 / 三包 `home` 与导航首项都是 `overview`）+ TB1~TB5（hidden / 恒真 / 去守卫 / 链接没挂回 / 链接又回顶栏）；`tests/test_investigation_industry_entry.py` 改名 `test_shell_returns_to_workbench_from_sidebar` + M6 重写；`tests/test_industry_entry_admin.py` 的 I5 改指 `side-back`；`tests/test_investigation_shell_palette.py` 的无障碍断言改为 `setAttribute` 形式。全部逐条如期红、逐字节还原、还原后复跑绿。
+       - **零 `.py` 改动 ⇒ 不用重启**（静态壳无构建）。
+       - ⚠️ 未验（浏览器）：非总览页顶栏消失后内容区是否上移 56px 且不闪；左下角「返回工作台」整行的上分隔线与账号/数据源块的距离、hover 底色与导航行是否同感、箭头位移幅度；配色菜单内收 8px 后与账号块的左右对齐；点账号行弹菜单时向上覆盖账号块是否挡视线、账号行有无「可点」感；`#sideUser` 重写后键盘焦点/Enter 是否仍可用；三入口（公安/金融/港口）表现是否一致；**顶栏消失后**图谱页画布在 1080/1440 高度下是否真的铺到底、工作台（金融/港口）与报告库列表底部是否还留空带、`warnStrip` 红条出现时的高度是否刚好不滚。
+     · ⚠️ **未验（浏览器）**：① `calc(100vh - 100px)` 在浏览器地址栏/缩放/`warnStrip` 红条出现时是否仍刚好不滚（红条是额外高度，极端下会多出一点滚动）；② 三栏（图 ~470px + 320 + 380）在 1280/1440 宽下的挤压，窄屏（≤1080px）是否该退两栏；③ 中栏内滚与步骤列表 42vh 的组合；④ 详情卡开合时图 `resize()` 的时序（会不会留一块空白）；⑤ 结果行表格 sticky 表头、列宽截断与横向滚动（明/暗 × 三套配色）；⑥ 关卡的 × 与 `.card-hd` 右缘对齐；⑦ 真跑一次时「被拒」步的 SQL 与 hints 显示；⑧ 总结句在 0 步/全部失败/只有悬挂边等极端数据下的排版；⑨ 负证据明细（可能十几条）把「研判结论」卡片顶长后，中栏滚动与附件按钮的可达性；⑩ 输入行右侧 116px 操作列在 1280 宽 / 长 placeholder 下的高度匹配，以及高级选项面板展开后（尤其 5 个种子行）图谱区被压到 `min-height` 时的观感；⑪ 面板内数字框在明/暗 × 三套配色下的边框与底色层次；⑫ 预算默认值回填后的 placeholder「默认 2」/「默认 8」在两列窄框里是否被截断，以及 `max` 属性触发浏览器校验时的提示位置。⛔ 别写成已验。
+     · **第十三轮（2026-11-29 用户：「这个实体关系图里面的时间筛选，我不清楚他的意义是啥啊。一般来说，不应该是询问的时候选上时间段嘛，而不是生成了之后去筛选，这也不会有结果啊」）**：时间范围从「画完再筛」改成**提问条件**。
+       - 原行为（A2 时间窗）：图工具条「更多 › 时间窗」+ 起止日期条，只把区间完全落在窗外的边**变暗**（opacity 0.08），⛔ 不删点、⛔ 不重查 —— 用户说「这也不会有结果」是对的：它只是读图辅助，不是筛选。
+       - 现行为：高级选项加「起始日期 / 截止日期」（`#gpTimeFrom/#gpTimeTo`），随请求发 `time_from/time_to`；后端 `session.time_range` 归一成 `YYYY-MM-DD`（写错 / 起止颠倒 ⇒ 400，⛔ 静默丢），进 `RunnerContext` → `prompt.system_prompt` 的「本次时间范围」块（教模型把 `:t_from/:t_to` 写进 SQL 的 `params`；表没有时间列要如实说明；整段落在窗外要换条件）。**两端都空 ⇒ 提示词逐字节不变**（前缀缓存不动）。
+       - 画完的变暗保留但**不可手动调**：范围只认 `query_started` 回显（`gs.timeFrom/timeTo`），图工具条不再有「时间窗」开关；`#gpMore` 只报「窗外 N 条变暗」（悬浮提示写清「以提问时选的为准、只变暗不删点、只统计已画出的边」）。
+       - 判据：`tests/test_investigation_shell_graph.py::test_time_range_is_chosen_when_asking_not_after_the_run`（框在工作区之前 / 提交真的发 / 只认回显 / 无「画完再筛」开关 / 颠倒早失败 / 只统计已画出的边）+ M26/M27/M28；`tests/test_entity_graph_runner.py` 三条（提示词块与逐字节不变 / `session.time_range` 非法值 / `query_started` 回显）+ EGT1~EGT4。两文件 **63 passed**；四条前端变异与四条后端变异逐条如期红、逐字节还原、还原后复跑绿。
+       - 🔴 **本批改了 `.py`（`prompt.py` / `session.py` / `runner.py` / `routes_entity_graph.py`）⇒ 请重启 :8000**。
+       - ⚠️ 未验（浏览器）：日期框在高级选项两列里的宽度与原生日历图标（明/暗 × 三套配色）；只填一端时图上的变暗边界（用日期极值补齐）；起止颠倒的提示是否被 `note("")` 抢掉；真跑一次时模型是否真的把 `:t_from/:t_to` 写进 SQL（提示词有效性与演示库时间列覆盖面）；`#gpMore` 的「窗外 N 条变暗」在 0 条时是否仍占位。
+     · **第十四轮（2026-11-29 用户：「实体关系图右侧有个—…运行完了之后，是不是应该把 下载取证摘要.md、导出证据包.zip 放在这边呢。然后研判结论里面就不要出现了…这样更显目」）**：两个导出按钮从「研判结论」搬到**图卡头右侧**。
+       - 现行为：卡头改 `<h3>实体关系图</h3><div class="gp-hdright"><span class="more" id="gpMore">—</span><span class="gp-hdacts" id="gpHdActs"></span></div>`；`paintHdActs()` 只在 `gs.done` 存在之后画按钮（⛔ 跑之前没有「导出半份包」的入口），brief 为空时用「无取证摘要」（带 title）替代按钮而不是静默消失；`#gpOutNote`（zip 成败提示）随之搬进卡头。`data-sig` 防重画：概括后到时 `paintConcl` 会再调 `paintHdActs`，若正在导出，重画会把禁用态与提示抹掉。`#gpConcl` 里两个按钮全删。
+       - 判据：`tests/test_investigation_shell_graph.py::test_export_buttons_live_in_the_graph_card_header_after_a_run` + M29（不画卡头）/ M30（无 done 也画）/ M31（去掉 data-sig 防重画）；结论那条用例不再断言按钮顺序。**29 passed**；三条变异逐条如期红、逐字节还原、还原后复跑绿。
+       - **零 `.py` 改动 ⇒ 不用重启**（静态壳无构建）。
+       - ⚠️ 未验（浏览器）：`gpMore` 计数 + 两个按钮在 1280 宽卡头里是否挤成两行（`.gp-hdacts` 空时是否真的不占 gap）；深色/三套配色下卡头 `.btn sm` 的对比度；导出失败的长原因在 `max-width:190px` 里折行后是否把卡头撑高；「无取证摘要」与按钮并存时的视觉权重（是否该给灰字一个弱化的图标位）；概括后到是否真的没有再抹掉「打包中…」。
+
+547. 🆕 **研判壳 · 「研判工作台」并入「研判图谱」（2026-11-29 用户：「目前研判图谱这个和研判工作台有啥区别嘛，在我看来，没啥区别啊」→ 选定「合并成一屏」；`packs/police/{manifest,views,live}.js`；判据 `tests/test_investigation_shell_graph.py` 改写 1 条 + 新增 2 条 + M1/M2/M3、G2 字面量更新；`tests/test_investigation_shell_workbench_actions.py` 整份改写（W1~W4）；`tests/test_police_sources_runs_wiring.py` 改写 1 条 + SW9；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
+     · **为什么合并**：两页调**同一个** `POST /api/v1/entity-graph/query`、产出同一份「步骤 / 图 / 结论」；工作台只是少了参数与图上工具，另外多一个证据包 zip。两个导航入口会让人以为它们是两种能力。
+     · **导航**：`manifest.js` 删除 `{id:"workbench", label:"研判工作台"}`；`views.js` 删除 `workbench()` 页与 `afterRender.workbench`（原模板里的线索/结论/置信度 0.87 全是原型编的），交叉链接 `#workbench` 全部改为 `#graph`；`LOADERS` 去掉 `workbench`。
+     · **图谱页默认形态**：保留一句话输入 + 「开始研判」；起始实体 / 跳数 / 步数 / 加种子折进「高级选项」，默认收起（当时是 `<details>`；2026-11-29 第四轮改为输入框右侧按钮 + 下方面板，见 #548）。图内「当起点」回填后 `adv.open = true`（否则用户看不见刚填的起点）。
+     · **证据包 zip 搬入**：「这次运行」卡新增 `data-gp="zip"`，导出体仍是 `evidencePayload(gs.done)` 原样；失败写到 `#gpOutNote`，按钮从「打包中…」恢复。按钮只在 `paintConcl` 的 done 分支渲染 ⇒ 跑之前不存在导出半份包的入口。
+     · **删掉的工作台专属代码**（约 650 行）：`wbChart` / `wbDone` / `wbDecisions` / `startRun` / `loadWorkbench` / `injectWorkbenchStyle` / `drawGraph` / `conclusionHTML` / `mdLite` / 候选簇处置块；`disposeChart()` 从 `FW.switch` 摘除（只剩 `disposeGp()`）。共享的 `unmanageEdgeLabels` / `downloadBlob` / `evidencePayload` 保留。
+     · **文案同步**：串并屏三处「先在『研判工作台』跑一次、右栏『候选簇处置』」改为「『研判图谱』跑一次、右栏『本次串并候选』」；总览预警空态不再给 `#workbench` 链接。
+     · **已做的验证**：`test_investigation_shell_graph.py` / `test_investigation_shell_workbench_actions.py` / `test_police_sources_runs_wiring.py` **38 passed**；`test_investigation_shell_overview.py` / `test_port_pack_live.py` **31 passed**；M1（导航加回工作台）/ M2（参数不折叠）/ M3（当起点后不展开）/ G2（换页不释放画布）/ W1（导出不挡空 done）/ W2（重跑不清 done）/ W3（导出丢摘要）/ W4（zip 写进静态骨架）/ SW9（串并屏指回看图处置）逐条如期红、逐字节还原、还原后复跑绿；`node --check` 三个 JS 文件绿。
+     · ⚠️ **未验（浏览器）**：① 「高级选项」展开/收起后种子行、数字框的间距与分隔线观感（明/暗 × 三套配色）；② 折叠态下 `summary` 的 `▸/▾` 字形是否清晰、点击热区是否够大；③ 图上「当起点」⇒ 自动展开后是否滚动到可见位置；④ 导出 zip 真下载、失败提示（断网/403）是否出现在按钮右侧；⑤ 顶栏导航少一项后其余七项的排布是否仍均匀；⑥ 窄屏（≤1080px）下 `gp-side` 380px 与主图是否仍不挤。⛔ 别写成已验。
+     · **金融 / 港口同步（同日第二刀）**：两包各只有**一屏图谱**（金融按账号展开交易关系、港口按单证/企业/船展开关联图），不存在可合并的重复页 ⇒ 只做 IA 同名：`manifest.js` 的显示名 `研判工作台` → **`研判图谱`**（`id` 仍是 `workbench`，`LOADERS` 与测试都按它接线）。`views.js` 段落注释、港口 `__INV_DATA_NOTE__` 文案同步。判据：两包各加 1 条（`label: "研判图谱"` 且代码里无 `label: "研判工作台"`）+ F9 / L11（改回工作台）如期红。⚠️ 两页**仍是确定性 `/execute` 展开**（⛔ 不是模型研判），名字对齐不等于能力对齐。
+
+546. 🆕 **研判壳 · 金融/港口包页脚按公安包口径对齐（2026-11-29 用户：「然后其他两个场景也开始吧」；`packs/finance/{manifest,live}.js`、`packs/port/{manifest,live}.js`、`boot.js` 注释；判据 `tests/{test_finance_pack_live,test_port_pack_live}.py` 各加 4 条断言 + F7/F8、L9/L10；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
+     · **页脚同构**：`finance` / `port` 的 `foot` 由「数据源状态行在前 + 账号两行」改为「**账号块**（中文角色同一行）→ 细分隔线 → **一行**数据源短标签」；领域包名/版本号两包都**不再进侧栏**。
+     · **心跳短标签**：两包的 `paintSourceHealth` 与公安包同款 —— 短标签 `数据源 N/M` / `未配置` / `待探测` / `已关闭` / `读取失败`，完整口径（在线/已探测/未探测、探测间隔、`r.error`）进 `title`。
+     · **领域包核对改红条**：两包原先**只有**页脚那一行彩色状态（没有 `#packMismatch`）；删页脚行前先把红条补上（与公安包同一套 `warnStrip`：中文解释、`--tag-red-bg` / `--red` token），否则错配会变成静默。一致时零渲染，读取失败只进控制台（`[live:fin]` / `[live:port]` 前缀）。
+     · **角色文案**：两包补 `ROLE_TEXT`（超级管理员/管理员/分析师/编辑者/查看者），原始码进 `box.title`。
+     · **判据**：两包各加「账号先于 `#srcHealth`」「manifest/live 都不得有 `#packIdentity`」「短标签 `short = "数据源 N/M"`」「全句落 `line.title`」四条；F2/L2 的变异字面量随新 foot 更新；新增 F7/F8、L9/L10（页脚糊回整句 / 领域包名又回侧栏）逐条如期红、逐字节还原、还原后复跑绿。
+     · **已做的验证**：金融/港口/公安页脚 + 总览 + 行业入口 + 领域包身份六份 **65 passed**；`node --check` 四个 JS 文件绿。
+     · ⚠️ **未验（浏览器）**：① 三个包切换后页脚结构与间距是否一致（同一份 `framework.css` 规则 `.user + .src-status`）；② 金融/港口各自配色下分隔线与小字对比度；③ 两包领域包**真错配**时红条出现、侧栏不多行；④ 两包总览「数据源」卡与页脚短标签是否同时翻面。⛔ 别写成已验。
+
 545. 🆕 **研判壳侧栏页脚 · 账号优先 + 只留一行数据源短标签（领域包名/版本号删除）（2026-11-29 用户三轮：「左下角个人信息怎么乱七八糟的信息这么多的？」→「『公安 · 涉诈研判 · v1.0.0』这个没必要的，删掉吧」→「数据源 2/2 这个还是加回来吧」；`packs/police/manifest.js` 的 `foot`、`packs/police/live.js` 的 `loadSourceHealth` / `paintSourceHealth` / `loadIdentity` / `loadPackIdentity`、`framework/framework.css`、`boot.js` 注释；判据 `tests/test_police_sources_runs_wiring.py` 改写 2 条 + SW1/SW10/SW11；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
      · **乱在哪（改前）**：账号块底下紧跟着「数据源健康：在线 2 / 已探测 2」整句、「领域包：公安智能研判 · v0.3」整句、配色切换按钮 —— 三行同权重小字叠着，账号反而在中间，角色显示的还是原始码（`admin`/`viewer`）。
      · **最终定稿**：页脚 = **账号块**（头像 + 用户名 + **中文角色**一行）→ 一条 `--side-rule` 细分隔线 → **一行**数据源短标签（`● 数据源 2/2`，完整口径「在线 N / 已探测 M · K 未探测」进 `title`）→ 配色按钮。中间试过的 `.src-meta` 分组行已撤（一行不需要容器）。
@@ -6,7 +212,7 @@
      · **判据**：manifest 必须有 `#srcHealth`、不得有 `#packIdentity` / `.src-meta`；live.js 不得有 `packIdentity`；数据源只拉一次、`srcSummary` 恰好三处（定义 + 页脚 + 总览卡）；页脚必须是短标签 `short = "数据源 N/M"` 且全句落 `line.title`。SW1（总览卡把未探测画成离线）/ SW10（页脚糊回整句）/ SW11（领域包名又回侧栏）逐条如期红、逐字节还原、还原后复跑绿。
      · **已做的验证**：页脚/总览/行业入口三份 **43 passed**；`node --check live.js` / `manifest.js` / `boot.js` 绿。
      · ⚠️ **未验（浏览器）**：① 分隔线 + 一行小字与账号块、配色按钮的纵向间距（是否「上重下空」）；② 长用户名 + 长角色在 216px 下的截断/换行；③ 中文角色与 `--side-muted` 状态行在明/暗 × 三套配色下的对比度；④ 领域包**真错配**时（临时把 `Tenant.config["entity_graph"]["pack"]` 配成不存在的 id）红条是否出现、且侧栏此刻不多任何行；⑤ 页脚短标签与总览「数据源接入」卡的数字是否同时翻面（共用一份 Promise）。⛔ 别写成已验。
-     · ⚠️ **遗留**：`finance` / `port` 两个包的页脚还是**旧形状**（状态行在前、账号两行、领域包行仍在）—— 它们各有自己的 `live.js` 副本；`boot.js` 的 init 时序注释已注明那两个包 `#srcHealth` / `#packIdentity` 两个落点都还在。是否同样收口，等用户点名再做。
+     · ⚠️ **遗留（已收口）**：`finance` / `port` 两个包已按同一口径对齐，见 #546。
 
 544. 🆕 **研判壳顶栏 · 铃铛与「返回工作台」换位 + 按钮美化（2026-11-29 用户：「右上角铃铛和返回工作台换个位置吧，另外返回工作台这个按钮能不能美化下」；`index.html` 顶栏、`launcher.css` 的 `.industry-switch` / `.inv-back`；判据 `tests/test_investigation_industry_entry.py` 新增顺序断言 + M6、改写 M5；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
      · **换位**：`topbar-right` 里由「返回工作台 → 铃铛」改为「**铃铛 → 返回工作台**」（回工作台现在最右）；总览页动态插入的「◧ 布局」「ⓘ 数据口径」仍是 `firstChild`，排在铃铛左侧。
@@ -36,6 +242,14 @@
      · **修法**：把声明提到 `const kpiBox` 之前（函数作用域），KPI 块里删掉重复声明。
      · **验证**：研判总览 **17 passed**（新增 1 条）；壳相关 16 份 **154 passed**；OV22 逐字节还原、还原后复跑绿；`node --check` 绿。
      · ⚠️ **另有一条合法空态**：若浏览器当前空间是 `dbg`（`Tenant.config["datasources"] = []`），卡片会如实写「本空间还没有配置数据源」——那不是 bug；`default` 有 2 条、`huggingbe` / `port-demo` 各 1 条。⚠️ **未验（浏览器）**：刷新研判总览，数据源卡出现 2 行（在线 / 延迟 / 24h 可用率）、预警流不再停在骨架、控制台无 `ds is not defined`。⛔ 别写成已验。
+
+541. 🆕 **串并画像两子维 `target` / `actor`（B1b）+ 团伙结构组造数（2026-11-30；后端 `entity_graph/{similarity,similarity_features,similarity_run,domain_pack,similarity_candidates}.py`、`scripts/seed_demo_case_db.py::_augment_actor_groups`、`scripts/eval_case_clusters.py` 的 `load_actor_truth` / `actor_pair_probe` / `--dataset actor`；前端 `packs/police/live.js` 的 `DIM_SHORT` / `SIM_DIM` / 覆盖范围文案；判据 `tests/test_similarity_profile_dimension.py`（11 条 + Z1~Z4）、`tests/test_similarity_amount_dimension.py` 的 v3 包断言、`tests/test_case_cluster_baseline.py` 新增 loader + probe；⚠️ **改了 `.py` ⇒ 请重启 :8000**）**：
+     · **两子维**：`target` = 受害年龄衰减 + 性别 + 受害人数档（权重 .5/.3/.2）；`actor` = 角色集合 Jaccard + 涉案人数档（.6/.4）。每特征带可用性掩码，覆盖率 < 50% ⇒ 子维 `absent`（⛔ 0 分）；`actor` 取不到角色 ⇒ 整维 absent（⛔ 只拿人数档冒充团伙结构）。
+     · **权重硬护栏**：v3 七维，`target .12 + actor .08 = 0.20 < eps 0.70`；画像满分 + 其它维全 0（金额未知重新归一后）最高 0.217。判据 `test_profile_alone_cannot_cross_eps`。
+     · **取数**：`case_profile_sql` 只在 `case_victim` 可见时拼；角色按 `case_id IN (...)` 分批（500）查 `case_suspect`；降级写进 payload `profile_mode.victim/roles`（ok / unavailable / failed）。
+     · **造数**：幂等键 `seed_meta.augment_actor_v1`，新增 12 起（960254~960265，32 嫌疑人）：`crew_full` 4 人（组织者/引流/客服/卡农）、`crew_small` 2 人（引流/客服）、`crew_driver` 2 人（车手/其他，与 small 同人数档、角色不相交）。类型/叙事/辖区/时间/金额/受害人画像全不同 ⇒ 只有 actor 有信号。真值写进 `demo_case_profile_truth.json` 的 `actor_groups`。
+     · **已做的验证**：画像维 11 passed；Z4（删掉角色 Jaccard）如期红并逐字节还原；44 起画像组 v3-vs-v2（bigram 闭世界 P .9296 vs .9167、labeled 不变；embedding P .8919 vs .8684、两版都 1 硬负例误判）；actor probe 组内 18 对 actor=1.0、跨组 48 对均值 .233（最大 .4）、所有桶完整分 ≥ eps 为 **0**；两遍结果一致。基线 + 画像 + 金额三份 **42 passed**。
+     · ⚠️ **未验（浏览器）**：① 串并屏「相似度构成」出现「对象 / 团伙」两条，覆盖范围写「过程序列、痕迹 / 关系 / 财物尚未接入」；② 证据行出现具体命中（「受害人均为…」「团伙均含…」），⛔ 只报百分比；③ 重启 :8000 后点「立即挖掘」，快照 `spec_version` 为 `v3`；④ 明/暗两套主题下两条新条与分母（`--c-bg`）的对比度；⑤ 角色表被裁时 `actor` 条如实显示缺数据、⛔ 画成 0。⛔ 别写成已验。
 
 540. 🆕 **研判总览 · 删标题行 + 卡片外观过一遍（2026-11-29 用户：「统计卡片上方的研判总览删掉」「几张卡片可以再优化优化」；`packs/police/live.js` 的 `loadOverview` 外壳 / `injectOverviewStyle`；判据 `tests/test_investigation_shell_overview.py` 改根 grid + 新增标题行断言 + OV21；**零 `.py` 改动 ⇒ 不用重启，静态壳无构建**）**：
      · **删标题行**：`.ov-root` 从三行（标题 / KPI / 主区）改为两行 —— `grid-template-rows:auto minmax(0,1fr)`；`.ov-hd` / `.ov-hd-t` 的标记与样式一并删除（页面标题由导航与顶栏承担，⛔ 再长回来）。
@@ -76,6 +290,12 @@
      · **诚实口径**：窗口内 `runs=0` ⇒ 失败/拦截/空结果画「—」并写「还没跑过 ⇒ 不是「失败 0 次」」；分位 `null` ⇒「—」；趋势仍画满窗口每一天（没跑=真的 0 次）；趋势读失败 ⇒ 卡内写「读取失败，⛔ 不画成 0」；主因分布只认 `by_run` 的非空主因，步口径另列且「不与次数相加」；处置清单必须判 `recent` 键在不在、读失败写「读不到不等于没处置」；报告空列表写明「`list_runs` 读失败也回空列表」；待处理三个来源有读失败 ⇒ 空态点名「不能据此说『没有待处理』」。
      · **已做的验证**：总览 **13 passed**；研判壳 / 相关十份判据 **94 passed**；OV1~OV11 / SW1~SW9 / DW5 / D7 逐条如期红、逐字节还原、还原后复跑全绿（SW3 曾因注释里带同一句话假绿，已把注释改掉后复验变红）；`node --check live.js / views.js / data.js`、`inv-ops.js`（拷 `.mjs`）通过。
      · ⚠️ **未验（浏览器）**：① 1440×900 与 1920×1080 下**是否真的一屏不滚**（CSS 判据钉的是形状，不是实测量）；② **趋势折线在真实 14 天台账下的样子**（14 个 x 标签是否挤、两条线重叠时是否看得清、`FW.lineChart` 的 720×230 viewBox 在宽卡里留白多少）；③ **失败特征横条**：主因中文标签按 `--ink-2` 的实际截断、长代码回落原名；④ 真有失败运行 / 计划失败 / 报告缺口时，下排三块与内部滚动与截断；⑤ 待处理行点击后 `hashchange` 跳页；⑥ 明/暗 × 三套配色（`--panel/--line/--rule-soft/--ink-3` 的对比度；SVG 不认 `var()` ⇒ **同页原地切主题图不重画**，切页才重画）；⑦ ≤1180px 退回整页滚动后的排版；⑧ KPI 标题四颗在窄列是否折行；⑨ 删掉脚注后根 grid 两行时，主区是否把腾出的高度真正吃掉（不再留一条空白）。⛔ 别写成已验。
+
+537. 🆕 **串并屏依据条「缺数据」态 + 覆盖范围按实际有分的维生成（B1a 金额维，2026-11-30；`packs/police/live.js` 的 `renderCluBasis` / `cluTags` / `renderCluSummary` / 图谱页候选块、`investigation-dist` 无构建；后端 `entity_graph/similarity.py` / `similarity_candidates.py` / `domain_pack.py` / `utils/entity_graph_run_store.py`；判据 `tests/test_similarity_amount_dimension.py`（10 条 + Y1~Y5）+ 既有 `test_investigation_shell_mine.py`；**改了 `.py` ⇒ 需要重启 :8000**）**：
+     · **后端**：金额进分为 spec v2 第五维（对数差衰减），缺任一金额 ⇒ 该维 `absent`、分在剩余维上归一（⛔ 0 分）；`evidence[].score` 为 `null` 且带 `absent` / `coverage`，`params.absent_dims` 列出整批都缺的维；台账瘦身把 `null` 原样留下。
+     · **前端**：`score == null` 画「缺数据」= 虚线空槽 + 灰字（⛔ 一根 0% 的条、⛔ 参与「贡献最大」比较）；加权模型块的「当前覆盖」改为按**本簇实际有分的维**生成 + 点名缺数据的维；标题提示不再写死「四维」。
+     · **已做的验证**：相似度/串并/壳相关 **12 文件 153 passed**（`--no-cov`）；Y1~Y5 突变逐条如期红、逐字节还原、还原后复跑 14 passed；`node --check live.js` 通过；离线评测 v1/v2 对照（S1 · 演化 · 画像库 × bigram/embedding）已跑，结论见 `docs/case-similarity-model-layers.md` §3.1 / B1a。
+     · ⚠️ **未验（浏览器）**：① 「缺数据」条在三套配色 × 明暗下的虚线/灰字对比度（`--rule-soft` / `--ink-3`）；② 同一屏里既有正常条又有缺数据条时的排版高度；③ 覆盖范围那行长句在窄右栏的折行；④ 真实一次「立即挖掘」后 `spec_version=v2` 的快照在屏上的呈现。⛔ 别写成已验。
 
 536. 🆕 **研判壳配色切换器：顶栏右上 → **侧栏底部**（与账号同一块），菜单改向上开，壳内撤掉「设为空间默认」（2026-11-28 用户拍板；`framework/framework.js` 的 `mountPaletteSwitch` / `paintPaletteSwitch` / `init` 挂载顺序、`framework/framework.css` 的 `.palette-side*` / `.palette-menu` / `.user{cursor:pointer}`；判据 `tests/test_investigation_shell_palette.py` 改 1 条 + 加 1 条 + PS5~PS8；**零 `.py` 改动 ⇒ 不用重启，静态壳无刷新构建**）**：
      · **为什么**：顶栏右上是「返回工作台 / 预警」这类导航，塞一个配色按钮进去读起来像全局开关。配色是**我的显示**，该跟账号在一起。

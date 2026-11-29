@@ -43,6 +43,17 @@ router = APIRouter(prefix="/entity-graph", tags=["entity-graph"])
 _GATE = [Depends(require_module("agent"))]
 
 
+def _require_case_knowledge(request: Request) -> None:
+    """S8 总开关（默认关）：关闭态不开新面 ⇒ 端点 404，前端据此不显示入口。"""
+    from ..entity_graph import case_knowledge as CK
+
+    if not CK.switch(get_tenant(request)):
+        raise HTTPException(status_code=404, detail="案例知识未启用")
+
+
+_KGATE = [*_GATE, Depends(_require_case_knowledge)]
+
+
 def _sse_frame(event: dict) -> str:
     """一条 SSE 帧。**所有**出口都走这里，⛔ 别再直接 `json.dumps`（漏一次就断流）。"""
     return f"data: {json.dumps(event, ensure_ascii=False, default=json_default)}\n\n"
@@ -62,6 +73,10 @@ class EntityGraphRequest(BaseModel):
     #: 不传 ⇒ 用平台配置的默认值；超上限 ⇒ 夹到上限并回 `clamped`
     depth: int | None = None
     steps: int | None = None
+    #: 提问时选的时间范围（`YYYY-MM-DD`，空 = 不限）。⛔ 不是「画完再筛」：
+    #: 它进提示词，约束模型写 SQL 的时间条件；结果图只按它**变暗**窗外边。
+    time_from: str | None = Field(default=None, max_length=32)
+    time_to: str | None = Field(default=None, max_length=32)
     datasource_id: str | None = None
     db_name: str | None = None
     db_names: list[str] | None = None
@@ -85,6 +100,11 @@ async def entity_graph_query(req: EntityGraphRequest, request: Request):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     depth, steps, clamped = session.budgets(req.depth, req.steps)
+    # 时间范围写错 ⇒ 400（⛔ 静默忽略：界面会以为按时间段查过了）。
+    try:
+        time_from, time_to = session.time_range(req.time_from, req.time_to)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     top_k, max_custom, max_parallel = session.limits()
     request_id = uuid.uuid4().hex[:8]
 
@@ -111,6 +131,7 @@ async def entity_graph_query(req: EntityGraphRequest, request: Request):
             datasource_id=datasource_id, db_name=db_name, db_names=db_names,
             dialect=dialect, schema=schema, validator=validator, executor=executor,
             question=req.question, seeds=seeds, depth=depth, steps=steps,
+            time_from=time_from, time_to=time_to,
             top_k=top_k, max_custom_edges=max_custom,
             max_parallel_steps=max_parallel, relations=relations,
             # 提示词版本每次请求读一次（热键）；未知值回落 v1。
@@ -162,7 +183,7 @@ def entity_graph_legend(request: Request):
 
 @router.get("/pack", dependencies=_GATE)
 def entity_graph_pack(request: Request):
-    """本空间**生效的领域包**（id / 名称 / 版本 / 节点数 / 关系数）。
+    """本空间**生效的领域包**（id / 名称 / 版本 / 节点数 / 关系数）+ 研判预算默认值。
 
     🔴 为什么单开一个端点：前端（`static/investigation-dist/packs/police/manifest.js`）
     按**写死**的行业标签渲染，后端按 `Tenant.config["entity_graph"]["pack"]` 解析领域包。
@@ -189,6 +210,10 @@ def entity_graph_pack(request: Request):
         # 时**直接进壳**；只看 `requested_id` 分不出「没配」与「显式配成默认包」，
         # 猜错的方向是让从没选过行业的空间永远进不了选择页。
         "configured": tenant_pack_override(tenant_id),
+        # 🆕 研判预算的默认值与上限（每次请求现读平台配置）。
+        # 🔴 前端表单用它显示「默认 2 / 上限 5」，⛔ 不许在壳里写死 —— 否则
+        #    改平台配置后，界面写的数字与真正执行的值静默分叉。
+        "budgets": session.budget_limits(),
     }
 
 
@@ -385,3 +410,177 @@ def list_runs(request: Request, limit: int = 50, offset: int = 0):
         "total": page["total"],
         "items": page["items"],
     }
+
+
+@router.get("/similarity/candidates", dependencies=_GATE)
+def similarity_candidates(request: Request):
+    """最近一次相似度聚出的**候选簇**（串并屏左栏「本次候选簇」）。
+
+    🔴 三态：`evaluated` 为 `true` / `false` / `null`，⛔ 把 `null` 当 `false`。
+    `payload` 是落库时的**瘦身版**（簇 id / 成员案件 id / 依据 / 参数），
+    ⛔ 不含节点、边、行样本。前端拿 `clusters[].members` 当处置的 `members`。
+    """
+    from ..utils.entity_graph_run_store import latest_similarity
+
+    return latest_similarity(get_tenant(request))
+
+
+@router.post("/runs/{run_id}/summary", dependencies=_GATE)
+async def summarize_run(run_id: str, request: Request):
+    """把一次已落台账的研判运行写成一段 100~150 字的中文简要概括（调用模型）。
+
+    🔴 前端只传 `run_id`，事实全部来自**本空间的台账行**（问题 / 规模 / 终止 /
+    步骤目的）。⛔ 不接受前端传来的统计或文本 —— 否则任何登录用户都能把任意长
+    文本塞进计费模型（prompt 注入 + 成本放大面）。见 `entity_graph/narrate.py`。
+
+    🔴 台账没启用 / 行不存在 / 跨空间 ⇒ 404；模型失败 ⇒ 503（前端如实说明，
+    ⛔ 静默成一段没有模型的「总结」）。结果**不落库**：结果图本身也不落库，
+    刷新即丢，没必要为它加一列。
+    """
+    import asyncio
+
+    from ..entity_graph import narrate
+    from ..utils.entity_graph_run_store import get_by_id
+
+    row = await asyncio.to_thread(get_by_id, get_tenant(request), run_id)
+    if row is None:
+        raise HTTPException(
+            status_code=404, detail="没有这条运行记录（台账未启用或已清理）")
+    try:
+        text = await narrate.summarize(
+            row, username=request.scope.get("username", ""))
+    except Exception as e:
+        logger.warning("研判图谱：简要概括生成失败: %s", e)
+        raise HTTPException(status_code=503, detail="模型暂时不可用，稍后再试") from e
+    if not text:
+        raise HTTPException(status_code=502, detail="模型没有返回概括")
+    return {"run_id": run_id, "summary": text, "chars": len(text)}
+
+
+# ── S8a 案例知识条目（草稿 / 审核 / 失效）────────────────────────────────
+# 🔴 开关默认关：`_KGATE` 关闭态 404（不开新面）。草稿由「确认并案」旁路生成，
+#    ⛔ 本层不生成；这里只做**人在界面上**的编辑/审核/失效。
+# 🔴 检索（S8b）不在这里，也⛔ 让前端传 `kb_id`：scope 只能服务端固定。
+
+
+class CaseKnowledgeUpdate(BaseModel):
+    """改草稿。缺省字段 = 不动；`tags` 传 `{}` = 清空。"""
+
+    title: str | None = Field(default=None, max_length=200)
+    summary: str | None = Field(default=None, max_length=500)
+    playbook: str | None = Field(default=None, max_length=1000)
+    tags: dict[str, str] | None = None
+
+
+@router.get("/knowledge/entries", dependencies=_KGATE)
+def list_case_knowledge(request: Request, status: str = "", limit: int = 200):
+    """本空间条目。`status` 缺省 = 全部；`doc_missing` 只对 `active` 有值。"""
+    from ..entity_graph import case_knowledge as CK
+
+    try:
+        items = CK.list_entries(get_tenant(request), status=status, limit=limit)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"items": items}
+
+
+class CaseKnowledgeSearchRequest(BaseModel):
+    """🔴 **没有 `kb_id` 字段**：检索 scope 只能服务端固定（传了也被忽略）。"""
+
+    query: str = Field(default="", max_length=200)
+    tags: dict[str, str] | None = None
+    top_k: int = Field(default=5, ge=1, le=20)
+
+
+@router.post("/knowledge/search", dependencies=_KGATE)
+async def search_case_knowledge(req: CaseKnowledgeSearchRequest, request: Request):
+    """检索**已入库**案例（只回 `active`）。三态由 `ok` 表达：
+
+    - `ok:true, items:[]` = 查了，0 条（合法结论）；
+    - `ok:false, degraded:{reason,message}` = 没查成（KB 未配 / 检索异常）。
+
+    🔴 检索结果**不参与**串并打分，也不改任何簇（R1）。
+    """
+    from ..entity_graph import case_knowledge as CK
+
+    try:
+        return await CK.search(
+            get_tenant(request), query=req.query, tags=req.tags,
+            top_k=req.top_k, username=request.scope.get("username", ""))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.get("/knowledge/entries/{entry_id}", dependencies=_KGATE)
+def get_case_knowledge(entry_id: str, request: Request):
+    from ..entity_graph import case_knowledge as CK
+
+    entry = CK.get_entry(get_tenant(request), entry_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="没有这条案例知识")
+    return {"item": entry}
+
+
+@router.put("/knowledge/entries/{entry_id}", dependencies=_KGATE)
+def update_case_knowledge(entry_id: str, req: CaseKnowledgeUpdate,
+                          request: Request):
+    """只改草稿。`active` 条目请在 KB 里直接改（⛔ 两处正文）。"""
+    from ..entity_graph import case_knowledge as CK
+
+    try:
+        entry = CK.update_entry(
+            get_tenant(request), entry_id, title=req.title,
+            summary=req.summary, playbook=req.playbook, tags=req.tags)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if entry is None:
+        raise HTTPException(status_code=404, detail="没有这条案例知识")
+    return {"item": entry}
+
+
+@router.post("/knowledge/entries/{entry_id}/approve", dependencies=_KGATE)
+async def approve_case_knowledge(entry_id: str, request: Request):
+    """审核入库：写专用 KB 的 Markdown（真值）⇒ `active`。已入库 ⇒ 幂等。
+
+    🔴 写文档失败**不吞**：草稿仍可再点一次；界面⛔ 显示「已入库」。
+    """
+    from ..entity_graph import case_knowledge as CK
+
+    try:
+        entry = await CK.approve_entry(
+            get_tenant(request), entry_id,
+            username=request.scope.get("username", ""))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except Exception as e:
+        logger.warning("案例知识：入库写 KB 失败: %s", e)
+        raise HTTPException(status_code=503, detail="写知识库失败，稍后再试") from e
+    if entry is None:
+        raise HTTPException(status_code=404, detail="没有这条案例知识")
+    return {"item": entry}
+
+
+@router.post("/knowledge/entries/{entry_id}/retire", dependencies=_KGATE)
+def retire_case_knowledge(entry_id: str, request: Request):
+    """失效：`retired` + 删 KB 文档（连带向量）。幂等。"""
+    from ..entity_graph import case_knowledge as CK
+
+    entry = CK.retire_entry(get_tenant(request), entry_id,
+                            username=request.scope.get("username", ""))
+    if entry is None:
+        raise HTTPException(status_code=404, detail="没有这条案例知识")
+    return {"item": entry}
+
+
+@router.delete("/knowledge/entries/{entry_id}", dependencies=_KGATE)
+def discard_case_knowledge(entry_id: str, request: Request):
+    """丢弃草稿（物理删行）。`active` 必须先失效。"""
+    from ..entity_graph import case_knowledge as CK
+
+    try:
+        ok = CK.discard_entry(get_tenant(request), entry_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if not ok:
+        raise HTTPException(status_code=404, detail="没有这条案例知识")
+    return {"ok": True}

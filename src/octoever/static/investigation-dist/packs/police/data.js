@@ -46,24 +46,10 @@ window.PACK.data = {
     { when: "11-23 09:40", what: "前科人员 王某 与 8K22 关联命中" }
   ],
 
-  clusters: [
-    { name: "簇 C-021 撬锁入室盗窃", sim: 0.87, count: 5, dims: [["手法","撬锁"],["时空","滨江·夜"],["目标","现金/烟"],["人员","2人团伙"]], status: "待确认", conf: 0.87 },
-    { name: "簇 C-018 冒充客服电诈", sim: 0.82, count: 12, dims: [["手法","冒充客服"],["时空","跨区·白日"],["目标","中老年"],["人员","话务组"]], status: "已确认", conf: 0.82 },
-    { name: "簇 C-015 街面扒窃", sim: 0.74, count: 8, dims: [["手法","挤碰扒窃"],["时空","商圈·高峰"],["目标","手机"],["人员","3人组"]], status: "已排除", conf: 0.74 }
-  ],
-  clusterMembers: [
-    { id: "P001", time: "11-22 22:10", place: "长河街道", method: "撬锁", target: "现金 8 千", sim: 0.91 },
-    { id: "P002", time: "11-23 01:30", place: "西兴街道", method: "撬锁", target: "香烟 2 条", sim: 0.88 },
-    { id: "P003", time: "11-21 23:40", place: "浦沿街道", method: "撬锁", target: "现金 1.2 万", sim: 0.85 },
-    { id: "P004", time: "11-20 02:15", place: "长河街道", method: "撬锁", target: "现金 5 千", sim: 0.79 },
-    { id: "P005", time: "11-19 22:55", place: "西兴街道", method: "撬窗", target: "手机 2 部", sim: 0.61 }
-  ],
-  clusterWeights: [
-    { name: "手法", pct: 35 },
-    { name: "时空", pct: 25 },
-    { name: "目标", pct: 20 },
-    { name: "人员", pct: 20 }
-  ],
+  /* ⛔ 这里原来有 `clusters`（簇 C-021 撬锁入室盗窃…）/ `clusterMembers` / `clusterWeights`
+     （四维权重 35/25/20/20）三键 —— 2026-11-29 随串并屏接真数据一起删除：
+     那三组数字全是编的（`cluster.py` 没有四维权重这回事）。串并屏的骨架在
+     `views.js`、真数据在 `live.js::loadClusters`。⛔ 别再造一份。 */
 
   /* ⛔ 这里原来有 `persons`（王某 87 / 李某 74 …）与 `controlMeasures` 两键 ——
      2026-11-28 随「重点人员与布控」整页空态一起删除（仓里没有人员对象库，

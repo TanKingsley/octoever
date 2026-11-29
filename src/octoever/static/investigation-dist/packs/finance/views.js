@@ -68,7 +68,7 @@ window.PACK.pages = {
     </div>`;
   },
 
-  /* ---------- 研判工作台 ---------- */
+  /* ---------- 研判图谱（原「研判工作台」，2026-11-29 与公安包对齐改名） ---------- */
   workbench(d) {
     const ev = d.evidence.map((e, i) => `
       <div class="evidence-item" data-ev="${i}">

@@ -162,21 +162,124 @@ def test_switcher_is_mounted_into_the_sidebar_bottom():
     assert "FW.mountPaletteSwitch();" in fw, "`mountPaletteSwitch` 定义了但 `init` 里没调用"
     assert fw.index('sidebarFoot").innerHTML') < fw.index("FW.mountPaletteSwitch();"), (
         "挂载排在 `sidebarFoot.innerHTML = PACK.foot` 之前 ⇒ 被那行 innerHTML 静默抹掉")
-    assert 'aria-haspopup="listbox"' in fw and 'role="listbox"' in fw, "菜单缺无障碍标记"
+    # 2026-11-29 起可见入口只剩账号行 ⇒ `aria-haspopup` 是给 `#sideUser` 用 JS 挂的
+    assert '"aria-haspopup", "dialog"' in fw and 'role="dialog"' in fw, "设置面板缺无障碍标记"
     # 左下角账号行也能点开同一张菜单：只能做委托（它的 innerHTML 会被 loadIdentity 重写）
     assert "#sideUser, .user" in fw, "账号行没有接上切换器"
 
 
-def test_palette_menu_opens_upward():
-    """菜单必须**向上**开：这一块贴在视口最底边，向下开会直接被 `.app{overflow:hidden}` 裁掉，
-    而裁剪**不报错** —— 用户点了按钮会觉得「没反应」。
+def test_sidebar_identity_is_left_right():
+    """账号行 = **头像在左、名字/角色在右**（2026-11-29 用户：「角色信息还是要左右布局，
+    目前不好看」）。⛔ 退回竖排居中 —— 侧栏底部只有 216px 宽，竖排把名字挤到中间、
+    还多占一行高，把「返回工作台」顶下去。"""
+    css = _strip_comments(CSS.read_text(encoding="utf-8"))
+    i = css.index(".user{display:flex")
+    block = css[i:css.index("}", i)]
+    assert "flex-direction:row" in block, "账号行又变回竖排（头像在上、字居中）"
+    assert "justify-content:center" in block, "账号组没有在侧栏里水平居中（左边贴条、右边空一截）"
+    assert "align-items:center" in block, "头像与右侧文字没有垂直对齐"
+    j = css.index(".user > div:last-child{")
+    body = css[j:css.index("}", j)]
+    assert "align-items:flex-start" in body, "名字/角色还是居中对齐（左起排才像一条账号信息）"
+    assert ".user strong{" in css and "text-overflow:ellipsis" in css[css.index(".user strong{"):][:200], (
+        "长名字没有省略号（216px 侧栏里会撑破行）")
+
+
+def test_settings_dialog_is_a_centered_modal():
+    """设置窗口是**页面居中的模态**（2026-11-29 用户：「我需要的是一个编辑窗口，这个窗口
+    页面居中展示即可」）。⛔ 退回到贴侧栏底边的弹出菜单 —— 表单会被 `.app` 裁。
+
+    🔴 `display:flex` 会盖掉 `hidden` 属性：漏了 `[hidden]{display:none}` 时面板"关上了"
+    却仍是一层透明全屏遮罩，整个页面**点什么都点不到**，而且零报错。
     """
+    css = _strip_comments(CSS.read_text(encoding="utf-8"))
+    i = css.index(".palette-backdrop{")
+    block = css[i:css.index("}", i)]
+    assert "position:fixed" in block, "遮罩不是视口级 fixed（会跟着侧栏滚 / 被 .app 裁）"
+    assert "inset:0" in block, "遮罩没有铺满视口"
+    assert "align-items:center" in block and "justify-content:center" in block, \
+        "卡片没有居中"
+    j = css.index(".palette-backdrop[hidden]{")
+    assert "display:none" in css[j:css.index("}", j)], (
+        "遮罩是 display:flex 且没写 [hidden]{display:none} ⇒ 关掉后仍盖住整页")
+    card = css[css.index(".palette-menu{"):]
+    card = card[:card.index("}", 0)]
+    assert "position:static" in card, "卡片自己还按绝对定位摆（不再居中）"
+    assert "width:min(" in card, "卡片没有宽度上限（宽屏上会拉成一整排）"
+
+
+def test_account_popover_is_a_settings_dialog_with_two_sections():
+    """2026-11-29：账号弹窗从「配色菜单」升级为「显示 + 定时研判」。
+
+    🔴 容器必须是 `role="dialog"`（`aria-haspopup="dialog"`）：`listbox` 里只容得下
+    「选一个」，塞进 cron / 数字 / 复选框会被读成一串列表项，输入框读不出来。
+    ⇒ 配色选项也从 `role="option"` / `aria-selected` 改成可切换按钮的 `aria-pressed`。
+    """
+    fw = FWJS.read_text(encoding="utf-8")
+    assert 'role="dialog"' in fw, "面板容器不是 dialog"
+    assert 'aria-label="显示与研判设置"' in fw, "dialog 没有可读的名字"
+    markup = fw[fw.index("wrap.innerHTML ="):fw.index("host.appendChild(wrap)")]
+    assert 'id="paletteBackdrop"' in markup, "没有全屏遮罩（模态点外面关不掉）"
+    assert 'aria-modal="true"' in markup, "模态缺 aria-modal"
+    assert 'role="listbox"' not in markup, "容器还挂着 listbox —— 里面的表单会被读成一串列表项"
+    assert 'role="option"' not in markup, "配色选项还是 option（这张面板现在不止是单选菜单）"
+    assert 'setAttribute("aria-selected"' not in fw, (
+        "选项状态还写 aria-selected（改成 aria-pressed —— 它是可切换按钮）")
+    assert 'aria-pressed="false"' in fw, "配色选项没有 aria-pressed 初始态"
+    assert "显示（配色）" in markup and "定时研判" in markup, "面板缺两个分组标题"
+
+
+def test_settings_dialog_scrolls_instead_of_clipping():
+    """窗口内容（配色 + 计划列表 + 就地编辑）会超过视口高 ⇒ 卡片自己限高并滚动。
+    ⛔ 靠外层的 `overflow:hidden` 裁：裁掉的部分**点不到**，而且不报错。"""
     css = _strip_comments(CSS.read_text(encoding="utf-8"))
     i = css.index(".palette-menu{")
     block = css[i:css.index("}", i)]
-    assert "bottom:calc(100% + 6px)" in block, "配色菜单没有向上开（贴在底边会被裁掉）"
-    assert "top:calc(100%" not in block, "配色菜单仍按向下开定位"
-    assert "left:0;right:0" in block, "菜单没有铺满侧栏宽度（三套配色的名字会被挤断）"
+    assert "overflow:auto" in block, "加高后的窗口没有自己的滚动条（超出视口的部分点不到）"
+    assert "max-height" in block, "窗口没有限高（计划多时会把整块顶穿视口）"
+
+
+def test_plan_section_reads_on_open_not_at_boot():
+    """计划列表**展开时才读**：开屏替每个进研判的人多打一次接口没有意义。"""
+    fw = FWJS.read_text(encoding="utf-8")
+    assert ("if (open) { FW.loadPlanSection(true); FW.loadMineSection(true); }"
+            in fw), "展开面板时没有读计划 / 挖掘设置"
+    assert "FW.loadPlanSection(true);" in fw.split("async _planSave", 1)[1], (
+        "保存后没有重读（面板上还是旧值）")
+
+
+def test_plan_section_clears_the_reading_note_on_success():
+    """读成功后必须清掉「正在读取…」—— 不清就永远停在那句，像一直没读完。"""
+    fw = FWJS.read_text(encoding="utf-8")
+    block = fw[fw.index("async loadPlanSection()"):fw.index("_planNote(text)")]
+    assert 'note.textContent = "";' in block, "读成功后提示条没清空（永远停在「正在读取…」)"
+
+
+def test_plan_section_read_failure_is_not_no_plans():
+    """读失败 ≠ 没有计划：403/404 是模块没开 / 角色看不到，⛔ 画成空列表。"""
+    fw = FWJS.read_text(encoding="utf-8")
+    block = fw[fw.index("async loadPlanSection()"):fw.index("_planNote(text)")]
+    assert "r.status === 403 || r.status === 404" in block, "没有区分 403/404"
+    assert "这不等于「没有计划」" in block, "读失败没有明说「不等于没有计划」"
+    assert "本空间还没有自动研判计划" not in block, "读失败落进了「还没有计划」那一支"
+
+
+def test_plan_save_sends_the_whole_plan():
+    """服务端 `upsert_plan` 是整条替换：漏 `recent_days` ⇒ 数据范围静默变回「不限」。"""
+    fw = FWJS.read_text(encoding="utf-8")
+    block = fw[fw.index("async _planSave(plan, item)"):fw.index("  init(PACK) {")]
+    for key in ("name:", "question:", "cron:", "seeds:", "max_runs_per_day:",
+                "recent_days:", "enabled:"):
+        assert key in block, "_planSave 的请求体漏了 %s（整条替换会把它清空）" % key
+
+
+def test_plan_name_and_cron_are_escaped():
+    """计划名 / cron 是**用户输入**，直接插 innerHTML ⇒ 一条计划名就能拆掉面板。"""
+    fw = FWJS.read_text(encoding="utf-8")
+    assert "function escHtml(" in fw, "框架层没有转义助手"
+    block = fw[fw.index("_planItemHTML(p) {"):fw.index("paintPlans() {")]
+    for sel in ("escHtml(p.name)", "escHtml(p.cron)", "escHtml(p.id)"):
+        assert sel in block, "拼 HTML 时没有转义 %s" % sel
 
 
 def test_space_default_is_fetched_without_overriding_user_choice():
@@ -211,12 +314,19 @@ def test_switcher_shows_origin_and_only_follow_action():
     变异 PS3：标签去掉「空间默认：」⇒ 红（用户看不出这套是谁给的）。
     """
     fw = FWJS.read_text(encoding="utf-8")
-    assert '"空间默认："' in fw, "切换器没有标出「空间默认：X」"
+    # ⚠️ 判据要带三元式那一段：`"空间默认："` 在菜单底部说明里也出现一次，
+    #    只判裸字符串时去掉来源前缀（PS3）仍然是绿的。
+    assert 'FW.paletteOrigin === "space" ? "空间默认：" + p.name :' in fw, (
+        "切换器没有标出「空间默认：X」")
     assert "跟随空间默认" in fw, "没有「跟随空间默认」（清掉自己的选择）"
     assert "把当前配色设为空间默认" not in fw, "壳里又出现了管理员写面（应归「空间管理」）"
     assert "paletteSetSpace" not in fw and "saveSpacePalette" not in fw, (
         "管理员写面的代码还留着 —— 没有入口的写路径是下一次「顺手接回来」的入口")
-    assert 'method: "PUT"' not in fw, "壳里仍在写空间默认"
+    # 2026-11-29：壳里多了一处合法的 PUT（全库挖掘设置）。判据从「一处都没有」
+    # 收紧成「**只有**这一处」—— 空间默认的写面若被接回来，这里立刻变 2。
+    assert fw.count('method: "PUT"') == 1, "壳里出现了第二处写接口（空间默认写面？）"
+    assert 'method: "PUT"' in fw.split("async _mineSave()", 1)[1], (
+        "唯一那处 PUT 不是挖掘设置 —— 判据指错了对象")
     assert "可在「空间管理」里改" in fw, "管理员看不出「去哪儿改空间默认」"
 
 
@@ -295,7 +405,8 @@ MUTATIONS = [
      "src/octoever/static/investigation-dist/framework/framework.js",
      'FW.paletteOrigin === "space" ? "空间默认：" + p.name :',
      'FW.paletteOrigin === "space" ? p.name :',
-     "tests/test_investigation_shell_palette.py::test_switcher_shows_origin_and_space_actions"),
+     ("tests/test_investigation_shell_palette.py::"
+      "test_switcher_shows_origin_and_only_follow_action")),
 
     ("PS5 切换器又挂回顶栏右上角（配色被读成导航项）",
      "src/octoever/static/investigation-dist/framework/framework.js",
@@ -304,11 +415,12 @@ MUTATIONS = [
      "tests/test_investigation_shell_palette.py::"
      "test_switcher_is_mounted_into_the_sidebar_bottom"),
 
-    ("PS6 配色菜单向下开（贴底边被裁掉，点了像没反应）",
+    ("PS6 设置窗口退回贴边弹出（不居中、表单被 .app 裁）",
      "src/octoever/static/investigation-dist/framework/framework.css",
-     ".palette-menu{position:absolute;left:0;right:0;bottom:calc(100% + 6px);",
-     ".palette-menu{position:absolute;left:0;right:0;top:calc(100% + 6px);",
-     "tests/test_investigation_shell_palette.py::test_palette_menu_opens_upward"),
+     ".palette-backdrop{position:fixed;inset:0;",
+     ".palette-backdrop{position:absolute;inset:0;",
+     ("tests/test_investigation_shell_palette.py::"
+      "test_settings_dialog_is_a_centered_modal")),
 
     ("PS7 「设为空间默认」又回壳里（管理员写面双重入口）",
      "src/octoever/static/investigation-dist/framework/framework.js",
@@ -316,8 +428,8 @@ MUTATIONS = [
      '<button type="button" class="palette-act" id="paletteFollow">跟随空间默认</button>'
      " + '<button type=\"button\" class=\"palette-act\" id=\"paletteSetSpace\">"
      "把当前配色设为空间默认</button>",
-     "tests/test_investigation_shell_palette.py::"
-     "test_switcher_shows_origin_and_only_follow_action"),
+     ("tests/test_investigation_shell_palette.py::"
+      "test_switcher_shows_origin_and_only_follow_action")),
 
     ("PS8 切换器挂载早于 PACK.foot 注入（被 innerHTML 静默抹掉）",
      "src/octoever/static/investigation-dist/framework/framework.js",
@@ -336,4 +448,93 @@ MUTATIONS = [
      'PALETTES: tuple[str, ...] = ("archive", "command", "gov")',
      'PALETTES: tuple[str, ...] = ("archive", "command", "gov", "neon")',
      "tests/test_investigation_shell_palette.py::test_palette_ids_match_backend_whitelist"),
+
+    # ── 账号设置面板（显示 + 定时研判，2026-11-29）──────────────
+    ("PD1 面板退回 listbox 语义（里面的表单被读成一串列表项）",
+     "src/octoever/static/investigation-dist/framework/framework.js",
+     '<div class="palette-menu" id="paletteMenu" role="dialog" aria-modal="true" ',
+     '<div class="palette-menu" id="paletteMenu" role="listbox" aria-modal="true" ',
+     ("tests/test_investigation_shell_palette.py::"
+      "test_account_popover_is_a_settings_dialog_with_two_sections")),
+
+    ("PD2 读计划失败画成「没有计划」（403/404 被吞掉）",
+     "src/octoever/static/investigation-dist/framework/framework.js",
+     ("      if (!r.ok) {\n"
+      "        note.textContent = (r.status === 403 || r.status === 404)\n"
+      '          ? "本空间没有开通研判模块（或当前角色看不到计划）—— 这不等于「没有计划」。'
+      '"\n'
+      '          : "读取计划失败：HTTP " + r.status;\n'
+      '        list.innerHTML = "";\n'
+      "        return false;\n"
+      "      }"),
+     ("      if (!r.ok) {\n"
+      '        list.innerHTML = "";\n'
+      "        return false;\n"
+      "      }"),
+     ("tests/test_investigation_shell_palette.py::"
+      "test_plan_section_read_failure_is_not_no_plans")),
+
+    ("PD3 面板保存漏发 recent_days（整条替换 ⇒ 数据范围静默变回「不限」）",
+     "src/octoever/static/investigation-dist/framework/framework.js",
+     "      recent_days: recent,\n",
+     "",
+     "tests/test_investigation_shell_palette.py::test_plan_save_sends_the_whole_plan"),
+
+    ("PD4 计划名直接插 HTML（一条带尖括号的计划名拆掉面板）",
+     "src/octoever/static/investigation-dist/framework/framework.js",
+     "'<div class=\"plan-item-hd\"><b>' + escHtml(p.name) + \"</b>\" +",
+     "'<div class=\"plan-item-hd\"><b>' + p.name + \"</b>\" +",
+     "tests/test_investigation_shell_palette.py::test_plan_name_and_cron_are_escaped"),
+
+    ("PD5 加高后的面板不滚动（超出侧栏上沿的部分点不到）",
+     "src/octoever/static/investigation-dist/framework/framework.css",
+     "max-height:min(82vh,660px);overflow:auto;",
+     "max-height:min(82vh,660px);overflow:hidden;",
+     ("tests/test_investigation_shell_palette.py::"
+      "test_settings_dialog_scrolls_instead_of_clipping")),
+
+    ("PD6 面板展开不读计划（列表永远是「正在读取…」）",
+     "src/octoever/static/investigation-dist/framework/framework.js",
+     "      if (open) { FW.loadPlanSection(true); FW.loadMineSection(true); }",
+     "      if (false) { FW.loadPlanSection(true); FW.loadMineSection(true); }",
+     ("tests/test_investigation_shell_palette.py::"
+      "test_plan_section_reads_on_open_not_at_boot")),
+
+    ("PD8 壳里多出第二处 PUT（空间默认写面又接回来了）",
+     "src/octoever/static/investigation-dist/framework/framework.js",
+     '        if (act.id === "paletteFollow" && FW.spacePalette) {\n'
+     '          FW.setPalette(FW.spacePalette.id, { origin: "space", clearUserPref: true });',
+     '        if (act.id === "paletteFollow" && FW.spacePalette) {\n'
+     '          fetch("/api/v1/investigation/ui", { method: "PUT" });\n'
+     '          FW.setPalette(FW.spacePalette.id, { origin: "space", clearUserPref: true });',
+     ("tests/test_investigation_shell_palette.py::"
+      "test_switcher_shows_origin_and_only_follow_action")),
+
+    ("PS11 账号组从左边起排（216px 里右边空一截，看着偏）",
+     "src/octoever/static/investigation-dist/framework/framework.css",
+     "flex-direction:row;justify-content:center;gap:9px;",
+     "flex-direction:row;gap:9px;",
+     ("tests/test_investigation_shell_palette.py::"
+      "test_sidebar_identity_is_left_right")),
+
+    ("PS10 账号行退回竖排居中（名字被挤到中间、页脚多占高）",
+     "src/octoever/static/investigation-dist/framework/framework.css",
+     "flex-direction:row;justify-content:center;gap:9px;align-items:center;",
+     "flex-direction:column;gap:7px;align-items:center;",
+     ("tests/test_investigation_shell_palette.py::"
+      "test_sidebar_identity_is_left_right")),
+
+    ("PS9 遮罩漏了 [hidden]{display:none}（关上后仍盖住整页，点什么都点不到）",
+     "src/octoever/static/investigation-dist/framework/framework.css",
+     ".palette-backdrop[hidden]{display:none;}\n",
+     "",
+     ("tests/test_investigation_shell_palette.py::"
+      "test_settings_dialog_is_a_centered_modal")),
+
+    ("PD7 读成功后不清提示条（永远停在「正在读取…」）",
+     "src/octoever/static/investigation-dist/framework/framework.js",
+     '      note.textContent = "";  // ⚠️ 不在这里清掉，面板永远停在「正在读取…」\n',
+     "",
+     ("tests/test_investigation_shell_palette.py::"
+      "test_plan_section_clears_the_reading_note_on_success")),
 ]

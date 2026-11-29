@@ -462,6 +462,7 @@ function planPayload(plan, extra) {
       return { type: s.type, id: s.id, label: s.label || s.id };
     }),
     max_runs_per_day: plan.max_runs_per_day || 1,
+    recent_days: Number(plan.recent_days) || 0,
     enabled: plan.enabled !== false,
   };
   if (extra) Object.keys(extra).forEach(function (k) { out[k] = extra[k]; });
@@ -541,6 +542,8 @@ export async function renderPlans(container) {
           "<span>起始：" + seedHTML + "</span>" +
           "<span>每天最多 " + (Number(p.max_runs_per_day) || 1) +
             " 次（按台账计，试跑也算）</span>" +
+          "<span>范围：" + (Number(p.recent_days) > 0
+            ? "最近 " + Number(p.recent_days) + " 天" : "不限") + "</span>" +
           (p.created_by ? "<span>创建者 " + esc(p.created_by) + "</span>" : "") +
         "</div>" +
         (p.last_status === "failed" && p.last_error
@@ -624,6 +627,11 @@ export async function renderPlans(container) {
           '<input id="plCron" class="pl-input" maxlength="64" value="' + esc(f.cron) + '" ' +
             'placeholder="5 字段 cron，例如 30 7 * * *（每天 07:30）；周日写 7">' +
           '<span class="pl-hint">按服务器本地时间；错过的不会补跑。</span></div>' +
+        '<div class="pl-field"><span class="pl-lab">数据范围（最近 N 天）</span>' +
+          '<input id="plRecent" class="pl-input" type="number" min="0" max="3650" ' +
+            'value="' + (Number(f.recent) || 0) + '" style="max-width:160px">' +
+          '<span class="pl-hint">0 = 不限；起点 = 触发时刻往前推 N 天。研判的时间谓词与' +
+            "串并取数共用这一个范围。</span></div>" +
         '<div class="pl-field"><span class="pl-lab">起始实体（可空）</span>' +
           '<div id="plSeeds">' + rows + "</div>" +
           '<button type="button" class="btn sm" data-act="addseed">+ 再加一个</button>' +
@@ -665,6 +673,7 @@ export async function renderPlans(container) {
     st.form.question = formValue("#plQuestion");
     st.form.cron = formValue("#plCron");
     st.form.max = Number(formValue("#plMax")) || 1;
+    st.form.recent = Number(formValue("#plRecent")) || 0;
     var en = container.querySelector("#plEnabled");
     if (en) st.form.enabled = !!en.checked;
     var rows = container.querySelectorAll("#plSeeds .pl-seedrow");
@@ -684,7 +693,7 @@ export async function renderPlans(container) {
   function blankForm() {
     return {
       id: "", name: "", question: "", cron: "30 7 * * *",
-      seeds: [], max: 1, enabled: true,
+      seeds: [], max: 1, recent: 0, enabled: true,
     };
   }
 
@@ -698,6 +707,7 @@ export async function renderPlans(container) {
         return { type: s.type || "", id: s.id || "" };
       }),
       max: p.max_runs_per_day || 1,
+      recent: Number(p.recent_days) || 0,
       enabled: p.enabled !== false,
     };
   }
@@ -786,6 +796,7 @@ export async function renderPlans(container) {
     var question = String(st.form.question || "").trim();
     var cron = String(st.form.cron || "").trim();
     var max = Number(st.form.max) || 1;
+    var recent = Number(st.form.recent) || 0;
     var enabled = st.form.enabled !== false;
     // 半填的起始实体不提交（⛔ 也别把整条计划连坐拦下：类型或值缺一个就跳过这一行）。
     var seeds = (st.form.seeds || []).filter(function (s) {
@@ -800,9 +811,15 @@ export async function renderPlans(container) {
       paintForm();
       return;
     }
+    if (!Number.isInteger(recent) || recent < 0 || recent > 3650) {
+      st.formErr = "数据范围要填 0~3650 的整数（0 = 不限）";
+      paintForm();
+      return;
+    }
     var body = {
       name: name, question: question, cron: cron, seeds: seeds,
       max_runs_per_day: max, enabled: enabled,
+      recent_days: recent,
     };
     var hadId = !!st.form.id;
     if (hadId) body.id = st.form.id;
