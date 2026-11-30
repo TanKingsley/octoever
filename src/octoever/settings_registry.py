@@ -153,6 +153,8 @@ _HOT = {
     # （相似度两档读点在 `entity_graph/similarity_run.py::switch/max_cases`，同为每次现读）
     "entity_graph_similarity", "entity_graph_similarity_max_cases",
     "entity_graph_similarity_implicit", "entity_graph_similarity_implicit_max_cases",
+    "entity_graph_similarity_action", "entity_graph_similarity_action_max_cases",
+    "entity_graph_similarity_action_concurrency",
     "entity_graph_case_knowledge",
     "entity_graph_default_depth", "entity_graph_max_depth",
     "entity_graph_default_steps", "entity_graph_max_steps",
@@ -280,6 +282,8 @@ _WRITABLE = {
     # 🆕 研判图谱：默认/上限两档都是成本旋钮（读点在每次请求）
     "entity_graph_similarity", "entity_graph_similarity_max_cases",
     "entity_graph_similarity_implicit", "entity_graph_similarity_implicit_max_cases",
+    "entity_graph_similarity_action", "entity_graph_similarity_action_max_cases",
+    "entity_graph_similarity_action_concurrency",
     "entity_graph_case_knowledge",
     "entity_graph_default_depth", "entity_graph_max_depth",
     "entity_graph_default_steps", "entity_graph_max_steps",
@@ -535,7 +539,7 @@ _DESC: dict[str, str] = {
     "entity_graph_max_steps": "研判图谱：平台允许的最大步数（硬上限，防长时间取数）",
     "entity_graph_top_k": "研判图谱：条件聚合后最多展开几个证据最强的对象（只进提示词，不截断统计）",
     "entity_graph_max_custom_edges": "研判图谱：单次查询最多画几条自定义关系（标准关系不占这个额度）",
-    "entity_graph_max_parallel_steps": "研判图谱：一批最多几步互不依赖的取数（0=关闭并逐步取数；上限 3）",
+    "entity_graph_max_parallel_steps": "研判图谱：一批最多几步互不依赖的取数（0=关闭并逐步取数；默认 5；上限 20，20 是压测上限不是建议默认）",
     "entity_graph_pack": "研判图谱：默认领域包（决定节点类型/关系词表与体检表清单；内置 public-security 公安、finance 金融；空间可在租户配置里覆盖）",
     "entity_graph_prompt_version": "研判图谱：提示词版本（灰度通道；每次请求现读；未知值回落 v1；当前只有 v1）",
     "entity_graph_labels": "研判图谱：节点标签开关（按领域包规则打「高频通话/资金归集」等标；关掉只是不判标签，研判照跑；缺键=开）",
@@ -544,6 +548,9 @@ _DESC: dict[str, str] = {
     "entity_graph_similarity_max_cases": "研判图谱：串并相似度单次最多读多少起案件（超出=整块降级，不采样；800 覆盖演示库近 180 天 559 起）",
     "entity_graph_similarity_implicit": "研判图谱：串并·隐性特征抽取开关（用模型抽话术/渠道/工具等字段装不下的手法特征，并入「作案手段」一维；默认关；空间可在租户配置里覆盖）",
     "entity_graph_similarity_implicit_max_cases": "研判图谱：串并·隐性特征单次最多抽多少起案件（案件数超出=本次不抽、0 次调用；0=不限；⛔ 只抽一半再合并）",
+    "entity_graph_similarity_action": "研判图谱：串并·动作指纹抽取开关（用模型抽「交解冻费→交保证金」这类有序动作，作为独立 action 维；默认开；空间可在租户配置里覆盖）",
+    "entity_graph_similarity_action_max_cases": "研判图谱：串并·动作指纹单次最多抽多少起案件（案件数超出=本次不抽、0 次调用；0=不限；默认 800，覆盖演示库近 180 天全量；全量顺序调用耗时/成本较高）",
+    "entity_graph_similarity_action_concurrency": "研判图谱：串并·动作指纹同时在途的模型调用数（1~20；默认 5；20 是压测上限，会直接并发打模型，注意供应商限流）",
     "entity_graph_case_knowledge": "研判图谱：案例知识开关（确认并案后生成待审草稿，人工审核入库后可被检索；默认关；关闭态⛔ 不建草稿、检索端点 404；空间可在租户配置里覆盖）",
     # ── 查询与执行 › 研判图谱 › 运行台账（E8）──
     # 读点：`utils/entity_graph_run_store`（每次写入现读）⇒ 热生效。

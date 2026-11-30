@@ -33,6 +33,7 @@ from .domain_pack import SimilaritySpec
 from .similarity import (
     DIM_LABELS,
     DIMENSIONS,
+    case_type_key,
     dimensions_of,
     eligible,
     normalize_weights,
@@ -55,6 +56,8 @@ _TITLE_FALLBACK = {
     # 🆕 v3：画像两子维也可能成为实际量到的顶层维
     "target": "受害人画像相近·手法待核",
     "actor": "团伙结构相近·手法待核",
+    # 🆕 v5：动作序列成为实际量到的顶层维
+    "action": "动作序列相似·手法待核",
 }
 
 
@@ -283,6 +286,7 @@ def build_candidates(
     min_pts: int = _SPEC.min_pts,
     max_days: int = _SPEC.max_days,
     max_space_km: float | None = _SPEC.max_space_km,
+    space_mode: str = "radius",
     max_pairs_per_case: int | None = _SPEC.max_pairs_per_case,
     max_clusters: int = MAX_CLUSTERS,
     dimensions: tuple[str, ...] | None = None,
@@ -316,8 +320,13 @@ def build_candidates(
         for case in items:
             # 🔴 开启空间门时**不能先按区县分组**：坐标允许跨区县（相邻辖区 3 km 内），
             # 分组会在 `eligible()` 之前就把这种对子丢掉。无空间门时才按区县收敛。
-            key = ((case.get("case_type"),) if max_space_km is not None
-                   else (case.get("case_type"), case.get("district") or ""))
+            # 🔴 B1：类型 key 必须与 `eligible()` 共用 `case_type_key`；只改一处
+            #    ⇒ 跨子类对子在预分组阶段就被静默丢掉。
+            tkey = case_type_key(case)
+            # 🔴 只有 `district` 模式能先按区县收敛；`off`/`radius` 都不能
+            #    （radius 允许跨区县 3km；off 根本不看空间）。
+            key = ((tkey,) if str(space_mode or "radius") != "district"
+                   else (tkey, case.get("district") or ""))
             groups.setdefault(key, []).append(case)
 
         edges = {}
@@ -326,11 +335,14 @@ def build_candidates(
             for i, a in enumerate(ordered):
                 for b in ordered[i + 1:]:
                     ha, hb = a.get("happen_time"), b.get("happen_time")
-                    if (ha is not None and hb is not None
+                    # 🔴 `max_days=0` = 不限：不能 break，否则同一批案件被当成
+                    #    「超过 0 天」全部跳过（0 是合法值，不是「没配」）。
+                    if (max_days and ha is not None and hb is not None
                             and abs((hb - ha).total_seconds()) > max_days * 86400):
                         break
                     if not eligible(a, b, max_days=max_days,
-                                    max_space_km=max_space_km):
+                                    max_space_km=max_space_km,
+                                    space_mode=space_mode):
                         continue
                     scored = pair_score(a, b, weights=w, dimensions=dims)
                     if scored["score"] < eps:
@@ -406,6 +418,7 @@ def build_candidates(
         bucket_counts: Counter[str] = Counter()
         # 案件类型：硬门要求同一类型 ⇒ 通常只有一种；仍按多数取，⛔ 假设「一定唯一」。
         type_counts: Counter[int] = Counter()
+        group_counts: Counter[str] = Counter()
         times: list[datetime] = []
         for cid in members:
             case = by_id.get(cid) or {}
@@ -415,6 +428,9 @@ def build_candidates(
                 ctype = 0
             if ctype > 0:
                 type_counts[ctype] += 1
+            glabel = str(case.get("type_group_label") or "").strip()
+            if glabel:
+                group_counts[glabel] += 1
             token_counts.update(
                 str(t).strip() for t in (case.get("method_tokens") or ())
                 if str(t).strip())
@@ -478,6 +494,15 @@ def build_candidates(
             "size": len(members),
             # 案件类型码（前端按 `case_type_dict` 口径翻译；字典没登记就如实写码）。
             "case_type": type_counts.most_common(1)[0][0] if type_counts else 0,
+            # 🆕 B1：簇的语义类型组。只有一个组且**全员都有组**才写组名；
+            #    多组写「混合类型」，部分缺组留空 —— ⛔ 拿多数码冒充整簇类型。
+            "case_types": sorted(type_counts),
+            "case_type_group": (
+                group_counts.most_common(1)[0][0]
+                if len(group_counts) == 1
+                and sum(group_counts.values()) == len(members)
+                else "混合类型" if len(group_counts) > 1 else ""
+            ),
             "confidence": confidence,
             "sim_confidence": confidence,
             "min_edge": min(scores) if scores else 0.0,
@@ -542,7 +567,7 @@ def build_candidates(
             "dimensions": list(dims),
             "absent_dims": absent_dims,
             "weights": w, "eps": eps, "min_pts": min_pts, "max_days": max_days,
-            "max_space_km": max_space_km,
+            "max_space_km": max_space_km, "space_mode": space_mode,
             "max_pairs_per_case": max_pairs_per_case,
             "max_clusters": max_clusters,
         },

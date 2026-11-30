@@ -87,6 +87,7 @@ class UserStore:
     def _ensure_default_users(self, session):
         """Ensure admin and test users exist. Idempotent."""
         from ..models.core import User as UserModel
+        from ..models.core import UserSpaceMembership
 
         existing = session.query(UserModel).filter(
             UserModel.username.in_(["admin", "test"]),
@@ -103,6 +104,9 @@ class UserStore:
                     must_change_password=True,
                     created_at=now,
                 ))
+                session.add(UserSpaceMembership(
+                    username="admin", tenant_id="default", role="admin",
+                    department="", created_at=now, updated_at=now))
             if not session.query(UserModel).filter(UserModel.username == "test").first():
                 session.add(UserModel(
                     username="test",
@@ -113,6 +117,9 @@ class UserStore:
                     must_change_password=True,
                     created_at=now,
                 ))
+                session.add(UserSpaceMembership(
+                    username="test", tenant_id="default", role="viewer",
+                    department="", created_at=now, updated_at=now))
             session.commit()
 
         # 迁移：test 账号若仍使用已知默认口令 Aa123456，强制首登改密（覆盖已有部署）
@@ -197,23 +204,295 @@ class UserStore:
         finally:
             session.close()
 
+    # ---- 用户 × 空间成员关系（2026-11-30）------------------------------
+    # 🔴 空间权限的唯一权威来源；`super_admin` 是平台级，不走成员表。
+    # 🔴 旧 `User.role / tenant_ids` 只做回填与兼容回落。
+
+    _MEMBER_ROLES = frozenset({"admin", "analyst", "editor", "viewer"})
+
+    @classmethod
+    def _member_role(cls, role: str | None) -> str:
+        role = str(role or "").strip()
+        if role == "super_admin":
+            return "admin"  # 超管全局；若被降级，空间内不能残留 super_admin
+        return role if role in cls._MEMBER_ROLES else "viewer"
+
+    def memberships(self, username: str) -> list[dict]:
+        from ..models.base import get_meta_session
+        from ..models.core import UserSpaceMembership
+
+        session = get_meta_session()
+        try:
+            rows = (session.query(UserSpaceMembership)
+                    .filter(UserSpaceMembership.username == username)
+                    .order_by(UserSpaceMembership.tenant_id.asc()).all())
+            return [{"tenant_id": r.tenant_id, "role": r.role,
+                     "department": r.department or ""} for r in rows]
+        finally:
+            session.close()
+
+    def membership(self, username: str, tenant_id: str) -> dict | None:
+        from ..models.base import get_meta_session
+        from ..models.core import UserSpaceMembership
+
+        if not username or not tenant_id:
+            return None
+        session = get_meta_session()
+        try:
+            row = (session.query(UserSpaceMembership)
+                   .filter(UserSpaceMembership.username == username,
+                           UserSpaceMembership.tenant_id == tenant_id).first())
+            if row is None:
+                return None
+            return {"tenant_id": row.tenant_id, "role": row.role,
+                    "department": row.department or ""}
+        finally:
+            session.close()
+
+    def role_for(self, username: str, tenant_id: str) -> str | None:
+        """该用户在该空间的角色。`super_admin` 返回平台级角色；不属于⇒`None`。
+
+        🔴 成员表优先；只有**缺行**时才回落到旧 `User.role`（且必须属于该空间）。
+        这是迁移期兼容，⛔ 不能把「成员表说 analyst」回落到「全局 editor」。
+        """
+        from ..models.base import get_meta_session
+        from ..models.core import User as UserModel
+        from ..models.core import UserSpaceMembership
+
+        if not username or not tenant_id:
+            return None
+        session = get_meta_session()
+        try:
+            user = session.query(UserModel).filter(
+                UserModel.username == username).first()
+            if user is None:
+                return None
+            if (user.role or "") == "super_admin":
+                return "super_admin"
+            row = (session.query(UserSpaceMembership)
+                   .filter(UserSpaceMembership.username == username,
+                           UserSpaceMembership.tenant_id == tenant_id).first())
+            if row is not None:
+                # 防御：成员表里不该有 super_admin（平台级）；若手改库写进来了，
+                # 最多按 admin 算，⛔ 让它变成空间内可提权的后门。
+                return "admin" if (row.role or "") == "super_admin" else (row.role or "viewer")
+            spaces = [user.tenant_id, *(user.tenant_ids or [])]
+            return (user.role or "viewer") if tenant_id in spaces else None
+        finally:
+            session.close()
+
+    def department_for(self, username: str, tenant_id: str) -> str:
+        row = self.membership(username, tenant_id)
+        return str((row or {}).get("department") or "")
+
+    def set_membership(self, username: str, tenant_id: str, *,
+                       role: str | None = None,
+                       department: str | None = None) -> dict | None:
+        """写一条空间成员关系（角色/部门任一可空）。角色变化 ⇒ `token_version += 1`。
+
+        🔴 只能改**已存在**的成员关系；新增空间走 `sync_spaces` / `create`。
+        """
+        from ..models.base import get_meta_session
+        from ..models.core import User as UserModel
+        from ..models.core import UserSpaceMembership
+
+        if not username or not tenant_id:
+            return None
+        session = get_meta_session()
+        try:
+            row = (session.query(UserSpaceMembership)
+                   .filter(UserSpaceMembership.username == username,
+                           UserSpaceMembership.tenant_id == tenant_id).first())
+            if row is None:
+                return None
+            changed_role = role is not None and role != row.role
+            if role is not None:
+                row.role = self._member_role(role)
+            if department is not None:
+                row.department = str(department).strip()[:64]
+            row.updated_at = datetime.now()
+            if changed_role:
+                user = session.query(UserModel).filter(
+                    UserModel.username == username).first()
+                if user is not None:
+                    user.token_version = (user.token_version or 1) + 1
+            session.commit()
+            return {"tenant_id": row.tenant_id, "role": row.role,
+                    "department": row.department or ""}
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def set_memberships(self, username: str, memberships: list[dict]) -> bool:
+        """整份写入空间成员集合（删掉不在列表里的空间；逐空间角色/部门）。
+
+        🔴 这是按空间编辑的权威写面；`tenant_ids / tenant_id / User.role` 同步为
+        兼容快照（主空间 = 列表第一个），但权限判定只读成员表。
+        """
+        from ..models.base import get_meta_session
+        from ..models.core import User as UserModel
+        from ..models.core import UserSpaceMembership
+
+        rows_in: list[dict] = []
+        seen: set[str] = set()
+        for item in memberships or []:
+            tid = str((item or {}).get("tenant_id") or "").strip()[:64]
+            if not tid or tid in seen:
+                continue
+            seen.add(tid)
+            rows_in.append({
+                "tenant_id": tid,
+                "role": self._member_role((item or {}).get("role")),
+                "department": str((item or {}).get("department") or "").strip()[:64],
+            })
+        if not rows_in:
+            raise ValueError("memberships 不能为空")
+        session = get_meta_session()
+        try:
+            user = session.query(UserModel).filter(
+                UserModel.username == username).first()
+            if user is None:
+                return False
+            existing = {r.tenant_id: r for r in session.query(
+                UserSpaceMembership).filter(
+                    UserSpaceMembership.username == username).all()}
+            wanted = {r["tenant_id"] for r in rows_in}
+            # 🔴 只有「空间集合 / 角色」变了才 bump token_version；
+            # 只改部门绝不能把用户（尤其正在编辑自己的管理员）踢下线。
+            security_changed = set(existing) != wanted or any(
+                existing.get(item["tenant_id"]) is not None
+                and existing[item["tenant_id"]].role != item["role"]
+                for item in rows_in)
+            for tid, row in existing.items():
+                if tid not in wanted:
+                    session.delete(row)
+            now = datetime.now()
+            for item in rows_in:
+                row = existing.get(item["tenant_id"])
+                if row is None:
+                    row = UserSpaceMembership(
+                        username=username, tenant_id=item["tenant_id"],
+                        created_at=now)
+                    session.add(row)
+                row.role = item["role"]
+                row.department = item["department"]
+                row.updated_at = now
+            user.tenant_ids = [r["tenant_id"] for r in rows_in]
+            user.tenant_id = rows_in[0]["tenant_id"]
+            # 兼容快照：全局 role 取主空间角色（super_admin 保持平台级）。
+            if (user.role or "") != "super_admin":
+                user.role = rows_in[0]["role"]
+            if security_changed:
+                user.token_version = (user.token_version or 1) + 1
+            session.commit()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def set_role_all_spaces(self, username: str, role: str) -> bool:
+        """旧管理面「改角色」的兼容动作：改全局 + 改**所有已加入空间**。"""
+        from ..models.base import get_meta_session
+        from ..models.core import User as UserModel
+        from ..models.core import UserSpaceMembership
+
+        member_role = self._member_role(role)
+        session = get_meta_session()
+        try:
+            user = session.query(UserModel).filter(
+                UserModel.username == username).first()
+            if user is None:
+                return False
+            user.role = role
+            user.token_version = (user.token_version or 1) + 1  # 旧 token 不能带旧角色
+            for row in session.query(UserSpaceMembership).filter(
+                    UserSpaceMembership.username == username).all():
+                row.role = member_role
+                row.updated_at = datetime.now()
+            session.commit()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def sync_spaces(self, username: str, tenant_ids: list[str],
+                    default_role: str | None = None) -> bool:
+        """旧管理面「改空间归属」的兼容动作：增删成员行，**保留已有角色/部门**。
+
+        `tenant_ids` 是完整目标集合（⛔ 不是增量）；新加入的空间用 `default_role`
+        （缺省取用户当前全局角色）初始化。
+        """
+        from ..models.base import get_meta_session
+        from ..models.core import User as UserModel
+        from ..models.core import UserSpaceMembership
+
+        tids: list[str] = []
+        for tid in tenant_ids or []:
+            tid = str(tid or "").strip()
+            if tid and tid not in tids:
+                tids.append(tid)
+        session = get_meta_session()
+        try:
+            user = session.query(UserModel).filter(
+                UserModel.username == username).first()
+            if user is None:
+                return False
+            role = self._member_role(default_role or user.role)
+            existing = {r.tenant_id: r for r in session.query(
+                UserSpaceMembership).filter(
+                    UserSpaceMembership.username == username).all()}
+            for tid, row in existing.items():
+                if tid not in tids:
+                    session.delete(row)
+            for tid in tids:
+                if tid not in existing:
+                    session.add(UserSpaceMembership(
+                        username=username, tenant_id=tid, role=role,
+                        department="", created_at=datetime.now(),
+                        updated_at=datetime.now()))
+            user.tenant_ids = tids
+            user.tenant_id = tids[0] if tids else "default"
+            user.token_version = (user.token_version or 1) + 1
+            session.commit()
+            return True
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
     def create(self, username: str, password: str, tenant_id: str = "default",
                tenant_ids: list[str] | None = None, role: str = "user") -> User:
         from ..models.base import get_meta_session
         from ..models.core import User as UserModel
+        from ..models.core import UserSpaceMembership
 
-        tids = tenant_ids if tenant_ids else [tenant_id]
+        tids = list(dict.fromkeys(
+            str(t).strip() for t in [tenant_id, *(tenant_ids or [])]
+            if str(t).strip())) or ["default"]
         session = get_meta_session()
         try:
+            now = datetime.now()
             row = UserModel(
                 username=username,
                 password_hash=bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode(),
                 tenant_id=tenant_id,
                 tenant_ids=tids,
                 role=role,
-                created_at=datetime.now(),
+                created_at=now,
             )
             session.add(row)
+            member_role = self._member_role(role)
+            for tid in tids:
+                session.add(UserSpaceMembership(
+                    username=username, tenant_id=tid, role=member_role,
+                    department="", created_at=now, updated_at=now))
             session.commit()
             return self._orm_to_user(row)
         except Exception:
@@ -263,7 +542,9 @@ class UserStore:
             session.commit()
 
             from .jwt_handler import create_token
-            new_token = create_token(username, row.tenant_id or "default", row.role or "user",
+            active = row.tenant_id or "default"
+            role = self.role_for(username, active) or row.role or "viewer"
+            new_token = create_token(username, active, role,
                                      token_version=row.token_version)
             return True, new_token
         except Exception:
@@ -405,6 +686,7 @@ class UserStore:
         from datetime import datetime as _dt
         from ..models.base import get_meta_session
         from ..models.core import User as UserModel
+        from ..models.core import UserSpaceMembership
 
         tenant_id = self._resolve_sso_tenant(tenant_id)
         now = _dt.now()
@@ -428,6 +710,10 @@ class UserStore:
                 created_at=now,
             )
             session.add(row)
+            session.add(UserSpaceMembership(
+                username=username, tenant_id=tenant_id,
+                role=self._member_role(role), department="",
+                created_at=now, updated_at=now))
             session.commit()
         except Exception:
             session.rollback()
@@ -469,6 +755,7 @@ class UserStore:
     def delete(self, username: str) -> bool:
         from ..models.base import get_meta_session
         from ..models.core import User as UserModel
+        from ..models.core import UserSpaceMembership
 
         session = get_meta_session()
         try:
@@ -481,6 +768,9 @@ class UserStore:
             ).all()
             if len(admins) <= 1 and row.role in ("admin", "super_admin"):
                 return False
+            session.query(UserSpaceMembership).filter(
+                UserSpaceMembership.username == username).delete(
+                    synchronize_session=False)
             session.delete(row)
             session.commit()
             return True

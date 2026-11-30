@@ -67,14 +67,23 @@ _reset_cooldowns: dict[str, float] = {}
 
 # ---- Auth 端点 (无需鉴权) ----
 
-def _login_response(user, token: str) -> dict:
-    """登录成功响应体（密码登录 / SSO exchange 共用同一形状，前端一次写入）。"""
+def _login_response(user, token: str, *, role: str | None = None,
+                    department: str = "") -> dict:
+    """登录成功响应体（密码登录 / SSO exchange 共用同一形状，前端一次写入）。
+
+    🔴 `role` 必须是**当前活动空间**的角色；缺省才回落 `user.role`（迁移期兼容）。
+    """
+    from ..utils.role_labels import get_role_label_store
     from ..utils.tenant_store import tenant_ids_with_names
+    active_role = role or user.role
     return {
         "token": token, "tenant_id": user.tenant_id, "tenant_ids": user.tenant_ids,
         "tenant_info": tenant_ids_with_names(user.tenant_ids),
         "username": user.username,
-        "role": user.role, "nickname": user.nickname or user.username,
+        "role": active_role,
+        "role_label": get_role_label_store().label(user.tenant_id, active_role),
+        "department": department,
+        "nickname": user.nickname or user.username,
         "must_change_password": user.must_change_password,
     }
 
@@ -82,15 +91,20 @@ def _login_response(user, token: str) -> dict:
 @router.post("/auth/login")
 async def auth_login(req: AuthLoginRequest, request: Request, response: Response):
     """登录 → 返回 JWT Token，同时写 httpOnly 会话 cookie（B3：浏览器主通道，body token 保留供 header 自动化）。"""
-    ok, user, err_msg = get_user_store().authenticate(req.username, req.password)
+    store = get_user_store()
+    ok, user, err_msg = store.authenticate(req.username, req.password)
     if not ok:
         raise HTTPException(status_code=401, detail=err_msg or "用户名或密码错误")
-    get_user_store().record_login(user.username)
-    token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
+    store.record_login(user.username)
+    # 🔴 角色取**主空间**的成员关系，⛔ 不再用全局 user.role。
+    active = user.tenant_id or "default"
+    role = store.role_for(user.username, active) or user.role
+    department = store.department_for(user.username, active)
+    token = create_token(user.username, active, role, token_version=user.token_version)
     set_session_cookie(response, token)
-    logger.info(f"用户登录: username={user.username} role={user.role}")
+    logger.info(f"用户登录: username={user.username} role={role} tenant={active}")
     from ..utils.audit_log import audit; audit(user.username, "登录", f"用户 {user.username} 登录", request.client.host if request.client else "")
-    return _login_response(user, token)
+    return _login_response(user, token, role=role, department=department)
 
 
 # ── SSO / OIDC 单点登录 ──
@@ -252,16 +266,20 @@ async def sso_exchange(req: SSOExchangeRequest, request: Request, response: Resp
     username = flow.get("username")
     if not username:
         raise HTTPException(status_code=400, detail="兑换凭证未关联用户")
-    user = get_user_store().get(username)
+    store = get_user_store()
+    user = store.get(username)
     if not user:
         raise HTTPException(status_code=400, detail="账号不存在或已被删除")
-    token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
+    active = user.tenant_id or "default"
+    role = store.role_for(user.username, active) or user.role
+    department = store.department_for(user.username, active)
+    token = create_token(user.username, active, role, token_version=user.token_version)
     set_session_cookie(response, token)
-    get_user_store().record_login(user.username)
+    store.record_login(user.username)
     from ..utils.audit_log import audit
     audit(user.username, "登录", f"用户 {user.username} SSO 登录", request.client.host if request.client else "")
-    logger.info(f"SSO 兑换成功: user={user.username} role={user.role}")
-    return _login_response(user, token)
+    logger.info(f"SSO 兑换成功: user={user.username} role={role} tenant={active}")
+    return _login_response(user, token, role=role, department=department)
 
 
 @router.get("/auth/sso/status")
@@ -371,19 +389,27 @@ async def change_password(req: ChangePasswordRequest, request: Request, response
 async def get_profile(request: Request):
     """获取当前用户的账户信息。"""
     username = request.scope.get("username", "")
-    user = get_user_store().get(username)
+    store = get_user_store()
+    user = store.get(username)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
+    from ..utils.role_labels import get_role_label_store
     from ..utils.tenant_store import tenant_ids_with_names
+    active = request.scope.get("tenant_id", user.tenant_id or "default")
+    role = request.scope.get("role") or store.role_for(username, active) or user.role
     return {
         "username": user.username,
         "nickname": user.nickname or user.username,
         "email": user.email,
         "avatar": user.avatar,
-        "tenant_id": user.tenant_id,
+        "tenant_id": active,
         "tenant_ids": user.tenant_ids,
         "tenant_info": tenant_ids_with_names(user.tenant_ids),
-        "role": user.role,
+        "role": role,
+        "role_label": get_role_label_store().label(active, role),
+        "role_labels": get_role_label_store().get(active),
+        "department": store.department_for(username, active),
+        "memberships": store.memberships(username),
         "created_at": user.created_at,
         "last_login_at": user.last_login_at,
         "totp_enabled": user.totp_enabled,
@@ -455,21 +481,31 @@ async def refresh_token(request: Request, response: Response):
         raise HTTPException(status_code=401, detail="Token 无效")
     username = payload.get("sub", "")
     tenant_id = payload.get("tenant", "default")
-    role = payload.get("role", "user")
     tv = payload.get("tv", 1)
     if not username:
         raise HTTPException(status_code=401, detail="Token 缺少用户信息")
     # 检查 token_version 是否仍然有效
-    user = get_user_store().get(username)
+    store = get_user_store()
+    user = store.get(username)
     if not user:
         raise HTTPException(status_code=401, detail="用户不存在")
     if user.token_version != tv:
         raise HTTPException(status_code=401, detail="Token 已失效（密码已修改）")
+    # 🔴 不信任旧 token 里的 role：按**当前空间**的成员关系重取（成员角色变了，
+    #    续签不能把旧权限再续 24 小时）。
+    role = store.role_for(username, tenant_id)
+    if role is None:
+        raise HTTPException(status_code=403, detail="你不属于该空间，无法续签")
+    department = store.department_for(username, tenant_id)
+    from ..utils.role_labels import get_role_label_store
+    role_label = get_role_label_store().label(tenant_id, role)
     new_token = create_token(username, tenant_id, role, token_version=user.token_version)
     set_session_cookie(response, new_token)
-    logger.info(f"Token 续签: username={username}")
+    logger.info(f"Token 续签: username={username} role={role} tenant={tenant_id}")
     from ..utils.tenant_store import tenant_ids_with_names
-    return {"token": new_token, "username": username, "role": role, "tenant_id": tenant_id,
+    return {"token": new_token, "username": username, "role": role,
+            "role_label": role_label, "department": department,
+            "tenant_id": tenant_id,
             "tenant_ids": user.tenant_ids, "tenant_info": tenant_ids_with_names(user.tenant_ids)}
 
 
@@ -477,16 +513,17 @@ async def refresh_token(request: Request, response: Response):
 async def switch_tenant(req: TenantSwitchRequest, request: Request, response: Response):
     """切换活动空间：验证用户属于目标空间后重新签发 JWT（cookie 同步换租户 claims）。"""
     username = request.scope.get("username", "")
-    role = request.scope.get("role", "")
     if not username:
         raise HTTPException(status_code=401, detail="未认证")
 
-    user = get_user_store().get(username)
+    store = get_user_store()
+    user = store.get(username)
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
 
-    # super_admin 可切换到任意空间，普通用户只能切换到自己的空间
-    if role != "super_admin" and req.tenant_id not in user.tenant_ids:
+    # 🔴 角色按**目标空间**的成员关系重取（同一用户在不同空间角色不同）。
+    target_role = store.role_for(username, req.tenant_id)
+    if target_role is None:
         raise HTTPException(status_code=403, detail="你不属于该空间，无法切换")
 
     # 验证目标空间存在
@@ -495,9 +532,14 @@ async def switch_tenant(req: TenantSwitchRequest, request: Request, response: Re
     if tenant is None:
         raise HTTPException(status_code=404, detail=f"空间 '{req.tenant_id}' 不存在")
 
-    new_token = create_token(username, req.tenant_id, role, token_version=user.token_version)
+    department = store.department_for(username, req.tenant_id)
+    from ..utils.role_labels import get_role_label_store
+    role_label = get_role_label_store().label(req.tenant_id, target_role)
+    new_token = create_token(username, req.tenant_id, target_role,
+                             token_version=user.token_version)
     set_session_cookie(response, new_token)
-    logger.info(f"空间切换: user={username}, tenant={request.scope.get('tenant_id','')} → {req.tenant_id}")
+    logger.info(f"空间切换: user={username}, tenant={request.scope.get('tenant_id','')} "
+                f"→ {req.tenant_id} role={target_role}")
     from ..utils.tenant_store import tenant_ids_with_names
     return {
         "token": new_token,
@@ -505,7 +547,9 @@ async def switch_tenant(req: TenantSwitchRequest, request: Request, response: Re
         "tenant_id": req.tenant_id,
         "tenant_ids": user.tenant_ids,
         "tenant_info": tenant_ids_with_names(user.tenant_ids),
-        "role": role,
+        "role": target_role,
+        "role_label": role_label,
+        "department": department,
         "tenant_name": tenant.name,
     }
 

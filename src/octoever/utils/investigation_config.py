@@ -33,10 +33,10 @@ from .tenant_config_store import TenantConfigStoreMixin, _config_locked
 _BLOCK = "investigation"
 PALETTE_SUBKEY = "palette"
 
-#: 白名单 = 壳里真正有 CSS 的那三套（`framework.css` 的 `[data-palette=…]`）。
-#: 🔴 三处必须逐字一致：这里 / `FW.palettes` / `index.html` 引导脚本的 `P`。
+#: 白名单 = 壳里真正有 CSS 的那几套（`framework.css` 的 `[data-palette=…]`）。
+#: 🔴 四处必须逐字一致：这里 / `FW.palettes` / `index.html` 引导脚本的 `P` / CSS 块。
 #: 判据见 `tests/test_investigation_ui_palette.py`（跨语言比对，漂移即红）。
-PALETTES: tuple[str, ...] = ("archive", "command", "gov")
+PALETTES: tuple[str, ...] = ("archive", "command", "gov", "plain")
 DEFAULT_PALETTE = "archive"
 
 

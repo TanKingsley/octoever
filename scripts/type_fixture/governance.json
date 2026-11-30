@@ -1,0 +1,152 @@
+{
+  "tenant_id": "default",
+  "datasource_id": "ds_4708fa373345",
+  "source_csv": "scripts/type_fixture/governance.csv",
+  "updated_at": "2026-11-30T20:06:06",
+  "coverage": {
+    "case_coverage": 1.0,
+    "approved_cases": 30,
+    "total_cases": 30,
+    "approved_codes": 15,
+    "total_codes": 15
+  },
+  "labels": {
+    "101": {
+      "raw_name": "冒充电商物流客服",
+      "canonical_label": "冒充客服",
+      "group_hint": "客服",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "102": {
+      "raw_name": "冒充抖音客服",
+      "canonical_label": "冒充客服",
+      "group_hint": "客服",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "103": {
+      "raw_name": "冒充平台客服",
+      "canonical_label": "冒充平台客服",
+      "group_hint": "客服",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "104": {
+      "raw_name": "冒充电商客服",
+      "canonical_label": "电商客服",
+      "group_hint": "客服",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "201": {
+      "raw_name": "冒充公检法诈骗",
+      "canonical_label": "冒充公检法",
+      "group_hint": "冒充公检法",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "301": {
+      "raw_name": "虚假股票投资",
+      "canonical_label": "投资理财",
+      "group_hint": "投资",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "302": {
+      "raw_name": "虚假虚拟币投资",
+      "canonical_label": "虚拟币投资",
+      "group_hint": "投资",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "303": {
+      "raw_name": "交友诱导投资",
+      "canonical_label": "交友诱导投资",
+      "group_hint": "投资",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "401": {
+      "raw_name": "刷单返利",
+      "canonical_label": "刷单返利",
+      "group_hint": "刷单",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "501": {
+      "raw_name": "虚假购物",
+      "canonical_label": "交易诈骗",
+      "group_hint": "交易",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "502": {
+      "raw_name": "二手交易私下转账",
+      "canonical_label": "二手交易",
+      "group_hint": "交易",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "503": {
+      "raw_name": "游戏账号交易",
+      "canonical_label": "游戏交易",
+      "group_hint": "交易",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "601": {
+      "raw_name": "网络贷款",
+      "canonical_label": "贷款诈骗",
+      "group_hint": "贷款",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "701": {
+      "raw_name": "网络赌博",
+      "canonical_label": "赌博洗钱",
+      "group_hint": "赌博",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    },
+    "702": {
+      "raw_name": "跑分洗钱",
+      "canonical_label": "赌博洗钱",
+      "group_hint": "赌博",
+      "status": "approved",
+      "notes": "synthetic fixture",
+      "case_count": 2
+    }
+  },
+  "approved": {
+    "101": "冒充客服",
+    "102": "冒充客服",
+    "103": "冒充平台客服",
+    "104": "电商客服",
+    "201": "冒充公检法",
+    "301": "投资理财",
+    "302": "虚拟币投资",
+    "303": "交友诱导投资",
+    "401": "刷单返利",
+    "501": "交易诈骗",
+    "502": "二手交易",
+    "503": "游戏交易",
+    "601": "贷款诈骗",
+    "701": "赌博洗钱",
+    "702": "赌博洗钱"
+  }
+}

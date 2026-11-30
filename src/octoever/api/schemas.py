@@ -648,6 +648,13 @@ class SemanticReviewConfig(BaseModel):
 
 # ---- Admin ----
 
+class AdminMembershipIn(BaseModel):
+    """用户在一个空间里的角色/部门（管理面写入口）。"""
+    tenant_id: str = Field(..., min_length=1, max_length=64)
+    role: str = Field("viewer", max_length=32)
+    department: str = Field("", max_length=64)
+
+
 class AdminCreateUserRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=100)
     password: str = Field(..., min_length=1)
@@ -656,6 +663,8 @@ class AdminCreateUserRequest(BaseModel):
     role: str = "viewer"
     nickname: str = ""
     email: str = ""
+    # 🆕 按空间角色/部门；提供时覆盖 tenant_ids + role 的单一角色语义。
+    memberships: list[AdminMembershipIn] | None = None
 
 
 class AdminUpdateUserRequest(BaseModel):
@@ -663,6 +672,8 @@ class AdminUpdateUserRequest(BaseModel):
     nickname: str | None = None
     email: str | None = None
     tenant_ids: list[str] | None = None
+    # 🆕 完整空间成员集合（删掉不在列表里的空间；角色/部门逐空间写）。
+    memberships: list[AdminMembershipIn] | None = None
 
 
 # ---- Auth / Profile ----
@@ -826,6 +837,9 @@ class TenantUpdateRequest(BaseModel):
     # 未知键 / 不在白名单的值 ⇒ 400（⛔ 静默回落 = 管理员以为配上了）。
     # 🔴 与产品用户主题 `nl2sql-theme`（明/暗）是**两个键、两个维度**，⛔ 别合并。
     investigation: dict | None = None
+    # 🆕 空间级**角色显示名**（权限码不变）。`None` = 这一次不动；
+    # 传了就是整份五键覆盖（缺键的码回落默认）。未知码由路由 400。
+    role_labels: dict[str, str] | None = None
 
 class TenantOut(BaseModel):
     id: str
@@ -868,6 +882,8 @@ class TenantOut(BaseModel):
     # `invalid` = 库里存了已下线/不存在的包，生效值已回落默认包，但要让人看见配错了。
     industry: dict = Field(default_factory=lambda: {"pack": "", "effective": "",
                                                      "label": "", "source": "default"})
+    # 🆕 五键角色显示名（已归一，恒在）；权限码另见 `role`。
+    role_labels: dict[str, str] = Field(default_factory=dict)
 
 class TenantSwitchRequest(BaseModel):
     tenant_id: str = Field(..., min_length=1, max_length=64)

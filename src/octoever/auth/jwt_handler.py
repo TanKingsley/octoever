@@ -137,15 +137,15 @@ def create_task_token(username: str, tenant_id: str,
 
     from .user_store import UserStore   # 惰性 import：避免 `auth` 包内形成 import 环
 
-    user = UserStore().get(username)
+    store = UserStore()
+    user = store.get(username)
     # ⚠️ 空间成员资格**必须核一遍**：任务行的 tenant_id 万一与实际不符（用户被移出该空间、
     # 或老数据写错），签出来的就是一枚**指向他并不属于的空间**的令牌。
-    # 🔴 判据与 SSO 的门户一致：主空间**或** `tenant_ids` 里任一（SSO 用户可属于多个空间，
-    # 只比 `user.tenant_id` 会把"用第二个空间提的问"全部签不出来，且症状是"工具全不可用"）。
+    # 🔴 角色取**该空间**的成员关系（同一用户多空间不同角色）；super_admin 平台级例外。
     if user is None:
         raise ValueError(f"内部令牌：用户 {username!r} 不存在")
-    spaces = [user.tenant_id, *(user.tenant_ids or [])]
-    if tenant_id not in spaces:
+    role = store.role_for(username, tenant_id)
+    if role is None:
         raise ValueError(
             f"内部令牌：用户 {username!r} 不属于空间 {tenant_id!r}（拒绝签发）")
 
@@ -153,7 +153,7 @@ def create_task_token(username: str, tenant_id: str,
     payload = {
         "sub": username,
         "tenant": tenant_id,
-        "role": user.role,
+        "role": role,
         "tv": getattr(user, "token_version", 1),
         "iat": now,
         "exp": now + ttl,

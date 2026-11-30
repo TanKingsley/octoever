@@ -579,7 +579,9 @@ async def _run(args) -> int:
         # 🔴 维度必须跟着 spec 走：v2 起权重是五项，缺这个键 ⇒ 按四维校验直接报「多」。
         "dimensions": dims,
         "weights": weights,
-        "eps": args.eps if args.eps is not None else spec.eps,
+        # 🔴 v4：默认 eps 跟 `--text` 走；显式 `--eps` 仍优先（做阈值扫描用）。
+        "eps": (args.eps if args.eps is not None
+                else spec.eps_for(args.text)),
         "min_pts": args.min_pts if args.min_pts is not None else spec.min_pts,
         "max_days": args.max_days if args.max_days is not None else spec.max_days,
         "max_space_km": (args.max_space_km if args.max_space_km is not None

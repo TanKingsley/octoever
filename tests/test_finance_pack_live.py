@@ -133,8 +133,8 @@ def test_nav_uses_the_merged_graph_name():
 MUTATIONS = [
     ("F9 导航又挂回「研判工作台」（公安包已并入图谱）",
      "src/octoever/static/investigation-dist/packs/finance/manifest.js",
-     '{ id: "workbench", icon: "⛁", label: "研判图谱" },',
-     '{ id: "workbench", icon: "⛁", label: "研判工作台" },',
+     '{ id: "workbench", icon: "◈", label: "研判图谱" },',
+     '{ id: "workbench", icon: "◈", label: "研判工作台" },',
      "tests/test_finance_pack_live.py::test_nav_uses_the_merged_graph_name"),
 
     ("F1 报告库不再接管（退回演示报告）",

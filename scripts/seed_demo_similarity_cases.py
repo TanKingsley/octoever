@@ -28,6 +28,8 @@
     .venv/bin/python scripts/seed_demo_similarity_cases.py --truth-only  # 只写真值表
     .venv/bin/python scripts/seed_demo_similarity_cases.py --dry-run     # 只打印计划
     .venv/bin/python scripts/seed_demo_similarity_cases.py               # 真写
+    .venv/bin/python scripts/seed_demo_similarity_cases.py --restore-narratives
+                                                                 # 恢复存量 S1 叙述
 """
 from __future__ import annotations
 
@@ -291,7 +293,16 @@ def _amount(case_type: int, slot: int) -> int:
 def _narrative(profile: dict, idx: int, amount: int) -> str:
     opening = profile["openings"][idx % len(profile["openings"])]
     app = profile["apps"][idx % len(profile["apps"])]
-    return opening + profile["core"].format(app=app, amount=amount)
+    body = opening + profile["core"].format(app=app, amount=amount)
+    # 🔴 必须 ≥100 字：主种子 `_backfill_narratives` 会把 <100 字的正文整段重写
+    #   （通用 `case_narrative` 模板会把正样本与硬负例抹平）。
+    # ⛔ 尾部**不能**写回 summary / core_terms —— 那是组级标签，会把演示真值直接
+    #   灌进文本（实测会把 baseline 抬到 P/R 1.0，失去对照意义）。只补一句与案件
+    #   无关的通用侦办说明，场景差异仍由上面的 body 承载。
+    tail = "接报后民警已调取相关转账记录与聊天记录，案件正在进一步侦办中。"
+    if len(body) + len(tail) < 100:
+        tail += "相关涉案账号与资金流向已纳入核查。"
+    return body + tail
 
 
 def _case(cid: int, idx: int, profile: dict, kind: str, group_id: str,
@@ -504,11 +515,62 @@ def _write_truth(plan: dict) -> None:
     print(f"真值表 → {TRUTH_PATH}")
 
 
+def _restore_narratives() -> int:
+    """把已存在的 58 起 S1 叙述从 `build_plan()` 写回 DB（幂等）。
+
+    用途：主种子 `_backfill_narratives` 曾在这些行上重写过通用叙述，导致
+    正样本/硬负例被抹平。新版 `_narrative` 已 ≥100 字，且 backfill 已加保护；
+    这个函数负责把**存量**行恢复成场景叙述。
+    """
+    from sqlalchemy import create_engine, text
+
+    from octoever.models.base import init_meta_db
+    from octoever.utils.datasource_store import compose_db_url, get_datasource_store
+
+    texts = {c["case_id"]: c["narrative"] for c in build_plan()["cases"]}
+    short = {cid: len(body) for cid, body in texts.items() if len(body) < 100}
+    if short:
+        print(f"❌ 仍有叙述 <100 字，拒绝写库：{short}")
+        return 1
+
+    init_meta_db()
+    ds = get_datasource_store().get(TENANT, DATASOURCE_ID)
+    if not ds:
+        print(f"❌ 数据源不存在: {DATASOURCE_ID}")
+        return 1
+    engine = create_engine(compose_db_url(ds))
+    counts = {"case_report": 0, "case_victim": 0}
+    try:
+        with engine.begin() as conn:
+            for cid, body in texts.items():
+                row = conn.execute(text(
+                    "UPDATE case_report SET report_content=:c "
+                    "WHERE case_id=:cid AND delete_mark=0 AND report_content <> :c"),
+                    {"c": body, "cid": int(cid)})
+                counts["case_report"] += max(int(row.rowcount or 0), 0)
+                row = conn.execute(text(
+                    "UPDATE case_victim SET victim_desc=:c "
+                    "WHERE case_id=:cid AND delete_mark=0 AND victim_desc <> :c"),
+                    {"c": body, "cid": int(cid)})
+                counts["case_victim"] += max(int(row.rowcount or 0), 0)
+    finally:
+        engine.dispose()
+    print(f"✅ 已恢复 {len(texts)} 起 S1 叙述："
+          f"case_report {counts['case_report']} 行 / "
+          f"case_victim {counts['case_victim']} 行")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--truth-only", action="store_true")
+    ap.add_argument("--restore-narratives", action="store_true",
+                    help="把存量 58 起 S1 叙述从 build_plan 写回 DB（幂等）")
     args = ap.parse_args()
+
+    if args.restore_narratives:
+        return _restore_narratives()
 
     plan = build_plan()
     _print_plan(plan)

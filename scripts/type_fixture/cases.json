@@ -1,0 +1,125 @@
+{
+  "version": "type_fixture_v1",
+  "cases": [
+    {
+      "case_id": 1000,
+      "raw_code": "101"
+    },
+    {
+      "case_id": 1001,
+      "raw_code": "101"
+    },
+    {
+      "case_id": 1002,
+      "raw_code": "102"
+    },
+    {
+      "case_id": 1003,
+      "raw_code": "102"
+    },
+    {
+      "case_id": 1004,
+      "raw_code": "103"
+    },
+    {
+      "case_id": 1005,
+      "raw_code": "103"
+    },
+    {
+      "case_id": 1006,
+      "raw_code": "104"
+    },
+    {
+      "case_id": 1007,
+      "raw_code": "104"
+    },
+    {
+      "case_id": 1008,
+      "raw_code": "201"
+    },
+    {
+      "case_id": 1009,
+      "raw_code": "201"
+    },
+    {
+      "case_id": 1010,
+      "raw_code": "301"
+    },
+    {
+      "case_id": 1011,
+      "raw_code": "301"
+    },
+    {
+      "case_id": 1012,
+      "raw_code": "302"
+    },
+    {
+      "case_id": 1013,
+      "raw_code": "302"
+    },
+    {
+      "case_id": 1014,
+      "raw_code": "303"
+    },
+    {
+      "case_id": 1015,
+      "raw_code": "303"
+    },
+    {
+      "case_id": 1016,
+      "raw_code": "401"
+    },
+    {
+      "case_id": 1017,
+      "raw_code": "401"
+    },
+    {
+      "case_id": 1018,
+      "raw_code": "501"
+    },
+    {
+      "case_id": 1019,
+      "raw_code": "501"
+    },
+    {
+      "case_id": 1020,
+      "raw_code": "502"
+    },
+    {
+      "case_id": 1021,
+      "raw_code": "502"
+    },
+    {
+      "case_id": 1022,
+      "raw_code": "503"
+    },
+    {
+      "case_id": 1023,
+      "raw_code": "503"
+    },
+    {
+      "case_id": 1024,
+      "raw_code": "601"
+    },
+    {
+      "case_id": 1025,
+      "raw_code": "601"
+    },
+    {
+      "case_id": 1026,
+      "raw_code": "701"
+    },
+    {
+      "case_id": 1027,
+      "raw_code": "701"
+    },
+    {
+      "case_id": 1028,
+      "raw_code": "702"
+    },
+    {
+      "case_id": 1029,
+      "raw_code": "702"
+    }
+  ]
+}

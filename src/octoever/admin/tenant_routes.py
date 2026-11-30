@@ -188,6 +188,11 @@ def _industry_out(tenant_id: str) -> dict:
             "source": source}
 
 
+def _role_labels_out(tenant_id: str) -> dict[str, str]:
+    from ..utils.role_labels import get_role_label_store
+    return get_role_label_store().get(tenant_id)
+
+
 @router.get("", response_model=list[TenantOut])
 async def list_tenants(request: Request):
     """列出所有空间（super_admin 专属）。"""
@@ -208,6 +213,7 @@ async def list_tenants(request: Request):
             subagents_parallel_on=get_agent_config_store().subagents_parallel_on(t.id),
             investigation=_investigation_out(t.id),
             industry=_industry_out(t.id),
+            role_labels=_role_labels_out(t.id),
         )
         for t in tenants
     ]
@@ -251,6 +257,7 @@ async def create_tenant(req: TenantCreateRequest, request: Request):
         subagents_parallel_on=False,
         investigation=_investigation_out(t.id),
         industry=_industry_out(t.id),
+        role_labels=_role_labels_out(t.id),
     )
 
 
@@ -357,6 +364,25 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
                     status_code=400,
                     detail=f"未知的运行配色: {value}（可用: {'/'.join(PALETTES)}）")
             investigation = value
+
+    # ── 角色显示名：只认固定权限码；未知码 400（⛔ 静默收下会让界面多一个假角色）──
+    role_labels = None
+    if req.role_labels is not None:
+        from ..utils.permissions import ROLES
+
+        unknown = sorted(set(req.role_labels) - set(ROLES))
+        if unknown:
+            raise HTTPException(
+                status_code=400,
+                detail=f"未知的角色码: {', '.join(unknown)}"
+                       f"（可用: {', '.join(ROLES)}）")
+        bad = [code for code, label in req.role_labels.items()
+               if not isinstance(label, str) or not label.strip()]
+        if bad:
+            raise HTTPException(
+                status_code=400,
+                detail=f"角色显示名不能为空: {', '.join(bad)}")
+        role_labels = {k: v.strip()[:32] for k, v in req.role_labels.items()}
 
     # ── 内容 CAS：这一列在编辑期间被别人改过 ⇒ 409，不静默覆盖 ──
     # 🔴 只在**本次真会写 mcp_ext** 时才判定（`mcp_ext is not None`）：只改名字 /
@@ -473,6 +499,17 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
               f"（只改研判界面与图谱领域包；数据源与业务语义不动）",
               request.client.host if request.client else "")
 
+    if role_labels is not None:
+        from ..utils.audit_log import audit
+        from ..utils.role_labels import get_role_label_store
+
+        saved = get_role_label_store().save(tenant_id, role_labels)
+        if saved is None:
+            raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
+        audit(username, "修改空间角色显示名",
+              f"空间={tenant_id} 角色名={saved}（只改显示，不改权限码）",
+              request.client.host if request.client else "")
+
     return TenantOut(
         id=t.id,
         name=t.name,
@@ -486,6 +523,7 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
         subagents_parallel_on=subagents_parallel_on,
         investigation=_investigation_out(tenant_id),
         industry=_industry_out(tenant_id),
+        role_labels=_role_labels_out(tenant_id),
     )
 
 

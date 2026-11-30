@@ -78,39 +78,69 @@ def test_bell_stays_on_every_entry_page():
     for idx in INDEXES:
         topbar = _src(idx).split('class="topbar"', 1)[1].split("</header>", 1)[0]
         assert "search-box" in topbar, idx.name
+        assert 'class="topbar-center"' in topbar, idx.name, "铃铛没有居中容器"
         assert 'class="bell"' in topbar, idx.name
+    css = _src(SHELL / "framework/framework.css")
+    assert ".topbar-center{grid-column:2;justify-self:center;" in css, (
+        "铃铛没有落在顶栏中线")
 
 
-def test_back_to_workbench_moved_out_of_topbar_into_sidebar():
-    """返回工作台在左下角（原「档案台」那一格），⛔ 不再留在顶栏。"""
+def test_back_to_workbench_is_topbar_right_on_overview():
+    """返回工作台在**总览顶栏右上角**（2026-11-30 用户要求）；侧栏不再挂它。"""
     mount = _palette_mount_body()
-    assert '<a class="side-back" href="/"' in mount
-    assert "返回工作台" in mount
-    # 顶栏那一块不能再有它（含注释之外的真链接）
+    assert '<a class="side-back" href="/"' not in mount, "侧栏还挂着返回工作台"
     for idx in INDEXES:
         topbar = _src(idx).split('class="topbar"', 1)[1].split("</header>", 1)[0]
-        assert "industry-switch" not in topbar, idx.name
-        assert "side-back" not in topbar, idx.name
+        assert '<a class="topbar-back" href="/"' in topbar, idx.name
+        assert "返回工作台" in topbar, idx.name
+        assert "industry-switch" not in topbar and "side-back" not in topbar, idx.name
 
 
-def test_sidebar_foot_is_centered():
-    """左下角整块（账号 + 数据源短标签）居中，且只有一条分隔线。
+def test_sidebar_foot_layout_avatar_left_status_spread():
+    """左下角：账号头像左/文字右；数据源行**左状态、右上次检测时间**。
 
-    用户先把三行都要求居中，又说「有点难看」⇒ 账号改成**竖排卡片**
-    （头像在上、名字/角色在下），数据源行不再自己画一条线
-    （否则与「返回工作台」的上线并排，216px 的页脚被切碎）。
+    2026-11-30 用户要求：「数据源 n/n 在线」在左，右边显示上次检测 HH:mm。
     """
+    for pack in ("police", "finance", "port"):
+        man = (SHELL / "packs" / pack / "manifest.js").read_text(encoding="utf-8")
+        assert man.index('id="srcHealth"') < man.index('id="sideUser"'), (
+            f"{pack}：数据源仍在账号下面（要求数据源在上、账号在下）")
     css = _src(SHELL / "framework/framework.css")
     foot = css.split(".sidebar-foot{", 1)[1].split("}", 1)[0]
     assert "text-align:center" in foot, "页脚没有居中"
+    assert "padding:16px 14px 10px" in foot, "页脚底部留白没有收窄"
+    assert ".palette-side{padding:0;}" in css, (
+        "返回链接搬走后 palette-side 还留着 12px 底 padding（账号下多一段空白）")
+    assert ".avatar{width:36px;height:36px" in css, "账号行没有稍微加高（头像仍 32px）"
     user = css.split(".user{", 1)[1].split("}", 1)[0]
-    assert "flex-direction:column" in user, "账号没有改成竖排（头像在上、文字在下）"
-    assert "align-items:center" in user, "账号竖排后没有水平居中"
-    src = css.split(".user + .src-status{", 1)[1].split("}", 1)[0]
-    assert "justify-content:center" in src, "数据源短标签没有居中"
+    assert "flex-direction:row" in user, "账号不是头像左/文字右"
+    assert "justify-content:flex-start" in user, "账号没有左对齐（被居中）"
+    assert "align-items:center" in user, "头像与文字没有垂直对齐"
+    assert "padding:8px 0" in user, "账号有左右 padding ⇒ 头像与数据源圆点不在一条竖线"
+    src = css.split(".src-status{margin:0 0 9px;", 1)[1].split("}", 1)[0]
+    assert "justify-content:space-between" in src, "数据源状态与时间没有左右分开"
+    assert "padding:0" in src, "数据源行有左右 padding ⇒ 左侧圆点与头像错位"
+    assert ".src-status .src-time{" in css and "tabular-nums" in css.split(
+        ".src-status .src-time{", 1)[1].split("}", 1)[0], (
+        "上次检测时间没有固定宽度数字（时间会左右跳）")
     assert "border-top" not in src, (
         "数据源行又加了一条分隔线 ⇒ 与「返回工作台」的上线并排，页脚太碎"
     )
+
+
+def test_source_status_shows_online_and_last_check_hhmm():
+    """侧栏数据源行：左「数据源 n/n 在线」，右上次检测 HH:mm（2026-11-30）。"""
+    for pack in ("police", "finance", "port"):
+        src = (SHELL / "packs" / pack / "live.js").read_text(encoding="utf-8")
+        assert 'short = "数据源 " + s.online + "/" + s.probed + " 在线";' in src, (
+            f"{pack}：数据源短标签没有「n/n 在线」")
+        assert "checked_at" in src and "lastAt" in src, (
+            f"{pack}：没有取上次检测时间")
+        assert 'const at = srcHHMM(s.lastAt);' in src, (
+            f"{pack}：没有把 checked_at 转成 HH:mm")
+        assert '<span class="src-time">' in src, f"{pack}：右侧没有时间位"
+        assert "getHours()" in src and "getMinutes()" in src, (
+            f"{pack}：没有按本地时间取 HH:mm")
 
 
 def test_full_height_pages_do_not_reserve_the_hidden_topbar():
@@ -137,22 +167,29 @@ def test_full_height_pages_do_not_reserve_the_hidden_topbar():
         assert "max-height:calc(100vh - 232px)" not in live
 
 
-def test_side_back_looks_like_a_sidebar_row():
-    """返回工作台是**侧栏整行**（导航同款）：一条上分隔线 + hover 铺满底色。
-
-    ⛔ 带边框的小方块：贴在账号块下面像一颗临时按钮（用户：「现在不太搭」）。
-    """
+def test_topbar_back_is_right_aligned():
+    """返回工作台是**总览顶栏右上角**的按钮；铃铛在中列。"""
     css = _src(SHELL / "framework/framework.css")
-    block = css.split(".side-back{", 1)[1].split("}", 1)[0]
-    assert "border-top:1px solid var(--side-rule)" in block
-    assert "justify-content:center" in block, (
-        "用户要求居中（左对齐 + 图标在 216px 侧栏里偏得像导航残项）"
-    )
-    assert "border:1px solid" not in block, "返回工作台又做成了带边框的小方块"
-    hover = css.split(".side-back:hover{", 1)[1].split("}", 1)[0]
-    assert "background:var(--side-hover)" in hover, (
-        "hover 没有铺满侧栏底色 ⇒ 点起来不像导航行"
-    )
+    right = css.split(".topbar-right{", 1)[1].split("}", 1)[0]
+    assert "grid-column:3" in right and "justify-self:end" in right, (
+        "返回工作台没有贴顶栏右边线")
+    back = css.split(".topbar-back{", 1)[1].split("}", 1)[0]
+    assert "border:1px solid" in back and "text-decoration:none" in back
+    assert "border-radius:999px" in back and "padding:5px 12px" in back, (
+        "返回按钮与布局按钮不是同一副药丸（圆角/内边距不一致）")
+    hover = css.split(".topbar-back:hover{", 1)[1].split("}", 1)[0]
+    assert "background:var(--accent-soft)" in hover, "返回按钮 hover 没有淡 accent 底"
+    center = css.split(".topbar-center{", 1)[1].split("}", 1)[0]
+    assert "grid-column:2" in center and "justify-self:center" in center, (
+        "铃铛没有居中")
+    live = _src(SHELL / "packs" / "police" / "live.js")
+    lay = live.split(".ov-top-lay{", 1)[1].split(".ov-top-lay:hover", 1)[0]
+    assert "font:12.5px/1 var(--font)" in lay
+    assert "border-radius:999px;padding:5px 12px" in lay, (
+        "布局按钮与返回按钮不是同一副药丸")
+    lay_hover = live.split(".ov-top-lay:hover{", 1)[1].split(".ov-kpis", 1)[0]
+    assert "background:var(--accent-soft)" in lay_hover, (
+        "布局按钮 hover 没有淡 accent 底（与返回按钮不一致）")
 
 
 def test_overview_is_the_home_of_all_three_packs():
@@ -186,52 +223,52 @@ MUTATIONS = [
      "tests/test_investigation_shell_topbar.py::"
      "test_ctrl_k_does_nothing_when_topbar_is_hidden"),
 
-    ("TB4 返回工作台没挂回侧栏（顶栏也删了 ⇒ 入口消失）",
-     "src/octoever/static/investigation-dist/framework/framework.js",
-     "      '<a class=\"side-back\" href=\"/\" title=\"返回工作台；行业在「空间管理」里改\">' +\n",
+    ("TB4 总览顶栏漏了返回工作台（入口消失）",
+     "src/octoever/static/investigation-dist/index.html",
+     '        <a class="topbar-back" href="/" title="返回工作台；行业在「空间管理」里改">← 返回工作台</a>\n',
      "",
      "tests/test_investigation_shell_topbar.py::"
-     "test_back_to_workbench_moved_out_of_topbar_into_sidebar"),
+     "test_back_to_workbench_is_topbar_right_on_overview"),
 
-    ("TB5 返回工作台又排回顶栏",
-     "src/octoever/static/investigation-dist/index.html",
-     '        <span class="bell"',
-     '        <a class="industry-switch" href="/" title="返回工作台">返回工作台</a>\n'
-     '        <span class="bell"',
+    ("TB5 侧栏又挂回返回工作台（其它页也出现入口）",
+     "src/octoever/static/investigation-dist/framework/framework.js",
+     '      \'<div class="palette-backdrop" id="paletteBackdrop" hidden>\' +',
+     "      '<a class=\"side-back\" href=\"/\">返回工作台</a>' +\n"
+     '      \'<div class="palette-backdrop" id="paletteBackdrop" hidden>\' +',
      "tests/test_investigation_shell_topbar.py::"
-     "test_back_to_workbench_moved_out_of_topbar_into_sidebar"),
+     "test_back_to_workbench_is_topbar_right_on_overview"),
 
-    ("TB6 hover 不再铺满侧栏底色（退回成一颗按钮）",
+    ("TB6 返回按钮 hover 没有反馈",
      "src/octoever/static/investigation-dist/framework/framework.css",
-     ".side-back:hover{background:var(--side-hover);",
-     ".side-back:hover{background:none;",
+     ".topbar-back:hover{background:var(--accent-soft);",
+     ".topbar-back:hover{background:none;",
      "tests/test_investigation_shell_topbar.py::"
-     "test_side_back_looks_like_a_sidebar_row"),
+     "test_topbar_back_is_right_aligned"),
 
-    ("TB7 返回工作台退回左对齐（216px 侧栏里像导航残项）",
+    ("TB7 返回按钮没有贴右（跑到中间/左边）",
      "src/octoever/static/investigation-dist/framework/framework.css",
-     ".side-back{display:flex;align-items:center;justify-content:center;",
-     ".side-back{display:flex;align-items:center;",
+     ".topbar-right{grid-column:3;justify-self:end;",
+     ".topbar-right{grid-column:3;justify-self:start;",
      "tests/test_investigation_shell_topbar.py::"
-     "test_side_back_looks_like_a_sidebar_row"),
+     "test_topbar_back_is_right_aligned"),
 
-    ("TB8 账号退回横排左对齐（头像在左、名字在右）",
+    ("TB8 账号退回竖排（头像在上、文字在下）",
      "src/octoever/static/investigation-dist/framework/framework.css",
-     ".user{display:flex;flex-direction:column;gap:7px;align-items:center;",
-     ".user{display:flex;flex-direction:row;gap:7px;",
-     "tests/test_investigation_shell_topbar.py::test_sidebar_foot_is_centered"),
+     ".user{display:flex;flex-direction:row;justify-content:flex-start;",
+     ".user{display:flex;flex-direction:column;align-items:center;",
+     "tests/test_investigation_shell_topbar.py::test_sidebar_foot_layout_avatar_left_status_spread"),
 
     ("TB9 页脚退回左对齐",
      "src/octoever/static/investigation-dist/framework/framework.css",
-     ".sidebar-foot{padding:16px 14px;border-top:1px solid var(--side-rule);text-align:center;}",
-     ".sidebar-foot{padding:16px 14px;border-top:1px solid var(--side-rule);}",
-     "tests/test_investigation_shell_topbar.py::test_sidebar_foot_is_centered"),
+     ".sidebar-foot{padding:16px 14px 10px;border-top:1px solid var(--side-rule);text-align:center;}",
+     ".sidebar-foot{padding:16px 14px 10px;border-top:1px solid var(--side-rule);}",
+     "tests/test_investigation_shell_topbar.py::test_sidebar_foot_layout_avatar_left_status_spread"),
 
     ("TB10 数据源行又画一条分隔线（页脚被切碎）",
      "src/octoever/static/investigation-dist/framework/framework.css",
-     ".user + .src-status{margin:9px 0 0;padding:0;",
-     ".user + .src-status{margin:9px 0 0;padding:0;border-top:1px solid var(--side-rule);",
-     "tests/test_investigation_shell_topbar.py::test_sidebar_foot_is_centered"),
+     ".src-status{margin:0 0 9px;padding:0;",
+     ".src-status{margin:0 0 9px;padding:0;border-top:1px solid var(--side-rule);",
+     "tests/test_investigation_shell_topbar.py::test_sidebar_foot_layout_avatar_left_status_spread"),
 
     ("TB11 整屏工作台又减 56px 顶栏（底部空带）",
      "src/octoever/static/investigation-dist/framework/framework.css",

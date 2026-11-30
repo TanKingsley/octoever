@@ -16,6 +16,12 @@ _spec = importlib.util.spec_from_file_location("_seed_demo_case_db", SEED)
 seed = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(seed)
 
+SIMILARITY_SEED = Path(__file__).resolve().parent.parent / "scripts" / "seed_demo_similarity_cases.py"
+_sim_spec = importlib.util.spec_from_file_location(
+    "_seed_demo_similarity_cases", SIMILARITY_SEED)
+sim = importlib.util.module_from_spec(_sim_spec)
+_sim_spec.loader.exec_module(sim)
+
 _CASE = {"happen_time": datetime(2026, 3, 5, 22, 10),  # noqa: DTZ001
          "total_loss_money": Decimal("286000"), "police_unit": "西湖区城东派出所"}
 
@@ -54,3 +60,31 @@ def test_narrative_carries_the_type_s_method_words() -> None:
 def test_missing_time_is_not_invented() -> None:
     assert seed._incident_time(None) == "近日"
     assert seed._incident_time("") == "近日"
+
+
+def test_similarity_narratives_are_100_plus() -> None:
+    """🔴 <100 字会被主种子 `_backfill_narratives` 整段重写，正/负样本被抹平。"""
+    plan = sim.build_plan()
+    assert len(plan["cases"]) == 58
+    for case in plan["cases"]:
+        assert len(case["narrative"]) >= 100, (
+            case["case_id"], len(case["narrative"]), case["narrative"])
+
+
+def test_similarity_narratives_keep_scenario_specific_terms() -> None:
+    """正样本与硬负例必须保留各自场景的词，⛔ 被通用叙述同质化。"""
+    by_id = {case["case_id"]: case["narrative"] for case in sim.build_plan()["cases"]}
+    assert "刷单" in by_id[950100]
+    assert "点赞" in by_id[950130]
+    assert "屏幕共享" in by_id[950104]
+    assert "短信" in by_id[950134]
+
+
+def test_similarity_seed_range_matches_the_plan_and_is_protected() -> None:
+    """backfill 的保护段必须恰好覆盖这批案件；seed 扩批时用例会先红。"""
+    ids = [case["case_id"] for case in sim.build_plan()["cases"]]
+    assert min(ids) == seed.SIMILARITY_SEED_RANGE[0]
+    assert max(ids) == seed.SIMILARITY_SEED_RANGE[1]
+    assert all(seed._is_similarity_seed_case(cid) for cid in ids)
+    assert not seed._is_similarity_seed_case(min(ids) - 1)
+    assert not seed._is_similarity_seed_case(max(ids) + 1)

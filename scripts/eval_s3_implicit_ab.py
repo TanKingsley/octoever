@@ -42,7 +42,8 @@ def _params(pack) -> dict:
     return {
         # 🔴 维度跟 spec 走：v2 起五项权重，缺这个键会按四维校验报「多」。
         "dimensions": tuple(spec.dimensions),
-        "weights": weights_from_pack(pack), "eps": spec.eps, "min_pts": spec.min_pts,
+        "weights": weights_from_pack(pack), "eps": spec.eps_for("bigram"),
+        "min_pts": spec.min_pts,
         "max_days": spec.max_days, "max_space_km": spec.max_space_km,
         "max_pairs_per_case": spec.max_pairs_per_case,
     }
@@ -50,9 +51,11 @@ def _params(pack) -> dict:
 
 def _fmt(tag: str, m: dict) -> str:
     p, c = m["pairwise"], m["cluster"]
+    # 🔴 簇指标键是 `precision_exact` / `recall_complete`；读 `precision`/`recall`
+    #    会恒为 0.000，把「簇全对」显示成「簇全错」。
     return (f"{tag:<6} 成对 P {p.get('precision', 0):.3f} R {p.get('recall', 0):.3f} "
-            f"F1 {p.get('f1', 0):.3f} · 簇 P {c.get('precision', 0):.3f} "
-            f"R {c.get('recall', 0):.3f} F1 {c.get('f1', 0):.3f} · "
+            f"F1 {p.get('f1', 0):.3f} · 簇 P {c.get('precision_exact', 0):.3f} "
+            f"R {c.get('recall_complete', 0):.3f} F1 {c.get('f1', 0):.3f} · "
             f"边 {m['edge_count']} 簇 {len(m['clusters'])} 噪声 {len(m['noise'])}")
 
 
@@ -64,15 +67,19 @@ def main() -> int:
     if missing:
         print(f"⚠️ 演示库缺 {len(missing)} 起案件：{missing[:5]}…（先跑 seed_demo_similarity_cases）")
 
-    cases = [extract_features(row_map[cid], text=row_map[cid].get("text"))
-             for cid in sorted(row_map)]
     # 每条案件还带着种子给的文本（模型抽的就是它）；DB 里报告表可能比摘要长，
     # 所以把种子叙述按 case_id 对齐塞回 `text`，保证与落库那份 JSON 同源。
+    # 🔴 必须在**替换文本之后**再 `extract_features`：否则 `method_tokens` 仍是
+    #    从 DB 文本抽的，A/B 会变成「种子文本维 + DB 手法词维」的混合口径
+    #    （实测会把 baseline 压到 P 0.725，凭空放大 S3 的增量）。
     seed_text = {c["case_id"]: c["narrative"] for c in build_plan()["cases"]}
-    for case in cases:
-        case["text"] = seed_text.get(case["case_id"], case.get("text"))
+    cases = []
+    for cid in sorted(row_map):
+        row = dict(row_map[cid])
+        row["text"] = seed_text.get(cid, row.get("text"))
+        cases.append(extract_features(row, text=row["text"]))
 
-    pack = get_pack("police")
+    pack = get_pack("public-security")
     params = _params(pack)
     base = evaluate(cases, truth, set(case["case_id"] for case in cases), params)
 

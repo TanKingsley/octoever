@@ -269,19 +269,62 @@ def _mask_url_password(url: str) -> str:
 @router.get("/users")
 async def list_users(request: Request):
     _, tenant_id, is_sa = _require_admin(request)
-    users = get_user_store().list_all() if is_sa else get_user_store().list_by_tenant(tenant_id)
+    store = get_user_store()
+    users = store.list_all() if is_sa else store.list_by_tenant(tenant_id)
     return [{
         "username": u.username, "tenant_id": u.tenant_id, "tenant_ids": u.tenant_ids,
         "role": u.role,
+        # 🆕 按空间的角色/部门（权威）；旧 `role` 只用于兼容展示。
+        "memberships": [m for m in store.memberships(u.username)
+                        if is_sa or m["tenant_id"] == tenant_id],
         "nickname": u.nickname or u.username, "email": u.email, "avatar": u.avatar,
         "created_at": u.created_at, "last_login_at": u.last_login_at,
         "locked_until": u.locked_until, "failed_login_attempts": u.failed_login_attempts,
     } for u in users]
 
 
+def _clean_memberships(items, *, is_sa: bool, admin_tenant: str) -> list[dict]:
+    """校验并归一管理面传入的空间成员列表。"""
+    allowed = {"admin", "analyst", "editor", "viewer"}
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for item in items or []:
+        tid = str(getattr(item, "tenant_id", "") or "").strip()[:64]
+        role = str(getattr(item, "role", "") or "").strip()
+        dept = str(getattr(item, "department", "") or "").strip()[:64]
+        if not tid:
+            continue
+        if tid in seen:
+            raise HTTPException(status_code=400, detail=f"空间重复: {tid}")
+        seen.add(tid)
+        if role == "super_admin":
+            raise HTTPException(
+                status_code=400,
+                detail="super_admin 是平台级角色，不能写进空间成员关系")
+        if role not in allowed:
+            raise HTTPException(status_code=400,
+                                detail=f"未知角色: {role}（可用: {'/'.join(sorted(allowed))}）")
+        if not is_sa and tid != admin_tenant:
+            raise HTTPException(status_code=403,
+                                detail="空间管理员只能管理自己空间的成员角色")
+        rows.append({"tenant_id": tid, "role": role, "department": dept})
+    if not rows:
+        raise HTTPException(status_code=400, detail="memberships 不能为空")
+    return rows
+
+
 @router.post("/users")
 async def create_user(req: AdminCreateUserRequest, request: Request):
     admin_user, tenant_id, is_sa = _require_admin(request)
+    memberships = None
+    if req.memberships is not None:
+        memberships = _clean_memberships(
+            req.memberships, is_sa=is_sa, admin_tenant=tenant_id)
+        if not is_sa and req.role == "super_admin":
+            raise HTTPException(status_code=403, detail="只有超级管理员可以创建 super_admin 角色")
+        req.tenant_id = memberships[0]["tenant_id"]
+        req.tenant_ids = [m["tenant_id"] for m in memberships]
+        req.role = memberships[0]["role"]
     # 租户 admin 只能在自有租户下创建用户
     if not is_sa:
         if req.role == "super_admin":
@@ -296,12 +339,19 @@ async def create_user(req: AdminCreateUserRequest, request: Request):
     tenant_users = get_user_store().list_by_tenant(req.tenant_id)
     if len(tenant_users) >= settings.max_users_per_tenant:
         raise HTTPException(status_code=400, detail=f"成员数已达上限 ({settings.max_users_per_tenant})")
-    user = get_user_store().create(req.username.strip(), req.password,
-                                   tenant_id=req.tenant_id, tenant_ids=req.tenant_ids, role=req.role)
+    store = get_user_store()
+    user = store.create(req.username.strip(), req.password,
+                        tenant_id=req.tenant_id, tenant_ids=req.tenant_ids,
+                        role=req.role)
+    if memberships:
+        store.set_memberships(user.username, memberships)
+        user = store.get(user.username) or user
     if req.nickname or req.email:
-        get_user_store().update_profile(user.username, nickname=req.nickname, email=req.email)
+        store.update_profile(user.username, nickname=req.nickname, email=req.email)
     from ..utils.audit_log import audit; audit(admin_user, "用户管理", f"创建用户: {user.username} 角色={user.role} 租户={user.tenant_id} 空间={user.tenant_ids}", request.client.host if request.client else "")
-    return {"username": user.username, "tenant_id": user.tenant_id, "tenant_ids": user.tenant_ids, "role": user.role}
+    return {"username": user.username, "tenant_id": user.tenant_id,
+            "tenant_ids": user.tenant_ids, "role": user.role,
+            "memberships": store.memberships(user.username)}
 
 
 @router.put("/users/{username}")
@@ -311,28 +361,60 @@ async def update_user(username: str, req: AdminUpdateUserRequest, request: Reque
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     _check_tenant_scope(username, admin_user, tenant_id, is_sa)
+    store = get_user_store()
+    if req.memberships is not None:
+        rows = _clean_memberships(
+            req.memberships, is_sa=is_sa, admin_tenant=tenant_id)
+        if is_sa:
+            store.set_memberships(username, rows)
+        else:
+            # 空间管理员只能改自己空间那一行；⛔ 用整份写会把其它空间删掉。
+            own = rows[0]
+            if store.set_membership(username, tenant_id,
+                                    role=own["role"],
+                                    department=own["department"]) is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="该用户在本空间没有成员关系（请重启完成回填或重新加入空间）")
+        from ..utils.audit_log import audit
+        audit(admin_user, "成员空间角色",
+              f"变更 {username} 的空间角色: {rows}",
+              request.client.host if request.client else "")
+        # 旧字段已被成员集合覆盖，⛔ 再走一遍会把刚写的角色/空间改回去。
+        req.role = None
+        req.tenant_ids = None
     if req.role is not None:
         old_role = user.role
         # 非 super_admin 不能提升为 super_admin
         if not is_sa and req.role == "super_admin":
             raise HTTPException(status_code=403, detail="只有超级管理员可以授予 super_admin 角色")
-        user.role = req.role
-        get_user_store()._save(user)
+        if is_sa:
+            # 超管改的是「旧全局角色」语义：所有已加入空间一起改。
+            store.set_role_all_spaces(username, req.role)
+        else:
+            # 🔴 空间管理员只能改**自己空间**的成员角色；⛔ 不能顺手改掉他在别的空间。
+            updated = store.set_membership(username, tenant_id, role=req.role)
+            if updated is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="该用户在本空间没有成员关系（请重启完成回填或重新加入空间）")
         from ..utils.audit_log import audit; audit(admin_user, "角色变更", f"变更角色: {username} {old_role}→{req.role}", request.client.host if request.client else "")
     if req.tenant_ids is not None:
         # 只有 super_admin 可以修改用户的空间归属
         if not is_sa:
             raise HTTPException(status_code=403, detail="只有超级管理员可以修改空间归属")
         old_tids = user.tenant_ids
-        user.tenant_ids = req.tenant_ids
-        user.tenant_id = req.tenant_ids[0] if req.tenant_ids else "default"
-        get_user_store()._save(user)
+        store.sync_spaces(username, req.tenant_ids,
+                          default_role=req.role or user.role)
         from ..utils.audit_log import audit; audit(admin_user, "用户管理", f"变更空间: {username} {old_tids}→{req.tenant_ids}", request.client.host if request.client else "")
     if req.nickname is not None or req.email is not None:
-        ok = get_user_store().update_profile(username, nickname=req.nickname, email=req.email)
+        ok = store.update_profile(username, nickname=req.nickname, email=req.email)
         if not ok and req.email:
             raise HTTPException(status_code=409, detail="邮箱已被占用")
+    user = store.get(username) or user
     return {"username": user.username, "role": user.role, "tenant_ids": user.tenant_ids,
+            "memberships": [m for m in store.memberships(username)
+                            if is_sa or m["tenant_id"] == tenant_id],
             "nickname": user.nickname, "email": user.email}
 
 
@@ -457,11 +539,15 @@ async def accept_invite(token: str, req: InviteAcceptRequest, response: Response
     while get_user_store().get(uname):
         uname = f"{base_name}{counter}"
         counter += 1
-    user = get_user_store().create(uname, req.password, payload.tenant_id, payload.role)
-    get_user_store().update_profile(uname, nickname=req.nickname or uname, email=email)
-    new_token = create_token(user.username, user.tenant_id, user.role, token_version=user.token_version)
+    store = get_user_store()
+    user = store.create(uname, req.password, payload.tenant_id, payload.role)
+    store.update_profile(uname, nickname=req.nickname or uname, email=email)
+    role = store.role_for(user.username, user.tenant_id) or user.role
+    new_token = create_token(user.username, user.tenant_id, role,
+                             token_version=user.token_version)
     set_session_cookie(response, new_token)  # 浏览器点邀请链接落地后直接持会话
-    return {"token": new_token, "username": user.username, "tenant_id": user.tenant_id, "role": user.role}
+    return {"token": new_token, "username": user.username,
+            "tenant_id": user.tenant_id, "role": role}
 
 
 # ---- 审计日志 ----

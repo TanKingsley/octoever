@@ -26,7 +26,7 @@ window.PACK = {
     /* 🔴 加导航项必须同时加 `views.js` 的 page 与 `live.js` 的 LOADERS：
        `FW.switch` 对没有 page 的 id **静默回首页**（framework.js:346）。 */
     { id: "cockpit", icon: "◔", label: "研判驾驶舱" },
-    { id: "graph", icon: "◉", label: "研判图谱" },
+    { id: "graph", icon: "◈", label: "研判图谱" },
     /* 2026-11-29 与「研判工作台」合并：两者调同一个 `/entity-graph/query`、
        产出同一份三件（步骤 / 图 / 结论），工作台只是少了参数与工具。
        现在只剩「研判图谱」一屏 —— 一句话 + 开始研判是默认形态，参数折进
@@ -51,6 +51,6 @@ window.PACK = {
          （live.js::loadPackIdentity）。⛔ 数据源那行也不许写整句。
          ⚠️ 本段在模板字符串里：注释里⛔ 不许出现反引号（会提前闭合模板 ⇒
          整页只渲染到横幅、FW 未建、零样式，且 pytest 的文本断言全绿）。 -->
-    <div class="user" id="sideUser"><div class="avatar">?</div><div><strong>未登录</strong> <span class="muted">当前账号读取中…</span></div></div>
-    <div class="src-status" id="srcHealth" title="数据源健康：读取中…"><span class="dot" style="background:var(--dot-idle)"></span> 数据源读取中…</div>`
+    <div class="src-status" id="srcHealth" title="数据源健康：读取中…"><span class="dot" style="background:var(--dot-idle)"></span> 数据源读取中…</div>
+    <div class="user" id="sideUser"><div class="avatar">?</div><div><strong>未登录</strong> <span class="muted">当前账号读取中…</span></div></div>`
 };

@@ -111,7 +111,8 @@ const FW = {
   palettes: [
     { id: "archive", name: "档案台", hint: "暖褐 · 用户日常", swatch: ["#2b2620", "#b3541e", "#f4f1ec"] },
     { id: "command", name: "指挥中心", hint: "深蓝钢灰 · 对外/演示", swatch: ["#0b1219", "#4fb3c9", "#101821"] },
-    { id: "gov", name: "政务蓝白", hint: "高对比 · 汇报/打印", swatch: ["#13263a", "#1b4f8a", "#f2f5f9"] }
+    { id: "gov", name: "政务蓝白", hint: "高对比 · 汇报/打印", swatch: ["#13263a", "#1b4f8a", "#f2f5f9"] },
+    { id: "plain", name: "素白", hint: "白底蓝点 · 贴近问答", swatch: ["#f2f6fa", "#1E90FF", "#ffffff"] }
   ],
 
   /** 当前生效的配色（未知值一律当 `archive` —— ⛔ 别把任意串写回 attribute）。 */
@@ -240,20 +241,30 @@ const FW = {
     const wrap = document.createElement("div");
     wrap.className = "palette-switch palette-side";
     wrap.id = "paletteSwitch";
-    // 这一格原来是「档案台」配色按钮。2026-11-29 用户：「返回工作台，我建议替换掉
-    // 目前左下角那个所谓的档案台，毕竟现在点击个人信息就是更换档案台风格啊」
-    // ⇒ 可见那一行换成「返回工作台」；配色菜单仍保留，入口只剩账号行（见下）。
+    // 2026-11-30 用户：「返回工作台放在研判总览右上角，其他页面不需要展示。」
+    // ⇒ 侧栏不再挂返回链接；这里只剩配色菜单本体。
     wrap.innerHTML =
-      '<a class="side-back" href="/" title="返回工作台；行业在「空间管理」里改">' +
-      '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">' +
-      '<path d="M9.6 3.2 4.8 8l4.8 4.8" fill="none" stroke="currentColor" stroke-width="1.7" ' +
-      'stroke-linecap="round" stroke-linejoin="round"/></svg>返回工作台</a>' +
       '<div class="palette-backdrop" id="paletteBackdrop" hidden>' +
       '<div class="palette-menu" id="paletteMenu" role="dialog" aria-modal="true" ' +
         'aria-label="显示与研判设置">' +
       '<div class="palette-hd"><div class="palette-hd-text"><b>显示与研判设置</b>' +
-        '<span class="palette-hd-sub">配色只影响你自己的屏；定时研判与全库挖掘按空间保存。</span></div>' +
+        '<span class="palette-hd-sub">按分区逐项设置；配色只影响你自己的屏，其余按空间保存。</span></div>' +
         '<button type="button" class="palette-x" data-act="close" aria-label="关闭">×</button></div>' +
+      '<div class="set-tabs" role="tablist" aria-label="设置分区">' +
+        '<button type="button" class="set-tab on" role="tab" id="setTabType" ' +
+          'data-settab="type" aria-controls="setPaneType" aria-selected="true">类型治理</button>' +
+        '<button type="button" class="set-tab" role="tab" id="setTabGate" ' +
+          'data-settab="gate" aria-controls="setPaneGate" aria-selected="false">串并硬门</button>' +
+        '<button type="button" class="set-tab" role="tab" id="setTabPlans" ' +
+          'data-settab="plans" aria-controls="setPanePlans" aria-selected="false">研判计划</button>' +
+        '<button type="button" class="set-tab" role="tab" id="setTabMine" ' +
+          'data-settab="mine" aria-controls="setPaneMine" aria-selected="false">全库挖掘</button>' +
+        '<button type="button" class="set-tab" role="tab" id="setTabAppearance" ' +
+          'data-settab="appearance" aria-controls="setPaneAppearance" aria-selected="false">外观</button>' +
+      "</div>" +
+      '<div class="set-panes" id="setPanes">' +
+      '<section class="set-pane" id="setPaneAppearance" data-setpane="appearance" ' +
+        'role="tabpanel" aria-labelledby="setTabAppearance" hidden>' +
       '<div class="palette-sec-hd">显示（配色）</div>' +
       FW.palettes.map(p =>
         `<button type="button" class="palette-opt" data-palette="${p.id}" aria-pressed="false">` +
@@ -261,11 +272,17 @@ const FW = {
         `<span class="palette-opt-text"><b>${p.name}</b><span>${p.hint}</span></span>` +
         '<span class="palette-check">✓</span></button>').join("") +
       '<div class="palette-foot" id="paletteFoot"></div>' +
+      "</section>" +
+      '<section class="set-pane" id="setPanePlans" data-setpane="plans" ' +
+        'role="tabpanel" aria-labelledby="setTabPlans" hidden>' +
       '<div class="palette-sec-hd">定时研判</div>' +
       '<div class="plan-sec" id="planSec">' +
         '<div class="palette-note" id="planSecMsg">打开窗口时读取本空间的研判计划。</div>' +
         '<div id="planSecList"></div>' +
       "</div>" +
+      "</section>" +
+      '<section class="set-pane" id="setPaneMine" data-setpane="mine" ' +
+        'role="tabpanel" aria-labelledby="setTabMine" hidden>' +
       '<div class="palette-sec-hd">全库串并挖掘</div>' +
       '<div class="plan-sec" id="mineSec">' +
         '<div class="palette-note" id="mineMsg">打开窗口时读取。</div>' +
@@ -297,6 +314,52 @@ const FW = {
             "</div>" +
           "</div></div>" +
       "</div>" +
+      "</section>" +
+      '<section class="set-pane" id="setPaneType" data-setpane="type" ' +
+        'role="tabpanel" aria-labelledby="setTabType">' +
+      '<div class="palette-sec-hd">案件类型治理</div>' +
+      '<div class="tg-sec" id="tgSec">' +
+        '<div class="tg-bar">' +
+          '<select class="plan-input tg-ds" id="tgDs" aria-label="案件数据源"></select>' +
+          '<button type="button" class="plan-act" data-tgact="refresh">刷新</button>' +
+        "</div>" +
+        '<div class="palette-note" id="tgMsg">打开窗口时读取。</div>' +
+        '<div class="tg-acts">' +
+          '<button type="button" class="plan-act" data-tgact="scan">扫描案由码</button>' +
+          '<button type="button" class="plan-act" data-tgact="propose">让模型提议</button>' +
+          '<button type="button" class="plan-act" data-tgact="bulk">批量批准高置信</button>' +
+          '<button type="button" class="plan-act" data-tgact="export">导出 CSV</button>' +
+          '<button type="button" class="plan-act" data-tgact="import">导入 CSV</button>' +
+          '<button type="button" class="plan-act" data-tgact="rebuild">重建类型组</button>' +
+        "</div>" +
+        '<div class="tg-cov" id="tgCov"></div>' +
+        '<div class="tg-cov" id="tgGroup"></div>' +
+        '<div class="tg-list" id="tgList"></div>' +
+      "</div>" +
+      "</section>" +
+      '<section class="set-pane" id="setPaneGate" data-setpane="gate" ' +
+        'role="tabpanel" aria-labelledby="setTabGate" hidden>' +
+      '<div class="palette-sec-hd">串并硬门</div>' +
+      '<div class="plan-sec" id="gateSec">' +
+        '<div class="palette-note" id="gateMsg">打开窗口时读取。</div>' +
+        '<div class="tg-fields">' +
+          '<label class="plan-field"><span>时间窗（天，0 = 不限）</span>' +
+            '<input class="plan-input" type="number" min="0" max="3650" id="gateDays"></label>' +
+          '<label class="plan-field"><span>空间模式</span>' +
+            '<select class="plan-input" id="gateMode">' +
+              '<option value="radius">半径（缺坐标回落同区县）</option>' +
+              '<option value="district">只按区县</option>' +
+              '<option value="off">不做空间门</option>' +
+            "</select></label>" +
+        "</div>" +
+        '<label class="plan-field"><span>半径（km，仅 radius 生效）</span>' +
+          '<input class="plan-input" type="number" min="0.1" max="50" step="0.1" id="gateKm"></label>' +
+        '<div class="tg-acts">' +
+          '<button type="button" class="plan-act primary" data-gateact="save">保存硬门</button>' +
+        "</div>" +
+      "</div>" +
+      "</section>" +
+      "</div>" +
       "</div></div>";
     host.appendChild(wrap);
 
@@ -315,13 +378,15 @@ const FW = {
       // 计划列表**展开时才读**（开屏不替每个人多打一次接口）；`force` 每次展开重读，
       // 免得看到别的标签页刚改过的旧值。
       if (open) { FW.loadPlanSection(true); FW.loadMineSection(true); }
+      if (open) { FW.loadTypeGovernanceSection(true); FW.loadGateSection(true); }
+      if (open) FW._restoreSettingsTab();
     };
     // 左下角的账号行是这张设置面板**唯一**的可见入口（原「档案台」按钮已让位给返回工作台）。
     // 🔴 三个包的 `#sideUser` 都会被 live.js 的 `loadIdentity()` **重写 innerHTML**
     //    ⇒ ⛔ 不往它里面塞节点（会被抹掉），只在侧栏上做委托；
     //    无障碍属性挂在节点上，`innerHTML` 重写不会动它们。
     if (user) {
-      user.title = "点击打开设置（配色 / 定时研判）";
+      user.title = "点击打开设置（配色 / 定时研判 / 全库挖掘 / 类型治理 / 串并硬门）";
       user.setAttribute("role", "button");
       user.setAttribute("tabindex", "0");
       user.setAttribute("aria-haspopup", "dialog");
@@ -337,6 +402,11 @@ const FW = {
       toggle();
     });
     menu.addEventListener("click", e => {
+      const tab = e.target.closest("[data-settab]");
+      if (tab) {
+        FW._setSettingsTab(tab.dataset.settab, false);
+        return;
+      }
       const x = e.target.closest("[data-act]");
       if (x) {
         if (x.dataset.act === "close") close();
@@ -353,6 +423,16 @@ const FW = {
         FW._mineAction(mAct.dataset.mact, mAct);
         return;
       }
+      const tAct = e.target.closest("[data-tgact]");
+      if (tAct) {
+        FW._tgAction(tAct.dataset.tgact, tAct);
+        return;
+      }
+      const gAct = e.target.closest("[data-gateact]");
+      if (gAct) {
+        FW._gateAction(gAct.dataset.gateact, gAct);
+        return;
+      }
       const act = e.target.closest(".palette-act");
       if (act) {
         if (act.id === "paletteFollow" && FW.spacePalette) {
@@ -366,11 +446,75 @@ const FW = {
       FW.setPalette(opt.dataset.palette, { origin: "user" });
       close();
     });
+    menu.addEventListener("keydown", e => {
+      if (e.target.closest && e.target.closest(".set-tabs")) {
+        FW._settingsTabKey(e);
+      }
+    });
+    menu.addEventListener("change", e => {
+      const sel = e.target.closest ? e.target.closest("#tgDs") : null;
+      if (!sel) return;
+      FW.tgState.dsId = String(sel.value || "");
+      FW.loadTypeGovernanceSection(true);
+    });
     // 菜单里的点击不能冒到 document 上（那会立刻把自己关掉）
     menu.addEventListener("click", e => e.stopPropagation());
     document.addEventListener("click", close);
     document.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
     FW.paintPaletteSwitch();
+  },
+
+  /* ---- 设置弹窗分区（2026-11-30）------------------------------------
+     🔴 分区只是**显示层**：切 tab 不销毁 DOM，未保存的输入还在原处。
+     🔴 `[hidden]` 必须配 `.set-pane[hidden]{display:none}` —— 只写 `display:flex`
+        会把 hidden 盖掉，五个分区同时摊开。 */
+  settingsTab: "type",
+
+  _setSettingsTab(name, focus) {
+    const tabs = Array.prototype.slice.call(
+      document.querySelectorAll("[data-settab]"));
+    if (!tabs.length) return;
+    // 兜底 = **第一个 tab**（当前是类型治理），⛔ 再写死 `appearance` ——
+    // 外观已经排到最后，写死会让人一开窗看到最不重要的那一页。
+    const valid = tabs.some(function (t) { return t.dataset.settab === name; })
+      ? name : tabs[0].dataset.settab;
+    FW.settingsTab = valid;
+    tabs.forEach(function (t) {
+      const on = t.dataset.settab === valid;
+      t.classList.toggle("on", on);
+      t.setAttribute("aria-selected", String(on));
+      t.tabIndex = on ? 0 : -1;
+      if (on && focus) t.focus();
+    });
+    document.querySelectorAll("[data-setpane]").forEach(function (p) {
+      p.hidden = p.dataset.setpane !== valid;
+    });
+    try { localStorage.setItem("investigation-settings-tab", valid); }
+    catch (e) { /* 隐私模式写不进：本窗口仍生效 */ }
+  },
+
+  _restoreSettingsTab() {
+    let name = "";
+    try { name = localStorage.getItem("investigation-settings-tab") || ""; }
+    catch (e) { /* 隐私模式 */ }
+    FW._setSettingsTab(name, false);  // 空/未知 ⇒ `_setSettingsTab` 落第一个 tab
+  },
+
+  _settingsTabKey(e) {
+    const keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+    if (keys.indexOf(e.key) < 0) return;
+    const tabs = Array.prototype.slice.call(
+      document.querySelectorAll("[data-settab]"));
+    if (!tabs.length) return;
+    e.preventDefault();
+    const cur = tabs.findIndex(function (t) {
+      return t.dataset.settab === FW.settingsTab;
+    });
+    const idx = e.key === "Home" ? 0
+      : e.key === "End" ? tabs.length - 1
+      : e.key === "ArrowLeft" ? (cur <= 0 ? tabs.length - 1 : cur - 1)
+      : (cur >= tabs.length - 1 ? 0 : cur + 1);
+    FW._setSettingsTab(tabs[idx].dataset.settab, true);
   },
 
   /* ---- 定时研判（账号弹窗第二节）----
@@ -749,6 +893,531 @@ const FW = {
     }
   },
 
+  /* ---- 案件类型治理（B0-2，2026-11-30）-------------------------------
+     🔴 入口在账号弹窗：客户码表先扫描 → 模型只提议 → 人工批准。
+     🔴 `pending` 不是「已生效」；只有 approved 参与语义类型组/覆盖率。
+     🔴 写面只有管理员；读面 analyst。403 必须说清，⛔ 画成「没有数据」。 */
+  tgState: { ds: [], dsId: "", items: [], total: 0, cov: null,
+             group: null, dsLoaded: false, busy: false },
+
+  _tgNote(text, err) {
+    const note = document.getElementById("tgMsg");
+    if (!note) return;
+    note.textContent = text || "";
+    note.className = "palette-note" + (err ? " err" : "");
+  },
+
+  _tgStatusText(status) {
+    return ({
+      pending: "待审", approved: "已批准", ignored: "已忽略",
+      merged: "已合并", unknown: "未识别",
+    })[String(status || "")] || String(status || "待审");
+  },
+
+  async _tgLoadDatasources() {
+    const r = await fetch("/api/v1/investigation/datasources", {
+      credentials: "same-origin", headers: { Accept: "application/json" },
+    });
+    if (!r.ok) {
+      FW._tgNote((r.status === 403 || r.status === 404)
+        ? "本空间没有开通研判模块（或当前角色看不到数据源）—— 这不等于「没有数据源」。"
+        : "读取数据源失败：HTTP " + r.status, true);
+      return false;
+    }
+    const j = await r.json();
+    const items = (Array.isArray(j.items) ? j.items : [])
+      .filter(it => it && it.id);
+    FW.tgState.ds = items;
+    FW.tgState.dsLoaded = true;
+    const sel = document.getElementById("tgDs");
+    if (sel) {
+      sel.innerHTML = items.map(it =>
+        '<option value="' + escHtml(it.id) + '">' +
+        escHtml(it.name || it.db_type || it.id) + "</option>").join("");
+    }
+    if (!items.some(it => String(it.id) === FW.tgState.dsId)) {
+      FW.tgState.dsId = items.length ? String(items[0].id) : "";
+    }
+    if (sel && FW.tgState.dsId) sel.value = FW.tgState.dsId;
+    return items.length > 0;
+  },
+
+  async loadTypeGovernanceSection(force) {
+    const list = document.getElementById("tgList");
+    const note = document.getElementById("tgMsg");
+    if (!list || !note) return false;
+    try {
+      if (!FW.tgState.dsLoaded || force) {
+        const ok = await FW._tgLoadDatasources();
+        if (!ok) { list.innerHTML = ""; return false; }
+      }
+      const ds = FW.tgState.dsId;
+      if (!ds) { FW._tgNote("本空间还没有可用数据源。", true); list.innerHTML = ""; return false; }
+      FW._tgNote("正在读取类型治理…", false);
+      const q = "?datasource_id=" + encodeURIComponent(ds) + "&limit=100";
+      const r = await fetch("/api/v1/investigation/type-governance" + q, {
+        credentials: "same-origin", headers: { Accept: "application/json" },
+      });
+      if (!r.ok) {
+        let detail = "";
+        try { const j = await r.json(); detail = j.detail || j.error || ""; }
+        catch (e) { /* 非 JSON */ }
+        FW._tgNote("读取类型治理失败：" + (detail || ("HTTP " + r.status)), true);
+        list.innerHTML = "";
+        return false;
+      }
+      const j = await r.json();
+      FW.tgState.items = Array.isArray(j.items) ? j.items : [];
+      FW.tgState.total = Number(j.total || 0);
+      const cr = await fetch("/api/v1/investigation/type-governance/coverage?datasource_id=" +
+        encodeURIComponent(ds), {
+        credentials: "same-origin", headers: { Accept: "application/json" },
+      });
+      FW.tgState.cov = cr.ok ? await cr.json() : null;
+      const gr = await fetch("/api/v1/investigation/type-groups?datasource_id=" +
+        encodeURIComponent(ds), {
+        credentials: "same-origin", headers: { Accept: "application/json" },
+      });
+      FW.tgState.group = gr.ok ? await gr.json() : null;
+      FW._tgNote("", false);
+      FW.paintTypeGovernance();
+      return true;
+    } catch (e) {
+      FW._tgNote("读取类型治理失败：" + ((e && e.message) || e) +
+        " —— 这不等于「没有数据」。", true);
+      list.innerHTML = "";
+      return false;
+    }
+  },
+
+  _tgItemHTML(row) {
+    const raw = String(row.raw_code == null ? "" : row.raw_code);
+    const status = String(row.status || "pending");
+    const label = String(row.canonical_label || "");
+    const hint = String(row.group_hint || "");
+    const reason = String(row.reason || "");
+    const conf = Number(row.confidence);
+    const confText = Number.isFinite(conf) ? " · 置信 " + conf.toFixed(2) : "";
+    const proposal = (label || hint || reason)
+      ? '<div class="tg-proposal">' +
+          (label ? "提议：" + escHtml(label) : "提议：—") +
+          (hint ? " / " + escHtml(hint) : "") + escHtml(confText) +
+          (reason ? '<span class="tg-reason">' + escHtml(reason) + "</span>" : "") +
+        "</div>"
+      : "";
+    return '<div class="tg-item" data-raw="' + escHtml(raw) + '">' +
+      '<div class="tg-item-hd"><b>' + escHtml(raw) + "</b>" +
+        '<span class="tg-name">' + escHtml(row.raw_name || "—") + "</span>" +
+        '<span class="plan-badge tg-badge ' + escHtml(status) + '">' +
+          escHtml(FW._tgStatusText(status)) + "</span>" +
+        '<span class="tg-count">' + Number(row.case_count || 0) + " 案</span></div>" +
+      proposal +
+      '<div class="tg-fields">' +
+        '<label class="plan-field"><span>规范类型名（必填）</span>' +
+          '<input class="plan-input" data-tgf="label" maxlength="64" value="' +
+          escHtml(label) + '"></label>' +
+        '<label class="plan-field"><span>大类组名（可空）</span>' +
+          '<input class="plan-input" data-tgf="hint" maxlength="64" value="' +
+          escHtml(hint) + '"></label>' +
+      "</div>" +
+      '<div class="tg-acts">' +
+        '<button type="button" class="plan-act primary" data-tgact="approve">批准</button>' +
+        '<button type="button" class="plan-act" data-tgact="ignore">忽略</button>' +
+        '<button type="button" class="plan-act" data-tgact="unknown">标未知</button>' +
+      "</div></div>";
+  },
+
+  paintTypeGovernance() {
+    const list = document.getElementById("tgList");
+    const covEl = document.getElementById("tgCov");
+    if (!list) return;
+    const items = FW.tgState.items || [];
+    if (!items.length) {
+      list.innerHTML = "";
+      FW._tgNote(FW.tgState.total
+        ? "当前筛选下没有案由码。"
+        : "这个数据源还没有扫描过案由码。点「扫描案由码」开始。", false);
+    } else {
+      list.innerHTML = items.map(row => FW._tgItemHTML(row)).join("");
+    }
+    if (covEl) {
+      const c = FW.tgState.cov;
+      if (!c || !Number(c.total_codes)) {
+        covEl.textContent = "覆盖率：还没有扫描结果（⛔ 不等于 0%）。";
+      } else {
+        const pct = Math.round(Number(c.case_coverage || 0) * 1000) / 10;
+        covEl.textContent = "已批准 " + Number(c.approved_codes || 0) + " / " +
+          Number(c.total_codes || 0) + " 个码，覆盖 " +
+          Number(c.approved_cases || 0) + " / " + Number(c.total_cases || 0) +
+          " 起案件（" + pct + "%；开语义类型组建议 ≥80%）。";
+      }
+    }
+    const gEl = document.getElementById("tgGroup");
+    if (gEl) {
+      const g = FW.tgState.group;
+      if (!g) {
+        gEl.textContent = "类型组：状态读取失败（⛔ 不等于「没有快照」）。";
+      } else if (!g.snapshot) {
+        gEl.textContent = "类型组：还没有重建过 —— 研判仍按原始码精确匹配。";
+      } else if (g.stale) {
+        gEl.textContent = "类型组：快照已过期（治理表变过）—— 研判自动退回精确匹配，" +
+          "点「重建类型组」后再用。";
+      } else if (g.gate_ok === false) {
+        const pct = Math.round(Number(g.case_coverage || 0) * 1000) / 10;
+        gEl.textContent = "类型组：案件覆盖率 " + pct + "% < " +
+          Math.round(Number(g.min_coverage || 0.8) * 100) +
+          "% —— 当前仍按原始码精确匹配；继续治理/审批后再重建。";
+      } else {
+        const s = g.snapshot;
+        const n = Array.isArray(s.groups) ? s.groups.length : 0;
+        const gp = Number(s.grey_pairs || 0);
+        const ga = Number(s.grey_adjudicated || 0);
+        gEl.textContent = "类型组：" + String(s.mode || "exact") + " · " +
+          n + " 组 · 阈值 " + Number(s.high || 0) + " / " + Number(s.low || 0) +
+          (gp ? " · 灰区 " + gp + " 对" +
+            (ga ? "（模型裁决 " + ga + "）" : "按不同") : "") +
+          (s.degraded ? " · 降级：" + String(s.degraded) : "");
+      }
+    }
+  },
+
+  async _tgAction(act, el) {
+    if (act === "refresh") {
+      FW.loadTypeGovernanceSection(true);
+      return;
+    }
+    if (FW.tgState.busy) return;
+    const ds = FW.tgState.dsId;
+    if (!ds) { FW._tgNote("先选一个案件数据源。", true); return; }
+    if (act === "export") {
+      const a = document.createElement("a");
+      a.href = "/api/v1/investigation/type-governance/export?datasource_id=" +
+        encodeURIComponent(ds);
+      a.download = "case-type-governance.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    if (act === "import") {
+      const inp = document.createElement("input");
+      inp.type = "file";
+      inp.accept = ".csv,text/csv";
+      inp.style.display = "none";
+      document.body.appendChild(inp);
+      inp.onchange = async function () {
+        const f = inp.files && inp.files[0];
+        if (!f) return;
+        FW.tgState.busy = true;
+        FW._tgNote("正在导入 " + f.name + "…", false);
+        try {
+          const text = await f.text();
+          const r = await fetch("/api/v1/investigation/type-governance/import", {
+            method: "POST", credentials: "same-origin",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ datasource_id: ds, csv_text: text }),
+          });
+          let j = null;
+          try { j = await r.json(); } catch (e) { /* 非 JSON */ }
+          if (!r.ok) {
+            const detail = (j && (j.detail || j.error)) || ("HTTP " + r.status);
+            FW._tgNote((r.status === 403 ? "只有管理员能导入：" : "导入失败：") + detail, true);
+            return;
+          }
+          const reread = await FW.loadTypeGovernanceSection(true);
+          if (reread) {
+            const errs = (j && Array.isArray(j.errors) ? j.errors : []);
+            FW._tgNote("导入完成：更新 " + Number((j && j.updated) || 0) +
+              " 行，跳过 " + Number((j && j.skipped) || 0) + " 行。" +
+              (errs.length ? " 首条错误：" + errs[0] : ""), errs.length > 0);
+          }
+        } catch (e) {
+          FW._tgNote("导入失败：" + ((e && e.message) || e), true);
+        } finally {
+          FW.tgState.busy = false;
+        }
+      };
+      inp.click();
+      return;
+    }
+    if (act === "bulk") {
+      FW.tgState.busy = true;
+      FW._tgNote("正在批量批准置信度 ≥0.85 的待审提议…", false);
+      try {
+        const r = await fetch("/api/v1/investigation/type-governance/bulk-approve", {
+          method: "POST", credentials: "same-origin",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ datasource_id: ds, min_confidence: 0.85,
+                                 limit: 200 }),
+        });
+        let j = null;
+        try { j = await r.json(); } catch (e) { /* 非 JSON */ }
+        if (!r.ok) {
+          const detail = (j && (j.detail || j.error)) || ("HTTP " + r.status);
+          FW._tgNote((r.status === 403 ? "只有管理员能批量批准：" : "批量批准失败：") + detail, true);
+          return;
+        }
+        const reread = await FW.loadTypeGovernanceSection(true);
+        if (reread) {
+          FW._tgNote("已批量批准 " + Number((j && j.approved) || 0) +
+            " 个高置信提议。", false);
+        }
+      } catch (e) {
+        FW._tgNote("批量批准失败：" + ((e && e.message) || e), true);
+      } finally {
+        FW.tgState.busy = false;
+      }
+      return;
+    }
+    if (act === "rebuild") {
+      FW.tgState.busy = true;
+      FW._tgNote("正在重建类型组（有 hint 的按 hint，没 hint 的做 embedding）…", false);
+      try {
+        const r = await fetch("/api/v1/investigation/type-governance/rebuild", {
+          method: "POST", credentials: "same-origin",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ datasource_id: ds }),
+        });
+        let j = null;
+        try { j = await r.json(); } catch (e) { /* 非 JSON */ }
+        if (!r.ok) {
+          const detail = (j && (j.detail || j.error)) || ("HTTP " + r.status);
+          FW._tgNote((r.status === 403 ? "只有管理员能重建：" : "重建失败：") + detail, true);
+          return;
+        }
+        const reread = await FW.loadTypeGovernanceSection(true);
+        if (reread) {
+          const s = (j && j.snapshot) || {};
+          FW._tgNote("类型组已重建：" + String(s.mode || "exact") + " · " +
+            Number(Number(s.mapped_codes) || 0) + " 个码。" +
+            (s.degraded ? " 降级：" + String(s.degraded) : ""), false);
+        }
+      } catch (e) {
+        FW._tgNote("重建失败：" + ((e && e.message) || e), true);
+      } finally {
+        FW.tgState.busy = false;
+      }
+      return;
+    }
+    if (act === "scan" || act === "propose") {
+      FW.tgState.busy = true;
+      FW._tgNote(act === "scan" ? "正在扫描客户案由码…" : "模型提议中（会批量读已扫描的码）…", false);
+      try {
+        const r = await fetch("/api/v1/investigation/type-governance/" + act, {
+          method: "POST", credentials: "same-origin",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify(act === "scan"
+            ? { datasource_id: ds, samples: 3 }
+            : { datasource_id: ds, limit: 20 }),
+        });
+        let j = null;
+        try { j = await r.json(); } catch (e) { /* 非 JSON */ }
+        if (!r.ok) {
+          const detail = (j && (j.detail || j.error)) || ("HTTP " + r.status);
+          FW._tgNote((r.status === 403 ? "只有管理员能执行：" : "操作失败：") + detail, true);
+          return;
+        }
+        const reread = await FW.loadTypeGovernanceSection(true);
+        if (reread) {
+          FW._tgNote(act === "scan"
+            ? "扫描完成：" + Number((j && j.codes) || 0) + " 个码，" +
+              Number((j && j.total_cases) || 0) + " 起案件。"
+            : "模型已提议 " + Number((j && j.proposed) || 0) +
+              " 个码；仍然只是待审，⛔ 没有自动批准。", false);
+        }
+      } catch (e) {
+        FW._tgNote("操作失败：" + ((e && e.message) || e), true);
+      } finally {
+        FW.tgState.busy = false;
+      }
+      return;
+    }
+    if (act !== "approve" && act !== "ignore" && act !== "unknown") return;
+    const item = el.closest(".tg-item");
+    if (!item) return;
+    const val = sel => {
+      const n = item.querySelector(sel);
+      return n ? String(n.value || "").trim() : "";
+    };
+    const label = val('[data-tgf="label"]');
+    const hint = val('[data-tgf="hint"]');
+    const status = act === "approve" ? "approved"
+      : act === "ignore" ? "ignored" : "unknown";
+    if (status === "approved" && !label) {
+      FW._tgNote("批准前必须填规范类型名。", true);
+      return;
+    }
+    FW.tgState.busy = true;
+    FW._tgNote("正在保存审批…", false);
+    try {
+      const r = await fetch("/api/v1/investigation/type-governance/approve", {
+        method: "PUT", credentials: "same-origin",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          datasource_id: ds, raw_code: item.dataset.raw || "",
+          canonical_label: label, group_hint: hint, status: status,
+        }),
+      });
+      let j = null;
+      try { j = await r.json(); } catch (e) { /* 非 JSON */ }
+      if (!r.ok) {
+        const detail = (j && (j.detail || j.error)) || ("HTTP " + r.status);
+        FW._tgNote((r.status === 403 ? "只有管理员能审批：" : "保存失败：") + detail, true);
+        return;
+      }
+      const reread = await FW.loadTypeGovernanceSection(true);
+      if (reread) {
+        FW._tgNote(status === "approved" ? "已批准，进入语义类型组候选。"
+          : status === "ignored" ? "已忽略：这个码不参与语义合并。"
+          : "已标未知：这个码按精确匹配，不参与语义合并。", false);
+      }
+    } catch (e) {
+      FW._tgNote("保存失败：" + ((e && e.message) || e), true);
+    } finally {
+      FW.tgState.busy = false;
+    }
+  },
+
+  /* ---- 串并硬门（时间窗 / 空间模式）--------------------------------
+     🔴 `0` = 不限时间，⛔ 用 `|| 180` 把它吞回默认；空间 `off` 必须真的跳过。
+     🔴 写面管理员；读面 analyst。 */
+  gateState: { gate: null, defaults: null, loaded: false },
+
+  _gateNote(text, err) {
+    const note = document.getElementById("gateMsg");
+    if (!note) return;
+    note.textContent = text || "";
+    note.className = "palette-note" + (err ? " err" : "");
+  },
+
+  async loadGateSection() {
+    const days = document.getElementById("gateDays");
+    if (!days) return false;
+    FW._gateNote("正在读取串并硬门…", false);
+    try {
+      const r = await fetch("/api/v1/investigation/gate", {
+        credentials: "same-origin", headers: { Accept: "application/json" },
+      });
+      if (!r.ok) {
+        FW._gateNote((r.status === 403 || r.status === 404)
+          ? "本空间没有开通研判模块（或当前角色看不到硬门）—— 这不等于「没有配置」。"
+          : "读取硬门失败：HTTP " + r.status, true);
+        return false;
+      }
+      const j = await r.json();
+      FW.gateState.gate = (j && j.gate) || null;
+      FW.gateState.defaults = (j && j.defaults) || null;
+      FW.gateState.loaded = true;
+      FW._gateNote("", false);
+      FW.paintGate();
+      return true;
+    } catch (e) {
+      FW._gateNote("读取硬门失败：" + ((e && e.message) || e), true);
+      return false;
+    }
+  },
+
+  paintGate() {
+    const g = FW.gateState.gate;
+    if (!g) return;
+    const days = document.getElementById("gateDays");
+    // 🔴 0 是合法的「不限」；⛔ 判成空值写回 180。
+    if (days) days.value = String(Number(g.max_days) || 0);
+    const mode = document.getElementById("gateMode");
+    if (mode) mode.value = String(g.space_mode || "radius");
+    const km = document.getElementById("gateKm");
+    if (km) km.value = String(Number(g.space_km) || 3);
+  },
+
+  async _gateAction(act) {
+    if (act !== "save") return;
+    const val = id => {
+      const n = document.getElementById(id);
+      return n ? String(n.value || "").trim() : "";
+    };
+    const days = Number(val("gateDays") || 0);
+    const mode = val("gateMode") || "radius";
+    const km = Number(val("gateKm") || 0);
+    if (!Number.isInteger(days) || days < 0 || days > 3650) {
+      FW._gateNote("时间窗要填 0~3650 的整数（0 = 不限）。", true);
+      return;
+    }
+    if (["radius", "district", "off"].indexOf(mode) < 0) {
+      FW._gateNote("空间模式只能是半径 / 区县 / off。", true);
+      return;
+    }
+    if (!(km >= 0.1 && km <= 50)) {
+      FW._gateNote("半径要填 0.1~50 km。", true);
+      return;
+    }
+    FW._gateNote("正在保存硬门…", false);
+    try {
+      const r = await fetch("/api/v1/investigation/gate", {
+        method: "PUT", credentials: "same-origin",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ max_days: days, space_mode: mode, space_km: km }),
+      });
+      let j = null;
+      try { j = await r.json(); } catch (e) { /* 非 JSON */ }
+      if (!r.ok) {
+        const detail = (j && (j.detail || j.error)) || ("HTTP " + r.status);
+        FW._gateNote((r.status === 403 ? "只有管理员能改硬门：" : "保存失败：") + detail, true);
+        return;
+      }
+      await FW.loadGateSection();
+      FW._gateNote("已保存：下次研判生效（不改历史快照）。", false);
+    } catch (e) {
+      FW._gateNote("保存失败：" + ((e && e.message) || e), true);
+    }
+  },
+
+  /* ---- 侧栏折叠（2026-11-30）-----------------------------------------
+     🔴 状态只影响导航宽度，⛔ 不动页面内容；收起重载也只存 localStorage。
+     🔴 折叠后账号行/返回工作台仍可点：只隐藏文字，不隐藏节点。 */
+  sidebarCollapsed: false,
+
+  _setSidebarCollapsed(collapsed, persist) {
+    FW.sidebarCollapsed = !!collapsed;
+    const host = document.querySelector(".sidebar");
+    if (!host) return;
+    host.classList.toggle("collapsed", FW.sidebarCollapsed);
+    const btn = document.getElementById("sideToggle");
+    if (btn) {
+      btn.textContent = FW.sidebarCollapsed ? "›" : "‹";
+      btn.title = FW.sidebarCollapsed ? "展开侧栏" : "收起侧栏";
+      btn.setAttribute("aria-label", btn.title);
+      btn.setAttribute("aria-expanded", String(!FW.sidebarCollapsed));
+    }
+    if (persist) {
+      try {
+        localStorage.setItem("investigation-sidebar-collapsed",
+          FW.sidebarCollapsed ? "1" : "0");
+      } catch (e) { /* 隐私模式：本次仍生效 */ }
+    }
+  },
+
+  mountSidebarToggle() {
+    const host = document.querySelector(".sidebar");
+    if (!host || document.getElementById("sideToggle")) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "sideToggle";
+    btn.className = "side-toggle";
+    btn.setAttribute("aria-controls", "nav");
+    btn.setAttribute("aria-expanded", "true");
+    btn.title = "收起侧栏";
+    btn.setAttribute("aria-label", "收起侧栏");
+    btn.textContent = "‹";
+    host.insertBefore(btn, host.firstChild);
+    let collapsed = false;
+    try { collapsed = localStorage.getItem("investigation-sidebar-collapsed") === "1"; }
+    catch (e) { /* 隐私模式 */ }
+    FW._setSidebarCollapsed(collapsed, false);
+    btn.addEventListener("click", function () {
+      FW._setSidebarCollapsed(!FW.sidebarCollapsed, true);
+    });
+  },
+
   /* ---- 页面装载 ---- */
   container: null,
 
@@ -756,10 +1425,13 @@ const FW = {
     FW.container = document.getElementById("pageContainer");
     // 品牌
     document.getElementById("brand").innerHTML = PACK.brand;
+    // 侧栏折叠（2026-11-30）：按钮挂在侧栏左上；状态存 localStorage。
+    FW.mountSidebarToggle();
     // 导航
     const nav = document.getElementById("nav");
     nav.innerHTML = PACK.nav.map(n =>
-      `<a href="#" class="nav-item" data-page="${n.id}"><span class="nav-ico">${n.icon}</span><span>${n.label}</span></a>`
+      `<a href="#" class="nav-item" data-page="${n.id}" title="${escHtml(n.label)}">` +
+      `<span class="nav-ico">${n.icon}</span><span class="nav-label">${n.label}</span></a>`
     ).join("");
     nav.querySelectorAll(".nav-item").forEach(el => {
       el.addEventListener("click", e => {

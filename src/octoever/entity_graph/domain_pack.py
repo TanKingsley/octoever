@@ -40,6 +40,7 @@ __all__ = [
     "MergeRule",
     "MergeSource",
     "NodeType",
+    "ScenarioSpec",
     "SimilaritySpec",
     "get_pack",
     "merge_pack",
@@ -133,6 +134,22 @@ class EdgeKind:
 
 
 @dataclass(frozen=True)
+class ScenarioSpec:
+    """子类型/场景策略：只覆盖**权重**，不新增打分函数（结构差异仍进函数库）。
+
+    匹配顺序：`scene_types` 优先，其次 `case_types`；都不命中 ⇒ 默认包权重。
+    `action_weight` 是当前唯一场景旋钮（v6）；`weights` 留给以后整组覆盖。
+    """
+
+    id: str
+    label: str
+    scene_types: tuple[int, ...] = ()
+    case_types: tuple[int, ...] = ()
+    action_weight: float | None = None
+    weights: dict[str, float] | None = None
+
+
+@dataclass(frozen=True)
 class SimilaritySpec:
     """串并案**传统基线**的维度权重与聚类阈值（S2）。
 
@@ -154,10 +171,20 @@ class SimilaritySpec:
     #: 边置信度 = α·传统相似度 + (1-α)·LLM 判定；S2 没有 LLM，暂不消费。
     alpha: float = 0.6
     #: 相似度阈值：低于它的边不进入候选图。
-    #: ⚠️ 0.70 是**在合成演示集（S1 58 起 + S1b 10 起）上扫出来的**，不是真实数据标定。
-    #: 0.55 会把硬负样本并进正样本组（demo 上 8 个混合簇），0.70 只剩纯组簇；
-    #: 真实辖区必须用历史已确认串并案重扫（误并比漏并贵）。
+    #: ⚠️ 0.70 是**在合成演示集（S1 58 起 + S1b 10 起）的 bigram 上扫出来的**，
+    #: 不是真实数据标定。真实辖区必须用历史已确认串并案重扫（误并比漏并贵）。
+    #: 🔴 保留给旧调用方/离线脚本；线上按文本模式走 `eps_for()`。
     eps: float = 0.70
+    #: 🆕 v4：按文本模式标定的阈值。embedding 与 bigram 的分数分布不同，
+    #: ⛔ 一个值通吃 —— 实测 58 起 v3 七维：
+    #:   embedding 正样本最低 .852、硬负例最高 .7545 ⇒ .80 两侧各留 ~.05；
+    #:   .76 是最小可分开值，.85 只剩 .002 余量（分布一漂就漏正样本）。
+    eps_bigram: float = 0.70
+    eps_embedding: float = 0.80
+
+    def eps_for(self, text_mode: str) -> float:
+        """按实际文本模式取阈值；未知模式按 bigram（保守、不漏正样本）。"""
+        return self.eps_embedding if str(text_mode) == "embedding" else self.eps_bigram
     #: DBSCAN 最小点数（**含自身**）：2 = 有一条边即可成核。
     min_pts: int = 2
     #: 时间硬门（天）：超过它不比较。演化边上限是 180 天，这里同口径。
@@ -165,6 +192,10 @@ class SimilaritySpec:
     #: 空间硬门（km）：**仅当两侧都有经纬度时生效**；否则降级回「同区县」。
     #: 演示库坐标是按区县/街道确定性合成的，默认 3km ≈ 同辖区。
     max_space_km: float = 3.0
+    #: 空间硬门模式：`radius`（默认，有坐标按公里、缺坐标回落同区县）/
+    #: `district`（只按区县，忽略坐标）/ `off`（不做空间门）。
+    #: 运行时由空间级配置覆盖（`investigation_gate`）；包默认逐字节不变。
+    space_mode: str = "radius"
     #: 每起案件最多保留多少条候选边；⛔ None = 不裁，1k 演示库会变成稠密图。
     max_pairs_per_case: int | None = 5
     # ---- S5 取数来源（只声明形状，⛔ 不是可查范围）----
@@ -195,6 +226,41 @@ class SimilaritySpec:
     case_role_columns: dict[str, str] = field(default_factory=lambda: {
         "case_id": "case_id", "role": "suspect_role",
     })
+    #: 🆕 v6 子类型/场景策略包（按 `scene_type` / `case_type` 选 action 权重）。
+    #: 空 = 所有案件用同一套 `weights`（v5 行为）。
+    scenarios: tuple[ScenarioSpec, ...] = ()
+
+    def scenario_for(self, case: dict) -> ScenarioSpec | None:
+        """按 scene_type 优先、case_type 次之匹配；都不中 ⇒ None（默认权重）。"""
+        scene = case.get("scene_type")
+        ctype = case.get("case_type")
+        for scenario in self.scenarios:
+            if scene is not None and int(scene) in scenario.scene_types:
+                return scenario
+            if ctype is not None and int(ctype) in scenario.case_types:
+                return scenario
+        return None
+
+    def scenario_key(self, case: dict) -> str:
+        scenario = self.scenario_for(case)
+        return scenario.id if scenario else "default"
+
+    def weights_for(self, case: dict) -> dict[str, float]:
+        """当前案件的权重；场景只覆盖 `action_weight`，其余维等比缩放。"""
+        scenario = self.scenario_for(case)
+        if scenario is not None and scenario.weights:
+            return dict(scenario.weights)
+        base = dict(self.weights)
+        if (scenario is not None and scenario.action_weight is not None
+                and "action" in base):
+            weight = max(0.0, min(1.0, float(scenario.action_weight)))
+            others = {k: v for k, v in base.items() if k != "action"}
+            total = sum(others.values())
+            if total > 0:
+                rest = 1.0 - weight
+                base = {k: v / total * rest for k, v in others.items()}
+                base["action"] = weight
+        return base
 
 
 # ---------------------------------------------------------------- 领域包
@@ -358,14 +424,26 @@ DEFAULT_PACK = DomainPack(
         #    ⇒ 旧维之间的**相对**口径不动，分数变化只归因于新增的两个子维。
         # 🔴 画像两维合计 0.20 ⇒ 其它维全 0 时画像满分也只有 0.20 < eps(0.70)：
         #    「专挑老人」是线索不是并案理由（设计稿 §B1b 硬护栏）。
-        # 🔴 加维/改权重必须升 `version`：台账靠它区分「簇变了」与「口径变了」。
-        version="v3",
+        # 🔴 加维/改权重/改 eps 必须升 `version`：台账靠它区分「簇变了」与「口径变了」。
+        # v4：eps 按文本模式标定（bigram .70 / embedding .80）。
+        # v5：加 `action` 动作指纹维。
+        # v6：action 默认 .18（通用集 1.0），`copycat` 子类型（scene_type=9）
+        #     覆盖为 .20（硬集 1.0）——单一全局权重在两组不可兼得。
+        version="v6",
+        eps=0.70,
+        eps_bigram=0.70,
+        eps_embedding=0.80,
         dimensions=("time", "space", "method", "text", "amount",
-                    "target", "actor"),
+                    "target", "actor", "action"),
         weights={
-            "time": 0.18, "space": 0.108, "method": 0.18, "text": 0.252,
-            "amount": 0.08, "target": 0.12, "actor": 0.08,
+            "time": 0.1476, "space": 0.08856, "method": 0.1476,
+            "text": 0.20664, "amount": 0.0656, "target": 0.0984,
+            "actor": 0.0656, "action": 0.18,
         },
+        scenarios=(
+            ScenarioSpec(id="copycat", label="同家族 copycat",
+                         scene_types=(9,), action_weight=0.20),
+        ),
         case_table="case_info",
         case_columns={
             "case_id": "case_id", "case_type": "case_type",
@@ -373,6 +451,8 @@ DEFAULT_PACK = DomainPack(
             "amount": "total_loss_money", "text": "case_summary",
             # 🆕 v3 画像侧的两列（`case_info` 自有列，缺列 ⇒ 该特征不可用）
             "victim_count": "victim_count", "suspect_count": "suspect_count",
+            # 🆕 v6 子类型/场景键（缺列 ⇒ None，回落默认权重）
+            "scene_type": "scene_type",
         },
         case_text_sql="""COALESCE(
             (SELECT r.report_content FROM case_report r

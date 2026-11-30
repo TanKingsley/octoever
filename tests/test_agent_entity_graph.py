@@ -172,6 +172,14 @@ def test_并行步夹到硬上限(monkeypatch):
     assert session.limits()[2] == PARALLEL_HARD_CAP
 
 
+def test_并行步默认五(monkeypatch):
+    """2026-11-30 用户拍板：默认 5（不是 0，也不是 3）。"""
+    from octoever.config import settings
+
+    monkeypatch.setattr(settings, "entity_graph_max_parallel_steps", 5, raising=False)
+    assert session.limits()[2] == 5
+
+
 def test_取表结构失败必须降级而不是当成空库():
     """🔴 空快照 = 「所有表都不存在」⇒ 每一步查询都会被判表不存在，研判全废。
 

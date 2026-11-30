@@ -144,6 +144,21 @@ def test_trim_keeps_member_briefs_separate_from_members():
     assert c["member_briefs_omitted"] == 0
 
 
+def test_trim_keeps_action_status_and_reason():
+    """v5 动作指纹三态必须原样进台账；缺键 ⇒ None，⛔ 补 0/ok。"""
+    trimmed = trim_similarity_payload({
+        "evaluated": True, "case_count": 20, "params": {"eps": 0.8},
+        "action": {"status": "skipped_budget", "used": 0, "extracted": 0,
+                   "failed": 0, "cache_hits": 0, "llm_calls": 0,
+                   "reason": "案件 558 起 > 动作抽取预算 500"},
+        "clusters": [],
+    })
+    assert trimmed["action"]["status"] == "skipped_budget"
+    assert "558" in trimmed["action"]["reason"]
+    assert trimmed["action"]["used"] == 0
+    assert trim_similarity_payload({"evaluated": True})["action"] is None
+
+
 def test_trim_caps_member_briefs_and_reports_the_rest():
     """明细有上限，但**不许静默截断** —— 截了几条要说出来。"""
     members = [{"case_id": i, "edge_to_center": 0.9} for i in range(65)]

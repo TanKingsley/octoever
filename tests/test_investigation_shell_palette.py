@@ -22,7 +22,7 @@ CSS = SHELL / "framework/framework.css"
 HTML = SHELL / "index.html"
 FWJS = SHELL / "framework/framework.js"
 
-PALETTES = ["archive", "command", "gov"]
+PALETTES = ["archive", "command", "gov", "plain"]
 #: 结构量（不随配色/明暗变），只在 `:root` 里出现
 STRUCT = {"--radius", "--font"}
 
@@ -169,20 +169,48 @@ def test_switcher_is_mounted_into_the_sidebar_bottom():
 
 
 def test_sidebar_identity_is_left_right():
-    """账号行 = **头像在左、名字/角色在右**（2026-11-29 用户：「角色信息还是要左右布局，
-    目前不好看」）。⛔ 退回竖排居中 —— 侧栏底部只有 216px 宽，竖排把名字挤到中间、
-    还多占一行高，把「返回工作台」顶下去。"""
+    """账号行 = **头像在左、名字/角色在右，整体左对齐**（2026-11-30 用户：
+    「个人信息与头像左对齐吧」）。⛔ 退回竖排 / 整体居中。"""
     css = _strip_comments(CSS.read_text(encoding="utf-8"))
     i = css.index(".user{display:flex")
     block = css[i:css.index("}", i)]
     assert "flex-direction:row" in block, "账号行又变回竖排（头像在上、字居中）"
-    assert "justify-content:center" in block, "账号组没有在侧栏里水平居中（左边贴条、右边空一截）"
+    assert "justify-content:flex-start" in block, (
+        "账号组没有左对齐（头像/个人信息被居中）")
     assert "align-items:center" in block, "头像与右侧文字没有垂直对齐"
     j = css.index(".user > div:last-child{")
     body = css[j:css.index("}", j)]
     assert "align-items:flex-start" in body, "名字/角色还是居中对齐（左起排才像一条账号信息）"
     assert ".user strong{" in css and "text-overflow:ellipsis" in css[css.index(".user strong{"):][:200], (
         "长名字没有省略号（216px 侧栏里会撑破行）")
+
+
+def test_sidebar_identity_name_top_role_department_below():
+    """账号行：头像左、姓名右上、`角色 · 部门` 右下（2026-11-30 用户要求）。"""
+    packs = SHELL / "packs"
+    for path in (packs / "police/live.js", packs / "finance/live.js",
+                 packs / "port/live.js"):
+        src = path.read_text(encoding="utf-8")
+        assert '<div class="user-meta"><strong>' in src, (
+            f"{path}：账号行没有「姓名右上」的 user-meta 结构")
+        assert 'const sub = roleText + (dept ? " · " + dept : "");' in src, (
+            f"{path}：个人信息没有只拼「角色 · 部门」")
+        assert "tenant_name" not in src.split("function loadIdentity", 1)[1].split(
+            "}).catch", 1)[0], (
+            f"{path}：个人信息里还拼了空间名")
+        assert "esc(sub)" in src, f"{path}：角色/部门没有转义"
+        assert "<img src=\"' + esc(avatar) + '\" alt=\"\">" in src, (
+            f"{path}：有自定义头像也没有渲染 <img>（永远只画首字）")
+        assert '"avatar": (user.avatar or "")' in Path(
+            "src/octoever/utils/permissions.py").read_text(encoding="utf-8"), (
+            "/auth/me 没有下发 avatar ⇒ 研判壳拿不到用户中心上传的头像")
+        assert 'class="avatar"' in src and src.index('class="avatar"') < src.index('class="user-meta"'), (
+            f"{path}：头像不在信息块左边")
+    css = _strip_comments(CSS.read_text(encoding="utf-8"))
+    block = css[css.index(".user .user-meta{"):]
+    block = block[:block.index("}", 0)]
+    assert "flex-direction:column" in block and "align-items:flex-start" in block, (
+        "user-meta 不是纵向左对齐（姓名与角色会并排/居中）")
 
 
 def test_settings_dialog_is_a_centered_modal():
@@ -223,8 +251,9 @@ def test_account_popover_is_a_settings_dialog_with_two_sections():
     assert 'aria-modal="true"' in markup, "模态缺 aria-modal"
     assert 'role="listbox"' not in markup, "容器还挂着 listbox —— 里面的表单会被读成一串列表项"
     assert 'role="option"' not in markup, "配色选项还是 option（这张面板现在不止是单选菜单）"
-    assert 'setAttribute("aria-selected"' not in fw, (
-        "选项状态还写 aria-selected（改成 aria-pressed —— 它是可切换按钮）")
+    # 🆕 分区 tab 用 aria-selected；**配色选项**仍必须是 aria-pressed。
+    assert 't.setAttribute("aria-selected", String(on));' in fw
+    assert "const opt = e.target.closest" in fw
     assert 'aria-pressed="false"' in fw, "配色选项没有 aria-pressed 初始态"
     assert "显示（配色）" in markup and "定时研判" in markup, "面板缺两个分组标题"
 
@@ -237,6 +266,39 @@ def test_settings_dialog_scrolls_instead_of_clipping():
     block = css[i:css.index("}", i)]
     assert "overflow:auto" in block, "加高后的窗口没有自己的滚动条（超出视口的部分点不到）"
     assert "max-height" in block, "窗口没有限高（计划多时会把整块顶穿视口）"
+
+
+def test_settings_dialog_is_tabbed_and_only_one_pane_visible():
+    """2026-11-30：账号弹窗从「五段竖排」改成 tab 分区。
+
+    🔴 `[hidden]` 必须配 `.set-pane[hidden]{display:none}` —— 只写 `display:block`
+       会把 hidden 盖掉，五个分区同时摊开（用户反馈的「很不清晰」就是这个形态）。
+    """
+    fw = FWJS.read_text(encoding="utf-8")
+    markup = fw[fw.index("wrap.innerHTML ="):fw.index("host.appendChild(wrap)")]
+    for tab in ("appearance", "plans", "mine", "type", "gate"):
+        assert 'data-settab="' + tab + '"' in markup, f"缺 tab {tab}"
+        assert 'data-setpane="' + tab + '"' in markup, f"缺 pane {tab}"
+    assert markup.count('role="tab"') == 5
+    assert markup.count('role="tabpanel"') == 5
+    assert markup.count("data-setpane=") == 5
+    # 🆕 顺序 = 影响链路：先治理类型，再定硬门，再自动任务，外观最后。
+    tabs_region = markup[markup.index('role="tablist"'):markup.index('id="setPanes"')]
+    assert re.findall(r'data-settab="([\w-]+)"', tabs_region) == [
+        "type", "gate", "plans", "mine", "appearance"]
+    # 默认只有第一个（类型治理）可见；其余四页初始 hidden。
+    assert 'id="setPaneType"' in markup and "hidden" not in markup.split(
+        'id="setPaneType"', 1)[1].split(">", 1)[0]
+    for pane in ("Appearance", "Plans", "Mine", "Gate"):
+        assert 'id="setPane' + pane + '"' in markup
+        assert "hidden" in markup.split('id="setPane' + pane + '"', 1)[1].split(">", 1)[0]
+    assert "FW._setSettingsTab(" in fw
+    assert "p.hidden = p.dataset.setpane !== valid;" in fw
+    assert "localStorage.setItem(\"investigation-settings-tab\"" in fw
+    assert "FW._restoreSettingsTab();" in fw
+    css = _strip_comments(CSS.read_text(encoding="utf-8"))
+    assert ".set-pane[hidden]{display:none;}" in css, (
+        "pane 的 display 会盖掉 hidden ⇒ 五个分区同时摊开")
 
 
 def test_plan_section_reads_on_open_not_at_boot():
@@ -322,11 +384,13 @@ def test_switcher_shows_origin_and_only_follow_action():
     assert "把当前配色设为空间默认" not in fw, "壳里又出现了管理员写面（应归「空间管理」）"
     assert "paletteSetSpace" not in fw and "saveSpacePalette" not in fw, (
         "管理员写面的代码还留着 —— 没有入口的写路径是下一次「顺手接回来」的入口")
-    # 2026-11-29：壳里多了一处合法的 PUT（全库挖掘设置）。判据从「一处都没有」
-    # 收紧成「**只有**这一处」—— 空间默认的写面若被接回来，这里立刻变 2。
-    assert fw.count('method: "PUT"') == 1, "壳里出现了第二处写接口（空间默认写面？）"
-    assert 'method: "PUT"' in fw.split("async _mineSave()", 1)[1], (
-        "唯一那处 PUT 不是挖掘设置 —— 判据指错了对象")
+    # 2026-11-30：壳里有且只有三处合法写面 —— 全库挖掘 / 类型审批 / 串并硬门。
+    # 空间默认的写面若被接回来，计数会变 4；这里立刻红。
+    assert fw.count('method: "PUT"') == 3, "壳里出现了第四处写接口（空间默认写面？）"
+    for endpoint in ("/similarity/mine", "/type-governance/approve", "/gate"):
+        assert f'fetch("/api/v1/investigation{endpoint}", {{' in fw, (
+            f"缺少合法写面 {endpoint} 或路径变了")
+    assert 'fetch("/api/v1/investigation/ui", { method: "PUT" })' not in fw
     assert "可在「空间管理」里改" in fw, "管理员看不出「去哪儿改空间默认」"
 
 
@@ -445,8 +509,8 @@ MUTATIONS = [
 
     ("PS4 后端白名单与壳漂移（空间默认永不生效、保存却 200）",
      "src/octoever/utils/investigation_config.py",
-     'PALETTES: tuple[str, ...] = ("archive", "command", "gov")',
-     'PALETTES: tuple[str, ...] = ("archive", "command", "gov", "neon")',
+     'PALETTES: tuple[str, ...] = ("archive", "command", "gov", "plain")',
+     'PALETTES: tuple[str, ...] = ("archive", "command", "gov", "plain", "neon")',
      "tests/test_investigation_shell_palette.py::test_palette_ids_match_backend_whitelist"),
 
     # ── 账号设置面板（显示 + 定时研判，2026-11-29）──────────────
@@ -488,8 +552,8 @@ MUTATIONS = [
 
     ("PD5 加高后的面板不滚动（超出侧栏上沿的部分点不到）",
      "src/octoever/static/investigation-dist/framework/framework.css",
-     "max-height:min(82vh,660px);overflow:auto;",
-     "max-height:min(82vh,660px);overflow:hidden;",
+     "width:min(1180px,100%);max-height:min(92vh,960px);overflow:auto;",
+     "width:min(1180px,100%);max-height:min(92vh,960px);overflow:hidden;",
      ("tests/test_investigation_shell_palette.py::"
       "test_settings_dialog_scrolls_instead_of_clipping")),
 
@@ -510,16 +574,16 @@ MUTATIONS = [
      ("tests/test_investigation_shell_palette.py::"
       "test_switcher_shows_origin_and_only_follow_action")),
 
-    ("PS11 账号组从左边起排（216px 里右边空一截，看着偏）",
+    ("PS11 账号组又居中（头像/个人信息被推到中间）",
      "src/octoever/static/investigation-dist/framework/framework.css",
+     "flex-direction:row;justify-content:flex-start;gap:9px;",
      "flex-direction:row;justify-content:center;gap:9px;",
-     "flex-direction:row;gap:9px;",
      ("tests/test_investigation_shell_palette.py::"
       "test_sidebar_identity_is_left_right")),
 
-    ("PS10 账号行退回竖排居中（名字被挤到中间、页脚多占高）",
+    ("PS10 账号行退回竖排（头像在上、名字在下）",
      "src/octoever/static/investigation-dist/framework/framework.css",
-     "flex-direction:row;justify-content:center;gap:9px;align-items:center;",
+     "flex-direction:row;justify-content:flex-start;gap:9px;align-items:center;",
      "flex-direction:column;gap:7px;align-items:center;",
      ("tests/test_investigation_shell_palette.py::"
       "test_sidebar_identity_is_left_right")),

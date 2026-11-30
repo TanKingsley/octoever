@@ -208,9 +208,14 @@ def trim_similarity_payload(sim: dict) -> dict:
             "id": str(c.get("id") or ""),
             "label": str(c.get("label") or ""),
             "type": str(c.get("type") or ""),
+            # 🆕 v6：子类型场景 id（default / copycat / …），供台账与界面区分权重
+            "scenario": str(c.get("scenario") or ""),
             "size": int(_num(c.get("size"))),
             # 研判摘要的叙述要用：案件类型码 / 簇内边强度区间（最弱一环）
             "case_type": int(_num(c.get("case_type"))),
+            # 🆕 B1：类型组与簇内类型码清单（混合簇必须如实写，⛔ 只留多数码）
+            "case_type_group": str(c.get("case_type_group") or "")[:64],
+            "case_types": [int(_num(x)) for x in (c.get("case_types") or [])][:20],
             "confidence": _num(c.get("confidence")),
             "min_edge": _num(c.get("min_edge")),
             "max_edge": _num(c.get("max_edge")),
@@ -241,12 +246,44 @@ def trim_similarity_payload(sim: dict) -> dict:
         })
     params = sim.get("params")
     degraded = sim.get("degraded")
+    action = sim.get("action")
+    tg = sim.get("type_groups")
+    type_groups = None
+    if isinstance(tg, dict):
+        type_groups = {
+            "mode": str(tg.get("mode") or ""),
+            "governance_version": str(tg.get("governance_version") or "")[:64],
+            "high": _num(tg.get("high")) if tg.get("high") is not None else None,
+            "low": _num(tg.get("low")) if tg.get("low") is not None else None,
+            "degraded": str(tg.get("degraded") or "")[:200],
+            "used_cases": int(_num(tg.get("used_cases"))),
+            "groups": [{
+                "id": str(g.get("id") or ""),
+                "label": str(g.get("label") or "")[:64],
+                "method": str(g.get("method") or "")[:16],
+                "members": [str(x) for x in (g.get("members") or [])][:64],
+            } for g in (tg.get("groups") or []) if isinstance(g, dict)][:200],
+        }
     return {
         "clusters": clusters,
         "params": params if isinstance(params, dict) else {},
         "case_count": int(_num(sim.get("case_count"))),
         "text_mode": str(sim.get("text_mode") or ""),
         "degraded": degraded if isinstance(degraded, dict) else None,
+        # 🆕 v5：动作指纹三态（off/skipped_budget/failed/ok）—— 串并屏要如实显示
+        # 「这次动作维为什么没参与」，⛔ 静默当 0 分。
+        "action": ({
+            "status": str(action.get("status") or ""),
+            "used": int(_num(action.get("used"))),
+            "extracted": int(_num(action.get("extracted"))),
+            "failed": int(_num(action.get("failed"))),
+            "cache_hits": int(_num(action.get("cache_hits"))),
+            "llm_calls": int(_num(action.get("llm_calls"))),
+            "reason": str(action.get("reason") or ""),
+        } if isinstance(action, dict) else None),
+        # 🆕 B1：类型组三态（None = 本次没启用/没有快照）。⛔ 不要把「没快照」
+        #    写成 `mode=exact`：那会让台账看起来「跑过精确模式」。
+        "type_groups": type_groups,
     }
 
 

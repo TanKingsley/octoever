@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Integer, JSON, String, Text
+from sqlalchemy import (Boolean, DateTime, Index, Integer, JSON, String, Text)
 from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -31,6 +31,29 @@ class User(Base):
     locked_until: Mapped[datetime | None] = mapped_column(DateTime, default=None)
     external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)      # SSO：IdP 的 sub（open_id）
     identity_provider: Mapped[str | None] = mapped_column(String(32), nullable=True) # SSO：身份源（"oidc"）
+
+
+class UserSpaceMembership(Base):
+    """用户 × 空间成员关系（2026-11-30）：**角色与部门按空间**。
+
+    🔴 这是权限角色的**权威来源**（平台级 `super_admin` 除外）：
+    同一用户可在 A 空间是 analyst、B 空间是 editor；JWT 里的 `role` 是
+    **当前活动空间**的角色，`switch-tenant` 必须重新按本表签发。
+    🔴 `User.role / User.tenant_ids` 只保留为兼容/回填来源，新代码⛔再拿它判空间权限。
+    """
+    __tablename__ = "user_space_memberships"
+    __table_args__ = (
+        Index("ix_usm_tenant", "tenant_id"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    username: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    #: admin / analyst / editor / viewer；super_admin 是平台级，不写成员表。
+    role: Mapped[str] = mapped_column(String(32), default="viewer")
+    department: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
 class Tenant(Base):

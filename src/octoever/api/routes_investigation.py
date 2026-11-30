@@ -19,10 +19,11 @@ agent 时研判没有任何数据可读、也没有运行时可跑。
 
 ## 成本口径（缝 3）
 
-本文件今天不发模型调用。将来若在这里直接调模型，必须显式给
+本文件唯一的模型调用是 B0 类型治理提议（`/type-governance/propose`），必须显式给
 `cost_label="investigation"`（`_build_llm` / `wrap_llm` 的 `label`），
 ⛔ 复用 `"agent"` 或留空 —— 留空会**静默落进 `nl2sql`**（`CostTrackingLLM`
 的默认 record_type），单卖时就算不出这个产品花了多少钱。
+其余端点今天不发模型调用。
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ import logging
 import math
 from datetime import datetime, time, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from ..utils.module_gate import require_module
@@ -808,3 +809,362 @@ async def set_investigation_ui(req: UiPaletteRequest, request: Request):
           f"空间={tenant_id} 默认配色={stored}（只影响没自己选过的人）",
           request.client.host if request.client else "")
     return {"palette": stored, "source": "space"}
+
+
+# ── B0 案件类型治理 ──────────────────────────────────────────────────────
+# 客户 raw `case_type` → 规范类型名 + 大类组名。**重活在人**：扫描只是把库里
+# 真实的码抬上来，模型提议永远停在 `pending`，只有管理员 PUT 才 `approved`。
+# 🔴 只有 approved 参与语义类型组/覆盖率；`pending` 不是「已经治理好」。
+# 🔴 样例只存案件 id；提议时现取现掩码，⛔ 落正文/PII（与 S4 同一把掩码）。
+
+
+class TypeGovernanceScanRequest(BaseModel):
+    datasource_id: str = Field("", max_length=64)
+    samples: int = Field(3, ge=1, le=3)
+
+
+class TypeGovernanceProposeRequest(BaseModel):
+    datasource_id: str = Field("", max_length=64)
+    raw_codes: list[str] | None = None
+    limit: int = Field(20, ge=1, le=20)
+    #: 重新提议已有 pending 提议（approved 永远不动）。
+    force: bool = False
+
+
+class TypeGovernanceApproveRequest(BaseModel):
+    datasource_id: str = Field("", max_length=64)
+    raw_code: str = Field(..., max_length=64)
+    canonical_label: str = Field("", max_length=64)
+    group_hint: str = Field("", max_length=64)
+    status: str = Field("approved", max_length=16)
+    note: str = Field("", max_length=255)
+
+
+class TypeGovernanceRebuildRequest(BaseModel):
+    datasource_id: str = Field("", max_length=64)
+
+
+class TypeGovernanceBulkRequest(BaseModel):
+    datasource_id: str = Field("", max_length=64)
+    raw_codes: list[str] | None = None
+    min_confidence: float = Field(0.85, ge=0.0, le=1.0)
+    limit: int = Field(200, ge=1, le=500)
+
+
+class TypeGovernanceImportRequest(BaseModel):
+    datasource_id: str = Field("", max_length=64)
+    csv_text: str = Field(..., max_length=2_000_000)
+
+
+def _gov_ds(request: Request, ds_id: str) -> tuple[str, str]:
+    """解析治理目标数据源。空值且只有一个 ⇒ 自动选中；多个 ⇒ 必须显式给。"""
+    from ..utils.datasource_store import get_datasource_store
+    from ..utils.generated_data import GENERATED_SENTINEL
+
+    tenant_id = get_tenant(request)
+    items = [it for it in get_datasource_store().list(tenant_id)
+             if str(it.get("id") or "")
+             and str(it.get("id")) != GENERATED_SENTINEL]
+    if not items:
+        raise HTTPException(status_code=400,
+                            detail="本空间还没有可用数据源，先接入案件库")
+    if not ds_id:
+        if len(items) == 1:
+            return tenant_id, str(items[0]["id"])
+        raise HTTPException(status_code=400,
+                            detail="本空间有多个数据源，必须指定 datasource_id")
+    for it in items:
+        if str(it.get("id")) == ds_id:
+            return tenant_id, ds_id
+    raise HTTPException(status_code=404, detail="数据源不存在")
+
+
+def _schedule_type_rebuild(background_tasks: BackgroundTasks, tenant_id: str,
+                           ds_id: str, username: str) -> None:
+    from ..entity_graph.type_groups import auto_rebuild_after_approval
+
+    background_tasks.add_task(auto_rebuild_after_approval,
+                              tenant_id, ds_id, username)
+
+
+@router.get("/type-governance", dependencies=_GATE)
+def list_type_governance(request: Request, datasource_id: str = "",
+                         status: str = "", limit: int = 100,
+                         offset: int = 0):
+    """治理清单。`total` 是**当前 status 筛选下**的行数（不受分页影响）；
+    `pending` 必须肉眼可见，⛔ 只回 approved。"""
+    from ..utils.case_type_governance_store import list_rows
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    tenant_id, ds_id = _gov_ds(request, datasource_id)
+    return list_rows(tenant_id, ds_id, status=(status or None),
+                     limit=limit, offset=offset)
+
+
+@router.get("/type-governance/coverage", dependencies=_GATE)
+def type_governance_coverage(request: Request, datasource_id: str = ""):
+    """加权案件覆盖率 + 治理版本。0 案件 ⇒ `case_coverage=0.0`（不是 null）。"""
+    from ..utils.case_type_governance_store import coverage
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    tenant_id, ds_id = _gov_ds(request, datasource_id)
+    return coverage(tenant_id, ds_id)
+
+
+@router.post("/type-governance/scan", dependencies=_GATE)
+def scan_type_governance(request: Request, req: TypeGovernanceScanRequest):
+    """扫描 distinct 案由码。幂等；⛔ 不覆盖 approved 的规范名/状态。"""
+    from ..utils.audit_log import audit
+    from ..utils.case_type_governance_store import scan
+    from .routes_crud_stats import _require_admin
+
+    username, _tenant, _super = _require_admin(request)
+    tenant_id, ds_id = _gov_ds(request, req.datasource_id)
+    try:
+        result = scan(tenant_id, ds_id, username=username,
+                      samples=req.samples)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    audit(username, "扫描案件类型治理",
+          f"空间={tenant_id} 数据源={ds_id} 码={result.get('codes')}",
+          request.client.host if request.client else "")
+    return {"ok": True, "datasource_id": ds_id, **result}
+
+
+@router.post("/type-governance/propose", dependencies=_GATE)
+async def propose_type_governance(request: Request,
+                                  req: TypeGovernanceProposeRequest):
+    """让治理模型给 pending/unknown 提议。**永不自动批准**。
+
+    🔴 走主/agent 模型（本仓没有独立小模型）；成本标 `investigation`。
+    模型失败 ⇒ 502，已落库的旧提议不动。
+    """
+    from ..utils.audit_log import audit
+    from ..utils.case_type_governance_store import propose
+    from .routes_crud_stats import _require_admin
+
+    username, _tenant, _super = _require_admin(request)
+    tenant_id, ds_id = _gov_ds(request, req.datasource_id)
+    try:
+        result = await propose(tenant_id, ds_id, username=username,
+                               raw_codes=req.raw_codes, limit=req.limit,
+                               force=req.force)
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=f"治理模型失败：{e}") from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    audit(username, "提议案件类型治理",
+          f"空间={tenant_id} 数据源={ds_id} 提议={result.get('proposed')}",
+          request.client.host if request.client else "")
+    return {"ok": True, "datasource_id": ds_id, **result}
+
+
+@router.put("/type-governance/approve", dependencies=_GATE)
+def approve_type_governance(request: Request,
+                            req: TypeGovernanceApproveRequest,
+                            background_tasks: BackgroundTasks):
+    """人工批准/改名/忽略/标未知。`approved` 必须有规范名。"""
+    from ..utils.audit_log import audit
+    from ..utils.case_type_governance_store import approve
+    from .routes_crud_stats import _require_admin
+
+    username, _tenant, _super = _require_admin(request)
+    tenant_id, ds_id = _gov_ds(request, req.datasource_id)
+    try:
+        row = approve(tenant_id, ds_id, req.raw_code,
+                      canonical_label=req.canonical_label,
+                      group_hint=req.group_hint, status=req.status,
+                      note=req.note, username=username)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    audit(username, "审批案件类型治理",
+          f"空间={tenant_id} 数据源={ds_id} 码={row.get('raw_code')} "
+          f"状态={row.get('status')} 规范名={row.get('canonical_label')}",
+          request.client.host if request.client else "")
+    if row.get("status") == "approved":
+        # 审批响应先回；重建在后台跑（覆盖率达标才真的跑）。
+        _schedule_type_rebuild(background_tasks, tenant_id, ds_id, username)
+    return {"ok": True, "item": row}
+
+
+@router.post("/type-governance/bulk-approve", dependencies=_GATE)
+def bulk_approve_type_governance(request: Request,
+                                 req: TypeGovernanceBulkRequest,
+                                 background_tasks: BackgroundTasks):
+    """批量批准高置信提议（只动已有规范名的 pending 行）。"""
+    from ..utils.audit_log import audit
+    from ..utils.case_type_governance_store import bulk_approve
+    from .routes_crud_stats import _require_admin
+
+    username, _tenant, _super = _require_admin(request)
+    tenant_id, ds_id = _gov_ds(request, req.datasource_id)
+    result = bulk_approve(tenant_id, ds_id, username=username,
+                          raw_codes=req.raw_codes,
+                          min_confidence=req.min_confidence,
+                          limit=req.limit)
+    audit(username, "批量批准案件类型",
+          f"空间={tenant_id} 数据源={ds_id} 批准={result.get('approved')}",
+          request.client.host if request.client else "")
+    if result.get("approved"):
+        _schedule_type_rebuild(background_tasks, tenant_id, ds_id, username)
+    return {"ok": True, "datasource_id": ds_id, **result}
+
+
+@router.get("/type-governance/export", dependencies=_GATE)
+def export_type_governance(request: Request, datasource_id: str = ""):
+    """导出治理清单 CSV（不含样例正文/PII）。"""
+    import csv
+    import io
+
+    from ..utils.case_type_governance_store import all_rows
+    from .routes_crud_stats import _require_admin
+
+    _require_admin(request)
+    tenant_id, ds_id = _gov_ds(request, datasource_id)
+    cols = ["raw_code", "raw_name", "canonical_label", "group_hint",
+            "status", "source", "confidence", "case_count", "reason"]
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+    writer.writeheader()
+    for row in all_rows(tenant_id, ds_id):
+        writer.writerow({k: ("" if row.get(k) is None else row.get(k))
+                         for k in cols})
+    body = "﻿" + buf.getvalue()
+    return Response(
+        content=body,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition":
+                 f'attachment; filename="case-type-governance-{ds_id}.csv"'},
+    )
+
+
+@router.post("/type-governance/import", dependencies=_GATE)
+def import_type_governance(request: Request,
+                           req: TypeGovernanceImportRequest,
+                           background_tasks: BackgroundTasks):
+    """CSV 导入：按 raw_code 更新已有行；未扫描的码逐条报错。"""
+    import csv
+    import io
+
+    from ..utils.audit_log import audit
+    from ..utils.case_type_governance_store import import_rows
+    from .routes_crud_stats import _require_admin
+
+    username, _tenant, _super = _require_admin(request)
+    tenant_id, ds_id = _gov_ds(request, req.datasource_id)
+    text = str(req.csv_text or "").lstrip("﻿")
+    try:
+        rows = list(csv.DictReader(io.StringIO(text)))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"CSV 解析失败：{e}") from e
+    if not rows:
+        raise HTTPException(status_code=400, detail="CSV 没有数据行")
+    result = import_rows(tenant_id, ds_id, rows, username=username)
+    audit(username, "导入案件类型治理",
+          f"空间={tenant_id} 数据源={ds_id} 更新={result.get('updated')} "
+          f"跳过={result.get('skipped')}",
+          request.client.host if request.client else "")
+    if result.get("updated"):
+        _schedule_type_rebuild(background_tasks, tenant_id, ds_id, username)
+    return {"ok": True, "datasource_id": ds_id, **result}
+
+
+@router.post("/type-governance/rebuild", dependencies=_GATE)
+async def rebuild_type_groups(request: Request,
+                              req: TypeGovernanceRebuildRequest):
+    """重建 B1 语义类型组快照（显式动作，⛔ 每次研判现算）。
+
+    只有 approved 参与；有 `group_hint` 直接按 hint 分组，没有 hint 的才 embedding。
+    快照带治理版本；治理表再变 ⇒ 运行时自动降级精确匹配，等下次重建。
+    """
+    from ..entity_graph.type_groups import build_snapshot
+    from ..utils.audit_log import audit
+    from .routes_crud_stats import _require_admin
+
+    username, _tenant, _super = _require_admin(request)
+    tenant_id, ds_id = _gov_ds(request, req.datasource_id)
+    try:
+        snap = await build_snapshot(tenant_id, ds_id, username=username)
+    except Exception as e:  # noqa: BLE001 —— embedding/存储失败都翻成可读 502
+        raise HTTPException(status_code=502, detail=f"类型组重建失败：{e}") from e
+    if snap is None:
+        raise HTTPException(status_code=404, detail="本空间不存在")
+    audit(username, "重建语义类型组",
+          f"空间={tenant_id} 数据源={ds_id} "
+          f"组={len(snap.get('groups') or [])} 码={len(snap.get('raw_to_group') or {})}",
+          request.client.host if request.client else "")
+    return {"ok": True, "datasource_id": ds_id, "snapshot": {
+        "governance_version": snap.get("governance_version") or "",
+        "mode": snap.get("mode") or "",
+        "degraded": snap.get("degraded") or "",
+        "grey_pairs": int(snap.get("grey_pairs") or 0),
+        "groups": snap.get("groups") or [],
+        "mapped_codes": len(snap.get("raw_to_group") or {}),
+        "unresolved": snap.get("unresolved") or [],
+    }}
+
+
+@router.get("/type-groups", dependencies=_GATE)
+def get_type_groups(request: Request, datasource_id: str = ""):
+    """当前类型组快照 + 是否过期。`snapshot=null` = **还没重建过**。"""
+    from ..utils.case_type_governance_store import governance_version
+    from ..utils.case_type_group_store import get_store
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    tenant_id, ds_id = _gov_ds(request, datasource_id)
+    from ..entity_graph.type_groups import MIN_COVERAGE
+    from ..utils.case_type_governance_store import coverage
+
+    snap = get_store().get(tenant_id, ds_id)
+    current = governance_version(tenant_id, ds_id)
+    stale = bool(snap and str(snap.get("governance_version") or "") != current)
+    cov = coverage(tenant_id, ds_id)
+    return {"snapshot": snap, "current_governance_version": current,
+            "stale": stale,
+            "min_coverage": MIN_COVERAGE,
+            "case_coverage": float(cov.get("case_coverage") or 0.0),
+            "gate_ok": float(cov.get("case_coverage") or 0.0) >= MIN_COVERAGE,
+            "coverage": cov}
+
+
+# ── 串并硬门（时间窗 / 空间模式）──────────────────────────────────────────
+# 🔴 空间级配置：缺键回落 180 天 / radius / 3km，存量行为逐字节不变。
+# 🔴 `max_days=0` 是合法的「不限」，⛔ 用 `or 180` 把它吞回默认。
+
+class InvestigationGateRequest(BaseModel):
+    max_days: int = Field(180, ge=0, le=3650)
+    space_mode: str = Field("radius", max_length=16)
+    space_km: float = Field(3.0, ge=0.1, le=50)
+
+
+@router.get("/gate", dependencies=_GATE)
+def get_investigation_gate(request: Request):
+    from ..utils.investigation_gate_store import DEFAULTS, get_gate_store
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    tenant_id = get_tenant(request)
+    return {"gate": get_gate_store().get(tenant_id), "defaults": DEFAULTS}
+
+
+@router.put("/gate", dependencies=_GATE)
+def put_investigation_gate(request: Request, req: InvestigationGateRequest):
+    from ..utils.audit_log import audit
+    from ..utils.investigation_gate_store import get_gate_store
+    from .routes_crud_stats import _require_admin
+
+    if req.space_mode not in ("radius", "district", "off"):
+        raise HTTPException(status_code=400,
+                            detail="space_mode 只能是 radius / district / off")
+    username, tenant_id, _super = _require_admin(request)
+    saved = get_gate_store().save(tenant_id, req.model_dump())
+    if saved is None:
+        raise HTTPException(status_code=404, detail=f"空间 '{tenant_id}' 不存在")
+    audit(username, "修改串并硬门",
+          f"空间={tenant_id} 时间窗={saved['max_days']}天 空间={saved['space_mode']}"
+          f" {saved['space_km']}km",
+          request.client.host if request.client else "")
+    return {"gate": saved}

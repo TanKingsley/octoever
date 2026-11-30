@@ -249,6 +249,8 @@ def extract_features(row: dict, *, text: str | None = None) -> dict:
     victim_count = _int_field(_first(row, "victim_count"), low=1, high=10_000)
     suspect_count = _int_field(_first(row, "suspect_count"), low=1, high=10_000)
     suspect_roles = _roles_field(row.get("suspect_roles"))
+    # 🆕 v6：子类型/场景键（`case_info.scene_type`）；缺列 ⇒ None，回落默认权重。
+    scene_type = _int_field(_first(row, "scene_type"), low=0, high=255)
 
     return {
         "case_id": int(cid) if str(cid).isdigit() else cid,
@@ -271,4 +273,6 @@ def extract_features(row: dict, *, text: str | None = None) -> dict:
         "victim_count": victim_count,
         "suspect_count": suspect_count,
         "suspect_roles": suspect_roles,
+        # 🆕 v6：场景键（子类型包按它选权重；缺值 ⇒ None）
+        "scene_type": scene_type,
     }

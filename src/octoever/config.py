@@ -1037,11 +1037,11 @@ class Settings(BaseSettings):
     entity_graph_top_k: int = 10            # 条件聚合后最多展开几个对象
     # 🆕 P1：custom 边上限从 `graph.py::MAX_CUSTOM` 抬成平台可配（默认仍是 20）。
     entity_graph_max_custom_edges: int = 20  # 单次查询最多几条自定义关系
-    # 🆕 P1：并行独立步。0 = 关（默认，提示词与关闭前**逐字节一致**）；开 = 一次可输出
+    # 🆕 P1：并行独立步。0 = 关；默认 **5**（2026-11-30 用户拍板）；开 = 一次可输出
     # 至多 N 步互不依赖的批次，批内 SQL 有界并发。N 同时是「一批最多几步」与线程上限，
-    # 代码里再夹到 `runner.PARALLEL_HARD_CAP`（3）—— 多条 SQL 同时打业务库，
-    # 不是越多越好（演示库之外的真实库只有 2 核）。
-    entity_graph_max_parallel_steps: int = 0
+    # 代码里再夹到 `runner.PARALLEL_HARD_CAP`（20）—— 多条 SQL 同时打业务库，
+    # 20 是压测上限，不是建议默认；默认 5 兼顾收益与 2C4G/MySQL 连接池。
+    entity_graph_max_parallel_steps: int = 5
     # 🆕 B2 领域包：平台默认用哪套画图口径（节点类型 / 关系词表 + 体检表清单）。
     # 租户可在 `Tenant.config["entity_graph"]["pack"]` 覆盖（一个租户一个演示场景）。
     # 🔴 值必须是 `entity_graph.domain_pack.DOMAIN_PACKS` 里登记的 id；未知 id 只记
@@ -1076,6 +1076,18 @@ class Settings(BaseSettings):
     # 单次最多抽多少起案件。案件数**超过就不抽**（0 次调用，状态 `skipped_budget`），
     # ⛔ 抽前 N 起再因「不全」丢弃（白花钱）；也⛔ 部分合并（见 implicit_features 抬头）。
     entity_graph_similarity_implicit_max_cases: int = 200
+    # 🆕 v5 动作指纹（LLM 抽骗子要求受害人做的有序动作 → 独立 `action` 维）：
+    # 默认**开**（用户 2026-11-30 拍板）。租户可在
+    # `Tenant.config["entity_graph"]["similarity_action"]` 覆盖。
+    # 🔴 只在领域包声明了 `action` 维时才抽；相似度总开关关着时读点先判总开关。
+    entity_graph_similarity_action: bool = True
+    # 单次最多抽多少起案件。超过 ⇒ **整批不抽**（0 次调用，状态 `skipped_budget`）；
+    # 默认 800（与 `entity_graph_similarity_max_cases` 同档 ⇒ 覆盖演示库近 180 天
+    # 558 起全量）；0 = 不限（仍受相似度案件上限约束）。
+    entity_graph_similarity_action_max_cases: int = 800
+    # 同时在途的动作抽取调用数（夹在 1~20；默认 **5**，2026-11-30 用户拍板）。
+    # 全库 558 起约 7~8 分钟；20 是压测上限，会直接并发打模型，注意供应商限流。
+    entity_graph_similarity_action_concurrency: int = 5
     # 🆕 S8a 案例知识 RAG（确认并案 → 草稿 → 人审入库）：平台总开关，默认**关**。
     # 租户可在 `Tenant.config["entity_graph"]["case_knowledge"]` 覆盖（布尔）。
     # 🔴 缺键 = **关**：关闭态**零写入**（连草稿行都不建）、检索端点 404。

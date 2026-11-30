@@ -85,7 +85,7 @@ def test_missing_key_means_archive():
     body = _client().get(URL).json()
     assert body["palette"] == "archive"
     assert body["source"] == "default"
-    assert body["palettes"] == ["archive", "command", "gov"]
+    assert body["palettes"] == ["archive", "command", "gov", "plain"]
 
 
 def test_space_value_reads_back():

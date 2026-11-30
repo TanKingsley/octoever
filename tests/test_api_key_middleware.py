@@ -83,9 +83,15 @@ def _set_role(username: str, role: str):
     """
     from octoever.models.base import get_meta_session
     from octoever.models.core import User as UserModel
+    from octoever.models.core import UserSpaceMembership
     session = get_meta_session()
     try:
-        session.query(UserModel).filter(UserModel.username == username).update({"role": role})
+        session.query(UserModel).filter(
+            UserModel.username == username).update({"role": role})
+        # 2026-11-30：空间角色以成员表为准；只改 users.role 中间件会仍读旧角色。
+        member_role = "admin" if role == "super_admin" else role
+        session.query(UserSpaceMembership).filter(
+            UserSpaceMembership.username == username).update({"role": member_role})
         session.commit()
     finally:
         session.close()

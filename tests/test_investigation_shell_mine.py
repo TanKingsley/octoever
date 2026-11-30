@@ -299,12 +299,16 @@ def test_right_column_is_summary_actions_and_cluster_cases():
     # 「加权模型」块：**常驻显示各维权重**，口径说明收进标题右侧 ⓘ（悬停/聚焦才出现）
     # （用户：「直接显示的应该是各部分维度的权重」「在加权模型右侧加个 svg，悬停时显示这部分内容」）
     assert 'class="clu-model"' in basis and "加权模型" in basis, "缺加权模型块"
-    assert 'class="wts"' in basis and "W_ROWS" in basis, "没有常驻的权重行"
-    assert 'class="w"><b>' in basis and "g.label" in basis, (
-        "权重行不是「名称 + 百分比」")
+    assert 'class="wts"' in basis and "W_ROWS" in basis, "没有常驻的权重说明"
+    # 用自然语言说清权重（用户：「不能只是放数字吧」）：前三 + 各自指什么，其余作次要参考
+    assert "综合分主要看" in basis and "作次要参考" in basis, (
+        "权重只是干巴巴的数字（要一句话说清主要看什么）")
+    for desc in ("案发时间与地点", "报案陈述原文", "手法与动作",
+                 "受害人群体", "团伙角色构成", "涉案金额"):
+        assert desc in basis, f"权重说明缺「{desc}」这层含义"
     for label in ("陈述", "金额"):
         assert '{label: "' + label + '"' in basis, (
-            f"权重行漏了仍计分但不上条的「{label}」")
+            f"权重说明漏了仍计分但不上条的「{label}」")
     assert 'class="clu-info"' in basis and "data-tip=\"' + tip + '\"" in basis, (
         "口径说明没挂到标题右侧的 ⓘ（悬停才显示）")
     assert "<p>综合分" not in basis and 'class="gap"' not in basis, (
@@ -315,7 +319,7 @@ def test_right_column_is_summary_actions_and_cluster_cases():
     # 覆盖范围要如实写：第二/三层增强维**未接入就不参与打分**
     assert "尚未接入" in basis and "不参与打分" in basis, (
         "加权模型没写清覆盖范围（把计划中的维度说成已算）")
-    assert "仅展示手法 / 时空 / 目标 / 人员" in basis, (
+    assert "仅展示手法（含动作）/ 时空 / 目标 / 人员" in basis, (
         "没写清四条只是主依据、不是全部计分维")
 
     # 点卡片换选中：右栏跟着换，⛔ 重读整屏
@@ -677,8 +681,8 @@ MUTATIONS = [
 
     ("N33 把未接入的增强维说成已接入（模型战力和事实不符）",
      "src/octoever/static/investigation-dist/packs/police/live.js",
-     '      "过程序列、痕迹 / 关系 / 财物尚未接入（不参与打分）。";',
-     '      "过程序列、痕迹 / 关系 / 财物已接入（不参与打分）。";',
+     '      "痕迹 / 关系 / 财物尚未接入（不参与打分）。";',
+     '      "痕迹 / 关系 / 财物已接入（不参与打分）。";',
      ("tests/test_investigation_shell_mine.py::"
       "test_right_column_is_summary_actions_and_cluster_cases")),
 

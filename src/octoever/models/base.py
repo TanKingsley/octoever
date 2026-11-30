@@ -183,6 +183,14 @@ def init_meta_db() -> None:
         logger.warning(
             f"⚠️ entity_graph_runs.similarity_* / decisions.members 补列失败"
             f"（串并台账与 S6 回测会缺数据）: {e}")
+    # 🆕 B0 类型治理 `case_type_governance`。
+    # 🔴 缺表 ⇒ 治理页 /scan、/propose 当场 500（1146）；启动全绿。
+    try:
+        from .utilities import ensure_case_type_governance_table
+        ensure_case_type_governance_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ case_type_governance 建表失败（B0 类型治理不可用）: {e}")
     # 🆕 S8a 案例知识条目 `entity_graph_case_knowledge`。
     # 🔴 缺表时确认并案照常成功（草稿是旁路 fail-soft）⇒ 只有日志里的 1146，
     #    表征是「案例知识」永远空，没有任何用户可见报错。
@@ -366,6 +374,15 @@ def init_meta_db() -> None:
         ensure_user_sso_columns(engine)
     except Exception as e:
         logger.warning(f"⚠️ users 表补列失败（不影响启动，后续 SSO 登录不可用）: {e}")
+    # 🆕 用户×空间成员关系（按空间角色/部门）。缺表时登录/切换只能回落旧全局 role；
+    #    回填是幂等的，只在缺行时插入，⛔ 不覆盖上线后改过的空间角色。
+    try:
+        from .utilities import ensure_user_space_memberships_table
+        ensure_user_space_memberships_table(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ user_space_memberships 建表/回填失败"
+            f"（登录回落旧全局 role；多空间不同角色不可用）: {e}")
     # tenants 补 features + skill_packs（① 能力开关 / ④ 技能包装载记录；缺 features 时
     # 判定函数回落「全开」，缺 skill_packs 时回落「未装」，但都补上才能持久化）
     try:

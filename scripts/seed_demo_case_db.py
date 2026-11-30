@@ -1646,12 +1646,29 @@ def _augment_actor_groups(conn) -> dict[str, int]:
             "reports": len(reports), "evidence": len(evidence), "truth": str(truth_path)}
 
 
+#: 相似度种子（`seed_demo_similarity_cases.py`）的案件 id 段。
+#: 🔴 这批叙述承载**场景差异**（刷单 vs 点赞、电话 vs 短信…），由那边维护；
+#: `_backfill_narratives` ⛔ 覆盖 —— 即使当前 <100 字也不许重写，否则正样本与
+#: 硬负例会被同一套 `case_narrative` 模板抹平（实测 P 0.725 → 0.286）。
+SIMILARITY_SEED_RANGE = (950100, 950157)
+
+
+def _is_similarity_seed_case(case_id) -> bool:
+    try:
+        cid = int(case_id)
+    except (TypeError, ValueError):
+        return False
+    return SIMILARITY_SEED_RANGE[0] <= cid <= SIMILARITY_SEED_RANGE[1]
+
+
 def _backfill_narratives(conn) -> dict[str, int]:
     """把 100 字以下的报案正文 / 受害人描述补成 100~300 字警情叙述。
 
     幂等：只改 `CHAR_LENGTH(...) < 100` 的行，且生成文本由案件 id 派生 ⇒
     第二遍不会再命中（`case_narrative` 输出必然 ≥100 字），内容也逐字节一致。
     老演示行（`case_id <= 100`）的长文本原样保留。
+    🔴 相似度种子段（`SIMILARITY_SEED_RANGE`）**整段跳过**：那批叙述是场景差异的
+    载体，补成通用模板会把正/硬负例抹平。
     """
     from sqlalchemy import text
 
@@ -1661,13 +1678,16 @@ def _backfill_narratives(conn) -> dict[str, int]:
             "FROM case_info WHERE delete_mark=0")).all():
         cases[int(cid)] = {"case_type": int(ctype or 1), "happen_time": happen,
                            "total_loss_money": loss, "police_unit": str(unit or "")}
-    counts = {"case_report": 0, "case_victim": 0}
+    counts = {"case_report": 0, "case_victim": 0, "skipped_similarity": 0}
 
     reports = conn.execute(text(
         "SELECT r.report_id, r.case_id, COALESCE(v.name, '') FROM case_report r "
         "LEFT JOIN case_victim v ON v.victim_id = r.victim_id "
         "WHERE r.delete_mark = 0 AND CHAR_LENGTH(r.report_content) < 100")).all()
     for rid, cid, name in reports:
+        if _is_similarity_seed_case(cid):
+            counts["skipped_similarity"] += 1
+            continue
         case = cases.get(int(cid))
         if not case:
             continue
@@ -1681,6 +1701,9 @@ def _backfill_narratives(conn) -> dict[str, int]:
         "SELECT victim_id, case_id, name FROM case_victim "
         "WHERE delete_mark = 0 AND CHAR_LENGTH(victim_desc) < 100")).all()
     for vid, cid, name in victims:
+        if _is_similarity_seed_case(cid):
+            counts["skipped_similarity"] += 1
+            continue
         case = cases.get(int(cid))
         if not case:
             continue

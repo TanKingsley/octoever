@@ -448,7 +448,7 @@
   // 各维的短名（卡片标签用）：服务端 label 是「案发时间/辖区地点/作案手段/报案陈述」，
   // 卡片里只放两字，长句留给右栏的相似度构成。
   const DIM_SHORT = { time: "时间", space: "地点", method: "手法", text: "陈述",
-    amount: "金额", target: "对象", actor: "团伙" };
+    amount: "金额", target: "对象", actor: "团伙", action: "动作" };
 
   /** 两个端点各读各的：一个失败不该把另一个也拖成空。 */
   async function fetchSafe(url) {
@@ -743,9 +743,7 @@
         "transition:opacity .12s ease,transform .12s ease}",
       ".clu-info:hover::after,.clu-info:focus-visible::after{opacity:1;" +
         "visibility:visible;transform:none}",
-      ".clu-model .wts{display:flex;flex-wrap:wrap;gap:2px 10px;" +
-        "font-variant-numeric:tabular-nums}",
-      ".clu-model .wts .w{white-space:nowrap}",
+      ".clu-model .wts{font-variant-numeric:tabular-nums}",
       ".clu-model b{color:var(--ink-2)}",
       ".clu-more{margin-top:10px;border-top:1px dashed var(--rule-soft);padding-top:8px}",
       ".clu-more summary{font-size:11.5px;color:var(--ink-3);cursor:pointer}",
@@ -838,6 +836,22 @@
   /** 案件类型码 → 中文。码表唯一出处是 `OV_CASE_TYPE`（抄自演示业务库
    *  `case_type_dict`）；字典没登记的码**如实写码**，⛔ 猜一个名字。 */
   function cluTypeText(c) {
+    const group = String((c && c.case_type_group) || "").trim();
+    const codes = Array.isArray(c && c.case_types) ? c.case_types : [];
+    const names = codes.map(function (x) {
+      const n = Number(x || 0);
+      return n ? (OV_CASE_TYPE[n] || ("类型 " + n + "（字典未登记）")) : "";
+    }).filter(Boolean);
+    if (group === "混合类型") {
+      return "混合类型" + (names.length ? "（" + names.join(" / ") + "）" : "");
+    }
+    if (group) {
+      // 🆕 B1：组名是人工/语义组的名字；把簇内实际类型附在后面，
+      //     ⛔ 用组名覆盖掉「这簇到底有哪些子类」。
+      return names.length && names[0] !== group
+        && names.join(" / ") !== group
+        ? group + "（" + names.join(" / ") + "）" : group;
+    }
     const code = Number((c && c.case_type) || 0);
     if (!code) return "";
     return OV_CASE_TYPE[code] || ("类型 " + code + "（字典未登记）");
@@ -1225,7 +1239,9 @@
     const tb = c && Array.isArray(c.time_buckets) ? c.time_buckets : [];
     const st = c && Array.isArray(c.streets) ? c.streets : [];
     const p1 = "本组 <b>" + n + " 起</b>案件" +
-      (typeName ? "均为「<b>" + esc(typeName) + "</b>」" : "") + "。" +
+      (c && c.case_type_group === "混合类型"
+        ? "涉及<b>多种案件类型</b>"
+        : (typeName ? "均为「<b>" + esc(typeName) + "</b>」" : "")) + "。" +
       (dates.length
         ? "案发于 " + esc(fmtDay(dates[0])) + " 至 " +
           esc(fmtDay(dates[dates.length - 1])) +
@@ -1470,10 +1486,10 @@
       return;
     }
     // 🔴 右栏固定展示**四类主依据**（用户口径：手法 / 时空 / 目标 / 人员）。
-    // 服务端仍按 v3 各维打分；这里只做聚合展示：时空 = time + space 的加权平均，
+    // v5 起 `action` 动作序列并入「手法」组（怎么作案），条数仍保持四根。
     // 陈述 / 金额计入综合分但不在条上（下方一句话讲清）。
     const GROUPS = [
-      {label: "手法", keys: ["method"]},
+      {label: "手法", keys: ["method", "action"]},
       {label: "时空", keys: ["time", "space"]},
       {label: "目标", keys: ["target"]},
       {label: "人员", keys: ["actor"]}
@@ -1523,36 +1539,56 @@
       && cluState.sim.data.payload) || {};
     const eps = p.params && p.params.eps != null
       ? Number(p.params.eps).toFixed(2) : "—";
+    // v5 动作指纹三态：没开 / 预算跳过 / 抽了但没识别到 —— 都如实说，⛔ 静默当 0。
+    const act = p.action || {};
+    let actNote = "";
+    if (act.status === "off") {
+      actNote = "动作指纹：未开启";
+    } else if (act.status === "skipped_budget") {
+      actNote = "动作指纹：本次未抽" + (act.reason ? " · " + act.reason : "");
+    } else if (act.status === "failed") {
+      actNote = "动作指纹：抽取失败（该维未参与打分）" +
+        (act.reason ? " · " + act.reason : "");
+    } else if (act.status === "ok" && Number(act.used || 0) === 0) {
+      actNote = "动作指纹：本次未识别到动作";
+    }
+    const actHTML = actNote ? '<div class="clu-note">' + esc(actNote) + "</div>" : "";
     // 🔴 只说事实：四条是主依据；陈述/金额仍计分但不上条；未接入的不参与打分。
     //    这段话**不再常驻**，收进 ⓘ 的 data-tip（`white-space:pre-line` 吃 `\n`）。
     const tip = "综合分按各维权重相加，达到阈值 eps " + eps + " 才连边成簇。" +
-      "\n仅展示手法 / 时空 / 目标 / 人员；陈述、金额计入综合分；" +
-      "过程序列、痕迹 / 关系 / 财物尚未接入（不参与打分）。";
-    // 常驻内容 = 各维权重（含不上条的陈述/金额，六项之和才是 1）。
+      "\n仅展示手法（含动作）/ 时空 / 目标 / 人员；陈述、金额计入综合分；" +
+      "痕迹 / 关系 / 财物尚未接入（不参与打分）。";
+    // 常驻内容 = 各维权重，**用一句话说清**（用户：「不能只是放数字吧」）：
+    // 权重前三 + 各自指什么 → 「主要看…」；其余 → 「作次要参考」。
+    // 含不上条的陈述/金额（六项之和才是 1），按实发权重排序，缺维自动不出现。
     const W_ROWS = [
-      {label: "手法", keys: ["method"]},
-      {label: "时空", keys: ["time", "space"]},
-      {label: "目标", keys: ["target"]},
-      {label: "人员", keys: ["actor"]},
-      {label: "陈述", keys: ["text"]},
-      {label: "金额", keys: ["amount"]}
+      {label: "时空", keys: ["time", "space"], desc: "案发时间与地点"},
+      {label: "陈述", keys: ["text"], desc: "报案陈述原文"},
+      {label: "手法", keys: ["method", "action"], desc: "手法与动作"},
+      {label: "目标", keys: ["target"], desc: "受害人群体"},
+      {label: "人员", keys: ["actor"], desc: "团伙角色构成"},
+      {label: "金额", keys: ["amount"], desc: "涉案金额"}
     ];
-    const wts = W_ROWS.map(function (g) {
+    const wrows = W_ROWS.map(function (g) {
       const w = ev.filter(function (e) {
         return g.keys.indexOf(e.key) >= 0;
       }).reduce(function (sum, e) {
         return sum + Number(e.weight || 0);
       }, 0);
-      return w > 0
-        ? '<span class="w"><b>' + g.label + "</b> " +
-          Math.round(w * 100) + "%</span>"
-        : "";
-    }).filter(Boolean).join("");
+      return w > 0 ? {desc: g.desc, w: w} : null;
+    }).filter(Boolean).sort(function (a, b) { return b.w - a.w; });
+    const wseg = function (x) {
+      return x.desc + "（" + Math.round(x.w * 100) + "%）";
+    };
+    const whead = wrows.slice(0, 3).map(wseg).join("、");
+    const wtail = wrows.slice(3).map(wseg).join("、");
+    const wts = (whead ? "综合分主要看" + whead : "") +
+      (wtail ? "；" + wtail + "作次要参考" : "") + "。";
     b.innerHTML =
       '<div class="clu-basis-meta">阈值 eps ' + eps +
         " · 簇内平均置信 " + Math.round(Number(c.confidence || 0) * 100) +
         "% · 内聚 " + Number(c.cohesion || 0).toFixed(2) + "</div>" +
-      bars +
+      bars + actHTML +
       '<div class="clu-model">' +
         '<div class="h">加权模型' +
           '<span class="clu-info" tabindex="0" data-tip="' + tip + '"' +
@@ -1987,16 +2023,28 @@
     return srcHealthPromise;
   }
 
+  /** UTC ISO → 浏览器本地 HH:mm；解析不了返回空串（⛔ 不猜一个时间）。 */
+  function srcHHMM(v) {
+    if (!v) return "";
+    const d = new Date(v);
+    if (isNaN(d.getTime())) return "";
+    const p = function (n) { return ("0" + n).slice(-2); };
+    return p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+
   /** 一份口径，给总览「数据源接入」卡。`probed` 是**已探测**数（⛔ 不是配置总数）。 */
   function srcSummary(d) {
     const items = (d && Array.isArray(d.items)) ? d.items : [];
     const probed = items.filter(function (s) { return s && s.health; });
     const online = probed.filter(function (s) { return s.health.ok; }).length;
+    const times = probed.map(function (s) { return s.health.checked_at; })
+      .filter(Boolean).sort();
     return {
       items: items,
       probed: probed.length,
       online: online,
       never: items.length - probed.length,
+      lastAt: times.length ? times[times.length - 1] : "",
       intervalS: Math.max(300, Number(d && d.interval_s) || 900),
       enabled: !(d && d.enabled === false),
     };
@@ -2009,8 +2057,8 @@
     if (!line) return;
     if (!r.ok) {
       line.title = "数据源健康：读取失败（⛔ 不等于连不上）";
-      line.innerHTML = '<span class="dot" style="background:var(--dot-idle)"></span>' +
-        " 数据源读取失败";
+      line.innerHTML = '<span class="src-left"><span class="dot" ' +
+        'style="background:var(--dot-idle)"></span> 数据源读取失败</span>';
       return;
     }
     const s = srcSummary(r.data);
@@ -2030,11 +2078,14 @@
     } else {
       txt = "数据源健康：在线 " + s.online + " / 已探测 " + s.probed +
         (s.never ? " · " + s.never + " 未探测" : "");
-      short = "数据源 " + s.online + "/" + s.probed;
+      short = "数据源 " + s.online + "/" + s.probed + " 在线";
       dot = s.online === s.probed ? "var(--dot-ok)" : "var(--red)";
     }
-    line.title = txt;
-    line.innerHTML = '<span class="dot" style="background:' + dot + '"></span> ' + esc(short);
+    const at = srcHHMM(s.lastAt);
+    line.title = txt + (at ? " · 上次检测 " + at : "");
+    line.innerHTML = '<span class="src-left"><span class="dot" ' +
+      'style="background:' + dot + '"></span> ' + esc(short) + "</span>" +
+      (at ? '<span class="src-time">' + esc(at) + "</span>" : "");
   }
 
   /* ═══ 研判总览：业务态势为主（2026-11-29 第三稿，用户定版） ═════════════
@@ -2992,10 +3043,12 @@
         "grid-template-rows:auto minmax(0,1fr);gap:12px}" +
       /* 顶栏按钮：与「返回工作台 / ⓘ」同一排、同一副药丸形；token 上色 */
       ".ov-top-lay{display:inline-flex;align-items:center;gap:5px;cursor:pointer;" +
-        "font:12.5px/1 system-ui,-apple-system,'PingFang SC',sans-serif;" +
+        "font:12.5px/1 var(--font);" +
         "color:var(--ink-2);background:var(--panel);border:1px solid var(--line);" +
-        "border-radius:999px;padding:5px 10px;white-space:nowrap}" +
-      ".ov-top-lay:hover{color:var(--accent);border-color:var(--accent)}" +
+        "border-radius:999px;padding:5px 12px;white-space:nowrap;" +
+        "transition:background .12s,color .12s,border-color .12s}" +
+      ".ov-top-lay:hover{color:var(--accent);border-color:var(--accent);" +
+        "background:var(--accent-soft)}" +
       /* 总览页：布局入口顶掉「ⓘ 数据口径」（用户 2026-11-29：数据口径不需要）。
          用 body 类而不是直接藏节点 —— demo-banner.js 可能在挂载之后才建按钮。 */
       "body.ov-layout-on #dataNoteBtn{display:none}" +
@@ -3224,11 +3277,23 @@
     getJSON("/api/v1/auth/me").then(function (u) {
       const name = String((u && u.username) || "").trim();
       if (!name) return;
+      const display = String((u && u.nickname) || name).trim() || name;
+      const avatar = String((u && u.avatar) || "").trim();
       const role = String((u && u.role) || "");
+      const roleText = (u && u.role_label) || ROLE_TEXT[role] || role || "当前账号";
+      const dept = String((u && u.department) || "").trim();
+      // 个人信息只留角色 · 部门；空间名已在上下文/切换器里，不重复。
+      const sub = roleText + (dept ? " · " + dept : "");
       box.title = "当前账号" + (role ? " · 角色码 " + role : "");
-      box.innerHTML = '<div class="avatar">' + esc(name.charAt(0).toUpperCase()) + "</div>" +
-        "<div><strong>" + esc(name) + '</strong> <span class="muted">' +
-        esc(ROLE_TEXT[role] || role || "当前账号") + "</span></div>";
+      // 头像左、姓名右上、角色 · 部门 · 空间右下（`.user-meta` 是纵向 flex）。
+      // 🔴 有自定义头像就用 `<img>`；没有才用姓名首字 —— ⛔ 永远画首字会让
+      // 用户中心上传的头像在研判壳里「看起来没保存」。
+      const avHtml = avatar
+        ? '<img src="' + esc(avatar) + '" alt="">'
+        : esc(display.charAt(0).toUpperCase());
+      box.innerHTML = '<div class="avatar">' + avHtml + "</div>" +
+        '<div class="user-meta"><strong>' + esc(display) + "</strong>" +
+        '<span class="muted">' + esc(sub) + "</span></div>";
     }).catch(function () { /* 读不到就保留「未登录」占位，⛔ 不编名字 */ });
   }
 
@@ -4943,8 +5008,9 @@
     const SIM_TEXT_MODE = {
       embedding: "语义向量", bigram: "字面 bigram（嵌入未启用 / 失败）",
     };
-    const SIM_DIM = { method: "手法", time: "时间", space: "地点", place: "地点",
-      text: "陈述", amount: "金额", target: "对象", actor: "团伙" };
+    const SIM_DIM = { method: "手法", action: "动作", time: "时间",
+      space: "地点", place: "地点", text: "陈述", amount: "金额",
+      target: "对象", actor: "团伙" };
     /* 🆕 S3 隐性特征（默认关）：只有开关打开时后端才下发 `features_status` / `implicit`。
        🔴 没并入**不是**「没有隐性特征」——抽成但没合并要写清原因码，⛔ 静默省略。 */
     function implicitNote(sim) {

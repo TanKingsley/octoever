@@ -16,7 +16,7 @@
      · 白名单写在这里（`P`）：未知值一律回落 `archive`（⛔ 别让 attribute 变成任意串，
        否则 CSS 全不匹配、整页退回 :root 的档案台，**不报错**，人会以为"配色没做"）。
      ⚠️ `P` 与 framework.js 的 `FW.palettes` 必须同一组 id（判据逐字比对，漂移即红）。 -->
-<script>(function(){var P=['archive','command','gov'],pick='archive',q=null,saved=null;
+<script>(function(){var P=['archive','command','gov','plain'],pick='archive',q=null,saved=null;
 try{q=new URLSearchParams(location.search).get('palette')}catch(e){}
 try{saved=localStorage.getItem('investigation-palette')}catch(e){}
 if(P.indexOf(q)>=0){pick=q}else if(P.indexOf(saved)>=0){pick=saved}
@@ -51,15 +51,15 @@ document.documentElement.setAttribute('data-palette',pick)})()</script>
         <input id="globalSearch" type="text" placeholder="统一搜索…">
         <kbd>Ctrl K</kbd>
       </div>
-      <div class="topbar-right">
-        <!-- 🔴 顶栏只有「铃铛」+（仅总览页整条顶栏可见，见 framework.js::switch）。
-             「返回工作台」2026-11-29 搬到左下角（原「档案台」那一格）：
-             用户「返回工作台，我建议替换掉目前左下角那个所谓的档案台，毕竟现在
-             点击个人信息就是更换档案台风格啊」⇒ 配色入口只剩账号行，那一格腾给返回。
-             ⛔ 别把「切换行业」放回来：行业是空间属性，那个链接从来就是死链。 -->
+      <!-- 铃铛居中；返回工作台在右上角。整条顶栏只在「研判总览」显示
+           （framework.js::switch），所以其他页面不会出现返回入口。 -->
+      <div class="topbar-center">
         <!-- 铃铛仍未接通知计数：预警已经落库（见研判总览的「实时预警流」），
              ⛔ 不要再写死红点数字；title 也别再写「未落库」（那句现在是假的）。 -->
         <span class="bell" title="预警在「研判总览 · 实时预警流」里；顶栏铃铛未接计数">🔔</span>
+      </div>
+      <div class="topbar-right">
+        <a class="topbar-back" href="/" title="返回工作台；行业在「空间管理」里改">← 返回工作台</a>
       </div>
     </header>
     <section class="content" id="pageContainer"></section>

@@ -768,6 +768,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
             <div class="info-item"><span class="info-label">用户名</span><span class="info-value">{{ profile.username }}</span></div>
             <div class="info-item"><span class="info-label">所属空间</span><span class="info-value"><span v-for="(tid,i) in (profile.tenant_ids||[profile.tenant_id||'default'])" :key="tid" style="display:inline-block;padding:2px 8px;margin:1px 3px;background:var(--primary-light);color:var(--primary);border-radius:10px;font-size:11px;font-weight:500">{{ tid === 'default' ? '默认空间' : (tenantNames[tid] || tid) }}</span><span v-if="!(profile.tenant_ids||[]).length && !profile.tenant_id" style="color:var(--text-dim)">未分配</span></span></div>
             <div class="info-item"><span class="info-label">角色</span><span class="info-value"><span class="tip"><span :class="'badge badge-'+profile.role"><span class="badge-icon" v-html="roleIcon(profile.role)"></span>{{ roleName(profile.role) }}</span><span class="tip-bubble tip-bubble--right">{{ roleDesc(profile.role) }}</span></span></span></div>
+            <div class="info-item"><span class="info-label">部门</span><span class="info-value">{{ profile.department || '—' }}</span></div>
             <div class="info-item"><span class="info-label">注册时间</span><span class="info-value">{{ fmtTime(profile.created_at) || '暂无' }}</span></div>
             <div class="info-item"><span class="info-label">最近登录</span><span class="info-value">{{ fmtTime(profile.last_login_at) || '暂无记录' }}</span></div>
           </div>
@@ -1681,6 +1682,10 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                 <input class="form-input" v-model="newUser.email" placeholder="用于通知和邀请" style="width:200px">
               </div>
               <div class="form-group">
+                <label>部门（可选）</label>
+                <input class="form-input" v-model="newUser.department" maxlength="64" placeholder="如 情报研判部" style="width:150px">
+              </div>
+              <div class="form-group">
                 <label>角色</label>
                 <div class="role-picker" @click.stop>
                   <button class="role-picker-btn" :class="[{open:pickerOpen==='newUser'}, 'badge-'+newUser.role]" type="button" @click.stop="togglePicker('newUser')">
@@ -1750,7 +1755,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           </div>
           <div v-if="usersLoading" style="text-align:center;padding:20px"><span class="spinner"></span></div>
           <table v-else class="data-table">
-            <thead><tr><th>用户</th><th>邮箱</th><th v-if="isSuperAdmin">空间</th><th>角色</th><th>注册时间</th><th>最近登录</th><th style="width:110px">操作</th></tr></thead>
+            <thead><tr><th>用户</th><th>邮箱</th><th v-if="isSuperAdmin">空间</th><th>角色</th><th>部门</th><th>注册时间</th><th>最近登录</th><th style="width:130px">操作</th></tr></thead>
             <tbody>
               <template v-for="u in filteredUsers" :key="u.username">
               <tr>
@@ -1766,26 +1771,57 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     </div>
                   </div>
                 </td>
-                <td style="font-size:11px">{{ u.email || '-' }}</td>
+                <td style="font-size:11px">
+                  <input v-if="emailEdit===u.username" class="mfield-edit" v-model="emailValue"
+                         maxlength="128" @keyup.enter="saveEmail(u)" @keyup.esc="cancelEmail()"
+                         @blur="saveEmail(u)" style="width:170px;font-size:11px;padding:1px 5px">
+                  <span v-else style="cursor:pointer" title="双击编辑邮箱"
+                        @dblclick.stop="beginEmail(u)">{{ u.email || '-' }}</span>
+                </td>
                 <td v-if="isSuperAdmin" style="font-size:11px">
                   <template v-if="editingTenants===u.username">
-                    <div style="display:flex;flex-wrap:wrap;gap:2px;max-width:200px">
-                      <label v-for="t in tenants" :key="t.id" style="display:flex;align-items:center;gap:2px;font-size:9px;cursor:pointer;padding:1px 4px;border-radius:3px;white-space:nowrap" :style="{background:editTenantIds.includes(t.id)?'var(--primary-light)':'',color:editTenantIds.includes(t.id)?'var(--primary)':''}">
-                        <input type="checkbox" :value="t.id" v-model="editTenantIds" style="accent-color:var(--primary);cursor:pointer;width:11px;height:11px">
-                        {{ t.id==='default'?'默认':t.id }}
-                      </label>
+                    <div style="display:flex;flex-direction:column;gap:4px;min-width:300px">
+                      <div v-for="t in tenants" :key="t.id" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                        <label style="display:flex;align-items:center;gap:3px;font-size:10px;white-space:nowrap;min-width:86px">
+                          <input type="checkbox" :value="t.id" v-model="editTenantIds" style="accent-color:var(--primary);cursor:pointer;width:12px;height:12px">
+                          {{ t.name || t.id }}
+                        </label>
+                        <template v-if="editTenantIds.includes(t.id)">
+                          <select v-model="editMemberships[t.id].role" style="font-size:10px;padding:2px 4px;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text)">
+                            <option v-for="o in assignableRoles" :key="o.value" :value="o.value">{{ o.label }}</option>
+                          </select>
+                          <input v-model="editMemberships[t.id].department" maxlength="64" placeholder="部门" style="width:110px;font-size:10px;padding:2px 5px;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text)">
+                        </template>
+                      </div>
                     </div>
-                    <div style="margin-top:3px;display:flex;gap:3px">
-                      <button class="btn btn-primary btn-sm" style="font-size:9px;padding:1px 6px;display:inline-flex" @click="saveTenantIds(u.username)"><span class="ic" v-html="Icons.check"></span></button>
-                      <button class="btn btn-ghost btn-sm" style="font-size:9px;padding:1px 6px;display:inline-flex" @click="editingTenants=null"><span class="ic" v-html="Icons.close"></span></button>
+                    <div style="margin-top:4px;display:flex;gap:4px">
+                      <button class="btn btn-primary btn-sm" style="font-size:8.5px;padding:2px 7px;display:inline-flex" @click="saveTenantIds(u.username)"><span class="ic" v-html="Icons.check"></span> 保存</button>
+                      <button class="btn btn-ghost btn-sm" style="font-size:8.5px;padding:2px 7px;display:inline-flex" @click="editingTenants=null"><span class="ic" v-html="Icons.close"></span></button>
                     </div>
                   </template>
                   <template v-else>
-                    <span v-for="tid in (u.tenant_ids||[u.tenant_id||'default'])" :key="tid" style="display:inline-block;padding:1px 5px;margin:1px;background:var(--bg);border-radius:3px;font-size:9px;color:var(--text-muted);font-family:var(--mono);cursor:pointer" @click="startEditTenants(u)" :title="'点击编辑空间'">{{ tid === 'default' ? '默认' : tid }}</span>
+                    <div style="display:flex;flex-direction:column;gap:2px;cursor:pointer" @dblclick="startEditTenants(u)" title="双击编辑空间 / 角色 / 部门">
+                      <span v-for="m in userMemberships(u)" :key="m.tenant_id" style="font-size:10px;color:var(--text)">
+                        {{ tenantLabel(m.tenant_id) }}
+                      </span>
+                    </div>
                   </template>
                 </td>
                 <td>
-                  <template v-if="roleChanging[u.username]">
+                  <template v-if="isSuperAdmin">
+                    <div style="display:flex;flex-direction:column;gap:2px">
+                      <template v-for="m in userMemberships(u)" :key="m.tenant_id">
+                        <select v-if="mFieldEdit && mFieldEdit.username===u.username && mFieldEdit.tenant_id===m.tenant_id && mFieldEdit.field==='role'"
+                                class="mfield-edit" v-model="mFieldValue" @change="saveMField(u,m,'role',mFieldValue)"
+                                @blur="cancelMField()" style="font-size:10px;padding:1px 3px;max-width:140px">
+                          <option v-for="o in assignableRoles" :key="o.value" :value="o.value">{{ o.label }}</option>
+                        </select>
+                        <span v-else style="font-size:10px;color:var(--text);cursor:pointer" title="双击编辑角色"
+                              @dblclick.stop="beginMField(u,m,'role')">{{ tenantRoleName(m.tenant_id, m.role) }}</span>
+                      </template>
+                    </div>
+                  </template>
+                  <template v-else-if="roleChanging[u.username]">
                     <span style="font-size:10px">改为 {{ roleName(roleChanging[u.username]) }}？</span>
                     <button class="btn btn-primary btn-sm" style="font-size:10px;padding:2px 6px" @click="changeRole(u.username, roleChanging[u.username])">确认</button>
                     <button class="btn btn-ghost btn-sm" style="font-size:10px;padding:2px 6px" @click="roleChanging[u.username] = null">取消</button>
@@ -1804,20 +1840,41 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     </div>
                   </div>
                 </td>
+                <td>
+                  <div v-if="isSuperAdmin" style="display:flex;flex-direction:column;gap:2px">
+                    <template v-for="m in userMemberships(u)" :key="m.tenant_id">
+                      <input v-if="mFieldEdit && mFieldEdit.username===u.username && mFieldEdit.tenant_id===m.tenant_id && mFieldEdit.field==='department'"
+                             class="mfield-edit" v-model="mFieldValue" maxlength="64" @keyup.enter="saveMField(u,m,'department',mFieldValue)"
+                             @keyup.esc="cancelMField()" @blur="saveMField(u,m,'department',mFieldValue)"
+                             style="width:110px;font-size:10px;padding:1px 4px">
+                      <span v-else style="font-size:10px;color:var(--text-dim);cursor:pointer" title="双击编辑部门"
+                            @dblclick.stop="beginMField(u,m,'department')">{{ m.department || '—' }}</span>
+                    </template>
+                  </div>
+                  <template v-else>
+                    <input v-if="mFieldEdit && mFieldEdit.username===u.username && mFieldEdit.tenant_id===userMemberships(u)[0].tenant_id && mFieldEdit.field==='department'"
+                           class="mfield-edit" v-model="mFieldValue" maxlength="64" @keyup.enter="saveMField(u,userMemberships(u)[0],'department',mFieldValue)"
+                           @keyup.esc="cancelMField()" @blur="saveMField(u,userMemberships(u)[0],'department',mFieldValue)"
+                           style="width:110px;font-size:10px;padding:1px 4px">
+                    <span v-else style="font-size:10px;color:var(--text-dim);cursor:pointer" title="双击编辑部门"
+                          @dblclick.stop="beginMField(u,userMemberships(u)[0],'department')">{{ userMemberships(u)[0].department || '—' }}</span>
+                  </template>
+                </td>
                 <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(u.created_at) || '-' }}</td>
                 <td style="font-size:10px;color:var(--text-dim)">
                   <span v-if="u.last_login_at" :title="u.last_login_at">{{ timeAgo(u.last_login_at) }}</span>
                   <span v-else style="color:var(--text-dim)">从未登录</span>
                 </td>
                 <td style="white-space:nowrap">
-                  <button v-if="u.locked_until" class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;margin-right:4px;color:#d97706;border-color:#d97706" @click="unlockUser(u.username)" :disabled="!canOperate(u)" :title="!canOperate(u) ? '超级管理员不可操作' : '该账户已被锁定'"><span v-html="Icons.unlock"></span> 解锁</button>
-                  <button v-if="resettingPw!==u.username" class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;margin-right:4px;color:var(--primary);border-color:var(--primary)" @click="removingUser=null;resettingPw=u.username;resetPw='';resetPwMsg=''" :disabled="!canOperate(u)" :title="!canOperate(u) ? '超级管理员不可操作' : ''"><span v-html="Icons.key"></span> 改密</button>
+                  <button v-if="isSuperAdmin" class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;margin-right:4px;color:var(--primary);border-color:var(--primary)" @click="startEditTenants(u)"><span v-html="Icons.edit"></span> 编辑</button>
+                  <button v-if="u.locked_until" class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;margin-right:4px;color:#16a34a;border-color:#16a34a" @click="unlockUser(u.username)" :disabled="!canOperate(u)" :title="!canOperate(u) ? '超级管理员不可操作' : '该账户已被锁定'"><span v-html="Icons.unlock"></span> 解锁</button>
+                  <button v-if="resettingPw!==u.username" class="btn btn-ghost btn-sm" style="font-size:10px;padding:3px 6px;margin-right:4px;color:#d97706;border-color:#d97706" @click="removingUser=null;resettingPw=u.username;resetPw='';resetPwMsg=''" :disabled="!canOperate(u)" :title="!canOperate(u) ? '超级管理员不可操作' : ''"><span v-html="Icons.key"></span> 改密</button>
                   <button v-if="u.username!==profile.username && resettingPw!==u.username" class="btn btn-ghost btn-sm" :style="removingUser===u.username ? 'background:#e53e3e;color:#fff;border-color:#e53e3e;font-weight:600;font-size:10px;padding:3px 6px;margin-right:4px' : 'color:#e53e3e;border-color:#e53e3e;font-size:10px;padding:3px 6px;margin-right:4px'" :title="!canOperate(u) ? '超级管理员不可操作' : (removingUser===u.username ? '再次点击确认移除' : '点击一次进入确认，再次点击移除')" @click="toggleRemove(u.username)" @mouseleave="disarmRemove(u.username)" :disabled="!canOperate(u)"><span v-html="Icons.trash"></span> 移除</button>
                 </td>
               </tr>
               <!-- 改密内联行 -->
               <tr v-if="resettingPw===u.username" style="background:var(--bg)">
-                <td :colspan="isSuperAdmin ? 7 : 6">
+                <td :colspan="isSuperAdmin ? 8 : 7">
                   <div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:11px">
                     <span style="color:var(--text);white-space:nowrap;display:inline-flex;align-items:center;gap:4px"><span class="ic" v-html="Icons.key"></span>重置 {{ u.username }} 的密码：</span>
                     <input class="form-input" v-model="resetPw" type="password" placeholder="新密码（8位含字母+数字）" autocomplete="new-password" style="width:200px;padding:4px 8px;font-size:11px" @keyup.enter="doResetPw(u.username)">
@@ -2194,6 +2251,33 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           <div v-if="!spLoading && !tenants.length" class="empty">暂无空间，请创建一个</div>
         </div>
 
+        <!-- 🆕 角色显示名：按空间一套；权限码不变，只改用户看到的名称。 -->
+        <div class="card" style="margin-top:16px" v-if="tenants.length">
+          <h3 style="margin:0 0 6px;font-size:14px;display:flex;align-items:center;gap:6px">
+            <span v-html="Icons.users"></span>角色显示名</h3>
+          <div style="font-size:11px;color:var(--text-dim);margin-bottom:10px">
+            只改显示名，权限不变。例如港口空间可把「分析师」显示成「风险研判员」。
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <label style="font-size:11px;color:var(--text-secondary)">空间</label>
+            <select v-model="spRoleTenant" @change="loadRoleForm" style="font-size:11px;padding:3px 6px">
+              <option v-for="t in tenants" :key="t.id" :value="t.id">{{ t.name }}（{{ t.id }}）</option>
+            </select>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px">
+            <label v-for="r in spRoleCodes" :key="r" style="display:flex;flex-direction:column;gap:3px;font-size:10px;color:var(--text-dim)">
+              <span>{{ roleDefaults[r] || r }} <code style="font-size:9px">{{ r }}</code></span>
+              <input v-model="spRoleForm[r]" maxlength="32" style="font-size:12px;padding:5px 7px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text)">
+            </label>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <button class="btn btn-primary btn-sm" :disabled="spSavingRoles" @click="saveRoleLabels">
+              {{ spSavingRoles ? '保存中…' : '保存角色名' }}</button>
+            <button class="btn btn-ghost btn-sm" @click="resetRoleLabels">恢复默认</button>
+            <span style="font-size:11px;color:var(--text-dim)">{{ spRoleMsg }}</span>
+          </div>
+        </div>
+
       </div>
 
       <!-- Tab: 平台配置 (super_admin only)
@@ -2495,7 +2579,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
           </div>
           <div style="font-size:11px;color:var(--text-muted);margin-top:10px">
             绑定用户 <strong>{{ akCreated.username }}</strong> ·
-            空间 <strong>{{ akCreated.tenant_id }}</strong> ·
+            空间 <strong>{{ tenantLabel(akCreated.tenant_id) }}</strong> ·
             名称 <strong>{{ akCreated.name || '（未命名）' }}</strong>
           </div>
           <div style="margin-top:12px">
@@ -2587,7 +2671,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <tr v-for="k in akList" :key="k.id">
                 <td><span style="font-weight:600;font-size:12px">{{ k.name || '（未命名）' }}</span></td>
                 <td style="font-size:12px">{{ k.username }}</td>
-                <td style="font-family:var(--mono);font-size:10px;color:var(--text-muted)">{{ k.tenant_id }}</td>
+                <td style="font-size:11px;color:var(--text-muted)" :title="k.tenant_id">{{ tenantLabel(k.tenant_id) }}</td>
                 <td><code style="font-size:11px;color:var(--text-muted)">{{ k.key_prefix }}...</code></td>
                 <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(k.created_at) || '—' }}</td>
                 <!-- 从未使用过就写「从未使用」，别留空 —— 空单元格读起来像「加载失败」 -->
@@ -2754,7 +2838,7 @@ const app = Vue.createApp({
       userSearch: '',
       addUserTab: 'create',  // 'create' | 'invite'
       // 新建用户
-      newUser: { username:'', password:'', email:'', role:'viewer', tenant_id:'default', tenant_ids:['default'] },
+      newUser: { username:'', password:'', email:'', role:'viewer', department:'', tenant_id:'default', tenant_ids:['default'] },
       creating: false,
       createMsg: '',
       // 邀请
@@ -2811,6 +2895,11 @@ const app = Vue.createApp({
       // 空间编辑（内联）
       editingTenants: null,
       editTenantIds: [],
+      editMemberships: {},
+      mFieldEdit: null,   // {username, tenant_id, field}
+      mFieldValue: '',
+      emailEdit: null,
+      emailValue: '',
       // 空间管理 tab（super_admin）
       spLoading: false,
       spCreating: false,
@@ -2871,15 +2960,19 @@ const app = Vue.createApp({
       // 它们是 `agent_config` 的子键、**缺键 = 关**；与上面 `features`（缺键=开）和
       // `mcp_ext` 的两张停用表（缺键=全开）**方向各不相同** ⇒ 各占独立字段，
       // ⛔ 不合并进任何一个 dict（合并写错的后果是"保存一次把别人的开通静默关掉"）。
-      // 🆕 研判壳的三套配色。🔴 与 `utils/investigation_config.PALETTES` 和壳的
+      // 🆕 研判壳的四套配色。🔴 与 `utils/investigation_config.PALETTES` 和壳的
       // `FW.palettes` **逐字一致**（判据 `tests/test_user_html_space_palette.py` 三方比对）；
       // 门户自己抄一份名单就是为了这里能渲染下拉 —— 漂移的症状是"选了保存、壳里不生效"。
       spPalettes: [ { id:'archive', label:'档案台' }, { id:'command', label:'指挥中心' },
-                    { id:'gov', label:'政务蓝白' } ],
+                    { id:'gov', label:'政务蓝白' }, { id:'plain', label:'素白' } ],
       // ⚠️ 默认配色是**空间默认**，缺键 = 档案台；与用户侧 localStorage 无关。
       spEditForm: { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[], disabled_tools:[] },
                     run_python_on:false, subagents_parallel_on:false, industry:'' },
       spDeletingId: null,
+      // 🆕 空间级角色显示名（2026-11-30）：只改显示，不改权限码。
+      spRoleCodes: ['super_admin','admin','analyst','editor','viewer'],
+      roleDefaults: { super_admin:'超级管理员', admin:'管理员', analyst:'分析师', editor:'编辑者', viewer:'查看者' },
+      spRoleTenant: '', spRoleForm: {}, spRoleMsg: '', spSavingRoles: false,
       // 能力包清单（⑥）：来自 `GET /api/v1/admin/mcp-ext` 的 `servers[].skills`，摊平成
       // `{key, label, tool, enabled}`。**零新端点**（H4）——那个 GET 本来就是
       // 这一屏的同一档权限（超管），且本批起 `servers[]` 也回 `skills`。
@@ -3169,20 +3262,35 @@ const app = Vue.createApp({
     },
     roleStats() {
       const order = ['super_admin','admin','analyst','editor','viewer']
-      const label = {super_admin:'超级管理员',admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}
       const counts = {}
-      this.users.forEach(u => { counts[u.role] = (counts[u.role]||0) + 1 })
-      return order.map(r => ({role:r, icon:ROLE_ICONS[r], desc:ROLE_DESC[r], label:label[r], count:counts[r]||0}))
+      if (this.isSuperAdmin) {
+        // 超管看的是**空间成员关系**：同一人在两个空间可以是两个角色。
+        this.users.forEach(u => {
+          if (u.role === 'super_admin') {
+            counts.super_admin = (counts.super_admin || 0) + 1
+            return
+          }
+          this.userMemberships(u).forEach(m => {
+            counts[m.role] = (counts[m.role] || 0) + 1
+          })
+        })
+      } else {
+        this.users.forEach(u => { counts[u.role] = (counts[u.role]||0) + 1 })
+      }
+      return order.map(r => ({role:r, icon:ROLE_ICONS[r], desc:ROLE_DESC[r],
+        label:this.roleName(r), count:counts[r]||0}))
     },
     roleOptions() {
       const base = [
-        {value:'super_admin', label:'超级管理员', onlySuper:true},
-        {value:'admin', label:'管理员'},
-        {value:'analyst', label:'分析师'},
-        {value:'editor', label:'编辑者'},
-        {value:'viewer', label:'查看者'},
+        {value:'super_admin', onlySuper:true},
+        {value:'admin'}, {value:'analyst'}, {value:'editor'}, {value:'viewer'},
       ]
-      return base.map(o => ({...o, icon: ROLE_ICONS[o.value], desc: ROLE_DESC[o.value]}))
+      return base.map(o => ({...o, label: this.roleName(o.value),
+        icon: ROLE_ICONS[o.value], desc: ROLE_DESC[o.value]}))
+    },
+    assignableRoles() {
+      // super_admin 是平台级，不写空间成员表。
+      return this.roleOptions.filter(o => o.value !== 'super_admin')
     },
     isDirty() {
       return this.profile.nickname !== this.profileOrig.nickname ||
@@ -3198,6 +3306,7 @@ const app = Vue.createApp({
     // B3：会话 = httpOnly cookie，前端无 token 可判；未登录由首个 /api 请求 401 → fetch 覆盖兜底跳 /login
     this.hintsHidden = readHiddenHints()
     document.addEventListener('click', this.onDocClick)
+    document.addEventListener('mousedown', this.onDocMouseDown)
     document.addEventListener('keydown', this.onCostKeydown)
     // 支持 /user?tab=xxx 直达指定 tab（工作台「管理空间」入口 → tab=spaces）
     const qtab = new URLSearchParams(location.search).get('tab')
@@ -3226,6 +3335,7 @@ const app = Vue.createApp({
   },
   beforeUnmount() {
     document.removeEventListener('click', this.onDocClick)
+    document.removeEventListener('mousedown', this.onDocMouseDown)
     // ESC 走**文档级** keydown 而不是模板上的 @keyup.escape —— 后者一旦哪个子元素加了 `.stop`
     // 就会静默失效，而弹窗这时就再也关不掉了
     document.removeEventListener('keydown', this.onCostKeydown)
@@ -3766,7 +3876,19 @@ const app = Vue.createApp({
       } catch (e) { this.tgtMsgSet('msg-err', '❌ 操作失败：' + e.message) }
       this.tgtBusy = false
     },
-    roleName(r) { return {super_admin:'超级管理员',admin:'管理员',analyst:'分析师',editor:'编辑者',viewer:'查看者'}[r]||r },
+    roleName(r) {
+      // 🔴 显示名按**当前空间**；`profile.role_label` 是当前用户自己的那一档兜底。
+      const tid = (this.profile && this.profile.tenant_id) || ''
+      const t = (this.tenants || []).find(x => x.id === tid)
+      const labels = (this.profile && this.profile.role_labels)
+        || (t && t.role_labels) || {}
+      const lab = labels[r]
+      if (lab) return lab
+      if (this.profile && this.profile.role === r && this.profile.role_label) {
+        return this.profile.role_label
+      }
+      return this.roleDefaults[r] || r
+    },
     roleIcon(r) { return ROLE_ICONS[r] || Icons.role },
     roleDesc(r) { return ROLE_DESC[r] || '' },
     // admin 不能操作超级管理员（平台级账号）；super_admin 本人不受限
@@ -3782,6 +3904,47 @@ const app = Vue.createApp({
       this.pickerOpen = null
     },
     onDocClick() { this.pickerOpen = null },
+    onDocMouseDown(e) {
+      const t = e && e.target
+      const inside = t && t.closest && t.closest('.mfield-edit')
+      if (!inside) {
+        // mousedown 先于 blur ⇒ 这里取消，blur 的 save 守卫会看到编辑态已清空。
+        if (this.mFieldEdit) this.cancelMField()
+        if (this.emailEdit) this.cancelEmail()
+      }
+    },
+    beginEmail(u) {
+      this.emailEdit = u.username
+      this.emailValue = u.email || ''
+    },
+    cancelEmail() {
+      this.emailEdit = null
+      this.emailValue = ''
+    },
+    async saveEmail(u) {
+      if (this.emailEdit !== u.username) return
+      const val = String(this.emailValue || '').trim()
+      this.cancelEmail()
+      if (val === String(u.email || '').trim()) return
+      if (val && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) {
+        this.toast('邮箱格式不正确', 'err')
+        return
+      }
+      try {
+        const r = await fetch('/api/v1/admin/users/' + encodeURIComponent(u.username), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: val }),
+        })
+        let d = null
+        try { d = await r.json() } catch(e) { /* 非 JSON */ }
+        if (!r.ok) {
+          this.toast((d && (d.detail || d.error)) || '保存邮箱失败', 'err')
+          return
+        }
+        await this.loadUsers()
+        this.toast('邮箱已更新', 'ok')
+      } catch(e) { this.toast('保存邮箱失败', 'err') }
+    },
     // 页内提示**驻足 3 秒后自动消失**（空间管理两处 spNotice / spCreateMsg + 平台配置一处 grayMsg）。
     // 用 watch 统一挂，⛔ 别在每个赋值点手写 setTimeout：漏一条就永远不会消失。
     // `if (this[key] === v)` 是防"旧定时器把新消息清掉"（同一字段 3 秒内连发两条）。
@@ -3911,7 +4074,10 @@ const app = Vue.createApp({
     },
     async loadTenants() {
       if (!this.isSuperAdmin) return
-      try { const r = await fetch('/api/v1/admin/tenants'); this.tenants = await r.json() } catch(e) {}
+      try {
+        const r = await fetch('/api/v1/admin/tenants')
+        this.tenants = await r.json()
+      } catch(e) {}
     },
     timeAgo(t) {
       if (!t) return ''
@@ -3938,10 +4104,19 @@ const app = Vue.createApp({
       if (!u.tenant_ids || !u.tenant_ids.length) { this.createMsg='请至少选择一个空间'; return }
       this.creating = true; this.createMsg = ''
       try {
-        const body = { username: u.username, password: u.password, email: u.email, role: u.role, tenant_id: u.tenant_ids[0], tenant_ids: u.tenant_ids }
+        const body = { username: u.username, password: u.password, email: u.email,
+          role: u.role, tenant_id: u.tenant_ids[0], tenant_ids: u.tenant_ids }
+        // 新建时所有选中空间用同一个角色（不同空间角色之后在成员列表里改）。
+        body.memberships = u.tenant_ids.map(tid => ({
+          tenant_id: tid, role: u.role, department: u.department || '',
+        }))
         const r = await fetch('/api/v1/admin/users', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) })
         const d = await r.json()
-        if (r.ok) { this.createMsg='✅ 用户 '+d.username+' 已创建'; this.newUser={username:'',password:'',email:'',role:'viewer',tenant_id:'default',tenant_ids:['default']}; await this.loadUsers() }
+        if (r.ok) {
+          this.createMsg='✅ 用户 '+d.username+' 已创建'
+          this.newUser={username:'',password:'',email:'',role:'viewer',department:'',tenant_id:'default',tenant_ids:['default']}
+          await this.loadUsers()
+        }
         else this.createMsg = '❌ ' + (d.detail||'失败')
       } catch(e) { this.createMsg='❌ 网络错误' }
       this.creating = false
@@ -3968,17 +4143,98 @@ const app = Vue.createApp({
         await this.loadUsers(); this.toast('角色已更新','ok')
       } catch(e) { this.toast('更新失败','err') }
     },
+    userMemberships(u) {
+      const ms = (u && u.memberships) || []
+      if (ms.length) return ms
+      return [{ tenant_id: (u && (u.tenant_id || 'default')) || 'default',
+                role: (u && u.role) || 'viewer', department: '' }]
+    },
+    tenantLabel(tid) {
+      const t = (this.tenants || []).find(x => x.id === tid)
+      if (t && t.name) return t.name
+      return tid === 'default' ? '默认空间' : tid
+    },
+    tenantRoleName(tid, role) {
+      const t = (this.tenants || []).find(x => x.id === tid)
+      const lab = t && t.role_labels && t.role_labels[role]
+      return lab || this.roleName(role)
+    },
+    beginMField(u, m, field) {
+      if (!m || !m.tenant_id) return
+      this.mFieldEdit = { username: u.username, tenant_id: m.tenant_id, field }
+      this.mFieldValue = field === 'role' ? m.role : (m.department || '')
+    },
+    cancelMField() {
+      this.mFieldEdit = null
+      this.mFieldValue = ''
+    },
+    async saveMField(u, m, field, value) {
+      if (!this.mFieldEdit || this.mFieldEdit.username !== u.username
+          || this.mFieldEdit.tenant_id !== m.tenant_id
+          || this.mFieldEdit.field !== field) return
+      const old = field === 'role' ? m.role : (m.department || '')
+      const val = String(value == null ? '' : value).trim()
+      // 先退出编辑态：select 的 change 与随后 blur 会各触发一次，⛔ 发两份 PUT。
+      this.cancelMField()
+      if (val === old) return
+      const rows = this.userMemberships(u).map(x => ({
+        tenant_id: x.tenant_id, role: x.role, department: x.department || '',
+      }))
+      const target = rows.find(x => x.tenant_id === m.tenant_id)
+      if (!target) { this.cancelMField(); return }
+      target[field] = val
+      try {
+        const r = await fetch('/api/v1/admin/users/' + encodeURIComponent(u.username), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ memberships: rows }),
+        })
+        let d = null
+        try { d = await r.json() } catch(e) { /* 非 JSON */ }
+        if (!r.ok) {
+          this.toast((d && (d.detail || d.error)) || '保存失败', 'err')
+          return
+        }
+        this.cancelMField()
+        if (u.username === this.profile.username && field === 'role') {
+          this.toast('角色已变更，请重新登录以刷新会话', 'err')
+          return
+        }
+        await this.loadUsers()
+        this.toast('已保存', 'ok')
+      } catch(e) { this.toast('保存失败', 'err') }
+    },
     startEditTenants(u) {
       if (!this.isSuperAdmin) return
       this.editingTenants = u.username
-      this.editTenantIds = [...(u.tenant_ids || [u.tenant_id || 'default'])]
+      const current = this.userMemberships(u)
+      this.editTenantIds = current.map(m => m.tenant_id)
+      const form = {}
+      this.tenants.forEach(t => {
+        const m = current.find(x => x.tenant_id === t.id)
+        form[t.id] = { role: (m && m.role) || u.role || 'viewer',
+                       department: (m && m.department) || '' }
+      })
+      this.editMemberships = form
     },
     async saveTenantIds(uname) {
       if (!this.editTenantIds.length) { this.toast('至少保留一个空间','err'); return }
+      const memberships = this.editTenantIds.map(tid => ({
+        tenant_id: tid,
+        role: (this.editMemberships[tid] && this.editMemberships[tid].role) || 'viewer',
+        department: (this.editMemberships[tid] && this.editMemberships[tid].department) || '',
+      }))
       try {
-        await fetch('/api/v1/admin/users/'+uname, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({tenant_ids:this.editTenantIds}) })
-        this.editingTenants = null; this.editTenantIds = []
-        await this.loadUsers(); this.toast('空间已更新','ok')
+        const r = await fetch('/api/v1/admin/users/'+uname, {
+          method:'PUT', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({memberships}) })
+        if (!r.ok) {
+          let d = null
+          try { d = await r.json() } catch(e) { /* 非 JSON */ }
+          this.toast((d && (d.detail || d.error)) || '更新失败', 'err')
+          return
+        }
+        this.editingTenants = null; this.editTenantIds = []; this.editMemberships = {}
+        await this.loadUsers(); this.toast('空间角色已更新','ok')
       } catch(e) { this.toast('更新失败','err') }
     },
     // 移除用户：初次点击进入确认态（按钮填充红色），再次点击才真正移除；移出按钮自动取消确认态
@@ -4153,12 +4409,72 @@ const app = Vue.createApp({
       this.spLoading = true
       try {
         const r = await fetch('/api/v1/admin/tenants')
-        if (r.ok) { this.tenants = await r.json() }
+        if (r.ok) {
+          this.tenants = await r.json()
+          this.syncRoleTenant()
+        }
         else if (r.status === 403) { this.spNotice = '❌ 无权限查看空间' }
       } catch(e) { this.spNotice = '❌ 空间列表加载失败' }
       this.spLoading = false
       this.loadSkillCatalog()      // 不 await：清单取不到也不该让空间列表转不出来
       this.loadIndustries()        // 同上：行业名单取不到只让下拉少选项（空串仍可保存）
+    },
+    // ---- 空间级角色显示名（2026-11-30）----
+    syncRoleTenant() {
+      if (!this.spRoleTenant || !this.tenants.some(t => t.id === this.spRoleTenant)) {
+        this.spRoleTenant = this.tenants.length ? this.tenants[0].id : ''
+      }
+      this.loadRoleForm()
+    },
+    loadRoleForm() {
+      const t = this.tenants.find(x => x.id === this.spRoleTenant)
+      const labels = (t && t.role_labels) || {}
+      const form = {}
+      this.spRoleCodes.forEach(r => {
+        form[r] = labels[r] || this.roleDefaults[r] || r
+      })
+      this.spRoleForm = form
+      this.spRoleMsg = ''
+    },
+    resetRoleLabels() {
+      const form = {}
+      this.spRoleCodes.forEach(r => { form[r] = this.roleDefaults[r] || r })
+      this.spRoleForm = form
+      this.spRoleMsg = '已恢复默认值（还需点保存）'
+    },
+    async saveRoleLabels() {
+      if (!this.spRoleTenant) return
+      const labels = {}
+      for (const r of this.spRoleCodes) {
+        const v = String(this.spRoleForm[r] || '').trim()
+        if (!v) { this.spRoleMsg = '❌ 角色名不能为空'; return }
+        labels[r] = v
+      }
+      this.spSavingRoles = true
+      this.spRoleMsg = '保存中…'
+      try {
+        const r = await fetch('/api/v1/admin/tenants/' + encodeURIComponent(this.spRoleTenant), {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role_labels: labels })
+        })
+        let d = null
+        try { d = await r.json() } catch (e) { /* 非 JSON */ }
+        if (!r.ok) {
+          this.spRoleMsg = '❌ ' + ((d && (d.detail || d.error)) || ('HTTP ' + r.status))
+          return
+        }
+        // 就地更新列表里的该空间，避免整页重载把其它编辑态冲掉。
+        const t = this.tenants.find(x => x.id === this.spRoleTenant)
+        if (t && d && d.role_labels) t.role_labels = d.role_labels
+        if (this.profile && this.profile.tenant_id === this.spRoleTenant && d && d.role_labels) {
+          this.profile.role_labels = d.role_labels
+        }
+        this.spRoleMsg = '✅ 已保存（只改显示，权限不变）'
+      } catch (e) {
+        this.spRoleMsg = '❌ 网络错误'
+      } finally {
+        this.spSavingRoles = false
+      }
     },
     // 行业下拉选项。名单**全部由后端领域包下发生成**（⛔ 门户不抄：抄一份的漂移症状
     // 是"下拉里有、保存 400"，或反过来"后端加了行业、下拉里永远没有"）。

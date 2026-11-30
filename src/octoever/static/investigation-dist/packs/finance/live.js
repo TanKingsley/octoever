@@ -228,15 +228,26 @@
 
   // ── 数据源心跳（页脚 + 总览共用一份 Promise）──────────────────────
 
+  function srcHHMM(v) {
+    if (!v) return "";
+    const d = new Date(v);
+    if (isNaN(d.getTime())) return "";
+    const p = function (n) { return ("0" + n).slice(-2); };
+    return p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+
   function srcSummary(d) {
     const items = (d && Array.isArray(d.items)) ? d.items : [];
     const probed = items.filter(function (s) { return s && s.health; });
     const online = probed.filter(function (s) { return s.health.ok; }).length;
+    const times = probed.map(function (s) { return s.health.checked_at; })
+      .filter(Boolean).sort();
     return {
       items: items,
       probed: probed.length,
       online: online,
       never: items.length - probed.length,
+      lastAt: times.length ? times[times.length - 1] : "",
       intervalS: Math.max(300, Number(d && d.interval_s) || 900),
       enabled: !(d && d.enabled === false),
     };
@@ -257,8 +268,8 @@
     if (!line) return;
     if (!r.ok) {
       line.title = "数据源健康：读取失败（" + r.error + "）⛔ 不等于连不上";
-      line.innerHTML = '<span class="dot" style="background:var(--dot-idle)"></span>' +
-        " 数据源读取失败";
+      line.innerHTML = '<span class="src-left"><span class="dot" ' +
+        'style="background:var(--dot-idle)"></span> 数据源读取失败</span>';
       return;
     }
     const s = srcSummary(r.data);
@@ -278,11 +289,14 @@
     } else {
       txt = "数据源健康：在线 " + s.online + " / 已探测 " + s.probed +
         (s.never ? " · " + s.never + " 未探测" : "");
-      short = "数据源 " + s.online + "/" + s.probed;
+      short = "数据源 " + s.online + "/" + s.probed + " 在线";
       dot = s.online === s.probed ? "var(--dot-ok)" : "var(--red)";
     }
-    line.title = txt;
-    line.innerHTML = '<span class="dot" style="background:' + dot + '"></span> ' + esc(short);
+    const at = srcHHMM(s.lastAt);
+    line.title = txt + (at ? " · 上次检测 " + at : "");
+    line.innerHTML = '<span class="src-left"><span class="dot" ' +
+      'style="background:' + dot + '"></span> ' + esc(short) + "</span>" +
+      (at ? '<span class="src-time">' + esc(at) + "</span>" : "");
   }
 
   async function renderSources() {
@@ -1439,11 +1453,19 @@
     getJSON("/api/v1/auth/me").then(function (u) {
       const name = String((u && u.username) || "").trim();
       if (!name) return;
+      const display = String((u && u.nickname) || name).trim() || name;
+      const avatar = String((u && u.avatar) || "").trim();
       const role = String((u && u.role) || "");
+      const roleText = (u && u.role_label) || ROLE_TEXT[role] || role || "当前账号";
+      const dept = String((u && u.department) || "").trim();
+      const sub = roleText + (dept ? " · " + dept : "");
       box.title = "当前账号" + (role ? " · 角色码 " + role : "");
-      box.innerHTML = '<div class="avatar">' + esc(name.charAt(0).toUpperCase()) + "</div>" +
-        "<div><strong>" + esc(name) + '</strong> <span class="muted">' +
-        esc(ROLE_TEXT[role] || role || "当前账号") + "</span></div>";
+      const avHtml = avatar
+        ? '<img src="' + esc(avatar) + '" alt="">'
+        : esc(display.charAt(0).toUpperCase());
+      box.innerHTML = '<div class="avatar">' + avHtml + "</div>" +
+        '<div class="user-meta"><strong>' + esc(display) + "</strong>" +
+        '<span class="muted">' + esc(sub) + "</span></div>";
     }).catch(function () { /* 读不到就保留「未登录」占位，⛔ 不编名字 */ });
   }
 

@@ -3223,7 +3223,7 @@ _以下为立项时的原始判断（2026-11-06，保留作对照）_
   ④ **类型字典接线**：公安包升 1.3.0，语义层新增
   `case_info.case_type → case_type_dict.type_code`；研判提示词把语义层表关联按 **ACL 后可见的
   表/列**过滤后注入「已知表关联」（表结构降级 ⇒ 整块不下发）。
-  ⑤ **并行独立步**：平台配置 `entity_graph_max_parallel_steps`（**默认 0 = 关**，代码硬上限 3）。
+  ⑤ **并行独立步**：平台配置 `entity_graph_max_parallel_steps`（2026-11-30 起**默认 5 / 硬上限 20**；0 = 关）。
   开启后模型可输出 `{"steps": [...]}`；独立性按**批前**节点 id 判定（批内互相引用 ⇒ 整批拒绝、
   一步都不执行）；批内 SQL 有界并发，图与事件按**声明顺序**合并；N 步计 N 步、跳数批前预留；
   单步失败不影响同批其余步。关闭时提示词与旧版**逐字节一致**（新段整块不出现）。
@@ -3491,6 +3491,378 @@ _以下为立项时的原始判断（2026-11-06，保留作对照）_
 
 - 剩余：核对 MEMORY.md 里研判相关的旧 topic（驾驶舱阶段 1/2、`police-investigation-static-shell`、`investigation-*`）与本轮 4 批的实际落点是否一致，补「迁移已完成 / 债在 #533~#535」一行；⛔ 不重写 topic。
 
+
+## 3.10 2026-11-30 研判产品壳完整脱离 `agent` 模块 —— **待办，不急着做**
+
+> 本项**只登记计划，不改代码**。触发条件：研判需要单卖 / 某空间只买研判不买调度。
+> 当前现状与证据见 [`docs/case-linking-business-logic.md`](case-linking-business-logic.md) §1。
+
+### 目标
+
+租户可以只开 `investigation`、关 `agent`，仍然完整使用：
+
+- `/investigation` 产品壳；
+- `/api/v1/investigation/*`（总览 / 驾驶舱 / 计划 / 串并 / 预警 / UI）；
+- `/api/v1/entity-graph/*`（研判图谱 / 串并挖掘）；
+- `/api/v1/reports/*`（研判报告库）。
+
+同时 `agent=true` 的空间不能退化：智能调度里的「研判图谱 / 报告」页照常可用。
+
+### 今天卡在哪（逐条实测）
+
+- [ ] **端点闸门**：`routes_investigation.py`、`routes_entity_graph.py`、
+      `routes_reports.py` 全部 `require_module("agent")`。
+- [ ] **模块注册表**：`cost/store.py::MODULE_TYPES` / `MODULE_LABELS` 仍只有
+      `nl2sql / extraction / crawl / agent`；`MODULE_ROUTES["agent"]` 把
+      `/api/v1/entity-graph`、`/api/v1/investigation` 都登记在 agent 名下。
+- [ ] **共享端点**：`entity-graph` 与 `reports` 同时服务智能调度和研判壳。
+      `MODULE_ROUTES` 是「一个前缀只归一个模块」，没有“agent 或 investigation”表达。
+- [ ] **前端导航**：`static/js/app.js` 用 `featureOn('agent')` 显示 `/investigation`。
+- [ ] **用户中心开关**：`static/user.html::spModules` 硬编码 4 项，没有研判。
+- [ ] **成本口径**：研判调用传了 `cost_label="investigation"`，但
+      `_build_llm` → `wrap_llm(...)` **没有传 `record_type`**，默认落 `nl2sql`；
+      `RECORD_TYPES` 也没有 investigation ⇒ 成本页看不到「智能研判」这张卡。
+- [ ] **测试棘轮**：`tests/test_module_routes_coverage.py` 的
+      `MODULE_GATE_FLOOR` / `_module_of()` / `_gate_of()` 都按“单模块单前缀”写死；
+      加模块不登记会 KeyError。
+- [ ] **API Key 作用域**：若 API Key 按模块收窄，新增模块要同步取值范围与默认。
+
+### 方案（按依赖顺序）
+
+#### 批 1 · 后端模块注册表 + 复合闸门（0.5~1 人日）
+
+- [ ] `cost/store.py`：
+  - `MODULE_TYPES` 加 `investigation`（能力口径）；
+  - `MODULE_LABELS` 加 `"investigation": "智能研判"`；
+  - `MODULE_ROUTES` 把 `/api/v1/investigation` 从 agent 挪到 investigation；
+  - 新增共享归属表达（推荐 `SHARED_MODULE_ROUTES: {"prefix": ("agent","investigation")}`），
+    `/api/v1/entity-graph` 与 `/api/v1/reports` 进共享表；
+  - 更新 `MODULE_ROUTES["agent"]` 去掉已迁出的前缀。
+- [ ] `utils/module_gate.py`：
+  - 新增 `require_any_module("agent", "investigation")`；
+  - `__module_gate__` 标记改支持 tuple（覆盖测试要能读出“共享”）；
+  - `MODULE_LABELS` 同步。
+- [ ] `routes_investigation.py`：`_GATE = require_module("investigation")`。
+- [ ] `routes_entity_graph.py` / `routes_reports.py`：
+  `_GATE = require_any_module("agent", "investigation")`；
+  `_KGATE` 仍叠加案例知识闸门。
+- [ ] `tests/test_module_routes_coverage.py`：
+  - `_module_of()` 支持共享前缀；
+  - `MODULE_GATE_FLOOR` 加 `investigation` 下限；
+  - 「声明 == 实际」对共享前缀按集合校验；
+  - 新增三租户矩阵用例：`investigation only` / `agent only` / `both`。
+
+#### 批 2 · 成本口径（0.5 人日）
+
+- [ ] `RECORD_TYPES` 加 `investigation`；`RECORD_TYPE_LABELS` 加「智能研判」；
+- [ ] `_build_llm` 增加 `record_type` 参数并传给 `wrap_llm`；
+- [ ] 四个研判调用点显式传 `RECORD_TYPE_INVESTIGATION`：
+      `routes_investigation.py`、`action_features.py`、`implicit_features.py`、
+      `similarity_llm.py`（以及 `narrate.py` 如果有直连模型）；
+- [ ] 成本页/「我的消耗」加第五张模块卡；**历史记录不重写**，只影响新记录；
+- [ ] 用例：一次研判调用落 `record_type=investigation`，不再落 `nl2sql`。
+
+#### 批 3 · 前端入口与开关（0.5 人日）
+
+- [ ] `static/js/app.js`：`/investigation` 导航改 `featureOn('investigation')`；
+      空态「其他可用模块」同步加研判；
+- [ ] `static/user.html::spModules` 加第 5 项 `{key:'investigation', label:'智能研判'}`；
+      相关「只有四个」注释订正；
+- [ ] 智能调度 SPA 的「研判图谱 / 报告」页**仍显示**：它们靠 agent 模块，
+      与研判壳是两个入口；⛔ 不在这里按 investigation 隐藏；
+- [ ] 门户/成本页模板编译与结构检查同步（如果成本页有模块卡硬编码）。
+
+#### 批 4 · 验收矩阵 + 文档（0.5 人日）
+
+- [ ] 三租户矩阵：
+  - `investigation=true, agent=false`：研判壳、investigation/entity-graph/reports 全 200；
+    `/agent/*` 403；智能调度工具不可用；
+  - `agent=true, investigation=false`：智能调度及其图谱/报告页正常；研判壳入口隐藏、
+    `/api/v1/investigation/*` 403；无回归；
+  - `both=false`：两边都 403；
+  - `both=true`：两边都正常。
+- [ ] 成本：研判费用出现在「智能研判」卡，不再混进「数据问答」。
+- [ ] 模块路由覆盖测试全绿；`MODULE_GATE_FLOOR` 与 `MODULE_ROUTES` 同步。
+- [ ] 更新本清单、`docs/case-linking-business-logic.md`、API Key 文档（若作用域变化）。
+
+### 风险 / 必须先确认
+
+1. **报告是否依赖 `nl2sql`**：`routes_reports.py::_require_modules` 会按报告 spec 检查
+   所需模块；如果研判报告需要 SQL 取数，则 `investigation-only` 空间仍要开 `nl2sql`。
+   验收矩阵要把这条如实写出来，⛔ 不能假装“只开研判就能出所有报告”。
+2. **共享端点的归属表达**：`MODULE_ROUTES` 当前是 `str -> tuple[str]`；加共享表会动
+   `test_module_routes_coverage` 的判据。不要用裸 `startswith`，仍按段边界匹配。
+3. **缺键 = 开**：`features` 里没有 `investigation` 的存量租户会**默认开通**。
+   如果产品要求“新模块默认关”，必须同批做迁移，否则等于悄悄给所有空间开了。
+   建议**默认开**（保持现状：现在这些空间本来就能用研判）。
+4. **API Key 作用域**：如果 API Key 的 `scope` 用模块键，新增 `investigation` 会影响
+   已有 key 的默认范围；先查 `api_key_routes` / 中间件再动。
+5. **成本历史**：`cost_label="investigation"` 的旧记录已落 `nl2sql` 口径；⛔ 不回头改，
+   只在新批之后按新 `record_type` 记账。
+
+### 明确不做（本项内）
+
+- ⛔ 不把 `entity_graph/` 拆成独立服务；
+- ⛔ 不为研判复制一套报告/图谱端点；
+- ⛔ 不改相似度权重、eps、动作抽取；
+- ⛔ 不动 `agent` 的工具集与运行时。
+
+---
+
+## 3.11 2026-11-30 串并硬门可配置化（时间窗 / 空间 / 类型组 / 逃生通道）+ 研判并发 —— **部分已落，其余待办**
+
+> ✅ **2026-11-30 已改代码（待测试）**：并发默认值
+> `entity_graph_max_parallel_steps` 0→5、硬上限 3→20；
+> `entity_graph_similarity_action_concurrency` 6→5、上限 16→20。
+> ✅ **B0-1 后端代码已写（测试待跑）**：`case_type_governance` 表 + 启动兜底 + 迁移 `c7d9e1f3a5b7`；
+> `scan / propose / approve / list / coverage / governance_version` 六件事；
+> 端点 `/api/v1/investigation/type-governance`（GET/scan/propose/approve/coverage）。
+> ✅ **B0-2 最小界面 + B1-1 类型组 + 批 A（时间窗/空间）已落（专项测试绿）**：
+> 账号弹窗「案件类型治理」（扫描/提议/审批/覆盖率/重建类型组）+「串并硬门」
+> （时间窗 0=不限 / radius·district·off / 半径）；
+> `type_groups` 快照存 Tenant.config，hint 主路 + 无 hint embedding 完全连接，
+> `type_key` 同时接 `eligible()` 与预分组；快照治理版本不一致 ⇒ 自动退回精确匹配；
+> **覆盖率 <80% 时 `runtime_map()` 直接返回 None**（半套治理不启用语义组），
+> 类型治理界面同步显示门槛。
+> 批量批准 / CSV 导入导出、灰区模型仲裁、审批后自动重建已落；
+> **逃生通道（批 C）**仍未做。
+> 来源：用户 2026-11-30 对硬门设计的确认。
+> 当前实现见 [`docs/case-linking-business-logic.md`](case-linking-business-logic.md) §3.4。
+> 🆕 **B0/B1 细化设计**：[`docs/case-type-governance-design.md`](case-type-governance-design.md)
+> （类型治理表 + 自动提议 + 人工批准 + 覆盖率门槛 + 语义类型组 + 灰区治理模型仲裁）。
+
+### 目标
+
+- **时间窗**：空间级可配，默认 180 天，`0 = 不限`；
+- **空间**：三模式 `radius / district / off`；
+- **类型**：必须相等 / **语义类型组（先治理）** / 有向转换映射 / 不约束；
+- **逃生通道**：共享强标识豁免时间/空间（保留类型组），先进打分再按 eps 判簇；
+- **并发**：✅ 默认 5 / 上限 20（两个键，已改代码，待测试）。
+
+### 现状与差异
+
+| 设计 | 当前 | 差距 |
+|---|---|---|
+| 时间窗可无限 | ✅ `max_days=0` 表示不限（UI 可配） | 已落批 A |
+| 空间 radius/district/off | ✅ 三模式 + 半径可配 | 已落批 A |
+| 类型组 / 转换 / 不约束 | ✅ B0 治理 + B1 hint/无 hint 兜底；转换/any 未做 | 跨子类可进同组；转换映射未做 |
+| 逃生通道 | 无；E6 身份簇是另一条输出线 | 门控豁免 0 |
+| 门按场景配置 | v6 场景包只覆盖 action 权重 | 门仍是全局 |
+| 研判并发 | ✅ 已改默认 5 / 上限 20（`max_parallel_steps`）；动作抽取也 5/20 | 已落代码，待测试 |
+
+### GateSpec（建议形状）
+
+```yaml
+time:   { days: 180 | null }        # null = 不限
+space:  { mode: radius | district | off, km: 3.0 }
+type:   { mode: semantic | same | transition | any,
+          similarity_min: 0.90,
+          transitions: { from: [to] } }
+escape: { enabled: true,
+          ids: [phone, card, account, device],
+          effect: partial | full,   # 默认 partial：只豁免时间/空间
+          keep_type: true }
+```
+
+### 类型门怎么落（先治理，再语义分组）
+
+> **B0-V0 实测（2026-11-30，15 码 fixture）**：
+> `group_hint` 正样本 **13/13**、硬负例 **0/7**；
+> 纯 embedding .90/.75 正样本 **4/13**、硬负例 0/7、灰区 **0**；
+> 治理模型按 label 分组 v1 正样本 **13/13**、硬负例 **2/7（冒充客服+公检法、投资+贷款）**；
+> 提示词加入易混对规则后 v2 **13/13 正样本、0/7 硬负例**。
+> ⇒ **B0 group_hint 是主路径；治理模型只能做提议、必须人工审；B1 embedding 只兜底无 hint 的码。**
+
+> 用户补充（2026-11-30）：生产上的类型名**不一定**是 `case_type_dict.type_name`，
+> 很多客户码表只有码、名字缺失或口径混乱，**需要人为指定/治理**。
+> ⇒ **类型治理是前置且工作量大**；embedding / 治理模型只能降低人工量，不能替代命名。
+
+0. **前置：类型治理表（独立工作量，别混进语义分组）** —— ✅ B0-1 后端已落（专项测试绿）
+   - 表：`raw_code / raw_name / canonical_label / group_hint / status / source / updated_by`；
+   - 流程：自动提议（治理模型读 `raw_name` + 2~3 条案件摘要）→ **人工批准/改** → 生效；
+   - 范围：只治理**实际出现的 distinct code**，不按案件、不按对子；
+   - 未治理 code ⇒ 精确匹配，**不参与语义合并**；
+   - 覆盖率低于门槛（建议 ≥80%）⇒ 类型门不开启，避免半套口径；
+   - 这是一块真正的数据治理产品，不是一个下拉框。
+   - 🔴 **B0-1 实测口径**：`scan` 幂等且**绝不覆盖 approved**；模型提议只落
+     `pending/unknown`；覆盖率按**案件数加权**；版本含 `(raw_code, canonical_label,
+     group_hint)` 三项；样例只存案件 id，提议时现取现掩码。
+   - ⏳ **B0-2**：治理清单页入口、批量批准、CSV 导入导出 —— 没有界面之前，这批
+     只能靠 API 调用，⛔ 不要说「管理员可用」。
+
+1. **从治理后的 canonical_label 派生**
+   - **不假设** `case_type_dict.type_name` 可信；治理表优先，码表名只作自动提议的输入；
+   - 对本批出现的**不同 canonical_label** 做一次 embedding；
+   - 两两余弦 ≥ `type_similarity_min`（默认 **0.90**）⇒ 视为同一语义类型组；
+   - 例：`冒充电商物流客服` / `冒充抖音客服` / `冒充平台客服` ⇒ 同一组；
+   - 空间仍然只选领域包，⛔ 不做逐码映射编辑器。
+
+2. **分组算法**
+   - 用**完全连接**（组内任意两两 ≥ 阈值）而不是简单连通分量，避免 A~B、B~C 把 A/C 链进来；
+   - 类型数通常几十个，O(T³) 可忽略；
+   - 分组结果**只用于预分组 key**，门仍是「同一类型组」；
+   - 未治理 / 没 canonical_label / 名字是「其他/未分类/未知」⇒ **不参与语义合并**，按精确码。
+
+3. **预分组必须同 key**
+   - `similarity_candidates` 现在按 `case_type` 预分组；语义模式必须改用
+     `type_key(case)=type_group_id`，否则跨子类对子在 `eligible()` 之前就被丢掉；
+   - `eligible()` 与预分组共用同一个 `type_key` 映射；映射由 `similarity_run`
+     一次算好传给 `build_candidates`。
+
+4. **治理模型：治理提议 + 灰区仲裁，不做主路**
+   - 治理阶段：读 `raw_name` + 2~3 条案件摘要 ⇒ 提议 `canonical_label / group_hint`，
+     **人工批准**后入库；
+   - 语义阶段：embedding 灰区（例如余弦 0.75~0.90）⇒ 治理模型判 `same / different / uncertain`；
+   - 按类型对/类型码缓存；失败/超时 ⇒ `uncertain` ⇒ 精确匹配，⛔ 阻断研判；
+   - 不建议每个 case 都调治理模型：成本高、口径漂移。
+
+5. **阈值与标定**
+   - 默认 0.90；上线前用真实码表名做一次分布检查：
+     客服子类应 ≥ 阈值，客服 vs 投资应明显低于；
+   - 阈值是**平台/包口径**，空间可覆盖但有上下限；改阈值 ⇒ 升版本；
+   - 结果载荷带 `type_mode=semantic`、`type_similarity_min`、派生出的
+     `type_groups`（只读审计），历史簇能说清当时怎么分的。
+
+6. **簇载荷与界面**
+   - 簇增加 `case_type_group` 与 `case_types[]`；
+   - UI 写「客服类（电商物流 / 抖音 / 平台）」；混合类型写「混合类型」，
+     ⛔ 不把多数码冒充整簇类型。
+
+7. **测试**
+   - 构造客服两个子类 ⇒ 同组可过门；客服 vs 投资 ⇒ 不过；
+   - 码表缺名/「其他」⇒ 精确匹配，不误合并；
+   - embedding 不可用 ⇒ 精确匹配 + 明确降级；
+   - 完全连接不产生 A~C 链式合并；
+   - 预分组不丢跨子类对子。
+
+### 逃生通道（与 E6 分清）
+
+- **现状**：E6 已能识别共享号码/账户/设备/卡，但它是身份簇输出线；
+  `eligible()` 不读这些标识，S 线不会因此放行。**识别有了一半，门控豁免是 0。**
+- **建议**：
+  - 建强标识反查索引（phone/card/account/device），只生成共享对子；
+  - 命中 ⇒ 豁免时间/空间（`partial`，保留类型组），标记 `escaped`，进入正常打分；
+  - 不自动并簇；E6 身份簇与 S 线特征簇可同时存在，UI 标清来源；
+  - 当前无身份/资金维，逃命中没有对应维可归零；以后加资金维再映射；
+  - 隐私：租户内哈希比对，⛔ 不回传原号码/卡号，只回“共享了哪类标识 + 次数”；
+  - 演示库 670 起只有 2 对共享标识（1 对被 3km 挡）⇒ **先测量、后默认开**。
+
+### 研判并发：现状 + 用户口径
+
+**现状**
+
+- `entity_graph/runner.py::RunnerContext.max_parallel_steps` 默认 **0**；
+- 平台配置 `entity_graph_max_parallel_steps` 默认 0，代码硬上限 **3**；
+- `0` ⇒ 模型一次只输出一个 step，SQL 串行；
+- 开启后：模型可输出**一批互不依赖**的 step，批内 SQL 用 `asyncio.gather` 并发，
+  但**模型调用仍是一批一次**；图合并按声明顺序，保证可复现；
+- 动作指纹抽取是另一处并发（当前默认 6，上限 16），属于 sidecar，不是研判主循环；
+  用户要求**也改成默认 5 / 上限 20**。
+
+**用户口径（2026-11-30）**
+
+- [x] `entity_graph_max_parallel_steps` 默认 **5**，平台可配，硬上限 **20**
+      （✅ 2026-11-30 代码已改，待测试）；
+- [ ] 仍需明确：**这不是 5 路模型调用**，是「一次模型输出最多 5 个独立 step，
+      批内 SQL 并发」；如果要 5 路模型并行，是另一个多智能体设计，⛔ 不在本项。
+- [x] 动作抽取的 `entity_graph_similarity_action_concurrency` **也改成默认 5 / 上限 20**
+      （✅ 2026-11-30 代码已改，待测试）；
+      ⚠️ 它是每案一次模型调用（不是 SQL），20 路并发直接打模型，限流/成本/超时要单独压测；
+      ⛔ 与 `max_parallel_steps` 仍是两个键，不混成一个。
+- [ ] 保护：批内 SQL 并发必须受连接池/查询超时/成本防护约束；合并与事件按声明顺序；
+- [ ] 默认 5 会改变提示词形状 ⇒ 需要回归 + 灰度，⛔ 直接全量。
+
+**可优化点**
+
+- [x] `max_parallel_steps` 默认 0 → 5、硬上限 3 → 20（✅ 代码已改，待测试）；
+- [ ] 动作抽取并发默认 6 → 5、上限 16 → 20；是否再跟随研判预算动态调；
+- [ ] 相似度 embedding 是否批量并行（当前 provider 内部批量，不确定）；
+- [ ] 不为并发牺牲可复现：合并/事件必须按声明顺序。
+
+**风险**
+
+- 20 路 SQL 并发对 2C4G 单机/MySQL 连接池是压力测试；必须有 per-batch 超时与上限；
+- 20 路**动作抽取模型调用**会直接撞供应商限流；需退避/重试/超时与预算；
+- 模型可能输出更多错误批次（形状/依赖/跳数），拒绝路径要可读；
+- 默认 5 会让所有研判提示词与历史轨迹变化，需版本/灰度与回归。
+
+### 分批
+
+- **批 A**：GateSpec + 时间窗（空间级 UI，0=不限）+ 空间三模式；默认行为不变；
+- **批 B0**：类型治理表 + 自动提议 + 人工批准 + 覆盖率门槛（数据治理工作量，独立）；
+- **批 B1**：语义类型组（治理后 canonical_label embedding + 完全连接 + 灰区治理模型）+
+  预分组改造 + 簇类型展示；
+- **批 C**：逃生通道（partial、保留语义类型组、隐私口径）+ 真实数据测量；
+- **批 D**：并发（`max_parallel_steps` 默认 5 / 上限 20；动作抽取并发默认 5 / 上限 20）+
+  提示词/回归/灰度。
+
+### 验收
+
+- 时间窗 0=不限、180=默认；空间 off 确实不再按区县收；
+- 类型治理覆盖率 ≥80% 才开类型门；未治理 code 精确匹配；
+- 客服两个子类（如电商物流 / 抖音）能进同一候选集；客服 vs 投资仍被挡；
+- 码表缺名 /「其他」/ embedding 失败 ⇒ 精确匹配，不误合并；
+- 同组混合簇 UI 如实写类型，不冒充单一类型；
+- 共享银行卡但超 180 天的对子能进打分（partial 豁免），最终是否成簇仍看 eps；
+- `mode=same` 且默认 180/3km 时，现有 P/R 与簇数**逐字节不变**（回归门槛）；
+- `max_parallel_steps=0` 时行为逐字节不变；默认 5 的灰度对照有数据。
+
+### 风险
+
+1. **类型治理本身是大工程**：真实码表可能只有码、没有名字或名字不可信；
+   治理覆盖率上不去，类型门只能保持关闭（退化为精确匹配），⛔ 别假装已自动解决。
+2. **语义类型组降低精度**：跨子类召回上来后，误并会上升；`eps`/权重必须重标；
+   0.90 是起点，必须用真实码表名看分布。
+3. **预分组 key 不一致**：只改 `eligible` 不改预分组 ⇒ 静默漏召回，必须同函数。
+4. **完全连接 vs 连通分量**：完全连接避免链式合并，但可能拆散合理的大类；
+   需要真实码表验证。
+5. **混合类型簇**：摘要/标题/类型列不能只写一个码。
+6. **逃生通道隐私**：强标识是 PII；只哈希比对、只回类型与次数。
+7. **空间 off / 类型 any**：O(n²) 放大，必须有案件上限与显式开关。
+8. **并发**：默认 5 / 上限 20 会改变提示词与事件形状；要灰度 + 回归，
+   SQL 并发受连接池/超时/成本防护限制。
+
+---
+
+## 3.12 2026-11-30 用户 × 空间成员关系（按空间角色/部门）—— **后端批 1 已写，UI 待做**
+
+> 用户确认：**实际会一个人同时属于多个空间，并在不同空间担任不同角色**。
+> ⇒ 不能在 `User` 上加一个全局部门/角色，必须把 `(role, department)` 下沉到成员关系。
+
+### 数据模型（已落代码）
+
+`user_space_memberships(username, tenant_id, role, department)`，复合主键。
+- 权限码仍固定五档；`super_admin` 是平台级，不写成员表（成员表里最多 admin）；
+- `users.role / tenant_ids` 仅保留为兼容与回填来源；
+- 启动兜底 `ensure_user_space_memberships_table`：建表 + 从旧字段**只插缺行**回填，
+  ⛔ 不覆盖上线后改过的空间角色；
+- 迁移 `d8e0f2a4b6c9`（down_revision `c7d9e1f3a5b7`）。
+
+### 已接的读写路径
+
+- 登录 / SSO：角色取**主空间**成员关系；
+- `switch-tenant`：按**目标空间**成员关系重签 JWT；无成员 ⇒ 403；
+- `refresh`：不信旧 token 的 role，重查成员关系；
+- `create_task_token`：后台回环令牌按任务空间角色签发；
+- API Key：`scope["role"]` 按 key 绑定的空间成员关系；
+- `/auth/me` / `/auth/profile`：返回 `role_label`、`department`、`memberships`；
+- 管理面旧动作：`set_role_all_spaces` / `sync_spaces`；**空间管理员只能改自己空间**，
+  超管才改全部；角色变更 bump `token_version`。
+
+### 待做
+
+- [x] **批 2**：管理员用户接口收 `memberships: [{tenant_id, role, department}]`；
+  成员管理 UI 超管按空间逐行编辑角色/部门；创建用户也可逐空间设置；
+  旧 `role + tenant_ids` 继续兼容。空间管理员只能改自己空间那一行。
+- [x] **批 3**：空间级 `role_labels`、个人资料「部门」、成员列表按
+  `空间 / 角色 / 部门` 三列显示（空间名优先于 `tenant_id`）已落；
+  `/auth/me`/`/auth/profile` 返回当前空间 `role_label`/`role_labels`/`department`。
+  权限码不变。
+- [ ] 角色标签/部门变更的审计详情带空间名。
+- [ ] 旧 token 兼容：上线前签发的 token 仍带全局 role，24h 内可能显示旧角色；
+  可接受则等自然过期，不可接受则一次性 bump `token_version`。
+
+---
 
 ## 4. 明确不做（防止被误领）
 

@@ -31,6 +31,8 @@ __all__ = [
     "DIMENSIONS",
     "DIM_LABELS",
     "actor_score",
+    "action_score",
+    "case_type_key",
     "dimensions_of",
     "eligible",
     "method_score",
@@ -54,6 +56,8 @@ DIM_LABELS: dict[str, str] = {
     # 🆕 v3（B1b）：画像拆两个子维 —— 受害人「被选中」/ 涉案人员结构
     "target": "受害人画像",
     "actor": "团伙结构",
+    # 🆕 v5：动作指纹（骗子要求受害人做的有序动作）
+    "action": "动作序列",
 }
 DEFAULT_SPEC = SimilaritySpec()
 
@@ -298,6 +302,43 @@ def actor_score(a: dict, b: dict) -> float | None:
                          ACTOR_FEATURE_WEIGHTS)
 
 
+def _levenshtein(a: list[str], b: list[str]) -> int:
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        cur = [i]
+        for j, y in enumerate(b, 1):
+            cur.append(min(cur[-1] + 1, prev[j] + 1,
+                           prev[j - 1] + (0 if x == y else 1)))
+        prev = cur
+    return prev[-1]
+
+
+def _set_jaccard(a: list[str], b: list[str]) -> float:
+    sa, sb = set(a), set(b)
+    if not sa and not sb:
+        return 1.0
+    return len(sa & sb) / len(sa | sb)
+
+
+def action_score(a: dict, b: dict) -> float | None:
+    """动作指纹：动作码集合 .65 + 有序序列编辑距离 .35；任一侧无动作 ⇒ absent。
+
+    🔴 evidence / phrases 只做展示，⛔ 不参与打分（通用短语会把同家族硬负例抬高）。
+    """
+    codes_a = list(a.get("action_codes") or ())
+    codes_b = list(b.get("action_codes") or ())
+    if not codes_a or not codes_b:
+        return None
+    set_j = _set_jaccard(codes_a, codes_b)
+    edit = 1.0 - (_levenshtein(codes_a, codes_b)
+                  / max(len(codes_a), len(codes_b)))
+    return max(0.0, min(1.0, 0.65 * set_j + 0.35 * max(0.0, edit)))
+
+
 #: 维度名 → 打分函数（`text` 多回一个模式串；其余返回 `float`，`None` = 该维 absent）。
 #: 这是「spec 声明哪些维就能算哪些维」的唯一真值：加维 = 在这里登记一个函数 +
 #: 在 spec 里声明，⛔ 改 `DIMENSIONS` 常量。
@@ -310,6 +351,8 @@ _DIM_SCORERS: dict[str, Any] = {
     # 🆕 v3（B1b）：画像两子维（缺关键特征 ⇒ `None` = absent，见各函数抬头）
     "target": target_score,
     "actor": actor_score,
+    # 🆕 v5：动作指纹（缺动作 ⇒ absent，权重在剩余维重新归一）
+    "action": action_score,
 }
 
 
@@ -322,28 +365,47 @@ def distance_km(a: dict, b: dict) -> float | None:
     return haversine_km(float(la), float(oa), float(lb), float(ob))
 
 
-def eligible(a: dict, b: dict, *, max_days: int = 180,
-             max_space_km: float | None = None) -> bool:
-    """硬门：同案件类型 + 时间窗内 + 空间邻域。
+def case_type_key(case: dict) -> tuple[str, Any]:
+    """类型门的 key：有 B1 `type_key` ⇒ 用组；否则原始 `case_type` 精确匹配。
 
-    空间：两侧都有坐标且给了 `max_space_km` ⇒ 球面距离 ≤ 半径；
-    否则降级回「同区县」——⛔ 缺坐标时不要假装算出了距离。
+    🔴 `eligible()` 与 `build_candidates()` 的预分组**必须共用这一函数**：
+    只改一处 ⇒ 跨子类对子在硬门前/预分组时被静默丢掉。
+    """
+    key = str(case.get("type_key") or "").strip()
+    if key:
+        return ("group", key)
+    return ("exact", case.get("case_type"))
+
+
+def eligible(a: dict, b: dict, *, max_days: int = 180,
+             max_space_km: float | None = None,
+             space_mode: str = "radius") -> bool:
+    """硬门：同案件类型（或同一 B1 语义类型组）+ 时间窗内 + 空间邻域。
+
+    - `max_days=0` ⇒ **不限时间**（⛔ 当成「0 天内」把同一天的也挡掉）；
+    - `space_mode=off` ⇒ 不做空间门；`district` ⇒ 只按区县；
+    - `radius`（默认）⇒ 两侧都有坐标时按 km，缺坐标回落同区县。
     """
     if a.get("case_id") == b.get("case_id"):
         return False
-    ta, tb = a.get("case_type"), b.get("case_type")
-    if ta is None or tb is None or ta != tb:
+    ka, kb = case_type_key(a), case_type_key(b)
+    if ka[1] is None or kb[1] is None or ka != kb:
         return False
     ha, hb = a.get("happen_time"), b.get("happen_time")
     if ha is None or hb is None:
         return False
-    if abs((ha - hb).total_seconds()) > max_days * 86400:
+    if max_days and abs((ha - hb).total_seconds()) > max_days * 86400:
         return False
+    mode = str(space_mode or "radius")
+    if mode == "off":
+        return True
+    da, db = a.get("district") or "", b.get("district") or ""
+    if mode == "district":
+        return bool(da) and da == db
     if max_space_km is not None:
         km = distance_km(a, b)
         if km is not None:
             return km <= max_space_km
-    da, db = a.get("district") or "", b.get("district") or ""
     return bool(da) and da == db
 
 

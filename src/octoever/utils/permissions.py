@@ -99,10 +99,18 @@ def get_user_info(request: Request) -> dict:
         username, tenant_id, role = _get_auth_from_req(request)
         # 查询用户获取完整的 tenant_ids 列表
         from ..api.deps import get_user_store
-        user = get_user_store().get(username)
+        store = get_user_store()
+        user = store.get(username)
         tenant_ids = user.tenant_ids if user else [tenant_id]
+        from ..utils.role_labels import get_role_label_store
         from ..utils.tenant_features import get_features
         from ..utils.tenant_store import tenant_ids_with_names
+        member = store.membership(username, tenant_id) or {}
+        role_label = get_role_label_store().label(tenant_id, role)
+        tenant_info = tenant_ids_with_names(tenant_ids)
+        tenant_name = next(
+            (x["name"] for x in tenant_info if x["id"] == tenant_id),
+            "默认空间" if tenant_id == "default" else tenant_id)
         # `permissions` 一并下发：前端要判「这个人能不能进某页」时，阈值直接取这里的能力表，
         # 不必在前端另抄一份 角色→级别 的镜像（前端只比大小，判据仍以服务端为准）。
         # 静态表、非机密；后端 403 永远是权威闸门，前端只是别把没权限的人放进页面。
@@ -110,17 +118,28 @@ def get_user_info(request: Request) -> dict:
         # `features` 是**当前空间**（JWT 里的 tenant_id）开通了哪些模块，全量下发、所有键都出现
         # —— 归一在服务端收口，前端不做「缺键=开」的二次推断（那样就有两份默认值实现）。
         # 前端判据只需 `features[name] !== false`：只有**显式 false** 才隐藏入口（fail-open）。
-        return {"username": username, "tenant_id": tenant_id, "tenant_ids": tenant_ids,
+        return {"username": username, "tenant_id": tenant_id,
+                "tenant_name": tenant_name, "tenant_ids": tenant_ids,
+                "nickname": (user.nickname or username) if user else username,
+                "avatar": (user.avatar or "") if user else "",
                 "role": role, "level": get_role_level(role),
+                "role_label": role_label,
+                "role_labels": get_role_label_store().get(tenant_id),
+                "department": str(member.get("department") or ""),
+                "memberships": store.memberships(username),
                 "permissions": PERMISSIONS,
                 "features": get_features(tenant_id),
-                "tenant_info": tenant_ids_with_names(tenant_ids),
+                "tenant_info": tenant_info,
                 "can_configure_external_tools": role == "super_admin"}
     except Exception:
         # 取不到就**全开**：读不到 ≠ 没开通，宁可放行也不能把客户整个模块关掉。
         from ..utils.tenant_features import DEFAULT_FEATURES
-        return {"username": "", "tenant_id": "default", "tenant_ids": ["default"],
+        return {"username": "", "tenant_id": "default",
+                "tenant_name": "默认空间", "tenant_ids": ["default"],
+                "nickname": "", "avatar": "",
                 "role": "viewer", "level": 0,
+                "role_label": ROLES["viewer"]["name"],
+                "role_labels": {}, "department": "", "memberships": [],
                 "features": dict(DEFAULT_FEATURES),
                 # 🔴 这一条**不跟着 fail-open**：模块开不开是"读不到 ≠ 没开通"，
                 # 而这个键决定的是**平台级配置屏要不要渲染**。取不到身份就没有超管可言，

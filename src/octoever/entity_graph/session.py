@@ -109,7 +109,7 @@ def limits() -> tuple[int, int, int]:
     max_custom = max(0, int(getattr(settings, "entity_graph_max_custom_edges", 20)))
     # 0 = 关；平台配置再高也夹到 `PARALLEL_HARD_CAP` —— 提示词与线程上界同一个数。
     max_parallel = min(PARALLEL_HARD_CAP, max(
-        0, int(getattr(settings, "entity_graph_max_parallel_steps", 0))))
+        0, int(getattr(settings, "entity_graph_max_parallel_steps", 5))))
     return top_k, max_custom, max_parallel
 
 

@@ -1,15 +1,17 @@
 # 文档索引
 
-> 2026-10-24 整理。**顶层只留 14 份**，其余设计稿原文全部搬进 [`archive/`](archive/)。
+> 2026-10-24 整理。**顶层只留 15 份**，其余设计稿原文全部搬进 [`archive/`](archive/)。
 > 想知道"现在是什么样"，看顶层这几份；想知道"当初为什么这么定"，去 `archive/` 找同名文件。
 
-## 顶层：这 14 份
+## 顶层：这 15 份
 
 | 文件 | 什么时候看 | 状态 |
 |---|---|---|
 | [onboarding.md](onboarding.md) | **第一次进项目**，先看这份 | ✅ 权威现状 |
 | [architecture.md](architecture.md) | 想知道后端怎么分层、数据怎么流 | ✅ 活跃 |
 | [product.md](product.md) | 模块地图、能力开关、数据治理（分级 / 标注 / RLS / 成本防护）、API Key、通知、NL2SQL 质量 | ✅ 14 份设计稿压缩 |
+| [case-linking-business-logic.md](case-linking-business-logic.md) | **串并案当前完整业务逻辑**：E6 身份簇 + S 线特征相似、硬门 / 权重 / v6 动作指纹 / 场景包 / 人工处置 / 已知缺口 | ✅ 权威现状（2026-11-30） |
+| [case-type-governance-design.md](case-type-governance-design.md) | **B0 类型治理 / B1 语义类型组**：治理表 + 扫描/提议/人工审批/覆盖率/版本；B1 仅无 hint 兜底 | ✅ B0-1 + B0-2 最小界面 + B1-1 + 批 A（专项测试绿）；批量/CSV 待做 |
 | [agent.md](agent.md) | 智能调度（Agent）全模块：运行时、工具与能力包、观测与成本、记忆、界面、**已否决方案**、红线 | ✅ 40 份设计稿压缩 |
 | [crawl.md](crawl.md) | 爬虫全模块：采集链路、模板、存续任务、风控、屏幕、上生产清单、待办、红线 | ✅ 12 份设计稿压缩 |
 | [deploy.md](deploy.md) | 从零部署 | ✅ **详细，故意不精简** |

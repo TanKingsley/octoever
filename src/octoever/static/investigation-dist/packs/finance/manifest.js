@@ -22,7 +22,7 @@ window.PACK = {
     /* 2026-11-29 与公安包对齐：本包只有**一屏图谱**（按账号展开交易关系），
        与公安包合并后的「研判图谱」同名。⛔ 别再叫「研判工作台」——
        id 仍是 workbench（测试与 LOADERS 按它接线），只有显示名变了。 */
-    { id: "workbench", icon: "⛁", label: "研判图谱" },
+    { id: "workbench", icon: "◈", label: "研判图谱" },
     { id: "chains", icon: "¥", label: "资金链路与团伙" },
     { id: "accounts", icon: "◎", label: "重点账户与管控" },
     { id: "reports", icon: "▤", label: "研判报告库" }
@@ -35,9 +35,9 @@ window.PACK = {
      数据源健康由 live.js 的 loadSourceHealth 按
      /api/v1/investigation/datasources 的真实心跳填（与总览卡共用同一个 Promise）。
      这里只是占位：⛔ 别写死的「5/6 在线」。用户块由 /api/v1/auth/me 填。
-     2026-11-29 与公安包对齐：**账号排最前**，下面只留一行数据源短标签；
+     2026-11-30 与公安包对齐：**数据源在上、账号在下**，两者左对齐；
      领域包名/版本号不再进侧栏（错配靠内容区顶端红条）。 */
   foot: `
-    <div class="user" id="sideUser"><div class="avatar">?</div><div><strong>未登录</strong> <span class="muted">当前账号读取中…</span></div></div>
-    <div class="src-status" id="srcHealth" title="数据源健康：读取中…"><span class="dot" style="background:var(--dot-idle)"></span> 数据源读取中…</div>`
+    <div class="src-status" id="srcHealth" title="数据源健康：读取中…"><span class="dot" style="background:var(--dot-idle)"></span> 数据源读取中…</div>
+    <div class="user" id="sideUser"><div class="avatar">?</div><div><strong>未登录</strong> <span class="muted">当前账号读取中…</span></div></div>`
 };

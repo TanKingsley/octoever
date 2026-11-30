@@ -158,9 +158,11 @@ class TenantMiddleware(BaseHTTPMiddleware):
         if user is None:
             return JSONResponse(status_code=401, content={"detail": "User no longer exists"})
 
-        # key 上的租户必须在该用户的可达集合内（防手改库把 key 指向别的租户）。
-        accessible = {user.tenant_id} | set(user.tenant_ids or [])
-        if key["tenant_id"] not in accessible:
+        # key 上的租户必须在用户**成员关系**里（防手改库把 key 指向别的租户）；
+        # 角色也取该空间的成员角色 —— 同一用户多空间角色不同。
+        store_user = _get_cached_user_store()
+        member_role = store_user.role_for(key["username"], key["tenant_id"])
+        if member_role is None:
             logger.warning(
                 "🔑 API key 租户越界被拒: key=%s user=%s tenant=%s",
                 key["id"], key["username"], key["tenant_id"],
@@ -170,7 +172,7 @@ class TenantMiddleware(BaseHTTPMiddleware):
         # 写入和 JWT 分支同名的键 ⇒ 下游（审计上下文、require_module、各端点）无感。
         request.scope["tenant_id"] = key["tenant_id"]
         request.scope["username"] = key["username"]
-        request.scope["role"] = user.role          # 活值：改角色即时生效
+        request.scope["role"] = member_role        # 活值：改成员角色即时生效
         request.scope["api_key_id"] = key["id"]
         request.scope["api_key_name"] = key["name"]
         # 作用域（批 1-4）：NULL/[] = 不限制（历史 key 全是 NULL ⇒ 升级零影响）。

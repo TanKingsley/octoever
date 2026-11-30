@@ -55,8 +55,9 @@
   --chart-legend: #6b655c;
   --graph-edge: #d8cfc0;
 
-  /* 侧栏：亮暗两套同色（它本来就是深色），单独成 token 只为守住"规则体里无裸色值" */
-  --side-bg: #2b2620;
+  /* 侧栏：始终是深色，但**不再压到近黑**（用户 2026-11-30：「底色太深」）；
+     单独成 token 只为守住"规则体里无裸色值"。 */
+  --side-bg: #4c4237;
   --side-ink: #efe9df;
   --side-ink-2: #a89f92;
   --side-nav: #cfc7ba;
@@ -166,7 +167,7 @@
   --chart-dot: #ffffff;
   --chart-legend: #566575;
   --graph-edge: #c9d5e0;
-  --side-bg: #0f1c28;
+  --side-bg: #223545;
   --side-ink: #e6eef5;
   --side-ink-2: #93a5b4;
   --side-nav: #b4c3d0;
@@ -219,7 +220,7 @@
   --chart-dot: #17222e;
   --chart-legend: #9aabb9;
   --graph-edge: #3a5061;
-  --side-bg: #0b1219;
+  --side-bg: #1a2b3a;
   --side-ink: #e2ebf2;
   --side-ink-2: #8fa1b0;
   --side-nav: #aebdca;
@@ -272,7 +273,7 @@
   --chart-dot: #ffffff;
   --chart-legend: #5b6b7c;
   --graph-edge: #ccd6e0;
-  --side-bg: #13263a;
+  --side-bg: #294862;
   --side-ink: #e8eef4;
   --side-ink-2: #9aabbb;
   --side-nav: #b9c7d4;
@@ -325,7 +326,7 @@
   --chart-dot: #19232f;
   --chart-legend: #a3b1c0;
   --graph-edge: #3b4e63;
-  --side-bg: #0d1620;
+  --side-bg: #1e354d;
   --side-ink: #e4ecf4;
   --side-ink-2: #90a1b0;
   --side-nav: #aebdca;
@@ -351,17 +352,38 @@ a { color:inherit; text-decoration:none; }
 .app { display:flex; height:100vh; overflow:hidden; }
 
 /* 侧栏 */
-.sidebar { width:216px; background:var(--side-bg); color:var(--side-ink); flex-shrink:0; display:flex; flex-direction:column; }
-.brand { display:flex; gap:10px; align-items:center; padding:18px 16px; border-bottom:1px solid var(--side-rule); }
+.sidebar { position:relative; z-index:2; width:216px; background:var(--side-bg); color:var(--side-ink); flex-shrink:0; display:flex; flex-direction:column; transition:width .18s ease; }
+.brand { display:flex; gap:10px; align-items:center; padding:18px 36px 18px 16px; border-bottom:1px solid var(--side-rule); }
 .brand-mark { width:34px;height:34px;border-radius:8px;background:var(--accent);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:17px;color:var(--on-accent); }
 .brand-text strong{display:block;font-size:15px;letter-spacing:1px;}
 .brand-text span{font-size:10px;color:var(--side-ink-2);letter-spacing:1.5px;}
 .nav { flex:1; padding:10px 0; overflow-y:auto; }
-.nav-item { display:flex; align-items:center; gap:10px; padding:9px 18px; color:var(--side-nav); font-size:13px; border-left:3px solid transparent; cursor:pointer; transition:.15s; }
-.nav-item .nav-ico{width:18px;text-align:center;font-size:14px;opacity:.85;}
+.nav-item { display:flex; align-items:center; gap:10px; min-height:42px; padding:9px 18px; color:var(--side-nav); font-size:14.5px; border-left:3px solid transparent; cursor:pointer; transition:background .15s ease,color .15s ease,border-color .15s ease; }
+.nav-item .nav-ico{flex:none;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;font-size:18px;line-height:1;opacity:.9;transition:opacity .15s ease;}
+.nav-item .nav-label{display:block;min-width:0;height:24px;line-height:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .nav-item:hover{background:var(--side-hover);color:var(--side-nav-ink);}
+.nav-item:hover .nav-ico{opacity:1;}
 .nav-item.active{background:var(--side-active);color:var(--side-nav-ink);border-left-color:var(--accent);}
-.sidebar-foot{padding:16px 14px;border-top:1px solid var(--side-rule);text-align:center;}
+/* 折叠按钮：骑在**右侧边线**上、垂直居中（用户要求），不占标题行。 */
+.side-toggle{position:absolute;top:50%;right:-11px;z-index:5;width:22px;height:34px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid var(--side-rule);border-radius:8px;background:var(--side-bg);color:var(--side-muted);font:600 15px/1 var(--font);cursor:pointer;transform:translateY(-50%);box-shadow:0 1px 4px rgba(0,0,0,.16);transition:background .15s ease,color .15s ease,border-color .15s ease;}
+.side-toggle:hover{background:var(--side-active);color:var(--side-nav-ink);border-color:var(--accent);}
+.sidebar.collapsed{width:46px;}
+.sidebar.collapsed .brand{padding:18px 0;justify-content:center;border-bottom-color:transparent;}
+.sidebar.collapsed .brand-text{display:none;}
+/* 品牌头像保留：收起后顶上是「警」/行业首字，底下是账号头像 —— 两个都不丢。 */
+.sidebar.collapsed .nav-item{justify-content:center;padding:9px 0;border-left-color:transparent;}
+.sidebar.collapsed .nav-label{display:none;}
+.sidebar.collapsed .nav-item.active{background:var(--side-active);}
+.sidebar.collapsed .sidebar-foot{padding:12px 4px;}
+.sidebar.collapsed .src-status{display:none;}
+.sidebar.collapsed .user{justify-content:center;padding:5px 0;}
+/* 只隐藏**文字块**：⛔ `:last-child` —— 头像节点顺序一变就会把它一起藏掉，
+   用户看到的就是「收起后头像没了」。 */
+.sidebar.collapsed .user > div:not(.avatar){display:none;}
+.sidebar.collapsed .avatar{width:26px;height:26px;font-size:12px;}
+.sidebar.collapsed .side-back{font-size:0;gap:0;padding:9px 0;}
+.sidebar.collapsed .side-back svg{opacity:1;}
+.sidebar-foot{padding:16px 14px 10px;border-top:1px solid var(--side-rule);text-align:center;}
 .src-status{font-size:12px;color:var(--side-foot);margin-bottom:12px;}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;}
 .dot-ok{background:var(--dot-ok);}
@@ -369,30 +391,40 @@ a { color:inherit; text-decoration:none; }
    （2026-11-29 用户：「角色信息还是要左右布局，目前不好看」→「居中展示啊」）。
    原来是头像在上、字居中堆在下面 —— 侧栏底部只有 216px，竖排既占高又把名字挤到中间；
    但左右布局后若从左边起排，216px 里左边贴条、右边空一截，看着也偏。 */
-.user{display:flex;flex-direction:row;justify-content:center;gap:9px;align-items:center;color:var(--side-user);padding:5px 6px;border-radius:9px;transition:background .15s ease;}
+.user{display:flex;flex-direction:row;justify-content:flex-start;gap:9px;align-items:center;color:var(--side-user);padding:8px 0;border-radius:9px;transition:background .15s ease;}
 .user:hover{background:var(--side-hover);}
 .user > div:last-child{display:flex;flex-direction:column;gap:1px;align-items:flex-start;min-width:0;line-height:1.3;}
+/* 姓名右上、角色 · 部门右下；头像固定左侧。 */
+.user .user-meta{display:flex;flex-direction:column;gap:1px;align-items:flex-start;min-width:0;line-height:1.3;}
 .user .avatar{flex:none;}
 .user strong{font-size:12.5px;font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .user .muted{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.avatar{width:32px;height:32px;border-radius:50%;background:var(--accent);display:flex;align-items:center;justify-content:center;font-weight:600;color:var(--on-accent);}
+.avatar{width:36px;height:36px;border-radius:50%;background:var(--accent);display:flex;align-items:center;justify-content:center;font-weight:600;color:var(--on-accent);overflow:hidden;}
+.avatar img{width:100%;height:100%;object-fit:cover;display:block;border-radius:50%;}
 .user .muted{color:var(--side-muted);font-size:11px;}
-/* 账号下面那一行数据源短标签（2026-11-29 用户：「数据源 2/2 这个还是加回来吧」）。
-   只有一行 ⇒ 小字、居中、**不再自己加分隔线**（下面「返回工作台」那条上分隔线
-   才是页脚的唯一一条；两条并排会把 216px 的页脚切得太碎）。领域包那行仍不进侧栏。 */
-.user + .src-status{margin:9px 0 0;padding:0;font-size:11.5px;display:flex;justify-content:center;align-items:center;gap:5px;}
-.src-status .dot{margin-right:0;}
+/* 数据源在上、账号在下：两块都从页脚的**同一左基线**起排（2026-11-30 用户：
+   「数据源与个人信息上下位置换一下，两块左边在一条垂直线上」）。
+   ⛔ 只给 `.user` 加左右 padding 会把头像推右 6px，与数据源圆点错开。 */
+.src-status{margin:0 0 9px;padding:0;font-size:11.5px;display:flex;justify-content:space-between;align-items:center;gap:5px;}
+.src-status .src-left{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.src-status .src-time{flex:none;font-size:10.5px;color:var(--side-muted);font-variant-numeric:tabular-nums;}
+.src-status .dot{margin-right:0;flex:none;}
 
 /* 顶栏 */
 .main{flex:1;display:flex;flex-direction:column;overflow:hidden;}
-.topbar{height:56px;background:var(--panel);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:16px;padding:0 20px;flex-shrink:0;}
-.search-box{flex:1;max-width:520px;display:flex;align-items:center;gap:8px;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:7px 12px;}
+/* 左搜索 / 中铃铛 / 右返回。用 grid 而不是 float：铃铛要真正落在顶栏中线，
+   `margin-left:auto` 只能靠右。三段等宽列 ⇒ 中列在视口正中。 */
+.topbar{height:56px;background:var(--panel);border-bottom:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:16px;padding:0 20px;flex-shrink:0;}
+.search-box{grid-column:1;justify-self:start;width:100%;max-width:520px;display:flex;align-items:center;gap:8px;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:7px 12px;}
 .search-box input{border:none;background:none;outline:none;flex:1;font-size:13px;color:var(--ink);}
 .search-ico{color:var(--ink-3);}
 .search-box kbd{font-size:10px;color:var(--ink-3);border:1px solid var(--line);border-radius:4px;padding:1px 5px;background:var(--surface-raised);}
-/* 顶栏右侧组：`margin-left:auto` 而不是 `float:right`（浮动不占父框高度，
-   会被下方元素盖住 ⇒ 按钮「点不动」；见 memory `header-float-buttons-unclickable`） */
-.topbar-right{margin-left:auto;display:flex;align-items:center;gap:12px;}
+.topbar-center{grid-column:2;justify-self:center;display:flex;align-items:center;}
+.topbar-right{grid-column:3;justify-self:end;display:flex;align-items:center;gap:8px;}
+/* 布局 / 返回工作台统一成同一副药丸：同高、同圆角、同字体，hover 才亮 accent。
+   ⛔ 一个方角一个圆角、一个 12px 一个 12.5px，并排会像两颗不同来源的按钮。 */
+.topbar-back{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--ink-2);font:12.5px/1 var(--font);text-decoration:none;white-space:nowrap;transition:background .12s,color .12s,border-color .12s;}
+.topbar-back:hover{background:var(--accent-soft);color:var(--accent);border-color:var(--accent);}
 .bell{position:relative;font-size:17px;cursor:pointer;}
 .badge{position:absolute;top:-6px;right:-8px;background:var(--red);color:var(--on-accent);font-size:9.5px;border-radius:8px;padding:0 4px;font-style:normal;line-height:14px;}
 
@@ -518,7 +550,9 @@ table.tbl{width:100%;border-collapse:collapse;font-size:13px;}
    🔴 菜单必须**向上**开：这一块贴在视口最底边，向下开会被 `.app{overflow:hidden}`
    直接裁掉，而裁剪**不报错** —— 按钮点了像没反应。 */
 .palette-switch{position:relative;}
-.palette-side{padding:0 0 12px;}
+/* 返回工作台搬去总览顶栏后，这一格只剩隐藏的模态本体（无可见内容）⇒
+   ⛔ 再留 12px 底 padding，会在账号下方凭空多出一段空白。 */
+.palette-side{padding:0;}
 /* 左下角「返回工作台」——2026-11-29 占用原「档案台」那一格（配色入口只剩账号行）。
    形态跟侧栏导航同一套：整行、左侧小箭头、hover 铺满侧栏的底色变化；
    ⛔ 不做带边框的小方块（在账号块下面像一颗贴上去的临时按钮）。
@@ -541,7 +575,7 @@ table.tbl{width:100%;border-collapse:collapse;font-size:13px;}
    🔴 隐藏挂在遮罩上；`display:flex` 会盖掉 `hidden` 属性 ⇒ 必须补 `[hidden]` 那条。 */
 .palette-backdrop{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(8,12,18,.46);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);animation:paletteFade .14s ease-out;}
 .palette-backdrop[hidden]{display:none;}
-.palette-menu{position:static;width:min(520px,100%);max-height:min(82vh,660px);overflow:auto;margin:0;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:14px 14px 12px;scrollbar-width:thin;animation:palettePop .16s ease-out;}
+.palette-menu{position:static;width:min(1180px,100%);max-height:min(92vh,960px);overflow:auto;margin:0;background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:14px 14px 12px;scrollbar-width:thin;animation:palettePop .16s ease-out;}
 @keyframes paletteFade{from{opacity:0;}to{opacity:1;}}
 @keyframes palettePop{from{opacity:0;transform:translateY(6px) scale(.985);}to{opacity:1;transform:none;}}
 @media (prefers-reduced-motion:reduce){.palette-backdrop,.palette-menu{animation:none;}}
@@ -549,6 +583,17 @@ table.tbl{width:100%;border-collapse:collapse;font-size:13px;}
 .palette-hd-text{flex:1;display:flex;flex-direction:column;gap:3px;min-width:0;}
 .palette-hd b{font-size:14px;font-weight:600;color:var(--ink);}
 .palette-hd-sub{font-size:11px;color:var(--ink-3);line-height:1.45;}
+/* 设置分区：横向 tab + 单页内容。tab 要在滚动时留在顶部，否则长表单里切不了区。 */
+.set-tabs{position:sticky;top:0;z-index:3;display:flex;gap:4px;margin:10px -14px 0;padding:8px 14px;background:var(--panel);border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none;}
+.set-tabs::-webkit-scrollbar{display:none;}
+.set-tab{flex:none;border:1px solid transparent;background:transparent;color:var(--ink-3);border-radius:8px;padding:6px 12px;font-size:12px;font-family:var(--font);cursor:pointer;transition:background .12s,color .12s,border-color .12s;white-space:nowrap;}
+.set-tab:hover{background:var(--hover);color:var(--ink);}
+.set-tab.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600;}
+.set-tab:focus-visible{outline:none;box-shadow:0 0 0 2px var(--accent-soft),0 0 0 1px var(--accent);}
+.set-panes{min-height:440px;padding-top:2px;}
+.set-pane{display:block;}
+.set-pane[hidden]{display:none;}
+.set-pane > .palette-sec-hd:first-child{margin-top:8px;padding-top:0;border-top:none;}
 .palette-x{flex:none;width:26px;height:26px;display:flex;align-items:center;justify-content:center;border:none;background:none;color:var(--ink-3);font-size:18px;line-height:1;padding:0;border-radius:7px;cursor:pointer;font-family:var(--font);}
 .palette-x:hover{background:var(--hover);color:var(--ink);}
 .palette-opt{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:1px solid transparent;background:none;cursor:pointer;border-radius:9px;padding:8px 9px;font-family:var(--font);color:var(--ink);transition:background .12s,border-color .12s;}
@@ -606,3 +651,144 @@ table.tbl{width:100%;border-collapse:collapse;font-size:13px;}
 .plan-check{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ink-2);cursor:pointer;user-select:none;}
 .plan-check input{flex:none;width:14px;height:14px;margin:0;accent-color:var(--accent);}
 .plan-edit-acts{display:flex;justify-content:flex-end;gap:6px;margin-top:2px;}
+/* 类型治理：待办清单 + 就地审批。卡的底用 surface-3，与弹窗 panel 分开——
+   ⛔ 同 token 会让卡在浅色下静默消失。 */
+.tg-sec{display:flex;flex-direction:column;gap:8px;padding:0 2px;}
+.tg-bar{display:flex;gap:6px;align-items:center;}
+.tg-ds{flex:1;min-width:0;}
+.tg-cov{font-size:10.5px;color:var(--ink-3);line-height:1.55;overflow-wrap:anywhere;}
+.tg-list{display:flex;flex-direction:column;gap:8px;max-height:min(54vh,600px);overflow:auto;scrollbar-width:thin;padding-right:2px;}
+/* 宽屏两列：类型治理要看很多码，一列在 1180px 里太浪费；窄屏仍单列。 */
+@media (min-width:980px){
+  .tg-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;}
+}
+.tg-item{border:1px solid var(--line);border-radius:9px;background:var(--surface-3);padding:8px 9px;}
+.tg-item-hd{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.tg-item-hd b{font-size:12px;font-weight:600;color:var(--ink);}
+.tg-name{font-size:11px;color:var(--ink-2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45%;}
+.tg-count{margin-left:auto;font-size:10.5px;color:var(--ink-3);white-space:nowrap;}
+.tg-badge.pending{color:var(--amber);border-color:var(--amber);background:var(--tag-amber-bg);}
+.tg-badge.approved{color:var(--green);border-color:var(--green);background:var(--tag-green-bg);}
+.tg-badge.unknown{color:var(--red);border-color:var(--red);background:var(--tag-red-bg);}
+.tg-badge.ignored{color:var(--ink-3);}
+.tg-proposal{font-size:10.5px;color:var(--ink-2);line-height:1.5;margin-top:5px;overflow-wrap:anywhere;}
+.tg-reason{display:block;color:var(--ink-3);margin-top:1px;}
+.tg-fields{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;}
+.tg-fields .plan-field{gap:3px;}
+.tg-fields .plan-field span{font-size:10px;}
+.tg-fields .plan-input{min-height:28px;padding:4px 7px;font-size:11.5px;}
+.tg-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px;}
+@media (max-width:640px){
+  .palette-backdrop{padding:10px;}
+  .palette-menu{max-height:94vh;}
+  .set-panes{min-height:0;}
+  .tg-fields{grid-template-columns:1fr;}
+  .tg-name{max-width:100%;}
+}
+
+/* 素白 · 亮：贴近 NL2SQL 门户的白底 + 道奇蓝高亮。
+   🔴 这是用户日常最熟悉的一套：不要在规则体里另写裸色值，全部走 token。 */
+[data-palette="plain"] {
+  --bg: #f2f6fa;
+  --panel: #ffffff;
+  --ink: #1e293b;
+  --ink-2: #64748b;
+  --ink-3: #94a3b8;
+  --line: #e2e8f0;
+  --accent: #1e90ff;
+  --accent-soft: #e8f4ff;
+  --blue: #1e90ff;
+  --green: #10b981;
+  --red: #ef4444;
+  --amber: #f59e0b;
+  --shadow: 0 1px 3px rgba(15,23,42,.06), 0 6px 20px rgba(15,23,42,.05);
+  --surface-2: #f8faff;
+  --surface-3: #f8fafc;
+  --surface-raised: #ffffff;
+  --hover: #f1f7ff;
+  --rule-soft: #eef1f6;
+  --rule-soft-2: #f1f5f9;
+  --track: #e2e8f0;
+  --canvas-a: #ffffff;
+  --canvas-b: #f2f6fa;
+  --concl-bg: #f8fafc;
+  --timeline-line: #dbe3ec;
+  --doc-ink: #1e293b;
+  --on-accent: #ffffff;
+  --accent-deep: #1870cc;
+  --tag-blue-bg: #e8f4ff;
+  --tag-green-bg: #dcfce7;
+  --tag-red-bg: #fee2e2;
+  --tag-amber-bg: #fef3c7;
+  --chart-grid: #e2e8f0;
+  --chart-axis: #94a3b8;
+  --chart-dot: #ffffff;
+  --chart-legend: #64748b;
+  --graph-edge: #cbd5e1;
+  --side-bg: #243c56;
+  --side-ink: #e2e8f0;
+  --side-ink-2: #94a3b8;
+  --side-nav: #cbd5e1;
+  --side-nav-ink: #ffffff;
+  --side-foot: #94a3b8;
+  --side-user: #e2e8f0;
+  --side-muted: #64748b;
+  --side-rule: rgba(255,255,255,.08);
+  --side-hover: rgba(255,255,255,.06);
+  --side-active: rgba(30,144,255,.22);
+  --dot-ok: #10b981;
+  --dot-idle: #94a3b8;
+}
+
+/* 素白 · 暗：与 NL2SQL 暗色同族（#0c1929 / #132238 / #4da8ff）。 */
+[data-palette="plain"][data-theme="dark"] {
+  --bg: #0c1929;
+  --panel: #132238;
+  --ink: #e2e8f0;
+  --ink-2: #94a3b8;
+  --ink-3: #64748b;
+  --line: #16283f;
+  --accent: #4da8ff;
+  --accent-soft: #0d2847;
+  --blue: #4da8ff;
+  --green: #4ade80;
+  --red: #f87171;
+  --amber: #fbbf24;
+  --shadow: 0 1px 3px rgba(0,0,0,.35), 0 6px 20px rgba(0,0,0,.3);
+  --surface-2: #152640;
+  --surface-3: #172842;
+  --surface-raised: #182a44;
+  --hover: #1b2f4a;
+  --rule-soft: #1a2d45;
+  --rule-soft-2: #17283f;
+  --track: #22364f;
+  --canvas-a: #132238;
+  --canvas-b: #0c1929;
+  --concl-bg: #132238;
+  --timeline-line: #2a3f58;
+  --doc-ink: #dbe5f0;
+  --on-accent: #0c1929;
+  --accent-deep: #1e90ff;
+  --tag-blue-bg: #0d2847;
+  --tag-green-bg: #12321f;
+  --tag-red-bg: #3a1d1d;
+  --tag-amber-bg: #3a2d12;
+  --chart-grid: #22364f;
+  --chart-axis: #64748b;
+  --chart-dot: #132238;
+  --chart-legend: #94a3b8;
+  --graph-edge: #2f4660;
+  --side-bg: #1a2f45;
+  --side-ink: #e2e8f0;
+  --side-ink-2: #94a3b8;
+  --side-nav: #cbd5e1;
+  --side-nav-ink: #ffffff;
+  --side-foot: #94a3b8;
+  --side-user: #e2e8f0;
+  --side-muted: #64748b;
+  --side-rule: rgba(255,255,255,.08);
+  --side-hover: rgba(255,255,255,.06);
+  --side-active: rgba(77,168,255,.20);
+  --dot-ok: #4ade80;
+  --dot-idle: #64748b;
+}

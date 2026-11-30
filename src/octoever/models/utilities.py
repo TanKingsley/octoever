@@ -320,6 +320,45 @@ class EntityGraphCaseKnowledge(Base):
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
+class CaseTypeGovernance(Base):
+    """🆕 B0 类型治理：客户的 raw case_type → 人工/模型提议的 canonical_label。
+
+    🔴 **不是业务表**：只做治理与审计；审计/研判仍读客户原表。
+    🔴 唯一键 `(tenant_id, datasource_id, raw_code)`：同一码在不同库可能含义不同。
+    🔴 `canonical_label` 非空不代表已生效；**只有 `status=approved` 才参与语义类型组**。
+    🔴 `sample_case_ids` 只存 id；⛔ 存正文/PII（样例文本在 scan/propose 时现取现掩码）。
+    """
+    __tablename__ = "case_type_governance"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "datasource_id", "raw_code",
+                         name="uq_ct_gov_tenant_ds_code"),
+        Index("ix_ct_gov_list", "tenant_id", "datasource_id", "status"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    datasource_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    raw_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    raw_name: Mapped[str] = mapped_column(String(128), default="")
+    canonical_label: Mapped[str] = mapped_column(String(64), default="")
+    group_hint: Mapped[str] = mapped_column(String(64), default="")
+    #: `pending` | `approved` | `ignored` | `merged` | `unknown`
+    status: Mapped[str] = mapped_column(String(16), nullable=False,
+                                        default="pending", index=True)
+    #: `scan` | `llm` | `human` | `import` | `pack`
+    source: Mapped[str] = mapped_column(String(16), default="scan")
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
+    case_count: Mapped[int] = mapped_column(Integer, default=0)
+    #: JSON 数组（案件 id）；⛔ 正文/PII。
+    sample_case_ids: Mapped[str] = mapped_column(Text, default="")
+    reason: Mapped[str] = mapped_column(String(255), default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    updated_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
 class InvAlert(Base):
     """🆕 2026-11-29 研判**业务预警**（总览「实时预警流」的一行）。
 
@@ -962,6 +1001,22 @@ def ensure_entity_graph_cluster_decision_members_column(engine) -> bool:
     return True
 
 
+def ensure_case_type_governance_table(engine) -> bool:
+    """缺 `case_type_governance` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
+
+    🔴 元库有 `alembic_version` ⇒ `create_all` 跳过；缺表时 B0 治理页
+    /scan、/propose 会 500。迁移 `c7d9e1f3a5b7` 是另一条腿。
+    """
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "case_type_governance" in inspector.get_table_names():
+        return False
+    CaseTypeGovernance.__table__.create(engine)
+    logger.info("🗂️ case_type_governance 表已创建（幂等兜底：类型治理）")
+    return True
+
+
 def ensure_entity_graph_case_knowledge_table(engine) -> bool:
     """缺 `entity_graph_case_knowledge` 表时按其模型建表（幂等，跨 SQLite/MySQL）。
 
@@ -1221,6 +1276,58 @@ def ensure_user_sso_columns(engine) -> list[str]:
     if added:
         logger.info(f"📋 users 表补列: {', '.join(added)}")
     return added
+
+
+def ensure_user_space_memberships_table(engine) -> int:
+    """建 `user_space_memberships` + **从旧字段回填**（幂等，返回新插入行数）。
+
+    🔴 回填只 **INSERT 缺失行**，绝不覆盖已有成员关系：
+    上线后人工把某人在 A 空间的角色改成 editor，不能被下次重启按 `User.role`
+    又改回 analyst。
+    🔴 `User.tenant_ids` 是旧的「属于哪些空间」真值；`User.role` 是旧的全局角色。
+    每个空间一条；`department` 留空。
+    """
+    from sqlalchemy import inspect as sa_inspect
+    from sqlalchemy.orm import Session
+
+    from .core import User as UserModel
+    from .core import UserSpaceMembership
+
+    if "user_space_memberships" not in sa_inspect(engine).get_table_names():
+        UserSpaceMembership.__table__.create(engine)
+        logger.info("👥 user_space_memberships 表已创建（成员关系：按空间角色/部门）")
+
+    now = datetime.now()  # noqa: DTZ005
+    inserted = 0
+    with Session(engine) as session:
+        existing = {
+            (str(u), str(t))
+            for u, t in session.query(
+                UserSpaceMembership.username, UserSpaceMembership.tenant_id).all()
+        }
+        for user in session.query(UserModel).all():
+            tids: list[str] = []
+            for tid in [user.tenant_id, *(user.tenant_ids or [])]:
+                tid = str(tid or "").strip()
+                if tid and tid not in tids:
+                    tids.append(tid)
+            role = str(user.role or "viewer").strip() or "viewer"
+            if role == "super_admin":
+                role = "admin"  # 超管是平台级；降级后空间内不能残留 super_admin
+            elif role not in ("admin", "analyst", "editor", "viewer"):
+                role = "viewer"
+            for tid in tids:
+                if (str(user.username), tid) in existing:
+                    continue
+                session.add(UserSpaceMembership(
+                    username=str(user.username), tenant_id=tid, role=role,
+                    department="", created_at=now, updated_at=now))
+                existing.add((str(user.username), tid))
+                inserted += 1
+        if inserted:
+            session.commit()
+            logger.info("👥 user_space_memberships 回填 %s 条（旧 role/tenant_ids）", inserted)
+    return inserted
 
 
 # ── 幂等补列：受众闸门（通知渠道分层 P2） ──

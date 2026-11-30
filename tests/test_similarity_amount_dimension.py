@@ -134,16 +134,24 @@ def test_ledger_payload_keeps_absent_amount_as_null() -> None:
 
 
 def test_police_pack_keeps_amount_and_adds_profile_dims() -> None:
-    """v2 的金额维保留；v3（B1b）再加 target / actor 两子维。"""
+    """v2 金额；v3 画像；v4 模式 eps；v5 action；v6 子类型 action 权重。"""
     spec = domain_pack.DEFAULT_PACK.similarity
-    assert spec.version == "v3"
+    assert spec.version == "v6"
     assert spec.dimensions == ("time", "space", "method", "text", "amount",
-                               "target", "actor")
+                               "target", "actor", "action")
     assert "amount" in spec.weights
     assert set(spec.weights) == set(spec.dimensions)
     assert sum(spec.weights.values()) == pytest.approx(1.0)
+    assert spec.weights["action"] == pytest.approx(0.18)
+    assert spec.scenarios and spec.scenarios[0].id == "copycat"
+    assert spec.scenarios[0].action_weight == pytest.approx(0.20)
     # 🔴 画像两维合计必须 < eps：画像不能单独撑过阈值（设计稿 §B1b 硬护栏）。
     assert spec.weights["target"] + spec.weights["actor"] < spec.eps
+    assert spec.weights["target"] + spec.weights["actor"] < spec.eps_for("embedding")
+    # v4：阈值跟文本模式走，⛔ 一个值通吃。
+    assert spec.eps_for("bigram") == pytest.approx(0.70)
+    assert spec.eps_for("embedding") == pytest.approx(0.80)
+    assert spec.eps_for("unknown") == pytest.approx(0.70)
     w = weights_from_pack(domain_pack.DEFAULT_PACK)
     assert set(w) == set(spec.dimensions)
     assert sum(w.values()) == pytest.approx(1.0)
