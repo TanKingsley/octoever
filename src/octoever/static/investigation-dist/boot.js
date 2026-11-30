@@ -96,6 +96,17 @@
     return box;
   }
 
+  /** 本空间是否开通研判模块。缺键 = 开（与后端 features_of 同一条 fail-open）。 */
+  function ensureInvestigationEnabled() {
+    return getJSON("/api/v1/auth/me").then(function (u) {
+      var f = (u && u.features) || {};
+      return f.investigation !== false;
+    }).catch(function () {
+      // 读不到身份/能力 ≠ 没开通；交给后面的接口按真实 403 说话。
+      return true;
+    });
+  }
+
   function header(rightHref, rightText, en) {
     return '<header class="inv-hd">' +
       '<div class="inv-brand"><span class="inv-mark">研</span>' +
@@ -248,7 +259,7 @@
   // 这一层 ⛔ 不自作主张挑一个行业。
   var AUTO_TIMEOUT_MS = 4000;
 
-  function autoEnter() {
+  function autoEnterNow() {
     var box = showStandalone(
       '<div class="inv-wrap inv-wrap--narrow">' +
         header("/", "← 返回工作台") +
@@ -285,6 +296,17 @@
     });
   }
 
+  function autoEnter() {
+    ensureInvestigationEnabled().then(function (ok) {
+      if (!ok) {
+        unavailable("模块未开通：智能研判",
+          "本空间没有开通「智能研判」模块。请联系空间管理员在「空间管理」里开通。");
+        return;
+      }
+      autoEnterNow();
+    });
+  }
+
   // ── 路由 ─────────────────────────────────────────────────────
   var clean = location.pathname.replace(/\/+$/, "") === "/investigation";
 
@@ -308,5 +330,12 @@
       esc(pick.note), pick.en);
     return;
   }
-  bootShell(pick);
+  ensureInvestigationEnabled().then(function (ok) {
+    if (!ok) {
+      unavailable("模块未开通：智能研判",
+        "本空间没有开通「智能研判」模块。请联系空间管理员在「空间管理」里开通。");
+      return;
+    }
+    bootShell(pick);
+  });
 })();

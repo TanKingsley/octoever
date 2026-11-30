@@ -216,19 +216,9 @@
               <div v-if="p.summary" class="proc-sum" :class="{ fail: p.status === 'fail' }">{{ p.summary }}</div>
             </details>
 
-            <!-- 🆕 P2-①（2026-11-15）：研判图谱**在对话里直接画**。
-                 用户点「研判图谱」的意图是"看关系"，另开一屏会把答案和证据拆成两处
-                 （用户明确否掉了"只给一个跳转链接"那一版）。
-                 🔴 画法只有一份：`components/EntityGraphInline.vue` ⇒ 规格在
-                 `lib/entity-graph-option.js`（与研判图谱页共用）。⛔ 在这里内联 option。
-                 ✅ 图会**落库**（`agent_turns.graphs`）：本轮流由 SSE `entity_graph`
-                 帧填 `m.eg`，刷新后由 `restore()` 从那一列重建 **同一个** `m.eg`
-                 （两处共用 `egFromGraphRecord()`）⇒ ⛔ 别只接一处。 -->
-            <EntityGraphInline v-if="m.eg" :graph="m.eg.graph" :legend="m.eg.legend"
-                               :stats="m.eg.stats" :steps="m.eg.steps" :done="m.eg.done"
-                               :termination="m.eg.termination" :question="m.eg.question || ''"
-                               :payload="m.eg.payload || null"
-                               :brief="m.eg.brief || ''" />
+            <!-- ⛔ 2026-12-01 模块脱离：对话内嵌研判图已删除。
+                 研判图谱只在 `/investigation` 壳里；调度侧不再接 `entity_graph`
+                 工具，也不再有 `m.eg` / `agent_turns.graphs` 的渲染入口。 -->
 
             <div v-if="m.answer || m.streaming" class="answer" :class="{ pending: !m.answer }">
               <!-- 🆕 `v-mermaid`（2026-10-23）：把正文里的 ```mermaid 围栏就地画成图，
@@ -579,7 +569,6 @@ import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } 
 import { useAppStore, isTerminal } from '../stores/app.js'
 import { Icons } from '../components/icons.js'
 import TracePanel from '../components/TracePanel.vue'
-import EntityGraphInline from '../components/EntityGraphInline.vue'
 import TaskCard from '../components/TaskCard.vue'
 import ConversationList from '../components/ConversationList.vue'
 import { labelOf } from '../lib/tool-labels.js'
@@ -1598,32 +1587,6 @@ function mergeMeta({ iters, elapsedMs, trace, rounds }) {
   }
 }
 
-/** 🆕 P2-①：落库的研判图记录 → 内嵌卡要的 `m.eg`。**两处共用的唯一归一化点**
-    （`restore()` 与 `entity_graph` 的 `done` 分支）—— 各写一份就会漂，
-    症状是「刷新后那张卡少个图例 / 少个收口原因」而界面看起来只是"信息不全"。
-    ⚠️ `steps` 落库的是**步数**（不是步列表）：内嵌卡只用得到"几步"。
-    ⚠️ 没有 `graph` 就是 `null`（⛔ 别给空对象：模板用 `v-if="m.eg"` 判它）。 */
-function egFromGraphRecord(rec) {
-  if (!rec || !rec.graph) return null
-  return {
-    graph: rec.graph,
-    legend: rec.legend || {},
-    stats: rec.stats || null,
-    steps: (rec.stats && rec.stats.steps_used) || rec.steps || 0,
-    done: true,
-    termination: rec.termination || null,
-    // 问题落库了（`graphs[].question`）⇒ 刷新后的卡也能「去图谱页」并带上问题。
-    question: rec.question || '',
-    // 🆕 取证摘要（`graphs[].brief`）：回放卡导出**部分证据包**时要带上
-    // （`brief.md` 照抄它）。缺了这一句，回放卡导出的包里摘要就是"未携带"，
-    // 而屏上的卡明明有摘要 —— 包里说没有、界面说有，是两份证据。
-    brief: rec.brief || '',
-    // 🔴 证据包载荷**只在实时那条路有**（下面 `entity_graph.done` 里带上），
-    //    刷新恢复时是 `null` —— 落库只存了步数（`_remember_graph`），没有步骤明细。
-    payload: rec.payload || null,
-  }
-}
-
 function restore(turns) {
   const out = []
   for (const t of turns) {
@@ -1648,13 +1611,6 @@ function restore(turns) {
       // 而那一对不一致是本文件已经栽过的坑（见 `rounds` 那段）。
       // ⚠️ `_turn_dict` 已经把 NULL 收敛成 `[]`，这里再兜一次是防旧服务端。
       charts: Array.isArray(t.charts) ? t.charts : [],
-      // 🆕 P2-①：这一轮的研判图（`agent_turns.graphs`，落库时是**列表**）。
-      // 🔴 与 SSE `entity_graph` 那一支**必须同时存在**：只做一处就是
-      // 「实时有图、刷新没图」（同 `charts` / `rounds` 那两对）。
-      // ⚠️ 一次 run 可能调多次 `entity_graph`（落库留最近 3 张）⇒ 与实时那一遍
-      // 同一个取舍：**最后一张说了算**（`m.eg` 是单张卡，见 `entity_graph(evt, m)`）。
-      eg: (Array.isArray(t.graphs) && t.graphs.length)
-        ? egFromGraphRecord(t.graphs[t.graphs.length - 1]) : null,
       thinking: '',
       // 🔴 服务端的行 id / 落库时间**只给右栏导出用**（`turnId` / `createdAt`），
       // 界面上不显示。实时那一轮这两个是空的 —— `done` 帧不带它们，
@@ -1731,43 +1687,6 @@ const HANDLERS = {
      🔴 它是「调用中暂停」唯一可能的入口：在此之前 `task_id` 只出现在终止帧里，
      而那时任务已经停了 —— 没有这一帧，跑着的时候就没有按钮可点。 */
   task(evt, m) { m.taskId = evt.task_id || '' },
-
-  /** 🆕 P2-①：研判图谱（`entity_graph` 工具）把图**推回对话**。
-     🔴 三档 `phase`：`start`（预算已定）/ `step`（第几步跑完，只喂进度）/ `done`（整张图）。
-     图**只在 `done` 到**，所以前两档不能建画布 —— 建了就是一张空图在那儿转圈。
-     ⚠️ 图例（`legend`）跟着 `done` 一起下发（后端从 `query_started` 攒下来的）：
-     缺了它点会全部画成中性灰，而图仍然"画出来了"，没人会报错。 */
-  entity_graph(evt, m) {
-    const eg = m.eg || (m.eg = { graph: null, legend: null, stats: null,
-                                 steps: 0, done: false, termination: null, question: '' })
-    // 问题只在 `start` 帧里 ⇒ 先记下来：`done` 帧不带它，而「去图谱页」要把问题带过去。
-    if (evt.question) eg.question = evt.question
-    if (evt.phase === 'step') { eg.steps = evt.count || eg.steps; return }
-    if (evt.phase !== 'done') return
-    // 🔴 与 `restore()` **共用** `egFromGraphRecord()`：两处各自拼一份，
-    // 迟早有一处少个字段（少图例 = 全灰点、少收口原因 = 空图没有解释），
-    // 而两种症状都不会报错。`steps` 传步数：帧里那个列表落库时也只留长度。
-    Object.assign(eg, egFromGraphRecord({
-      graph: evt.graph || {},
-      legend: evt.legend || {},
-      question: evt.question || eg.question || '',
-      // 摘要与图例同一档：`done` 帧带下来，落库那份在 `graphs[].brief`。
-      brief: evt.brief || '',
-      stats: evt.stats || null,
-      steps: (evt.steps || []).length,
-      termination: evt.termination || null,
-      // 证据包：只改形状（把帧里那几档原样装进载荷），⛔ 不在这里算统计。
-      payload: {
-        termination: evt.termination || {},
-        stats: evt.stats || {},
-        graph: evt.graph || {},
-        steps: evt.steps || [],
-        // 🔴 负证据随载荷走：内嵌卡也据此提示「已查无」；导出包同样需要它。
-        negatives: evt.negatives || [],
-        brief: evt.brief || '',
-      },
-    }))
-  },
 
   paused(evt, m) {
     /* 🆕 任务停下来了（暂停 / 等你确认 / 被终止），**不是 `done`**：

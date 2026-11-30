@@ -163,6 +163,18 @@ def test_shell_returns_to_workbench_from_overview_topbar():
         "壳顶栏又出现了「切换行业」—— 在已选行业的空间里它只会跳回原行业（死链）")
 
 
+def test_boot_rejects_space_without_investigation_module():
+    """直接开 `/investigation?pack=...` 也要查模块；共享的 /pack 不能替代。"""
+    boot = BOOT.read_text(encoding="utf-8")
+    assert 'getJSON("/api/v1/auth/me")' in boot
+    assert "f.investigation !== false" in boot
+    assert "模块未开通：智能研判" in boot
+    assert "autoEnterNow()" in boot
+    # 两条入口都要经过闸门：干净入口 + 直接 ?pack=
+    assert "ensureInvestigationEnabled().then" in boot
+    assert boot.count("ensureInvestigationEnabled().then") >= 2
+
+
 def test_pack_error_page_keeps_picker_escape():
     """「包不可用」页的「← 返回行业选择」必须带 `?pick=1`，否则回到原行业 = 死链。"""
     boot = BOOT.read_text(encoding="utf-8")

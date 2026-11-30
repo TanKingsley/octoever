@@ -123,6 +123,7 @@ def _build_llm(
     base_url: str | None = None,
     api_key: str | None = None,
     stream_usage: bool = False,
+    record_type: str = "",
 ) -> BaseChatModel:
     """构造 LangChain 兼容的 LLM 实例（可选自动成本追踪）。
 
@@ -196,7 +197,8 @@ def _build_llm(
 
     if cost_label:
         from ..cost.store import wrap_llm
-        return wrap_llm(llm, cost_label, cost_username)
+        return wrap_llm(llm, cost_label, cost_username,
+                        record_type=record_type)
     return llm
 
 

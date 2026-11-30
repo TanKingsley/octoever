@@ -80,6 +80,25 @@ def is_enabled(tenant_id: str, module: str) -> bool:
     return get_features(tenant_id).get(module, True)
 
 
+def report_modules_ok(tenant_id: str, requires_modules=()) -> bool:
+    """报告能不能跑：归属入口（agent 或 investigation）+ 模板依赖。
+
+    🔴 研判模块**内置数据取数能力**：只开 investigation 时，把
+    `requires_modules` 里的 `nl2sql` 视为已满足。否则「单卖研判」连一份
+    出厂报告都出不来 —— 那不是模块拆分，而是把报告拆死了。
+    """
+    owner = is_enabled(tenant_id, "agent") or is_enabled(tenant_id, "investigation")
+    if not owner:
+        return False
+    investigation = is_enabled(tenant_id, "investigation")
+    for module in requires_modules or ():
+        if module == "nl2sql" and investigation:
+            continue
+        if not is_enabled(tenant_id, module):
+            return False
+    return True
+
+
 def invalidate_features(tenant_id: str) -> None:
     """写侧调用：admin PUT 改完立即清，免得等满 TTL。"""
     with _lock:

@@ -98,6 +98,11 @@
 
 ### 3.1 取数
 
+> 🔴 **2026-12-01 解耦**：图谱查询的 `done` **不再**挂 S5 相似度。图谱只回答
+> 「这次线索连出了什么」；全库串并由 `similarity_mine` 的定时/「立即挖掘」独立触发。
+> 平台开关 `entity_graph_similarity` 已删除；旧的租户 `entity_graph.similarity`
+> 覆盖也不再读取。全库挖掘的开关在 `similarity_mine` 自己的配置里。
+
 - 表：领域包声明的 `case_table`（公安包为 `case_info`）；
 - 必需列：`case_id`、`happen_time`，缺任一 ⇒ 整块降级；
 - 文本来源（COALESCE）：

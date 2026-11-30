@@ -392,13 +392,13 @@ def test_secondary_cards_are_folded_not_piled_up():
     我觉得就没有必要了」）—— 运行台账在总览/驾驶舱另有独立入口。「查过但没有」也不再有
     独立卡：用户说「如果真没有，在『这次运行』不也可以展示吗」⇒ 明细已并进结论面。
 
-    🆕 S5「本次案件相似组」也是一张默认折叠的次要卡（与「本次串并候选」是两回事：
-    那张按共用实体分组，这张按内容/时空打分聚簇）⇒ 折叠块数量 3 → 4。
+    ⛔ 2026-12-01：S5「本次案件相似组」已随图谱/全库串并解耦删除 ——
+    图谱只回答本次查询；全库串并在独立挖掘线/串并屏。折叠块数量 4 → 3。
     """
     src = _gp()
-    assert src.count('<details class="card gp-fold">') == 4, (
+    assert src.count('<details class="card gp-fold">') == 3, (
         "次要卡片没有全部折叠（或折叠块数量变了）")
-    for title in ("本次串并候选", "本次案件相似组", "资金链", "实体归一候选"):
+    for title in ("本次串并候选", "资金链", "实体归一候选"):
         assert ('<details class="card gp-fold"><summary class="card-hd"><h3>' + title) in src
     for title in ("推理步骤", "研判结论"):
         assert ('<section class="card"><div class="card-hd"><h3>' + title) in src, (
@@ -409,22 +409,48 @@ def test_secondary_cards_are_folded_not_piled_up():
         "「查过但没有」又拆回一张独立卡（用户说没必要，明细归「研判结论」）")
 
 
-def test_similarity_block_distinguishes_three_states_and_sends_members():
-    """S5 `done.similarity` 三态 + 决策回传成员（⛔ 别把没跑画成 0 组）。"""
+def test_graph_page_has_no_full_library_similarity_card():
+    """2026-12-01：图谱只回答本次查询；全库串并由独立挖掘线负责。
+
+    ⇒ 图谱页不许再有「本次案件相似组」卡，也不许读 `done.similarity`。
+    """
     src = _gp()
-    # ① 键在不在 = 没跑（`null`），与 `evaluated:false` / 0 组分开画。
-    assert ('gs.similarity = (d.similarity && typeof d.similarity === "object")'
-            in src)
-    assert "⛔ 这不是「没有相似案件」，是<b>没算</b>。" in src
-    # ② 跑了没跑成：原因 + 原因码原样照抄。
-    assert "if (sim.evaluated === false) {" in src
-    assert "原因码：" in src
-    # ③ 跑了 0 组是合法结论。
-    assert "0 组是一个结果，不是失败。" in src
-    # ④ 决策回传 members；找不到成员 ⇒ **不发**这个键（发 [] 会抹掉已记成员）。
-    assert "if (mem && mem.length) body.members = mem;" in src
-    # ⑤ 换一张图必须清掉上一张图的相似组。
-    assert "      gs.similarity = null;\n" in src
+    assert "本次案件相似组" not in src
+    assert "gs.similarity" not in src
+    assert "d.similarity" not in src
+    assert "function paintSimilarity" not in src
+
+
+def test_advanced_toggle_resizes_graph_canvas():
+    """高级选项开/关会改变 `.gp-work` 高度；ECharts 必须显式 resize。
+
+    失效形态：关闭面板后容器变高，但 canvas 仍是打开时的矮高度 ⇒
+    图看起来一直窄着，刷新页面才恢复。
+    """
+    src = _gp()
+    block = src[src.index("function setAdvOpen(open)"):]
+    block = block[:block.index("q(\"#gpAdvBtn\").addEventListener")]
+    assert "gpChart.resize()" in block
+
+
+def test_graph_canvas_has_fullscreen_button_inside_it():
+    """全屏按钮必须在画布容器里；ECharts 只初始化内层，按钮不能被 init 清掉。"""
+    src = _gp()
+    live = _src(LIVE)   # 样式与 `bindGpFullscreen` 在 `loadGraphPage` 外面
+    assert 'id="gpCanvas"' in src
+    assert 'id="gpGraph" class="gp-canvas-inner"' in src
+    assert 'id="gpFull" hidden' in src
+    assert "fullBtn.hidden = false" in src
+    assert "fullBtn.hidden = true" in src
+    assert ".gp-full[hidden]" in live
+    assert "function bindGpFullscreen(container)" in live
+    assert "bindGpFullscreen(container)" in src
+    assert "requestFullscreen" in live
+    assert "fullscreenchange" in live
+    assert ".gp-canvas:fullscreen" in live
+    assert "background:#f7f0dc" in live
+    assert ".gp-canvas:fullscreen::backdrop" in live
+    assert "var(--surface)" not in live
 
 
 def test_conclusion_leads_with_summary_and_negatives_are_clickable():
@@ -660,13 +686,6 @@ MUTATIONS = [
      "        delete gs.clusterDecisions[cid];",
      "",
      "tests/test_investigation_shell_graph.py::test_cluster_clear_removes_the_row"),
-
-    ("S5-1 相似组决策不带成员（S6 回测还原不出标注对，且不报错）",
-     "src/octoever/static/investigation-dist/packs/police/live.js",
-     "        if (mem && mem.length) body.members = mem;",
-     "        body.members = [];",
-     "tests/test_investigation_shell_graph.py::"
-     "test_similarity_block_distinguishes_three_states_and_sends_members"),
 
     ("G8 存图用透明底（深色主题贴进白文档就是一片黑）",
      "src/octoever/static/investigation-dist/packs/police/live.js",

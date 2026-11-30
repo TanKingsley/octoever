@@ -30,7 +30,7 @@ Jaccard 系统性偏低 ⇒ **真阳对静默丢分**。⛔ 用「部分合并�
 
 `entity_graph_similarity_implicit_max_cases`（默认 200）。案件数**超过预算
 就不抽**（`status="skipped_budget"`，0 次调用）—— ⛔ 先抽前 N 起再因为
-「不全」丢掉：那是白花钱。状态进 `done.similarity.implicit`，前端如实显示。
+「不全」丢掉：那是白花钱。状态进全库挖掘载荷的 `implicit`，前端如实显示。
 
 ## 缓存
 
@@ -280,10 +280,12 @@ async def extract_case(case: dict, *, tenant_id: str = "",
         return {"case_id": cid, "status": "failed", "reason": "no_text",
                 "features": [], "dropped": 0, "cache_hit": False}
     if llm is None:
+        from ..cost.store import RECORD_TYPE_INVESTIGATION
         from ..llm.langchain_agent import _build_llm
 
         llm = _build_llm(temperature=0.0, cost_label="investigation",
-                         cost_username=username)
+                         cost_username=username,
+                         record_type=RECORD_TYPE_INVESTIGATION)
     key = cache_key(tenant_id, datasource_id, _model_name(llm), text)
     if use_cache and (hit := _cache_get(key)) is not None:
         return {**hit, "case_id": cid, "cache_hit": True}

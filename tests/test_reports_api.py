@@ -180,7 +180,8 @@ def test_cross_industry_templates_never_hardcode_metric_names(_users, monkeypatc
 
 def test_a_template_whose_module_is_off_is_still_listed_but_marked(_users, monkeypatch):
     """🔴 依赖缺的模板**灰显而不是消失**：看不到就不知道"为什么没有我要的那份"。"""
-    _stub_features(monkeypatch, {"agent": True, "nl2sql": False})
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": False,
+                                 "investigation": False})
     body = _client().get("/api/v1/reports/templates").json()
     tpl = next(t for t in body["templates"] if t["id"] == "data_overview")
     assert tpl["modules_ready"] is False
@@ -300,7 +301,8 @@ def test_generate_rejects_unknown_template(_users, monkeypatch):
 
 
 def test_generate_is_refused_when_the_template_module_is_off(_users, monkeypatch):
-    _stub_features(monkeypatch, {"agent": True, "nl2sql": False})
+    _stub_features(monkeypatch, {"agent": True, "nl2sql": False,
+                                 "investigation": False})
     resp = _client().post("/api/v1/reports/generate", json={"report_id": "data_overview"})
     assert resp.status_code == 403
     assert "nl2sql" in resp.json()["detail"]

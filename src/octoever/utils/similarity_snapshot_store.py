@@ -5,7 +5,7 @@
 挖掘**不是一次研判运行**：没有线索、不建图、不调模型。写成 `entity_graph_runs`
 行会让驾驶舱的三个分母（运行数 / 步数 / 失败率）一起变味。
 
-## 三态（与 `done.similarity` 一一对应）
+## 三态（与全库挖掘载荷一一对应）
 
 - 有带 payload 的行 ⇒ `evaluated=True`；
 - 只有降级行 ⇒ `evaluated=False` + `degraded` 原因码；

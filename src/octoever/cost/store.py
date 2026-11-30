@@ -283,10 +283,13 @@ RECORD_TYPE_AGENT = "agent"
 # ⚠️ 它**不是** `agent_tool` 那种「工具内部产生的、真实归属在别处」的花销
 #    （对比 `RECORD_TYPE_AGENT` 注释里那条 nl2sql 口径）—— 这一笔就是记忆自己的钱。
 RECORD_TYPE_AGENT_MEMORY = "agent_memory"
+# 🆕 2026-11-30：研判产品（Investigation）自己的模型花销。它与 agent 的运行时
+# 共用代码，但**产品归属是研判**：单卖/只开研判时必须能单独算这笔钱。
+RECORD_TYPE_INVESTIGATION = "investigation"
 
 RECORD_TYPES: tuple[str, ...] = (
     RECORD_TYPE_EXTRACTION, RECORD_TYPE_NL2SQL, RECORD_TYPE_CRAWL, RECORD_TYPE_AGENT,
-    RECORD_TYPE_AGENT_MEMORY,
+    RECORD_TYPE_AGENT_MEMORY, RECORD_TYPE_INVESTIGATION,
 )
 
 # 🆕 2026-10-06（方向 B）：**业务模块** —— 计费口径里"用户看得见、能整块开通/关掉"的那几个。
@@ -311,6 +314,7 @@ RECORD_TYPES: tuple[str, ...] = (
 #    变的只是：**辅助性花销**可以只进计费口径，不进能力口径。
 MODULE_TYPES: tuple[str, ...] = (
     RECORD_TYPE_EXTRACTION, RECORD_TYPE_NL2SQL, RECORD_TYPE_CRAWL, RECORD_TYPE_AGENT,
+    RECORD_TYPE_INVESTIGATION,
 )
 
 # 展示用中文名 —— 成本页与用户中心「我的消耗」共用，前端不再各抄一份映射。
@@ -322,6 +326,7 @@ RECORD_TYPE_LABELS: dict[str, str] = {
     RECORD_TYPE_CRAWL: "爬虫采集",
     RECORD_TYPE_AGENT: "智能调度",
     RECORD_TYPE_AGENT_MEMORY: "长期记忆",
+    RECORD_TYPE_INVESTIGATION: "智能研判",
 }
 
 
@@ -403,6 +408,15 @@ def _cache_rate(bucket: dict) -> float | None:
 # 🔴 匹配是「精确 or 段边界」，**不许裸 startswith**：已实测 /api/v1/export（数据问答）
 #    与 /api/v1/export-report（平台）会撞车 —— 裸前缀会变成「关掉数据问答 ⇒ 一个平台
 #    功能静默失效」，且没有任何测试会红。实现见下方 matches_module。
+# 🆕 共享前缀：一个前缀同时属于多个模块（任一个开通即可用）。
+# 智能调度与研判壳共用图谱/报告/地图；⛔ 不要为了满足「两两无交集」把它们
+# 硬塞回 agent —— 那样只开 investigation 的空间会被 403。
+SHARED_MODULE_ROUTES: dict[str, tuple[str, ...]] = {
+    "/api/v1/entity-graph": ("agent", "investigation"),
+    "/api/v1/reports": ("agent", "investigation"),
+    "/api/v1/maps": ("agent", "investigation"),
+}
+
 MODULE_ROUTES: dict[str, tuple[str, ...]] = {
     # 爬虫两个 router（routes.py + data_source_routes.py）都挂在 /crawl 前缀下。
     "crawl": ("/api/v1/crawl",),
@@ -450,9 +464,20 @@ MODULE_ROUTES: dict[str, tuple[str, ...]] = {
     #    今天仍归 agent —— 它跑的是 agent 的运行时、读的是 agent 的运行时数据。
     #    单卖那天把这一项拆成新模块即可；端点实现与前端不用动
     #    （见 `api/routes_investigation.py` 抬头）。
-    "agent": ("/api/v1/agent", "/api/v1/reports", "/api/v1/maps",
-              "/api/v1/entity-graph", "/api/v1/investigation"),
+    "agent": ("/api/v1/agent",),
+    # 2026-11-30：研判壳独立成模块。`/api/v1/investigation` 只归它；
+    # 与 agent 共用的图谱/报告/地图见上面的 SHARED_MODULE_ROUTES。
+    "investigation": ("/api/v1/investigation",),
 }
+
+#: 路径 → 模块集合（含共享归属）。⛔ 别在调用方手写两份。
+def modules_for(path: str) -> set[str]:
+    out = {name for name, prefixes in MODULE_ROUTES.items()
+           if matches_module(path, prefixes)}
+    for prefix, names in SHARED_MODULE_ROUTES.items():
+        if matches_module(path, (prefix,)):
+            out.update(names)
+    return out
 
 # D2「已进入系统的工作要走完」的 HTTP 续跑入口 —— 必须放行。
 # 提取：三个端点都落在 /api/v1/extraction 前缀内，整片挂闸会把它们一起 403 ⇒ 正面违反 D2。

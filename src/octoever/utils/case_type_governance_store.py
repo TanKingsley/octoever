@@ -250,13 +250,15 @@ async def _ask_proposals(rows: list[dict], existing_labels: list[str],
     from langchain_core.messages import HumanMessage, SystemMessage
 
     from ..config import settings
+    from ..cost.store import RECORD_TYPE_INVESTIGATION
     from ..llm.langchain_agent import _build_llm
     from ..utils.json_extract import extract_json_object
 
     llm = _build_llm(provider=settings.llm_provider,
                      model=settings.agent_effective_model,
                      temperature=0.0, cost_label="investigation",
-                     cost_username=username)
+                     cost_username=username,
+                     record_type=RECORD_TYPE_INVESTIGATION)
     system = (
         "你是反诈类型治理员。给每个客户案由码提议一个规范类型名和一个大类组名。\n"
         "硬性要求：\n"

@@ -127,14 +127,21 @@ def sanitize(raw: Any) -> str:
     return text
 
 
-async def summarize(row: dict, *, username: str = "") -> str:
+async def summarize(row: dict, *, username: str = "",
+                    tenant_id: str = "") -> str:
     """调模型写概括。异常原样上抛（由路由翻成 503，⛔ 别在前端静默吞掉）。"""
     from langchain_core.messages import HumanMessage, SystemMessage
 
+    from ..cost.store import RECORD_TYPE_AGENT, RECORD_TYPE_INVESTIGATION
     from ..llm.langchain_agent import _build_llm
+    from ..utils.tenant_features import is_enabled
 
+    record_type = (RECORD_TYPE_INVESTIGATION
+                   if tenant_id and is_enabled(tenant_id, "investigation")
+                   and not is_enabled(tenant_id, "agent")
+                   else RECORD_TYPE_AGENT)
     llm = _build_llm(temperature=0.2, cost_label="entity_graph",
-                     cost_username=username)
+                     cost_username=username, record_type=record_type)
     messages = [
         SystemMessage(content=text) if role == "system" else HumanMessage(content=text)
         for role, text in build_messages(row)

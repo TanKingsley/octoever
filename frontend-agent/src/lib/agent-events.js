@@ -43,10 +43,9 @@
    ⚠️ 单发那条路径**不发** `sub`（帧与 6 逐字节相同）⇒ 拿到 `undefined` 就按单路处理，
    ⛔ 别 `|| 1` 兜底成「第一个」：那会把「这个服务端/这个工具只有一路」说成「这是第 1 路」
    （与 `attempts` 那条"缺键 = 未知"同一条纪律）。
-   🆕 **8 = 研判图谱**（新增 stage `entity_graph`，P2-①）。三档 `phase`：`start` / `step` /
-   `done`；**只有 `done` 帧里有 `graph`**，且 `legend` 也只在那一帧（后端从 `query_started`
-   攒下来的）—— 图例缺了 ⇒ 点全画成中性灰、关系名退回 kind 原文，而图仍然画得出来。
-   ⚠️ 这一档走的是**子智能体那条通道**（`_SUBAGENT_EVENT_SINK`），帧里只多一个 `idx`。 */
+   ✅ **8 仍保留，但 `entity_graph` 档已摘除**（2026-12-01 模块脱离）：研判图谱整体
+   迁到 `/investigation` 壳，调度侧不再装配该工具，因此这里也不再有它的
+   `STAGES` / `HANDLED` 条目。后端 `events.py` 同批删除；版本号不回落。 */
 export const CONTRACT_VERSION = 8
 
 /* ⚠️ 顺序与后端 `events.py::STAGES` 保持一致（内容相等才是判据，顺序只是让人眼好对）。 */
@@ -59,7 +58,6 @@ export const STAGES = [
   'tool_call',
   'tool_result',
   'subagent_progress',
-  'entity_graph',
   'done',
   'paused',
   'error',
@@ -97,10 +95,6 @@ export const HANDLED = [
      不能登记成"有意不消费"：不接它的话，子运行那 90 秒里界面又是一行卡着，
      而这正是本批要修的那件事（`ChatView` 把它挂到父层那一行的 `subagent` 文案上）。 */
   'subagent_progress',
-  /* 🆕 8：研判图谱。不接它 ⇒ 工具跑完只在工具卡上写"已完成"，**图哪里都不出现**
-     （而流是绿的、后端也确实把整张图发出来了）。同 `subagent_progress` 的道理：
-     它必须进 `HANDLED`，⛔ 登记成"有意不消费"。 */
-  'entity_graph',
 ]
 
 /* **有意不消费**的 stage，值写明理由 —— 这张小表是本模块存在的意义：

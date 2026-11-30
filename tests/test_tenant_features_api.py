@@ -60,9 +60,10 @@ def test_put_merges_keywise_not_replaces(sa_client, target_tenant):
     assert r.status_code == 200, r.text
     # 🆕 2026-10-06（方向 B）：长期记忆批次给**计费口径** `RECORD_TYPES` 加了
     # `agent_memory`，但**能力口径**（本接口）不再跟着涨 —— 两者已拆开，
-    # 判据见 `cost/store.py::MODULE_TYPES`。⇒ 这条快照仍是四键。
+    # 判据见 `cost/store.py::MODULE_TYPES`。
     assert r.json()["features"] == {
         "extraction": False, "nl2sql": False, "crawl": True, "agent": True,
+        "investigation": True,
     }
 
     r = sa_client.put(f"/api/v1/admin/tenants/{target_tenant}",
@@ -71,6 +72,7 @@ def test_put_merges_keywise_not_replaces(sa_client, target_tenant):
     got = r.json()["features"]
     assert got == {
         "nl2sql": False, "extraction": False, "crawl": False, "agent": True,
+        "investigation": True,
     }, (
         f"PUT 被写成了整体替换：{got} —— 关掉爬虫却把另外两个打开了"
     )

@@ -3492,9 +3492,12 @@ _以下为立项时的原始判断（2026-11-06，保留作对照）_
 - 剩余：核对 MEMORY.md 里研判相关的旧 topic（驾驶舱阶段 1/2、`police-investigation-static-shell`、`investigation-*`）与本轮 4 批的实际落点是否一致，补「迁移已完成 / 债在 #533~#535」一行；⛔ 不重写 topic。
 
 
-## 3.10 2026-11-30 研判产品壳完整脱离 `agent` 模块 —— **待办，不急着做**
+## 3.10 2026-11-30 研判产品壳完整脱离 `agent` 模块 —— **代码已落，验收矩阵待跑**
 
-> 本项**只登记计划，不改代码**。触发条件：研判需要单卖 / 某空间只买研判不买调度。
+> 🆕 **2026-11-30 已改代码（测试待跑）**：模块注册表加 `investigation`；
+> `/api/v1/investigation` 归新模块；`/api/v1/entity-graph` / `/reports` / `/maps`
+> 用 `require_any_module("agent","investigation")`；成本 `record_type=investigation`
+> 已接；门户入口 / 用户中心开关已改。三租户矩阵仍待实测。
 > 当前现状与证据见 [`docs/case-linking-business-logic.md`](case-linking-business-logic.md) §1。
 
 ### 目标

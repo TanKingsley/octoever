@@ -2993,12 +2993,13 @@ const app = Vue.createApp({
       // ——写错一个键名 PUT 会 400（后端拒绝未知键，不静默忽略），错在这里最好，别等到线上。
       // 🔴 是 `MODULE_TYPES`（业务模块）**不是** `RECORD_TYPES`（计费口径）：后者含
       // `agent_memory`，它不是模块、也没有开关（2026-10-06 拆开，见 ① 设计稿 §4.4）。
-      // ⚠️ 这一屏**本来就只有四个** —— 拆开之前后端认五个、这屏画四个，两边已经不一致了。
+      // ⚠️ 与后端 `MODULE_TYPES` 必须逐项一致：漏一项 = 这个空间无处可开该模块。
       spModules: [
-        { key:'nl2sql',     label:'数据问答' },
-        { key:'extraction', label:'智能提取' },
-        { key:'crawl',      label:'爬虫采集' },
-        { key:'agent',      label:'智能调度' },
+        { key:'nl2sql',       label:'数据问答' },
+        { key:'extraction',   label:'智能提取' },
+        { key:'crawl',        label:'爬虫采集' },
+        { key:'agent',        label:'智能调度' },
+        { key:'investigation', label:'智能研判' },
       ],
       // ---- 对外集成凭据（API Key，v0.105）----
       // 🔴 前缀**不在这里硬编码**：`akPrefix` 由 `GET /_meta` 下发。前端写死 `oct_`

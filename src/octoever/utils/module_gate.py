@@ -31,26 +31,33 @@ MODULE_LABELS: dict[str, str] = {
     "extraction": "智能提取",
     "crawl": "爬虫采集",
     "agent": "智能调度",
+    "investigation": "智能研判",
 }
 
 
-def require_module(module: str):
-    """依赖工厂：租户未开通该模块 ⇒ 403。
+def require_any_module(*modules: str):
+    """依赖工厂：这些模块**任一**开通即可；全关 ⇒ 403。
 
-    直接读 `request.scope["tenant_id"]`（TenantMiddleware 注入），**不走 get_tenant()**：
-    后者会顺手 `ensure_tenant_active()` 拉起该租户的调度器 —— 对一个模块已关闭的租户
-    白起一堆后台任务，正是这道闸门想避免的事。
+    🔴 用于智能调度与研判壳共享的端点（图谱/报告/地图）。
     """
+    names = tuple(m for m in modules if m)
+    if not names:
+        raise ValueError("require_any_module 至少要一个模块")
 
     async def _guard(request: Request) -> None:
         tenant_id = request.scope.get("tenant_id", "default")
-        if not is_enabled(tenant_id, module):
-            raise HTTPException(
-                status_code=403,
-                detail=f"模块未开通：{MODULE_LABELS.get(module, module)}",
-            )
+        if any(is_enabled(tenant_id, m) for m in names):
+            return
+        labels = " / ".join(MODULE_LABELS.get(m, m) for m in names)
+        raise HTTPException(status_code=403, detail=f"模块未开通：{labels}")
 
     # 给覆盖测试留的标记：MODULE_ROUTES 是**声明**，路由上真挂没挂闸是**事实**，
     # tests/test_module_routes_coverage.py 靠这个属性把两者对上（见该文件顶部说明）。
-    _guard.__module_gate__ = module  # type: ignore[attr-defined]
+    # 🔴 统一存 tuple：单模块也存 ("agent",)，共享就是 ("agent","investigation")。
+    _guard.__module_gate__ = names  # type: ignore[attr-defined]
     return _guard
+
+
+def require_module(module: str):
+    """单模块依赖工厂（内部转给 `require_any_module`，标记保持 tuple）。"""
+    return require_any_module(module)

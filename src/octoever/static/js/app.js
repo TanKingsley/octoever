@@ -177,10 +177,9 @@ app.component('left-nav-bar', {
     <a href="/bigscreen" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="全局大屏">${Icons.monitor}</a>
     <a v-if="App.featureOn('agent')" href="/agent" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能调度">${Icons.robot}</a>
     <!-- 智能研判：与「智能调度」**平级**（用户 2026-11-28 拍板：「运行大屏、智能调度下方」）。
-         ⚠️ 它是 agent 模块里的产品面，不是第五个模块 ⇒ 同一道能力门 featureOn('agent')，
-         空间没开调度就不会有研判（研判的图与报告都跑在调度那条链路上）。
+         🆕 2026-11-30 起它是**独立模块** investigation，不再随 agent 开关一起消失。
          目标是独立静态壳（无构建，main.py::_PAGES 的 /investigation），进来就是整页。 -->
-    <a v-if="App.featureOn('agent')" href="/investigation" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能研判">${Icons.analysis}</a>
+    <a v-if="App.featureOn('investigation')" href="/investigation" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能研判">${Icons.analysis}</a>
     <a v-if="App.featureOn('crawl')" href="/crawl" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="爬虫采集">${Icons.crawler}</a>
     <a v-if="App.featureOn('extraction')" href="/extraction" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="智能提取">${Icons.sparkle}</a>
     <a href="/docs" style="display:flex;align-items:center;justify-content:center;width:32px;height:32px;text-decoration:none;border-radius:6px;color:var(--primary);font-size:14px" title="知识库管理">${Icons.doc}</a>
@@ -624,6 +623,7 @@ app.component('module-off-view', {
       // 空间开没开 agent 与 nl2sql 开没开是两件事（没有 nl2sql 时 agent 仍可对话，
       // 只是没有工具 —— 见 frontend-agent 的 toolsNote 提示）。不列就是漏报。
       if (App.featureOn('agent')) out.push({href: '/agent', label: '智能调度'});
+      if (App.featureOn('investigation')) out.push({href: '/investigation', label: '智能研判'});
       return out;
     },
   },

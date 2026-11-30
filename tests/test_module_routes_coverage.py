@@ -23,7 +23,9 @@ from octoever.cost.store import (
     GATE_EXEMPT_PATHS,
     MODULE_ROUTES,
     NON_MODULE_ROUTES,
+    SHARED_MODULE_ROUTES,
     matches_module,
+    modules_for,
 )
 from octoever.main import app
 
@@ -65,24 +67,21 @@ def _deps_of(ctx) -> list:
     return list(getattr(orig, "dependencies", []) or [])
 
 
-def _gate_of(ctx) -> str | None:
-    """这个端点上实际挂着的能力闸门（模块名）；没挂返回 None。"""
+def _gate_of(ctx) -> tuple[str, ...]:
+    """这个端点上实际挂着的能力闸门（模块名元组）；没挂返回空元组。"""
     for d in _deps_of(ctx):
         mod = getattr(getattr(d, "dependency", None), "__module_gate__", None)
         if mod:
-            return mod
-    return None
+            return tuple(mod) if isinstance(mod, (tuple, list)) else (str(mod),)
+    return ()
 
 
 def _path_of(ctx) -> str:
     return getattr(ctx, "path", "") or getattr(getattr(ctx, "starlette_route", None), "path", "")
 
 
-def _module_of(path: str) -> str | None:
-    for name, prefixes in MODULE_ROUTES.items():
-        if matches_module(path, prefixes):
-            return name
-    return None
+def _modules_of(path: str) -> set[str]:
+    return modules_for(path)
 
 
 ALL_CTXS = None  # 惰性：模块导入期就建 app 太早，首次用到再算
@@ -104,7 +103,7 @@ def test_every_api_route_is_classified():
     unclassified = []
     for ctx in _all():
         path = _path_of(ctx)
-        if _module_of(path) is not None:
+        if _modules_of(path):
             continue
         if not matches_module(path, NON_MODULE_ROUTES):
             unclassified.append(path)
@@ -112,6 +111,18 @@ def test_every_api_route_is_classified():
         "以下端点既不属于任何模块、也没归入平台层 —— 新加端点请补 cost/store.py 的 "
         "MODULE_ROUTES 或 NON_MODULE_ROUTES：\n  " + "\n  ".join(sorted(set(unclassified)))
     )
+
+
+def test_investigation_is_registered_as_module_and_record_type():
+    """模块拆分必须同时进能力口径与计费口径；否则成本页看不到这张卡。"""
+    from octoever.cost.store import (
+        MODULE_TYPES, RECORD_TYPES, RECORD_TYPE_LABELS, RECORD_TYPE_INVESTIGATION,
+    )
+
+    assert RECORD_TYPE_INVESTIGATION == "investigation"
+    assert RECORD_TYPE_INVESTIGATION in MODULE_TYPES
+    assert RECORD_TYPE_INVESTIGATION in RECORD_TYPES
+    assert RECORD_TYPE_LABELS[RECORD_TYPE_INVESTIGATION] == "智能研判"
 
 
 def test_route_sample_is_non_empty():
@@ -126,13 +137,16 @@ def test_route_sample_is_non_empty():
 # 2. 两两无交集
 # ═══════════════════════════════════════════════════════════
 
-def test_module_path_sets_are_pairwise_disjoint():
-    """任意两模块的路径集合无交集 —— 前缀撞车当场红。"""
+def test_exclusive_module_path_sets_are_pairwise_disjoint():
+    """单模块前缀两两无交集；共享前缀单独在 SHARED_MODULE_ROUTES 里声明。"""
+    shared_paths = {_path_of(c) for c in _all()
+                    if len(_modules_of(_path_of(c))) > 1}
     by_module: dict[str, set[str]] = {}
     for ctx in _all():
-        mod = _module_of(_path_of(ctx))
-        if mod:
-            by_module.setdefault(mod, set()).add(_path_of(ctx))
+        path = _path_of(ctx)
+        mods = _modules_of(path)
+        if len(mods) == 1 and path not in shared_paths:
+            by_module.setdefault(next(iter(mods)), set()).add(path)
 
     names = sorted(by_module)
     for i, a in enumerate(names):
@@ -142,6 +156,11 @@ def test_module_path_sets_are_pairwise_disjoint():
                 f"模块 {a} 与 {b} 的路径集合有交集：{sorted(overlap)}\n"
                 "（多半是前缀匹配越界 —— 检查 cost/store.matches_module 的段边界语义）"
             )
+    # 共享前缀必须真的出现在路由表里，否则“声明了但没端点”会静默空转。
+    all_paths = {_path_of(c) for c in _all()}
+    for prefix in SHARED_MODULE_ROUTES:
+        assert any(matches_module(p, (prefix,)) for p in all_paths), (
+            f"共享前缀 {prefix} 在路由表里一个端点都没有")
 
 
 def test_export_family_does_not_collide():
@@ -149,7 +168,7 @@ def test_export_family_does_not_collide():
     assert matches_module("/api/v1/export", MODULE_ROUTES["nl2sql"])
     assert not matches_module("/api/v1/export-report", MODULE_ROUTES["nl2sql"])
     # 若哪天有人把 nl2sql 的 "/api/v1/export" 改成裸 startswith，这条会红
-    assert _module_of("/api/v1/export-report") is None
+    assert _modules_of("/api/v1/export-report") == set()
 
 
 # ═══════════════════════════════════════════════════════════
@@ -166,14 +185,14 @@ def test_export_family_does_not_collide():
 def test_platform_routes_never_matched_by_module(path):
     for name, prefixes in MODULE_ROUTES.items():
         assert not matches_module(path, prefixes), f"平台端点 {path} 被模块 {name} 命中"
-    assert _module_of(path) is None
+    assert _modules_of(path) == set()
 
 
 def test_platform_routes_never_gated():
     """上一条的**事实**版：这些端点上确实没挂任何模块闸门。"""
     seen = {_path_of(c): _gate_of(c) for c in _all()}
     for path in ("/api/v1/health", "/api/v1/system"):
-        assert seen.get(path) is None, f"{path} 竟然挂了闸门 {seen.get(path)}"
+        assert not seen.get(path), f"{path} 竟然挂了闸门 {seen.get(path)}"
 
 
 # ═══════════════════════════════════════════════════════════
@@ -185,17 +204,49 @@ def test_declared_gates_match_applied_gates():
     mismatched = []
     for ctx in _all():
         path = _path_of(ctx)
-        applied = _gate_of(ctx)
+        applied = set(_gate_of(ctx))
         if path in GATE_EXEMPT_PATHS:
-            want = None
+            want: set[str] = set()
         else:
-            want = _module_of(path)
+            want = _modules_of(path)
         if applied != want:
-            mismatched.append((path, sorted(getattr(ctx, "methods", None) or []), want, applied))
+            mismatched.append((path, sorted(getattr(ctx, "methods", None) or []),
+                               sorted(want), sorted(applied)))
     assert not mismatched, (
         "「声明 vs 实际」不符（path, methods, 应有闸门, 实际闸门）：\n  "
         + "\n  ".join(map(str, mismatched))
     )
+
+
+def test_shared_routes_use_any_module_gate():
+    """共享前缀上的闸门必须同时接受 agent 与 investigation。"""
+    for ctx in _all():
+        path = _path_of(ctx)
+        if not any(matches_module(path, (p,)) for p in SHARED_MODULE_ROUTES):
+            continue
+        assert set(_gate_of(ctx)) == {"agent", "investigation"}, (
+            f"共享端点 {path} 的闸门是 {_gate_of(ctx)}，应同时接受 agent/investigation")
+
+
+@pytest.mark.asyncio
+async def test_require_any_module_accepts_either(monkeypatch):
+    """共享端点的闸门：agent 或 investigation 任一开通即可；全关才 403。"""
+    from fastapi import HTTPException
+
+    from octoever.utils import module_gate as MG
+
+    class _Req:
+        scope = {"tenant_id": "t_any"}
+
+    guard = MG.require_any_module("agent", "investigation")
+    monkeypatch.setattr(MG, "is_enabled", lambda _t, m: m == "investigation")
+    await guard(_Req())
+    monkeypatch.setattr(MG, "is_enabled", lambda _t, m: m == "agent")
+    await guard(_Req())
+    monkeypatch.setattr(MG, "is_enabled", lambda _t, _m: False)
+    with pytest.raises(HTTPException) as e:
+        await guard(_Req())
+    assert e.value.status_code == 403
 
 
 def test_exempt_paths_all_exist():
@@ -247,15 +298,15 @@ def test_exempt_paths_all_exist():
 #: 🆕 研判图谱前缀 `/api/v1/entity-graph` 下 1 个）。
 #: ⚠️ 这个数**只数挂了闸的端点**，加端点时照样要在 `routes_agent.py` 顶部那条链条里
 #: 同时抬 —— 否则棘轮又松回去。
-MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 57}
+MODULE_GATE_FLOOR = {"nl2sql": 5, "extraction": 5, "crawl": 5, "agent": 57,
+                     "investigation": 20}
 
 
 def test_gate_covers_every_module_route():
     """每个模块真挂了闸（不是整张表空转），且端点面没有缩水。"""
     counts: dict[str, int] = {}
     for ctx in _all():
-        g = _gate_of(ctx)
-        if g:
+        for g in _gate_of(ctx):
             counts[g] = counts.get(g, 0) + 1
     assert set(counts) == set(MODULE_ROUTES), f"这些模块一个端点都没挂闸: {set(MODULE_ROUTES) - set(counts)}"
     # 新增模块必须在 MODULE_GATE_FLOOR 里显式登记下限（否则 KeyError = 逼你来登记）

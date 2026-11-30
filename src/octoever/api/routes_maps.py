@@ -9,7 +9,8 @@
    端点不提供上传/删除 —— 管理入口不在这个模块里。
 2. **缺失是正常态**：没装任何地图包 ⇒ 列表为空，单包 404。⛔ 不报 500，
    也⛔ 不返回一个"全国地图"来凑数（那会让读者以为数据覆盖了全国）。
-3. **随 agent 模块关**：图表只在智能调度/报告里出现，和 `/api/v1/reports` 同一道门。
+3. **共享面**：图表在智能调度与研判壳的报告里都出现 ⇒
+   `require_any_module("agent", "investigation")`，任一个开通即可用。
 """
 
 from __future__ import annotations
@@ -18,11 +19,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
 from ..utils.map_registry import get_pack, installed
-from ..utils.module_gate import require_module
+from ..utils.module_gate import require_any_module
 
 router = APIRouter(prefix="/maps", tags=["maps"])
 
-_GATE = [Depends(require_module("agent"))]
+_GATE = [Depends(require_any_module("agent", "investigation"))]
 
 #: 地图包是只读数据；让浏览器缓存一小时，避免每张图都重拉几 MB 的 GeoJSON。
 _CACHE = "private, max-age=3600"

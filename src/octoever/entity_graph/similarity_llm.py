@@ -315,10 +315,12 @@ async def judge_pair(case_a: dict, case_b: dict, *, tenant_id: str = "",
     """判一对案件。失败一律 `uncertain`（见模块抬头）。"""
     a, b = _ordered(case_a, case_b)
     if llm is None:
+        from ..cost.store import RECORD_TYPE_INVESTIGATION
         from ..llm.langchain_agent import _build_llm
 
         llm = _build_llm(temperature=0.0, cost_label="investigation",
-                         cost_username=username)
+                         cost_username=username,
+                         record_type=RECORD_TYPE_INVESTIGATION)
     key = cache_key(tenant_id, datasource_id, _model_name(llm), a, b)
     if use_cache and (hit := _cache_get(key)) is not None:
         return {**hit, "cache_hit": True}

@@ -158,9 +158,8 @@ MODULE_BUILTINS = {
               # 那个谓词（看它会让"发给自己"在界面上都没有 chip）。
               # 位置在 `file_export` **之前**：`test_agent_file_export.py` 钉死尾部。
               "send_notification",
-              # 🆕 P2-① 研判图谱：只读（只写只读 SELECT，且过与 NL2SQL 同一套闸门）
-              # ⇒ `space_toggleable` 天然放行，默认装。位置照装配序，在产文件之前。
-              "entity_graph",
+              # ⛔ 2026-11-30 模块脱离：`entity_graph` 归「智能研判」，不再进
+              # 调度工具集（见 `tools.py::TOOL_REGISTRY` 那段注释）。
               "file_export",
               # 🆕 B1a：报告生成。**第五个 `readonly=False`**（两把钥匙齐才装配），
               # 且它多一道闸：模板表为空时**不装**（`tools.py::_report_templates_available`）。

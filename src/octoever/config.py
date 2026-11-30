@@ -1060,18 +1060,14 @@ class Settings(BaseSettings):
     # 🔴 顺序由**领域包**决定（证件号 > 号码 > 姓名+生日），这里只决定"开哪些"，
     #    写反顺序不会改变优先级 —— 免得管理员配一次顺序把强规则挤到后面。
     entity_graph_merge_rules: str = "id_card,phone,name_birth"
-    # 🆕 S5 串并相似度（案件级四维相似 → 聚簇）：平台总开关，默认**关**。
-    # 租户可在 `Tenant.config["entity_graph"]["similarity"]` 覆盖（布尔；键在即用租户值）。
-    # 🔴 缺键 = **关**（与老能力「缺键必须=开」相反，理由：这是新能力，打开后每次研判
-    #    会额外读一次案件表并做 O(n²) 打分，成本与耗时都上去了 —— 不能默认承担）。
-    # 读点在每次请求（`entity_graph/similarity_run.py::switch`）⇒ 改完即生效。
-    entity_graph_similarity: bool = False
+    # 🆕 S5 全库串并挖掘：**不再挂在图谱运行上**（2026-12-01 解耦）。
+    # 触发只来自 `entity_graph/similarity_mine.py` 的显式配置 / 定时 / 「立即挖掘」。
     # 单次最多读多少起案件做相似度。超出 ⇒ 整块降级为 `too_many_cases`（⛔ 采样：
     # 抽一批算完再报「全量」会把簇的规模说小，且没有任何地方会报错）。
     entity_graph_similarity_max_cases: int = 800
     # 🆕 S3 隐性特征抽取（LLM 抽「字段装不下」的手法特征）：默认**关**，
     # 租户可在 `Tenant.config["entity_graph"]["similarity_implicit"]` 覆盖。
-    # 🔴 与相似度总开关**互相独立**：相似度关着时抽了也没人用 ⇒ 读点会先判总开关。
+    # 🔴 只在**全库挖掘**跑到时才读；图谱查询不会触发。
     entity_graph_similarity_implicit: bool = False
     # 单次最多抽多少起案件。案件数**超过就不抽**（0 次调用，状态 `skipped_budget`），
     # ⛔ 抽前 N 起再因「不全」丢弃（白花钱）；也⛔ 部分合并（见 implicit_features 抬头）。
@@ -1079,7 +1075,7 @@ class Settings(BaseSettings):
     # 🆕 v5 动作指纹（LLM 抽骗子要求受害人做的有序动作 → 独立 `action` 维）：
     # 默认**开**（用户 2026-11-30 拍板）。租户可在
     # `Tenant.config["entity_graph"]["similarity_action"]` 覆盖。
-    # 🔴 只在领域包声明了 `action` 维时才抽；相似度总开关关着时读点先判总开关。
+    # 🔴 只在**全库挖掘**跑到、且领域包声明了 `action` 维时才抽。
     entity_graph_similarity_action: bool = True
     # 单次最多抽多少起案件。超过 ⇒ **整批不抽**（0 次调用，状态 `skipped_budget`）；
     # 默认 800（与 `entity_graph_similarity_max_cases` 同档 ⇒ 覆盖演示库近 180 天

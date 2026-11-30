@@ -109,12 +109,9 @@ def modules_ok(tenant_id: str, spec) -> bool:
 
     🔴 **缺键 = 开**（`is_enabled` 的默认）；⛔ 别把"读不到"当"没开通"。
     """
-    from ..utils.tenant_features import is_enabled
+    from ..utils.tenant_features import report_modules_ok
 
-    for module in ("agent", *spec.requires_modules):
-        if not is_enabled(tenant_id, module):
-            return False
-    return True
+    return report_modules_ok(tenant_id, spec.requires_modules)
 
 
 def _spec_failure(plan, err: str) -> str:

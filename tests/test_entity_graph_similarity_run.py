@@ -1,13 +1,13 @@
-"""S5 产品路径：开关、取数降级、三态、（不采样的）案件上限。"""
+"""全库串并挖掘：取数降级、三态、（不采样的）案件上限。"""
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from pathlib import Path
 from typing import ClassVar
 
 import pytest
 
-from octoever.config import settings
 from octoever.db.executor import ExecuteResult
 from octoever.entity_graph import similarity_run as S
 from octoever.entity_graph.domain_pack import DomainPack, SimilaritySpec
@@ -114,21 +114,17 @@ def _bigram(monkeypatch):
     monkeypatch.setattr(S, "_attach_vectors", _attach)
 
 
-# ---------------------------------------------------------------- 开关
+# ---------------------------------------------------------------- 解耦
 
 
-def test_switch_missing_key_off(monkeypatch):
-    monkeypatch.setattr(S, "_tenant_switch", lambda tenant: None)
-    monkeypatch.setattr(settings, "entity_graph_similarity", False)
-    assert S.switch("t1") is False
+def test_graph_run_does_not_piggyback_full_library_similarity():
+    """🔴 图谱 `done` 不许再触发 S5：一次图谱查询不该对全量案件逐案调模型。
 
-
-def test_switch_tenant_override_wins(monkeypatch):
-    monkeypatch.setattr(settings, "entity_graph_similarity", True)
-    monkeypatch.setattr(S, "_tenant_switch", lambda tenant: False)
-    assert S.switch("t1") is False
-    monkeypatch.setattr(S, "_tenant_switch", lambda tenant: True)
-    assert S.switch("t1") is True
+    变异：把 `similarity_run.analyze_for_run` 加回 `session.iter_events` ⇒ 红。
+    """
+    src = Path("src/octoever/entity_graph/session.py").read_text(encoding="utf-8")
+    assert "similarity_run" not in src
+    assert 'data["similarity"]' not in src
 
 
 # ---------------------------------------------------------------- 三态

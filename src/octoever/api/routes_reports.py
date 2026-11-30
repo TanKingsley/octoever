@@ -1,15 +1,12 @@
 """报告定义（B1）的 HTTP 面 —— 模板 / 运行记录 / 即时生成 / 定期计划。
 
-## 🔴 为什么是独立前缀 `/api/v1/reports`，却挂在 **agent** 模块的闸门下
+## 🔴 独立前缀 `/api/v1/reports`，共享面
 
-报告的「家」是**智能调度**（用户拍板），能力本身也是 agent 的工具
-（`report_generate`）。但端点面**不复用** `/api/v1/agent/*`：报告是**资源族**
-（模板 / 运行 / 计划），门户 B1e 的结果卡也要打同一套接口；混进 `/agent` 会让
-"这条是会话自管、那条是跨模块资源"分不开。
-
-`cost/store.py::MODULE_ROUTES["agent"]` 里加了 `"/api/v1/reports"`，
-`MODULE_GATE_FLOOR["agent"]` 同步抬高 —— 两处漏一处，
-`tests/test_module_routes_coverage.py` 会红。
+报告既服务智能调度，也服务研判产品壳。端点面**不复用** `/api/v1/agent/*`：报告是
+**资源族**（模板 / 运行 / 计划），两个入口都要打同一套接口。
+闸门 = `require_any_module("agent", "investigation")`；归属声明在
+`cost/store.py::SHARED_MODULE_ROUTES`，改前缀要同步
+`tests/test_module_routes_coverage.py`。
 
 ## 🔴 三条准入（与 `/agent/config` 同一套判例）
 
@@ -37,7 +34,7 @@ import time as _time
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
-from ..utils.module_gate import require_module
+from ..utils.module_gate import require_any_module
 from .deps import get_tenant
 
 logger = logging.getLogger(__name__)
@@ -45,7 +42,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/reports", tags=["reports"])
 
 #: 与 agent 模块同闸：关掉智能调度 ⇒ 报告接口整片消失。
-_GATE = [Depends(require_module("agent"))]
+_GATE = [Depends(require_any_module("agent", "investigation"))]
 
 #: 运行记录单次最多回多少条（防止前端 `limit` 被写成 10 万）。
 _MAX_RUNS = 200
@@ -382,14 +379,25 @@ def _with_override(spec, override: dict | None):
 
 
 def _require_modules(tenant_id: str, spec) -> None:
-    """模板声明的依赖模块必须开通（缺键 = 开，与 `is_enabled` 同口径）。"""
-    from ..utils.tenant_features import is_enabled
+    """报告准入：归属入口 + 模板依赖。研判模块内置数据取数能力。
 
-    missing = [m for m in spec.requires_modules if not is_enabled(tenant_id, m)]
-    if missing:
+    🔴 只开 investigation 时，模板的 `nl2sql` 依赖视为已满足；否则单卖研判
+    连出厂报告都跑不了 —— 这不是拆分，是把报告拆死。
+    """
+    from ..utils.tenant_features import is_enabled, report_modules_ok
+
+    if report_modules_ok(tenant_id, spec.requires_modules):
+        return
+    if not (is_enabled(tenant_id, "agent") or is_enabled(tenant_id, "investigation")):
         raise HTTPException(
             status_code=403,
-            detail=f"报告模板《{spec.name}》依赖的模块「{'、'.join(missing)}」在本空间没有开通")
+            detail="智能调度 / 智能研判都没有开通，报告不可用")
+    missing = [m for m in spec.requires_modules
+               if m != "nl2sql" or not is_enabled(tenant_id, "investigation")
+               if not is_enabled(tenant_id, m)]
+    raise HTTPException(
+        status_code=403,
+        detail=f"报告模板《{spec.name}》依赖的模块「{'、'.join(missing)}」在本空间没有开通")
 
 
 def _cron_error(cron: str) -> str:
@@ -692,7 +700,7 @@ def _template_item(spec, tenant_id: str, *, custom: bool = False,
     🔴 `editable` 是给界面看的**判据**，⛔ 别让前端去比对 id 前缀：前缀是内部约定，
     日后改了就变成"界面上按钮还在、点了 400"。
     """
-    from ..utils.tenant_features import is_enabled
+    from ..utils.tenant_features import report_modules_ok
 
     return {
         "id": spec.id,
@@ -714,7 +722,7 @@ def _template_item(spec, tenant_id: str, *, custom: bool = False,
         "requires_modules": list(spec.requires_modules),
         # ⚠️ 仍**列出**依赖缺的模板（灰显），⛔ 不静默隐藏：用户看不到它就不知道
         #     "为什么没有我要的那份"，只会以为平台没有这个能力。
-        "modules_ready": all(is_enabled(tenant_id, m) for m in spec.requires_modules),
+        "modules_ready": report_modules_ok(tenant_id, spec.requires_modules),
         "periodic_default": spec.periodic_default,
         # 🆕 批 A：两遍式开关的**当前值**。界面要能把开关拨到模板现状，
         # ⛔ 不许让前端猜"默认开还是关"（猜错就是"我什么都没改，输出却变了"）。

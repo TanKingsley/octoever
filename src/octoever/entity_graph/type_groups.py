@@ -139,6 +139,7 @@ async def _adjudicate_pairs(pairs: list[tuple[str, str]],
     from langchain_core.messages import HumanMessage, SystemMessage
 
     from ..config import settings
+    from ..cost.store import RECORD_TYPE_INVESTIGATION
     from ..llm.langchain_agent import _build_llm
     from ..utils.json_extract import extract_json_object
 
@@ -154,7 +155,8 @@ async def _adjudicate_pairs(pairs: list[tuple[str, str]],
         llm = _build_llm(provider=settings.llm_provider,
                          model=settings.agent_effective_model,
                          temperature=0.0, cost_label="investigation",
-                         cost_username=username)
+                         cost_username=username,
+                         record_type=RECORD_TYPE_INVESTIGATION)
         async with asyncio.timeout(60):
             resp = await llm.ainvoke([
                 SystemMessage(content=system), HumanMessage(content=human)])

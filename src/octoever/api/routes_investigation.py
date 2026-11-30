@@ -1,16 +1,12 @@
 """研判产品壳（investigation）的端点族 —— 一条**为将来单卖留的缝**。
 
-## 今天归 agent，明天可以独立
+## 2026-11-30 已独立成模块
 
-研判现在跑在智能调度（`agent`）的运行时上：模型调用、图谱执行、报告、运行台账
-都是它的。所以**闸门必须仍是 `require_module("agent")`** —— 这不是犹豫：关掉
-agent 时研判没有任何数据可读、也没有运行时可跑。
+`investigation` 已进 `MODULE_TYPES`；本文件闸门 = `require_module("investigation")`。
+与智能调度共享的 `/api/v1/entity-graph`、`/api/v1/reports`、`/api/v1/maps`
+用 `require_any_module("agent", "investigation")`，两个入口都能用。
 
-但「产品壳」自己的端点从此**只放这里**，前缀 `/api/v1/investigation`：
-
-- 单卖那天：① `MODULE_TYPES` 加键；② 本文件 `_GATE` 换成新模块（或
-  「agent 或新模块」的复合闸门）；③ `MODULE_ROUTES` 把这个前缀拆出去。
-  **端点实现一行不动。**
+「产品壳」自己的端点**只放这里**，前缀 `/api/v1/investigation`。
 - ⛔ 别把这个端点的实现写进 `routes_agent.py`：那会把这条缝焊死 —— 将来要从
   1900 行循环旁边一条条摘端点，还会漏门。
 
@@ -43,7 +39,7 @@ router = APIRouter(prefix="/investigation", tags=["investigation"])
 logger = logging.getLogger(__name__)
 
 #: 今天的闸门 = agent（研判跑在它的运行时上）。单卖那天只改这一行 + 归属表。
-_GATE = [Depends(require_module("agent"))]
+_GATE = [Depends(require_module("investigation"))]
 
 
 def _stats(rows: list[dict]) -> dict:

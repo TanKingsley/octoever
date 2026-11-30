@@ -77,14 +77,16 @@ def creator_identity(tenant_id: str, username: str) -> dict | None:
 
 
 def module_ok(tenant_id: str) -> bool:
-    """研判挂在「智能调度」模块上：调度器**绕过 HTTP 门**，这里必须自己判。
+    """研判自动计划/全库挖掘的模块门：`agent` 或 `investigation` 任一开通即可。
 
-    缺键 = 开（`is_enabled` 的默认）；⛔ 别把"读不到"当"没开通"。
+    调度器**绕过 HTTP 门**，这里必须自己判。缺键 = 开（`is_enabled` 的默认）；
+    ⛔ 别把"读不到"当"没开通"。
     """
     try:
         from ..utils.tenant_features import is_enabled
 
-        return bool(is_enabled(tenant_id, "agent"))
+        return bool(is_enabled(tenant_id, "agent")
+                    or is_enabled(tenant_id, "investigation"))
     except Exception as e:  # noqa: BLE001
         logger.warning("[investigation] 模块门读取失败（按未开通处理）: %s", e)
         return False

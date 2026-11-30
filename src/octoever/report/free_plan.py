@@ -462,13 +462,19 @@ def build_plan(data: dict, *, allowed_ids: set, names: dict,
 def _build_planner_llm(tenant_id: str, username: str):
     """照 `narrative._build_narrative_llm` 的范式：不绑工具、已包成本代理。"""
     from ..config import settings
-    from ..cost.store import RECORD_TYPE_AGENT, wrap_llm
+    from ..cost.store import (RECORD_TYPE_AGENT, RECORD_TYPE_INVESTIGATION,
+                              wrap_llm)
     from ..llm.langchain_agent import _build_llm
+    from ..utils.tenant_features import is_enabled
 
     raw = _build_llm(provider=settings.llm_provider, model=settings.agent_effective_model,
                      temperature=0.0, stream_usage=True)
+    record_type = (RECORD_TYPE_INVESTIGATION
+                   if is_enabled(tenant_id, "investigation")
+                   and not is_enabled(tenant_id, "agent")
+                   else RECORD_TYPE_AGENT)
     return wrap_llm(raw, label="report", username=username, tenant_id=tenant_id,
-                    record_type=RECORD_TYPE_AGENT)
+                    record_type=record_type)
 
 
 def _text_of(resp) -> str:

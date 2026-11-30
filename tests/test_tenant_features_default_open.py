@@ -56,6 +56,16 @@ def test_is_enabled_unknown_module_falls_open():
     assert tf.is_enabled("t_unknown_mod", "no_such_module") is True
 
 
+def test_report_modules_ok_investigation_only(monkeypatch):
+    """只开研判时，报告模板的 nl2sql 依赖视为已满足。"""
+    monkeypatch.setattr(tf, "get_features", lambda _t: {
+        "agent": False, "investigation": True, "nl2sql": False})
+    assert tf.report_modules_ok("t", ("nl2sql",))
+    monkeypatch.setattr(tf, "get_features", lambda _t: {
+        "agent": False, "investigation": False, "nl2sql": False})
+    assert not tf.report_modules_ok("t", ("nl2sql",))
+
+
 def test_load_failure_falls_open(monkeypatch):
     """查库炸了（缺列/连不上/租户不存在）⇒ 全开，绝不整片关掉客户。
 

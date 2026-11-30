@@ -601,7 +601,6 @@ const TOOL_CN = {
   send_notification: '发通知',
   file_export: '导出成文件',
   report_generate: '生成报告',
-  entity_graph: '跑研判图谱',
   load_skill: '加载技能说明',
   read_skill_file: '读技能文件',
   run_python: '跑 Python 代码',

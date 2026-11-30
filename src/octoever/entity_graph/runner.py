@@ -230,10 +230,16 @@ def _content_text(result: Any) -> str:
 
 
 def _default_llm(ctx: RunnerContext) -> Any:
+    from ..cost.store import RECORD_TYPE_AGENT, RECORD_TYPE_INVESTIGATION
     from ..llm.langchain_agent import _build_llm
+    from ..utils.tenant_features import is_enabled
 
+    record_type = (RECORD_TYPE_INVESTIGATION
+                   if is_enabled(ctx.tenant_id, "investigation")
+                   and not is_enabled(ctx.tenant_id, "agent")
+                   else RECORD_TYPE_AGENT)
     return _build_llm(temperature=0.0, cost_label="entity_graph",
-                      cost_username=ctx.username)
+                      cost_username=ctx.username, record_type=record_type)
 
 
 def _ev(event: str, data: dict) -> dict:

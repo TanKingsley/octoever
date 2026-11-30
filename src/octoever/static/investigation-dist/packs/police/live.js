@@ -983,8 +983,7 @@
         '<span class="tag">没有</span></div>还没有相似度结果' +
         "（没挖过、或最近一次没算成）⇒ 没有可处置的候选。" +
         '<div class="src-note">候选簇不必来自研判：「全库串并挖掘」会定期扫全库' +
-        "（左下角账号 →「显示与研判设置」→ 打开它；想马上看就点「立即挖掘一次」）。</div>" +
-        '<a class="btn sm clu-go" href="#graph">或到「研判图谱」跑一次 →</a></div>';
+        "（左下角账号 →「显示与研判设置」→ 打开它；想马上看就点「立即挖掘一次」）。</div></div>";
     }
     const p = d.payload || {};
     const list = Array.isArray(p.clusters) ? p.clusters : [];
@@ -1784,7 +1783,7 @@
         "</div>" +
         '<div class="clu-scroll"><div class="empty">本空间还没有候选簇，也没有处置记录。<br>' +
         "候选簇由「全库串并挖掘」定期扫全库算出：左下角账号 →「显示与研判设置」→ 打开它，" +
-        "或点「立即挖掘一次」（无需线索）。也可以在「研判图谱」跑一次（需打开相似度开关）。" +
+        "或点「立即挖掘一次」（无需线索，也无需先跑研判图谱）。" +
         "算出的簇会列在本屏「待处置」档，就地确认/排除。" +
         "（判断按簇 id 记住；成员一变，旧处置就不再匹配。）</div></div>";
     } else {
@@ -3381,6 +3380,8 @@
   let gpOptMod = null;
   // 简要概括的请求序号：重跑 / 换页后旧响应回来 ⛔ 不许覆盖新状态。
   let gpNarrSeq = 0;
+  // `fullscreenchange` 在 document 上只绑一次（页面重进不重复堆监听）。
+  let gpFullBound = false;
 
   function disposeGp() {
     if (gpAbort) {
@@ -3391,7 +3392,49 @@
       try { gpChart.dispose(); } catch (e) { /* 容器已经换掉 */ }
       gpChart = null;
     }
+    const fs = document.fullscreenElement;
+    if (fs && fs.id === "gpCanvas" && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => { /* 页面已经离开 */ });
+    }
     gpData = [];
+  }
+
+  /** 画布内全屏：只放大关系图，不动步骤/详情（Esc 退出，按钮再点也退出）。
+   *
+   *  🔴 本函数在 `loadGraphPage` **外面**：`q()` 是那个 loader 的局部函数，
+   *     这里⛔ 不能直接用；否则 `bindGpFullscreen()` 一调就 `ReferenceError`，
+   *     它后面的「高级选项 / 开始研判」监听全都没绑上（两个按钮都点不动）。
+   *     ⇒ 容器由调用方显式传进来。
+   */
+  function bindGpFullscreen(container) {
+    const btn = container.querySelector("#gpFull");
+    const el = container.querySelector("#gpCanvas");
+    if (!btn || !el) return;
+    if (!gpFullBound) {
+      document.addEventListener("fullscreenchange", () => {
+        const on = document.fullscreenElement === container.querySelector("#gpCanvas");
+        const b = container.querySelector("#gpFull");
+        if (b) b.textContent = on ? "⛶ 退出" : "⛶ 全屏";
+        // 全屏元素换了尺寸 ⇒ ECharts 必须跟着重排，否则图还停在半屏大小。
+        requestAnimationFrame(() => { if (gpChart) gpChart.resize(); });
+      });
+      gpFullBound = true;
+    }
+    if (typeof el.requestFullscreen !== "function") { btn.hidden = true; return; }
+    btn.addEventListener("click", () => {
+      const target = container.querySelector("#gpCanvas");
+      if (!target) return;
+      if (document.fullscreenElement) {
+        if (document.exitFullscreen) {
+          document.exitFullscreen().catch(() => { /* 浏览器已经退出 */ });
+        }
+        return;
+      }
+      target.requestFullscreen().catch(() => {
+        const n = container.querySelector("#gpNote");
+        if (n) n.textContent = "浏览器没有允许进入全屏（可能被权限策略拦截）。";
+      });
+    });
   }
 
   function ensureGpStyle() {
@@ -3493,6 +3536,20 @@
       ".gp-x{margin-left:auto;line-height:1;padding:2px 9px;font-size:14px}",
       ".gp-canvas{flex:1;height:auto;min-height:220px;border:1px solid var(--rule-soft);" +
         "border-radius:10px;background:var(--surface-2);overflow:hidden;position:relative}",
+      /* 画布容器里再放一层：ECharts 只画在 `#gpGraph`，全屏按钮是它的兄弟，
+         不会被 `init` 的 `innerHTML=""` 清掉。 */
+      ".gp-canvas-inner{position:absolute;inset:0;min-height:0}",
+      ".gp-full{position:absolute;top:8px;right:8px;z-index:3;display:inline-flex;" +
+        "align-items:center;gap:4px;padding:4px 9px;font-size:12px;line-height:1.4;" +
+        "border:1px solid var(--line);border-radius:7px;background:var(--surface-raised);" +
+        "color:var(--ink-2);box-shadow:var(--shadow);cursor:pointer}",
+      ".gp-full:hover{border-color:var(--accent);color:var(--accent)}",
+      ".gp-full[hidden]{display:none}",
+      /* 🔴 全屏元素必须自带不透明底：不是 `--surface`（本壳没有这个 token，透明后
+         浏览器全屏默认黑底 ⇒ 深色字完全看不清）。取「信纸米黄」，比纯白柔和，
+         也压得住图上的深色字。`::backdrop` 同色，避免边缘露出黑底。 */
+      ".gp-canvas:fullscreen{width:100vw;height:100vh;border:none;border-radius:0;background:#f7f0dc}",
+      ".gp-canvas:fullscreen::backdrop{background:#f7f0dc}",
       /* 每一步两行：第一行「第 N 步 · 状态 · 标记 · 行数/耗时」，第二行是这一步的**目的**。
          目的原来只在详情里，列表上只剩「第 3 步 · 完成 · 12 ms」⇒ 看下来不知道在干什么。 */
       ".gp-step-row{cursor:pointer;display:block;padding:6px 8px;border-radius:7px;" +
@@ -3570,7 +3627,7 @@
       ".gp-kfield{display:block;margin-bottom:6px;font-size:12px;color:var(--ink-3)}",
       ".gp-kfield input,.gp-kfield textarea{display:block;width:100%;margin-top:3px;" +
         "padding:5px 7px;border:1px solid var(--line);border-radius:6px;" +
-        "background:var(--surface);color:var(--ink);font:inherit;font-size:12.5px}",
+        "background:var(--surface-raised);color:var(--ink);font:inherit;font-size:12.5px}",
     ].join("\n");
     document.head.appendChild(s);
   }
@@ -3630,9 +3687,6 @@
       labelsNote: "",
       clusters: [],
       clustersTruncated: 0,
-      /* 🆕 S5 案件相似度（`done.similarity`）：`null` = 本次**没跑**
-         （开关关 / 服务端旧版本）—— ⛔ 与「跑了 0 组」画成同一种空态。 */
-      similarity: null,
       clusterDecisions: {},
       clusterDecOk: true,
       clusterErr: "",
@@ -3726,7 +3780,10 @@
               "</div>" +
             "</div>" +
             '<div class="gp-pathbar" id="gpPathBar" hidden></div>' +
-            '<div id="gpGraph" class="gp-canvas"><div class="empty">图在运行结束时画。</div></div>' +
+            '<div class="gp-canvas" id="gpCanvas">' +
+              '<div id="gpGraph" class="gp-canvas-inner"><div class="empty">图在运行结束时画。</div></div>' +
+              '<button type="button" class="gp-full" id="gpFull" hidden title="全屏查看关系图（Esc 退出）">⛶ 全屏</button>' +
+            "</div>" +
             '<div class="gp-chips" id="gpChips"></div>' +
           "</div></section>" +
         '<div class="gp-stepscol">' +
@@ -3744,14 +3801,6 @@
             '<span class="more" id="gpCluTag">—</span></summary>' +
             '<div class="card-bd" id="gpClusters" style="font-size:12.5px;line-height:1.7">' +
               '<p class="src-note">串并簇随每次运行现算（不落库）；判断按簇 id 记住。</p>' +
-              "</div></details>" +
-          /* 🆕 S5 案件相似组：与上方「串并候选」是**两回事** ——
-             上面按「共用同一身份实体」分组（E6），这里按内容/时空/金额打分聚簇（S2/S5）。
-             结果同样随运行下发、不落库；判断按簇 id 记住（同一个决策端点）。 */
-          '<details class="card gp-fold"><summary class="card-hd"><h3>本次案件相似组</h3>' +
-            '<span class="more" id="gpSimTag">—</span></summary>' +
-            '<div class="card-bd" id="gpSimilarity" style="font-size:12.5px;line-height:1.7">' +
-              '<p class="src-note">跑一次之后，这里列出这次聚出的相似案件组（按内容/时空打分）。</p>' +
               "</div></details>" +
           '<details class="card gp-fold"><summary class="card-hd"><h3>资金链</h3>' +
             '<span class="more" id="gpFinTag">—</span></summary>' +
@@ -3924,6 +3973,7 @@
     }
     paintSeeds({ type: "phone", id: "" });
     loadSeedLegend();   // 类型下拉的可选项来自本空间领域包（⛔ 等第一次跑完才有）
+    bindGpFullscreen(container);
 
     /* 高级选项的开关：按钮在输入框右侧，面板在下方展开（`hidden` 控制）。 */
     function setAdvOpen(open) {
@@ -3937,6 +3987,10 @@
         const car = btn.querySelector(".gp-caret");
         if (car) car.textContent = open ? "▾" : "▸";
       }
+      /* 🔴 面板一开/一关，`.gp-work` 的高度就变了；ECharts 的 canvas 不会自己跟
+         容器重排 ⇒ 关闭后仍按「打开时那一截矮高度」画（图看起来还是窄的）。
+         必须在布局落定后显式 resize 一次。 */
+      requestAnimationFrame(() => { if (gpChart) gpChart.resize(); });
     }
     q("#gpAdvBtn").addEventListener("click", () => {
       const panel = q("#gpAdv");
@@ -3997,6 +4051,9 @@
     }
 
     async function draw() {
+      const fullBtn = q("#gpFull");
+      const hasNodes = !!(gs.graph && (gs.graph.nodes || []).length);
+      if (fullBtn && !hasNodes) fullBtn.hidden = true;   // 没画出图就不给全屏入口
       const el = q("#gpGraph");
       if (!el || !gs.graph) return;
       const nodes = gs.graph.nodes || [];
@@ -4077,6 +4134,7 @@
         gpChart.setOption({ series: [{ zoom: z }] });
       }
       requestAnimationFrame(() => { if (gpChart) gpChart.resize(); });
+      if (fullBtn) fullBtn.hidden = false;   // 图真画出来了才显示
     }
     function gpResize() { if (gpChart) gpChart.resize(); }
 
@@ -4562,35 +4620,19 @@
 
     /* ── 本次串并候选（簇随运行现算，判断落库） ───────────────── */
     const CLU_TEXT = { confirmed: "已确认并案", excluded: "已排除" };
-    /** S5 相似组（`done.similarity.clusters`；没跑 / 没聚出 ⇒ `[]`）。 */
-    function simClusters() {
-      const sim = gs.similarity;
-      return sim && sim.evaluated !== false && Array.isArray(sim.clusters)
-        ? sim.clusters : [];
-    }
-    /** 按簇 id 找成员案件 id：实体簇取 `cases`（`case:100` ⇒ `"100"`），
-     *  相似组取 `members[].case_id`。找不到 ⇒ `undefined`（POST 时**不**带 members，
-     *  服务端保留旧值；⛔ 发 `[]` 会把之前记下的成员抹掉）。 */
+    /** 按簇 id 找成员案件 id：实体簇取 `cases`（`case:100` ⇒ `"100"`）。
+     *  找不到 ⇒ `undefined`（POST 时**不**带 members，服务端保留旧值）。 */
     function clusterMembers(cid) {
       const c = (gs.clusters || []).find((x) => x.id === cid);
       if (c) {
         return (c.cases || []).map((x) => String(x).replace(/^[A-Za-z_]+:/, ""))
           .filter(Boolean);
       }
-      const s = simClusters().find((x) => x.id === cid);
-      if (s) {
-        return (s.members || [])
-          .map((m) => (m && m.case_id !== undefined && m.case_id !== null
-            ? String(m.case_id) : ""))
-          .filter(Boolean);
-      }
       return undefined;
     }
     async function loadClusterDecisions() {
-      // 实体簇与 S5 相似组共用同一个决策端点（id 形状相同：`cluster:<8hex>`）。
       const ids = Array.from(new Set(
-        (gs.clusters || []).map((c) => c.id).filter(Boolean)
-          .concat(simClusters().map((c) => c.id).filter(Boolean))));
+        (gs.clusters || []).map((c) => c.id).filter(Boolean)));
       gs.clusterDecOk = true;
       gs.clusterErr = "";
       if (!ids.length) {
@@ -4999,137 +5041,8 @@
       });
     }
 
-    /* ── 🆕 S5 本次案件相似组（`done.similarity`） ─────────────────
-       🔴 三种空态分开画（与后端三态一一对应）：
-       - `gs.similarity === null` ⇒ **没跑**（开关关 / 服务端旧版本）；
-       - `evaluated === false` ⇒ 跑了但**没跑成**（降级原因原文照抄）；
-       - `evaluated === true` 且 `clusters: []` ⇒ 跑了，**0 组**（合法结论）。
-       ⛔ 三者都画成「没有相似案件」就是把未知说成已知。 */
-    const SIM_TEXT_MODE = {
-      embedding: "语义向量", bigram: "字面 bigram（嵌入未启用 / 失败）",
-    };
-    const SIM_DIM = { method: "手法", action: "动作", time: "时间",
-      space: "地点", place: "地点", text: "陈述", amount: "金额",
-      target: "对象", actor: "团伙" };
-    /* 🆕 S3 隐性特征（默认关）：只有开关打开时后端才下发 `features_status` / `implicit`。
-       🔴 没并入**不是**「没有隐性特征」——抽成但没合并要写清原因码，⛔ 静默省略。 */
-    function implicitNote(sim) {
-      const st = sim.features_status;
-      if (!st) return "";
-      const im = sim.implicit || {};
-      const n = Number(im.extracted || 0);
-      if (st === "skipped_budget") {
-        return '<p class="gp-note warn">隐性特征本次<b>没有抽</b>：' +
-          esc(im.reason || "超出预算") + "</p>";
-      }
-      if (im.used) {
-        return '<p class="gp-sim-meta">隐性特征：已并入手法维度（' + n +
-          " 起 · 缓存命中 " + Number(im.cache_hits || 0) +
-          " · 模型调用 " + Number(im.llm_calls || 0) + "）</p>";
-      }
-      const why = st === "partial"
-        ? "有 " + Number(im.failed || 0) + " 起没抽成" : "抽取失败";
-      return '<p class="gp-note warn">隐性特征<b>未并入</b>（只用手法词表）：' +
-        why + " · 抽成 " + n + " 起" +
-        (im.reason ? " · 原因码 " + esc(im.reason) : "") + "</p>";
-    }
-    function paintSimilarity() {
-      const box = q("#gpSimilarity");
-      if (!box) return;
-      const tag = q("#gpSimTag");
-      const setTag = (t) => { if (tag) tag.textContent = t; };
-      if (!gs.done) {
-        setTag("—");
-        box.innerHTML = '<p class="src-note">跑一次之后，这里列出这次聚出的相似案件组。</p>';
-        return;
-      }
-      const sim = gs.similarity;
-      if (!sim) {
-        setTag("未开启");
-        box.innerHTML =
-          '<p class="src-note">本次运行<b>没有</b>案件相似度结果：功能开关默认关' +
-          "（平台配置「研判图谱：案件串并相似度开关」，或本空间配置覆盖）。" +
-          "⛔ 这不是「没有相似案件」，是<b>没算</b>。</p>";
-        return;
-      }
-      if (sim.evaluated === false) {
-        setTag("未跑成");
-        const dg = sim.degraded || {};
-        box.innerHTML =
-          '<p class="gp-note bad">本次未产出相似组：' +
-            esc(dg.message || dg.reason || "未知原因") + "</p>" +
-          '<p class="src-note">原因码：' + esc(dg.reason || "—") + "</p>";
-        return;
-      }
-      const list = simClusters();
-      setTag(list.length ? list.length + " 组" : "0 组");
-      const p = sim.params || {};
-      const src = sim.source || {};
-      const meta = [
-        "读入 " + Number(sim.case_count || 0) + " 起案件",
-        list.length + " 组",
-        "噪声 " + Number(sim.noise_count || 0) + " 起",
-        Number(sim.edge_count || 0) + " 条候选边",
-        src.window_days ? "近 " + Number(src.window_days) + " 天" : "",
-        "文本 " + (SIM_TEXT_MODE[sim.text_mode] || sim.text_mode || "—"),
-      ].filter(Boolean).join(" · ");
-      const tail = [];
-      if (p.eps !== undefined) tail.push("阈值 " + p.eps);
-      if (p.min_pts !== undefined) tail.push("邻域 " + p.min_pts);
-      if (p.max_space_km) tail.push("空间 " + p.max_space_km + " km");
-      const degrade = sim.degraded
-        ? '<p class="gp-note warn">' + esc(sim.degraded.message || sim.degraded.reason) + "</p>"
-        : "";
-      const head = '<p class="gp-sim-meta">' + esc(meta) + "</p>" +
-        (tail.length
-          ? '<p class="gp-sim-meta">服务端实参：' + esc(tail.join(" · ")) + "</p>" : "") +
-        degrade + implicitNote(sim);
-      if (!list.length) {
-        box.innerHTML = head + '<p class="src-note">这次没有案件达到相似阈值 —— ' +
-          "0 组是一个结果，不是失败。</p>";
-        return;
-      }
-      const errLine = !gs.clusterDecOk
-        ? '<p class="gp-note bad">处置读取失败（⛔ 不把未知画成「待确认」）</p>' : "";
-      box.innerHTML = head + errLine + list.map((c) => {
-        const it = gs.clusterDecisions[c.id];
-        const dec = it ? it.decision : "";
-        const open = gs.clusterOpen === c.id;
-        const dis = gs.clusterBusy === c.id ? " disabled" : "";
-        const ev = (c.evidence || []).map((e) =>
-          "<span>" + esc(SIM_DIM[e.key] || e.label || e.key) +
-          " <b>" + Number(e.weight || 0).toFixed(2) + "</b>×" +
-          // 缺数据（`score: null`）画「—」，⛔ 画 0.00（那是「不相似」不是「没录」）。
-          (e.score == null ? "—" : Number(e.score).toFixed(2)) + "</span>").join("");
-        const members = open
-          ? '<div class="mem">' + ((c.members || []).map((m) =>
-            '<span class="c">· 案件 ' + esc(String(m.case_id).replace(/^[A-Za-z_]+:/, "")) +
-            " · 与中心 " + Math.round(Number(m.edge_to_center || 0) * 100) + "%</span>")
-            .join("") || '<span class="c">成员明细缺失</span>') + "</div>"
-          : "";
-        return '<div class="gp-sim">' +
-          '<div class="h"><b>' + esc(c.label || c.id) + "</b> · " +
-            Number(c.size || 0) + " 起" +
-            '<span class="n">内聚 ' + Math.round(Number(c.cohesion || 0) * 100) + "%" +
-            " · 置信 " + Math.round(Number(c.confidence || 0) * 100) + "%</span></div>" +
-          (ev ? '<div class="ev">' + ev + "</div>" : "") +
-          (dec ? '<div class="mem">处置：' + esc(CLU_TEXT[dec] || dec) + "</div>" : "") +
-          '<div class="acts">' +
-            '<button type="button" class="btn sm" data-cact="confirmed" data-cid="' +
-              esc(c.id) + '"' + dis + ">确认并案</button>" +
-            '<button type="button" class="btn sm" data-cact="excluded" data-cid="' +
-              esc(c.id) + '"' + dis + ">排除</button>" +
-            (dec ? '<button type="button" class="btn sm" data-cact="clear" data-cid="' +
-              esc(c.id) + '"' + dis + ">转待核</button>" : "") +
-            '<button type="button" class="btn sm" data-cact="more" data-cid="' +
-              esc(c.id) + '">' + (open ? "收起成员" : "成员明细") + "</button>" +
-          "</div>" + members + "</div>";
-      }).join("");
-    }
-    /** 两块共用一个 `gs.clusterOpen` / `gs.clusterDecisions` ⇒ 任何处置/展开都一起重画。 */
     function paintClusterBlocks() {
       paintClusters();
-      paintSimilarity();
     }
     async function setClusterDecision(cid, decision) {
       if (!cid || gs.clusterBusy) return;
@@ -5137,7 +5050,7 @@
       gs.clusterErr = "";
       paintClusterBlocks();
       try {
-        // 🆕 S5：带上簇成员（案件 id）—— S6 离线回测靠它把决策还原成标注对。
+        // 带上簇成员（案件 id）—— S6 离线回测靠它把决策还原成标注对。
         // `clusterMembers` 找不到 ⇒ **不带**这个键（服务端保留旧值；⛔ 发 [] 会抹掉）。
         const body = { cluster_id: cid, decision: decision, note: "" };
         const mem = clusterMembers(cid);
@@ -5503,6 +5416,8 @@
     /* ── 运行 ────────────────────────────────────────────────── */
     function resetRunState() {
       hideDetail();
+      const fullBtn = q("#gpFull");
+      if (fullBtn) fullBtn.hidden = true;
       gpNarrSeq += 1;   // 作废在途的概括请求（它回来时 gs.runId 也已清空）
       gs.done = null;
       gs.graph = null;
@@ -5532,8 +5447,6 @@
       gs.clusterOpen = "";
       gs.clusters = [];
       gs.clustersTruncated = 0;
-      // 🆕 S5：上一张图的相似组也是上一张图的 —— 不清会把旧簇画在新图上。
-      gs.similarity = null;
       gs.labelsDefs = [];
       gs.labelsHits = {};
       gs.negatives = [];
@@ -5649,10 +5562,6 @@
       const cl2 = d.clusters || {};
       gs.clusters = Array.isArray(cl2.clusters) ? cl2.clusters : [];
       gs.clustersTruncated = Number(cl2.truncated) || 0;
-      /* 🆕 S5：键**在不在**决定三态 —— 开关关 ⇒ `d.similarity` 是 undefined ⇒ null
-         （「没跑」），⛔ 不能当成 `{evaluated:false}`（「跑了没成」）或 0 组。 */
-      gs.similarity = (d.similarity && typeof d.similarity === "object")
-        ? d.similarity : null;
       (d.steps || []).forEach((s) => {
         const sid = Number(s.step_id || 0);
         const r = gs.rows[sid] || (gs.rows[sid] = { step_id: sid });
@@ -5694,7 +5603,7 @@
       paintFocus();
       redraw();
       if (gs.mergeCandidates.length) loadMergeDecisions();
-      if (gs.clusters.length || simClusters().length) loadClusterDecisions();
+      if (gs.clusters.length) loadClusterDecisions();
       // 图与步骤已经画出来了，概括是**后到**的一段文字 ⇒ 不挡渲染、不挡导出。
       if (gs.runId) loadNarrative(gs.runId);
     }

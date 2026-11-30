@@ -178,7 +178,8 @@ def test_sidebar_footer_keeps_only_data_source_status():
     assert "尚未探测（每 " in src, "「探测一次都没跑过」没有独立文案"
     assert 'short = "数据源 " + s.online + "/" + s.probed' in src, (
         "页脚又糊回整句 —— 短标签在前、全句进 `title`")
-    assert "line.title = txt;" in src, "全句没落到 title"
+    assert "line.title = txt" in src, "全句没落到 title"
+    assert "· 上次检测 " in src, "上次检测时间没有进 hover 全句"
 
 
 def test_source_health_is_fetched_once_and_aggregated_once():
@@ -331,15 +332,11 @@ def test_side_user_is_real_identity_not_a_fabricated_name():
         "提前写进去会被静默抹掉")
 
 
-def test_clusters_page_points_to_the_in_page_decision_area():
-    """串并屏的候选簇处置入口 = 研判图谱页右栏「本次串并候选」。
+def test_clusters_page_points_to_full_library_mining():
+    """2026-12-01：全库串并与图谱解耦 ⇒ 串并屏只指向「全库串并挖掘」。
 
-    2026-11-29 工作台并入图谱页：导航里不再有「研判工作台」，
-    处置区就是图谱页右栏那张卡（簇随 done 现算，判断按簇 id 记录）。
-
-    历史两版都不能回来：
-    ① 「去研判工作台看图处置」—— 那个入口已经不存在；
-    ② 「去智能调度 → 研判图谱」—— 处置区在壳内，再把人送出去就是绕路。
+    历史文案「去研判图谱跑一次」不能再出现：图谱查询不再顺带算相似度，
+    把用户送去那里只会得到 0 个候选。
     """
     src = _src()
     assert "在图上看簇再处置" not in src, (
@@ -347,9 +344,13 @@ def test_clusters_page_points_to_the_in_page_decision_area():
     assert "图上就能看到簇" not in src, (
         "图谱页的簇是右栏清单（图上只描边），这句话是假的")
     assert "「研判工作台」跑一次" not in src, (
-        "工作台已于 2026-11-29 并入研判图谱 —— 屏上不该再让用户去那里跑")
-    assert src.count("「本次串并候选」") >= 3, (
-        "串并屏三处引导都要指向研判图谱页右栏「本次串并候选」")
+        "工作台早已并入研判图谱 —— 屏上不该再让用户去那里跑")
+    assert "「研判图谱」跑一次" not in src, (
+        "图谱已不再顺带算全库相似度；串并屏不该再让用户去跑图谱")
+    assert "需打开相似度开关" not in src, (
+        "研判图谱的相似度开关已删除；这句话已经失效")
+    assert src.count("「全库串并挖掘」") >= 2, (
+        "串并屏的空态/三态引导必须指向「全库串并挖掘」")
     assert "智能调度 → 研判图谱" not in src, (
         "处置已经在壳内，串并屏不该再把用户送去调度")
 
@@ -409,21 +410,16 @@ def test_clusters_page_lists_real_candidates_with_three_states():
         "合并列表没按「待处置 → 已确认 → 已排除」排")
 
 
-def test_graph_similarity_block_reports_implicit_features_honestly():
-    """S3 隐性特征（默认关）：只有开关开时才有的两个键，界面如实区分三种状态。
+def test_graph_page_has_no_full_library_similarity_block():
+    """2026-12-01：图谱查询只回答查询本身；全库串并走独立挖掘线。
 
-    🔴「抽了但没并入」⛔ 静默省略 —— 全量一致才合并，原因码必须露出来。
+    ⇒ 图谱页的 S5 相似组卡（含隐性特征提示）必须整块消失。
     """
     src = _src()
-    assert "function implicitNote(sim)" in src, "隐性特征提示没画"
-    assert "degrade + implicitNote(sim)" in src, "提示没接进相似组卡的头行"
-    assert 'const st = sim.features_status;' in src
-    assert 'if (!st) return "";' in src, (
-        "开关关时后端不下发这两个键 —— 界面一个字都不该加")
-    assert "隐性特征本次<b>没有抽</b>" in src, "超预算未抽没有如实写"
-    assert "隐性特征<b>未并入</b>（只用手法词表）" in src, (
-        "抽了但没合并被静默省略 —— 会被读成「没有隐性特征」")
-    assert "已并入手法维度" in src, "合并成功没有回显"
+    assert "本次案件相似组" not in src
+    assert "gpSimilarity" not in src
+    assert "function paintSimilarity" not in src
+    assert "function implicitNote(sim)" not in src
 
 
 MUTATIONS = [
@@ -442,12 +438,12 @@ MUTATIONS = [
      "tests/test_police_sources_runs_wiring.py::"
      "test_sidebar_footer_keeps_only_data_source_status"),
 
-    ("SW9 串并屏把用户指回壳里没有的「看图处置」",
+    ("SW9 串并屏又让用户去跑图谱（图谱已不再顺带算相似度）",
      "src/octoever/static/investigation-dist/packs/police/live.js",
-     '"候选簇随最近一次研判运行生效：先在「研判图谱」跑一次，候选簇会列在右栏「本次串并候选」里，" +',
-     '"候选簇不落库，得先在「研判图谱」跑一次研判，在图上看簇再处置。" +',
+     '"候选簇由「全库串并挖掘」定期扫全库算出：左下角账号 →「显示与研判设置」→ 打开它，" +',
+     '"候选簇不落库：先在「研判图谱」跑一次（需打开相似度开关）。" +',
      "tests/test_police_sources_runs_wiring.py::"
-     "test_clusters_page_points_to_the_in_page_decision_area"),
+     "test_clusters_page_points_to_full_library_mining"),
 
     ("SW13 首判候选簇不带成员（S6 回测断粮、零报错）",
      "src/octoever/static/investigation-dist/packs/police/live.js",
@@ -455,14 +451,6 @@ MUTATIONS = [
      "        const mem = [];",
      "tests/test_police_sources_runs_wiring.py::"
      "test_clusters_page_redraws_without_wiping_members"),
-
-    ("SW14 隐性特征没并入时静默省略（被读成「没有隐性特征」）",
-     "src/octoever/static/investigation-dist/packs/police/live.js",
-     "'<p class=\"gp-note warn\">隐性特征<b>未并入</b>（只用手法词表）：'",
-     "'<p class=\"gp-note warn\">隐性特征：'",
-     "tests/test_police_sources_runs_wiring.py::"
-     "test_graph_similarity_block_reports_implicit_features_honestly"),
-
 
     ("SW8 公安包侧栏退回写死的编造身份",
      "src/octoever/static/investigation-dist/packs/police/manifest.js",

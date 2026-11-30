@@ -13,10 +13,10 @@
 
 ## 模块门
 
-挂在「智能调度」（`require_module("agent")`）：研判图谱的用户动作发生在智能调度里，
-关掉该模块时它必须一起消失（与 `/api/v1/reports`、`/api/v1/maps` 同一道门）。
-⚠️ 这也意味着 `MODULE_ROUTES` / `MODULE_GATE_FLOOR` 要同步（`cost/store.py` 与
-`tests/test_module_routes_coverage.py`）。
+`/api/v1/entity-graph` 是**共享面**：智能调度与研判壳都用它。
+闸门 = `require_any_module("agent", "investigation")`（与 `/reports`、`/maps` 同一道门）。
+⚠️ 归属声明在 `cost/store.py::SHARED_MODULE_ROUTES`；改前缀要同步
+`tests/test_module_routes_coverage.py`。
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 from ..entity_graph import doctor, evidence, resolve, session, vocab
 from ..entity_graph.runner import RunnerContext
 from ..entity_graph.serde import json_default
-from ..utils.module_gate import require_module
+from ..utils.module_gate import require_any_module
 from ._shared import sse_response
 from .deps import get_connector, get_executor, get_tenant, get_validator
 
@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 #: ⚠️ 聚合器已带 `/api/v1` 前缀（`routes.py`）⇒ 这里只写业务前缀。
 router = APIRouter(prefix="/entity-graph", tags=["entity-graph"])
 
-_GATE = [Depends(require_module("agent"))]
+_GATE = [Depends(require_any_module("agent", "investigation"))]
 
 
 def _require_case_knowledge(request: Request) -> None:
@@ -448,7 +448,8 @@ async def summarize_run(run_id: str, request: Request):
             status_code=404, detail="没有这条运行记录（台账未启用或已清理）")
     try:
         text = await narrate.summarize(
-            row, username=request.scope.get("username", ""))
+            row, username=request.scope.get("username", ""),
+            tenant_id=get_tenant(request))
     except Exception as e:
         logger.warning("研判图谱：简要概括生成失败: %s", e)
         raise HTTPException(status_code=503, detail="模型暂时不可用，稍后再试") from e

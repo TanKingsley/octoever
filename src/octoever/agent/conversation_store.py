@@ -668,11 +668,6 @@ class AgentConversationStore:
             # ⚠️ `or []` 在这里把「未知（NULL）」与「没有图（[]）」收敛成一档：
             # 前端对两者的行为**完全相同**（保留围栏源码），所以不需要三态。
             "charts": list(row.charts or []),
-            # 🆕 P2-①：这一轮的研判图。与 SSE `entity_graph` 的 `done` 帧**同形**
-            # （前端 `restore()` 用同一份画法重画，见 `ChatView.restore()`）。
-            # ⚠️ `or []` 与上面 `charts` 同一条口径：未知（NULL）与"没有图（[]）"
-            # 在前端走**同一条**分支（不画图），不需要三态。
-            "graphs": list(row.graphs or []),
             "unfinished": row.unfinished or "",
             "iters": int(row.iters or 0),
             "elapsed_ms": int(row.elapsed_ms or 0),

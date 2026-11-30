@@ -454,15 +454,17 @@ def _build_narrative_llm(tenant_id: str, username: str, *, tools=None):
     🔴 **先绑再包**：`CostTrackingLLM.__getattr__` 会把 `bind_tools` 转发给内层裸
     llm ⇒ 反过来写就**全程不记账**（与 `agent/loop.py` 模块 docstring 同一条红线）。
 
-    ⚠️ `record_type=RECORD_TYPE_AGENT`：叙述是报告生成的一部分，属 agent 模块的账。
-    ⛔ 不为它新开一个 `record_type` —— 那会牵动成本页的分模块口径
-    （`cost/store.py` 的 `RECORD_TYPES` 与 `MODULE_TYPES` 刻意不同，见 [[cost-vs-capability-scope-split]]）。
+    ⚠️ 报告是共享面：`agent` 开着记 agent；只开 `investigation` 时记 investigation。
+    （`cost/store.py` 的 `RECORD_TYPES` 与 `MODULE_TYPES` 刻意不同，见
+    [[cost-vs-capability-scope-split]]）。
     🔴 `label` 落 `cost_records.task_id`（`String(64)`）⇒ 用固定短名，
     ⛔ 别把模板 id / 时段拼进去（超长会静默截断，明细里两行长得一样）。
     """
     from ..config import settings
-    from ..cost.store import RECORD_TYPE_AGENT, wrap_llm
+    from ..cost.store import (RECORD_TYPE_AGENT, RECORD_TYPE_INVESTIGATION,
+                              wrap_llm)
     from ..llm.langchain_agent import _build_llm
+    from ..utils.tenant_features import is_enabled
 
     raw = _build_llm(
         provider=settings.llm_provider,
@@ -473,8 +475,13 @@ def _build_narrative_llm(tenant_id: str, username: str, *, tools=None):
         stream_usage=True,
     )
     bound = raw.bind_tools(tools) if tools else raw
+    # 报告是 agent / investigation 共享面：只开研判时这笔钱归研判。
+    record_type = (RECORD_TYPE_INVESTIGATION
+                   if is_enabled(tenant_id, "investigation")
+                   and not is_enabled(tenant_id, "agent")
+                   else RECORD_TYPE_AGENT)
     return wrap_llm(bound, label="report", username=username, tenant_id=tenant_id,
-                    record_type=RECORD_TYPE_AGENT)
+                    record_type=record_type)
 
 
 async def write_narrative(payload: list[dict], *, tenant_id: str, username: str,

@@ -4,8 +4,8 @@
  * ## 为什么需要它
  *
  * `frontend-agent` **没有** eslint / vitest（`ci.yml` 的 frontend-agent job 明写
- * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十九个**脚本是这半个前端
- * **唯一**的真检查（合计 **2239** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
+ * 「写了就是 `command not found` 直接红」）⇒ `checks/` 下这**二十八个**脚本是这半个前端
+ * **唯一**的真检查（合计 **2045** 条断言 —— 🆕 2026-10-04 起这个数是**实测**的，
  * 见文件末尾的 `EXPECTED` 表；⛔ 别再手抄）。聚合器让 CI 只需一行 `node checks/run_all.js`。
  *
  * 🔴 **2026-10-05：这一行（`run_all.js:8`）自己就是那个漏抄的第四处** —— 它写死着 `1150`
@@ -1094,13 +1094,9 @@ const CHECKS = [
   // 主从两栏的行删掉 `tabindex` / `Enter` / 焦点环（键盘用户选不中"看哪一份"）。
   // ⚠️ 它是**第二十八份** —— 抬头 / `README.md:8` / `ci.yml:97` 那三个数要一起改。
   'page_shell_check.js',
-  // 🆕 2026-11-15（研判图谱 P0-4）：`GraphView.vue` + 侧栏入口 + `.eg-*` 外观层。
-  // 守的全是**不报错**的：少接一个 SSE 事件（那一步在时间线上消失）、`empty` 被并进 `ok`、
-  // 前端抄一份 kind 清单（后端加 kind 时图例永远少一行）、悬挂边照画、`done.reason` 写死、
-  // 被裁列名/`exec_sql` 下发、卡底与屏面底同 token（卡片静默消失）。
-  // 🔴 它同时钉后端四处硬口径（`guard_sql=bound` / `out.state="empty"` / 跳数累减 /
-  // `_done(reason=reason…)`）—— 那四行在 `entity_graph/` 里删掉，后端用例未必红。
-  'entitygraph_struct_check.js',
+  // ⛔ 2026-12-01 模块脱离：`entitygraph_struct_check.js` 随调度侧研判六屏一起删除。
+  // 研判图谱现在只由 `/investigation` 壳及其 Python 用例覆盖；调度侧不再有
+  // `GraphView.vue` / `views/investigation/*` / `entity_graph` 工具可供它断言。
 ]
 
 /* ── 断言数：**实测**，⛔ 不再是手抄 ──────────────────────────────────────────
@@ -1148,7 +1144,6 @@ const EXPECTED = {
   'chart_struct_check.js': 17,
   'reports_struct_check.js': 445,
   'page_shell_check.js': 41,
-  'entitygraph_struct_check.js': 194,
 }
 
 let failed = 0

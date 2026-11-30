@@ -100,12 +100,6 @@
            但 `tabs` 与这里必须**逐一同步** —— 漏一个的症状是「点了没反应」，不是报错。 -->
       <TasksView v-if="app.activeTab === 'tasks'" />
       <ToolsView v-if="app.activeTab === 'tools'" />
-      <InvestigationOverview v-if="app.activeTab === 'investigation'" />
-      <InvestigationCockpit v-if="app.activeTab === 'cockpit'" />
-      <GraphView v-if="app.activeTab === 'graph'" />
-      <InvestigationClusters v-if="app.activeTab === 'clusters'" />
-      <InvestigationFinance v-if="app.activeTab === 'finance'" />
-      <InvestigationPlans v-if="app.activeTab === 'plans'" />
       <FilesView v-if="app.activeTab === 'files'" />
       <ReportsView v-if="app.activeTab === 'reports'" />
       <ExtView v-if="app.activeTab === 'ext'" />
@@ -240,17 +234,6 @@ const ExtView = defineAsyncComponent(() => import('./views/ExtView.vue'))
 const SkillUploadView = defineAsyncComponent(() => import('./views/SkillUploadView.vue'))
 const AgentStatsView = defineAsyncComponent(() => import('./views/AgentStatsView.vue'))
 const EvalView = defineAsyncComponent(() => import('./views/EvalView.vue'))
-const GraphView = defineAsyncComponent(() => import('./views/GraphView.vue'))
-/* 🆕 研判产品壳（第一步）：独立目录 `views/investigation/`。
-   🔴 这是**为将来单卖留的缝**，不是第五个模块：闸门仍是 `moduleOn`，
-   端点仍归 agent（`/api/v1/investigation` 是独立前缀，见 routes_investigation.py）。
-   ⛔ 这一屏不许 import `ChatView` 或对话 store 的私有逻辑 —— 判据是
-   「删掉对话屏，这屏还能 build」（`entitygraph_struct_check.js` 有断言）。 */
-const InvestigationOverview = defineAsyncComponent(() => import('./views/investigation/OverviewView.vue'))
-const InvestigationCockpit = defineAsyncComponent(() => import('./views/investigation/CockpitView.vue'))
-const InvestigationClusters = defineAsyncComponent(() => import('./views/investigation/ClustersView.vue'))
-const InvestigationFinance = defineAsyncComponent(() => import('./views/investigation/FinanceView.vue'))
-const InvestigationPlans = defineAsyncComponent(() => import('./views/investigation/PlansView.vue'))
 import AgentConfigPanel from './components/AgentConfigPanel.vue'
 import { useColumnResize } from './lib/useColumnResize.js'
 
@@ -303,46 +286,10 @@ const tabs = computed(() => {
        一条 `waiting_human` 的任务在刷新之后就再也没有任何入口。 */
     out.push({ key: 'tasks', label: '任务',     icon: Icons.select })
     out.push({ key: 'tools', label: '可用能力', icon: Icons.tool })
-    /* 🆕 研判图谱（实体关系检索 v0.3，P0-4）：模型逐步写 SQL、程序逐步过闸执行，
-       左栏看执行过程，右栏看结果图谱。
-       🔴 **独立一项，⛔ 不塞进「可用能力」或「对话」**：它读的是业务数据、跑的是
-       真实 SQL（会花钱、受 ACL/RLS 约束），与"我能用哪些工具"不是同一件事；
-       而塞进对话屏就等于把"可核实的执行轨迹"藏进一条聊天记录里。
-       🔴 归属 = `moduleOn`（同「对话」「任务」「文件」「报告」）：模块关掉时没有
-       业务数据可读，这一屏必须一起消失。⛔ 别挂 `canConfigureExternal`。
-       ⚠️ 图标 `Icons.graph`（三角相连）与「外部工具」的 `Icons.nodes`（Y 形）不同形 ——
-       两枚在侧栏里会同时出现。 */
-    /* 🆕 研判总览（产品壳第一步）：先看本空间的运行概况，再进「研判图谱」。
-       🔴 归属同「研判图谱」= `moduleOn`：读的是本空间的运行台账，模块关掉时没有数据。
-       ⚠️ 它是**独立屏**而不是塞进图谱顶部的一条：总览回答"用得怎么样"，
-       图谱回答"这一次查什么"，两个问题的数据来源与刷新节奏都不同。 */
-    out.push({ key: 'investigation', label: '研判总览', icon: Icons.database, group: '研判' })
-    /* 🆕 研判驾驶舱（批 2）：窗口内的趋势 / 失败归因 / 耗时分位 / 领域包分布。
-       🔴 与总览的分工：总览回答「现在怎么样」（最近一次与生效包），驾驶舱回答
-       「一段时间里怎么变的」（趋势与分布）。数据同源（运行台账），⛔ 不新增采集。
-       ⚠️ 图标 `Icons.statistics`（柱形）：侧栏「统计」已占 `activity`（波形），
-       同一颗字形在两个入口会串意思；柱形与总览的 `database` 也不同形。 */
-    out.push({ key: 'cockpit', label: '研判驾驶舱', icon: Icons.statistics })
-    out.push({ key: 'graph', label: '研判图谱', icon: Icons.graph })
-    /* 🆕 串并案（批 1）：把 E6 算出的跨案共享簇做成可处置的对象（确认并案 / 排除）。
-       🔴 数据只在**本会话**：结果图不落库 ⇒ 进 tab 没跑过就是空态；
-       处置（决策）落库，簇 id 跨次运行稳定 ⇒ 下次同一个簇自动带出上次的判断。
-       ⚠️ 图标 `Icons.link`（相扣的环）与图谱的三角、外部工具的 Y 形都不同形。 */
-    out.push({ key: 'clusters', label: '串并案', icon: Icons.link })
-    /* 🆕 资金链（批 3）：把本次研判里带金额的资金类边做成「流向 / 过账 / 链条」三块。
-       🔴 数据只在**本会话**（结果图不落库，与串并案同命运）：没跑过就是空态。
-       🔴 金额是「一对来源→去向」的**累计**（attrs 合并方式 `sum`），⛔ 说成单笔。
-       ⚠️ 图标 `Icons.sync`（两段回环箭头 = 流转）：与 link（相扣环）、
-       activity（波形）、statistics（柱）都不同形。 */
-    out.push({ key: 'finance', label: '资金链', icon: Icons.sync })
-    /* 🆕 自动研判（A9）：按 cron 在后台定时跑研判，结果进运行台账 / 驾驶舱。
-       🔴 与「资金链」「串并案」的区别：那两屏读的是**本会话**的结果图（不落库），
-       这一屏读的是**落库的计划**（`Tenant.config`），关掉页面照样跑。
-       🔴 归属 = `moduleOn`（同研判其余屏）：计划跑的就是 agent 运行时与业务数据，
-       模块关掉时既没有数据可读、调度器也自己停（`entity_graph/scheduler.py::module_ok`）。
-       ⚠️ 图标 `Icons.calendar`（带日期的方框）：侧栏其余项没有日历形；
-       history（时钟）已被「历史版本」用掉，别拿来表示"定时"。 */
-    out.push({ key: 'plans', label: '自动研判', icon: Icons.calendar })
+    /* ⛔ 2026-11-30 模块脱离：研判六屏（总览 / 驾驶舱 / 图谱 / 串并案 /
+       资金链 / 自动研判）**已从调度侧整体删除**。它们属于独立的
+       `/investigation` 产品壳，页面组件与路由都在那边，调度侧不再维护第二份。
+       ⛔ 别把这里加回来 —— 同一条能力在两套壳里各长一份，正是这次要清掉的重复。 */
     /* 🆕 报告（B1d）：定期报告的配置面 —— 选模板 / 绑指标 / 填周期 / 看运行记录。
        🔴 归属判据同「对话」「任务」「文件」，⛔ **不是**「外部工具」那一类：这一屏读的是
        **这个空间的运行时数据**（本空间的模板清单、本空间的计划与运行记录），

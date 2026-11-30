@@ -30,7 +30,7 @@ import logging
 from typing import Any
 
 from ..config import settings
-from . import custom_vocab, domain_pack, prompt, similarity_run, vocab
+from . import custom_vocab, domain_pack, prompt, vocab
 from .gates import SchemaSnapshot
 from .runner import PARALLEL_HARD_CAP, RunnerContext, run_entity_graph
 
@@ -348,12 +348,10 @@ async def iter_events(ctx: RunnerContext, pack=None):
             #    ⛔ 别让一次 INSERT 卡住 SSE 心跳。失败 fail-soft（`_record_run` 内）。
             if event.get("event") == "done":
                 data = event.get("data") or {}
-                # 🆕 S5 串并相似度：**在写台账之前**挂上，台账才数得到簇数/降级原因。
-                # 🔴 开关关 ⇒ 一个键都不加（关闭态载荷与接线前逐字节一致）；
-                #    fail-soft 在 `analyze_for_run` 内部，⛔ 不许打断 done 帧。
-                tenant_id = str(getattr(ctx, "tenant_id", "") or "")
-                if pack is not None and similarity_run.switch(tenant_id):
-                    data["similarity"] = await similarity_run.analyze_for_run(ctx, pack)
+                # ⛔ 2026-12-01：图谱只回答「这次查询查到了什么」。
+                # 全库串并由 `similarity_mine`（定时/「立即挖掘」）独立跑，
+                # ⛔ 不再挂在每一次图谱 `done` 上 —— 否则一次图谱查询会对
+                # 时间窗内全量案件逐案调模型（动作指纹）。
                 data["run_id"] = await asyncio.to_thread(
                     _record_run, ctx, pack, data)
             yield event

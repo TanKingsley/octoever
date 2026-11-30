@@ -2,15 +2,17 @@
 
 ## 位置
 
-`session.iter_events` 的 `done` 帧在写台账**之前**调 `analyze_for_run`：
-HTTP 路由与 agent 工具共用同一个漏斗，⛔ 两边各接一次（会出现「网页有串并、
-对话里没有」且不报错）。结果挂在 `done.similarity` 上，只是**附加块**：
-图、步骤、标签一个字节都不动。
+**只服务全库串并挖掘**（`similarity_mine` / 定时任务 / 「立即挖掘」），
+⛔ 不再挂在 `session.iter_events` 的图谱 `done` 上。
+
+图谱查询只回答「这次问的线索连出了什么」；全库串并是另一条产品线：
+它没有线索、按时间窗扫全库，有自己的开关、计划和结果快照。两者共用打分/聚簇
+实现，但**触发时机完全分开** —— 一次图谱查询不该对全量案件逐案调模型。
 
 ## 三态（⛔ 别把「没跑」画成「没有串并案」）
 
-- **开关关** ⇒ `done` 里**没有** `similarity` 键（关闭态载荷与接线前逐字节一致）；
-- **开了但没跑成** ⇒ `{evaluated: false, degraded: {reason, message}}`
+- **没有结果** ⇒ 快照表里没有行（从没挖过）；
+- **跑了但没跑成** ⇒ `{evaluated: false, degraded: {reason, message}}`
   （表不可见 / 缺必需列 / 超过案件上限 / 闸门拒 / 嵌入失败以外的硬失败）；
 - **跑了** ⇒ `{evaluated: true, clusters: [...], case_count, text_mode, ...}`，
   0 个簇是合法结论（`clusters: []`），⛔ 不补一个"没数据"冒充。
@@ -49,7 +51,7 @@ from .similarity_candidates import MAX_CLUSTERS, build_candidates
 from .similarity_features import extract_features
 from .step import Step
 
-__all__ = ["analyze", "analyze_for_run", "max_cases", "switch"]
+__all__ = ["analyze", "max_cases"]
 
 logger = logging.getLogger(__name__)
 
@@ -57,37 +59,6 @@ logger = logging.getLogger(__name__)
 _STEP_ID = -101
 #: 必需列：缺任一 ⇒ 整块降级（没有案件号/时间，硬门与聚簇都无从谈起）。
 _REQUIRED = ("case_id", "happen_time")
-
-
-def _tenant_switch(tenant_id: str) -> bool | None:
-    """租户覆盖值；缺键 / 值不是布尔 ⇒ `None`（由平台开关决定）。"""
-    if not tenant_id:
-        return None
-    try:
-        from ..models.base import get_meta_session
-        from ..models.core import Tenant as TenantModel
-
-        session = get_meta_session()
-        try:
-            row = session.query(TenantModel).filter(
-                TenantModel.tenant_id == tenant_id).first()
-            cfg = (row.config or {}) if row is not None else {}
-        finally:
-            session.close()
-        block = cfg.get("entity_graph")
-        if isinstance(block, dict) and isinstance(block.get("similarity"), bool):
-            return bool(block["similarity"])
-    except Exception as e:  # noqa: BLE001 —— 读不到就按"没有覆盖"处理，由平台开关兜底
-        logger.warning("串并相似度：读租户开关失败（tenant=%s）：%s", tenant_id, e)
-    return None
-
-
-def switch(tenant_id: str) -> bool:
-    """本次是否跑相似度：租户覆盖优先，缺键 ⇒ 平台开关（默认关）。"""
-    override = _tenant_switch(tenant_id)
-    if override is not None:
-        return override
-    return bool(getattr(settings, "entity_graph_similarity", False))
 
 
 def max_cases() -> int:
@@ -335,7 +306,7 @@ async def _build_by_scenario(cases: list[dict], spec: SimilaritySpec,
 
 
 async def analyze(ctx: Any, pack: Any) -> dict:
-    """跑一次案件相似度。返回 `done.similarity` 载荷（**不抛**：失败 ⇒ degraded）。"""
+    """跑一次全库案件相似度。返回挖掘载荷（**不抛**：失败 ⇒ degraded）。"""
     spec = getattr(pack, "similarity", None)
     if not isinstance(spec, SimilaritySpec) or not spec.case_table:
         return _degraded("no_source", "本领域包没有声明案件相似度的取数来源")
@@ -550,15 +521,5 @@ async def analyze(ctx: Any, pack: Any) -> dict:
         "params": {**result["params"], "spec_version": str(spec.version)},
         "source": {"table": table, "window_days": int(spec.max_days),
                    "since": since.strftime("%Y-%m-%d")},
-        # 开关关时**不出这两个键**（关闭态载荷与接线前逐字节一致）。
         **extra,
     }
-
-
-async def analyze_for_run(ctx: Any, pack: Any) -> dict:
-    """`analyze` 的 fail-soft 外壳：旁路增强，⛔ 不许把 `done` 帧打断。"""
-    try:
-        return await analyze(ctx, pack)
-    except Exception as e:
-        logger.warning("串并相似度：运行失败（不影响本次研判）", exc_info=True)
-        return _degraded("internal_error", str(e)[:200])

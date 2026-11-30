@@ -20,22 +20,6 @@ export const useAppStore = defineStore('app', () => {
   // **可显示的屏**纠正它（超管进未开通的空间时没有对话屏，写死 `'chat'` 会留一片空白）。
   const activeTab = ref('chat')
 
-  // 🆕 对话里的内嵌研判图 →「研判图谱」页：把**同一个问题**带过去（只填不问，
-  // 是否重跑由用户自己按「开始研判」决定 —— ⛔ 一换屏就自动花一次研判预算）。
-  // 形状 `{question}`；`null` = 没有待接管的问题。**读取方取走即清**
-  // （⛔ 留着：下次再进那一屏，旧问题又会冒出来）。
-  const graphPrefill = ref(null)
-  /* 🆕 串并案专题屏（批 1）：跨 tab 共享「本会话最近一次运行」的簇。
-     🔴 结果图不落库 ⇒ 这屏的数据只在**本会话**里存在；进 tab 没跑过就是空态。
-     `graphNodesById` 用来把簇里的节点 id 映回图上那个标签（没有就用 id 兜底）。 */
-  const graphClusters = ref([])
-  const graphClustersTruncated = ref(0)
-  const graphNodesById = ref({})
-  /* 🆕 资金链专题屏（批 3）：边含 `attrs` / `strength`（金额在 `strength.value`，单位见
-     `strength.unit`）。🔴 与簇同命运：结果图不落库，只在**本会话**里活着。 */
-  const graphEdges = ref([])
-  const graphRunInfo = ref(null)      // { question, at } —— 空态判「跑没跑过」
-
   const toasts = ref([])
   const busy = ref(0)
 
@@ -2068,9 +2052,7 @@ export const useAppStore = defineStore('app', () => {
     return () => { stopped = true; if (timer) clearTimeout(timer) }
   }
 
-  return { activeTab, graphPrefill, graphClusters, graphClustersTruncated,
-           graphNodesById, graphEdges, graphRunInfo,
-           toasts, busy, moduleOn, tools, toolsNote, toolsLoaded, toolsFailed,
+  return { activeTab, toasts, busy, moduleOn, tools, toolsNote, toolsLoaded, toolsFailed,
            builtinCatalog, extCatalog, extCatalogLoaded,
            agentCfg, kbList, kbLoaded, loadAgentConfig, loadKbs, saveAgentConfig,
            agentPrompt, promptSave, loadAgentPrompt, saveAgentPrompt, rollbackAgentPrompt,

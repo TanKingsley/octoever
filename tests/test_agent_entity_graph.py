@@ -1,12 +1,10 @@
-"""P2-①：研判图谱进对话 —— `session` 公共装配 + `entity_graph` 工具 + 事件通道。
+"""`entity_graph/session.py` 的公共装配判据（调度侧工具已于 2026-12-01 整体删除）。
 
-这批的三条静默失效面（都**不报错**，所以必须有判据）：
+研判图谱现在只属于 `/investigation` 壳；调度侧不再有 ToolSpec / handler / SSE 帧。
+本文件保留 session 层的三条静默失效面：
 
-1. **两处装配漂移**：网页（`api/routes_entity_graph.py`）与对话（`agent/tools.py`）
-   各装一遍预算/schema/关系词表 ⇒ 同一个问题两处答得不一样。
-   ⇒ 本文件钉住 `entity_graph/session.py` 的行为，两处都只调它。
-2. **图出不来**：工具跑完了但没把帧推到父流（`_SUBAGENT_EVENT_SINK`）——
-   用户看到的是一句"研判已完成"而屏幕上什么都没有。
+1. **装配漂移**：网页与研判壳都必须只调 `entity_graph/session.py`；
+2. **种子归一**：类型校验与去重错一次，图上就会多出/少掉不存在的实体；
 3. **词表不复位**：`set_extra` 之后异常路径漏 `reset_extra` ⇒ 下一轮沿用上一个
    空间的关系词表（跨空间串味），而它不会让任何断言变红。
 """
@@ -17,9 +15,6 @@ import asyncio
 
 import pytest
 
-from octoever.agent import loop as L
-from octoever.agent.events import STAGE_ENTITY_GRAPH
-from octoever.agent.registry import ToolCtx
 from octoever.entity_graph import session, vocab
 from octoever.entity_graph.gates import SchemaSnapshot
 
@@ -41,9 +36,6 @@ MUTATIONS = [
     ("P2S5 词表不复位（异常路径串到下一轮）",
      "src/octoever/entity_graph/session.py",
      "        vocab.reset_extra(token)\n", "        pass\n"),
-    ("P2T6 循环不认识 entity_graph 帧（图永远到不了对话）",
-     "src/octoever/agent/loop.py",
-     "        elif stage == STAGE_ENTITY_GRAPH:", "        elif False:"),
 ]
 
 
@@ -61,26 +53,6 @@ class _Connector:
         if self.fails:
             raise RuntimeError("连接断了")
         return []
-
-
-def _wire(monkeypatch, *, connector=None):
-    """把 handler 里那几个惰性 import 的工厂换成假的（它们都是模块属性）。"""
-    import octoever.api.deps as deps
-
-    conn = connector or _Connector()
-    monkeypatch.setattr(deps, "get_connector", lambda *a, **k: conn)
-    monkeypatch.setattr(deps, "get_executor", lambda *a, **k: object())
-    monkeypatch.setattr(deps, "get_validator", lambda **k: object())
-    monkeypatch.setattr(session, "relations", lambda tenant_id: [])
-    # 领域包解析会读一次元库（租户覆盖）；测试里固定默认包，⛔ 别让单测连库。
-    from octoever.entity_graph import domain_pack
-
-    monkeypatch.setattr(session, "pack_for",
-                        lambda tenant_id: domain_pack.DEFAULT_PACK)
-
-
-def _ctx() -> ToolCtx:
-    return ToolCtx(tenant_id="t_eg", username="alice", role="analyst")
 
 
 # ---------------------------------------------------------------- session 装配
@@ -131,9 +103,9 @@ def test_种子值已经是节点_id_时归一幂等():
 def test_空种子是合法的_纯条件题没有起点():
     """🔴 网页上「起始实体」可空：纯条件/统计题（"杭州有多少起杀猪盘"）没有"从哪开始"。
 
-    「至少要一个种子」是 **agent 工具**那条路的约束（`agent/tools.py::_entity_graph`），
-    ⛔ 下沉到这个共用函数 —— 一下沉网页那条路就 400，而界面上写着"可空"，
-    且两边都不觉得对方错了（实测：2026-11-15 用户报「之前都不需要的啊」）。
+    「至少要一个种子」曾是 agent 工具那条路的约束；工具已从调度删除，
+    ⛔ 更不要把它下沉到这个共用函数 —— 一下沉网页那条路就 400，而界面上写着"可空"
+    （实测：2026-11-15 用户报「之前都不需要的啊」）。
     """
     assert session.normalize_seeds([]) == []
     assert session.normalize_seeds(None) == []
@@ -232,121 +204,9 @@ def test_关系词表装上了且异常路径也复位(monkeypatch):
         "词表没装上（模型用不出平台加的关系）")
 
 
-# ---------------------------------------------------------------- 工具规格
+# ---------------------------------------------------------------- 工具已移除
 
+# 2026-12-01 模块脱离：`entity_graph` 的 ToolSpec / handler / 事件帧已整体从
+# `agent/tools.py` / `agent/events.py` / `agent/loop.py` 删除。研判图谱只在
+# `/investigation` 壳里；这里只保留 `entity_graph/session.py` 的装配判据。
 
-def test_工具只读且入参不含授权字段():
-    """🔴 `tenant_id` / `role` / `max_rows` 这类只能由外层请求派生（`registry.ToolCtx` 红线）。"""
-    from octoever.agent.tools import ENTITY_GRAPH
-
-    assert ENTITY_GRAPH.readonly is True
-    assert ENTITY_GRAPH.replayable is False, "每次都重新跑模型 + 查库 ⇒ 不可重放"
-    props = ENTITY_GRAPH.input_schema["properties"]
-    assert set(props) == {"question", "seeds", "depth", "steps"}
-    for forbidden in ("tenant_id", "role", "username", "max_rows", "enable_masking"):
-        assert forbidden not in props
-
-
-def test_工具挂上了且超时表覆盖它():
-    from octoever.agent.tools import ENTITY_GRAPH, TOOL_REGISTRY, TOOL_TIMEOUT_SETTING
-
-    assert TOOL_REGISTRY[ENTITY_GRAPH.name] is ENTITY_GRAPH
-    assert TOOL_TIMEOUT_SETTING[ENTITY_GRAPH.name] == "agent_tool_entity_graph_timeout"
-
-
-# ---------------------------------------------------------------- handler
-
-
-def test_种子不合法时如实回报而不是抛(monkeypatch):
-    """`ToolSpec.handler` 的契约是**永不抛**（抛出去就是一次工具失败 + 模型挨一句笼统错误）。"""
-    from octoever.agent.tools import _entity_graph
-
-    out = asyncio.run(_entity_graph(
-        {"question": "q", "seeds": [{"type": "qq", "id": "1"}]}, _ctx()))
-    assert isinstance(out, str) and "可用" in out
-
-
-def test_种子太多时要求收窄():
-    from octoever.agent.tools import _MAX_EG_SEEDS, _entity_graph
-
-    seeds = [{"type": "phone", "id": f"1380000000{i}"} for i in range(_MAX_EG_SEEDS + 1)]
-    out = asyncio.run(_entity_graph({"question": "q", "seeds": seeds}, _ctx()))
-    assert str(_MAX_EG_SEEDS) in out, "没告诉模型上限是多少，它只会再撞一次"
-    assert "重试" in out
-
-
-def test_数据源不可用时给一句人话(monkeypatch):
-    import octoever.api.deps as deps
-
-    from octoever.agent.tools import _entity_graph
-
-    def _raise(*a, **k):
-        raise RuntimeError("连接池空")
-
-    monkeypatch.setattr(deps, "get_connector", _raise)
-    out = asyncio.run(_entity_graph(
-        {"question": "q", "seeds": [{"type": "phone", "id": "13800138000"}]}, _ctx()))
-    assert "数据源不可用" in out
-
-
-def test_跑完把三帧推给父流并把摘要还给模型(monkeypatch):
-    """🔴 「图出不来」的判据：帧数 3（start / step / done），且 `done` 带整张图。
-
-    变异：`_eg_publish` 的 done 那行删掉 ⇒ 红（对话里永远只有一句"研判已完成"）。
-    """
-    from octoever.agent import tools as T
-
-    _wire(monkeypatch)
-    monkeypatch.setattr(session, "snapshot",
-                        lambda *a, **k: SchemaSnapshot())
-    graph = {"nodes": [{"id": "phone:1"}], "edges": [], "truncated": False}
-
-    async def _fake(ctx, pack=None):
-        yield {"event": "query_started", "data": {}}
-        for i in range(2):
-            yield {"event": "step_result", "data": {"step_id": i + 1, "ok": True}}
-        yield {"event": "done", "data": {
-            "termination": {"reason": "done", "message": "预算内跑完"},
-            "summary": "s", "stats": {"nodes": 1, "edges": 0, "steps_used": 2},
-            "truncated": False, "graph": graph, "steps": [{"id": 1}],
-            "brief": "## 取证摘要\n- 有一条"}}
-
-    monkeypatch.setattr(session, "iter_events", _fake)
-    frames: list[dict] = []
-    tok = L._SUBAGENT_EVENT_SINK.set(frames.append)
-    try:
-        out = asyncio.run(T._entity_graph(
-            {"question": "这号怎么连的", "seeds": [{"type": "phone", "id": "13800138000"}]},
-            _ctx()))
-    finally:
-        L._SUBAGENT_EVENT_SINK.reset(tok)
-
-    assert [f["phase"] for f in frames] == ["start", "step", "step", "done"], frames
-    assert all(f["stage"] == STAGE_ENTITY_GRAPH for f in frames)
-    assert frames[-1]["graph"] == graph
-    assert "1 个节点" in out and "取证摘要" in out
-    assert "画在对话里" in out, "必须如实告诉模型图已经给用户看了（否则它会复述一遍）"
-
-
-def test_没有父流通道时照样跑完():
-    """`_SUBAGENT_EVENT_SINK` 为 None（评测回放 / 直调 handler）⇒ 静默跳过，⛔ 不炸。"""
-    from octoever.agent.tools import _eg_publish
-
-    assert L._SUBAGENT_EVENT_SINK.get() is None
-    _eg_publish({"stage": STAGE_ENTITY_GRAPH, "phase": "start"})
-
-
-# ---------------------------------------------------------------- 通道
-
-
-def test_循环把图谱帧原样透传并挂上_idx():
-    """新 stage 必须在 `_subagent_sink` 那一支里 —— 否则前端只当成子运行进度（或者干脆丢）。
-
-    变异：见 P2T6。
-    """
-    out: list[dict] = []
-    sink = L._subagent_sink(out.append, "7")
-    sink({"stage": STAGE_ENTITY_GRAPH, "phase": "done", "graph": {"nodes": []},
-          "idx": "不该被采信"})
-    assert out == [{"stage": STAGE_ENTITY_GRAPH, "idx": "7", "phase": "done",
-                    "graph": {"nodes": []}}]

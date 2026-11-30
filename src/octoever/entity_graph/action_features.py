@@ -252,10 +252,12 @@ async def extract_case(case: dict, *, tenant_id: str = "",
         return {"case_id": cid, "status": "failed", "reason": "no_text",
                 "actions": [], "phrases": [], "dropped": 0, "cache_hit": False}
     if llm is None:
+        from ..cost.store import RECORD_TYPE_INVESTIGATION
         from ..llm.langchain_agent import _build_llm
 
         llm = _build_llm(temperature=0.0, cost_label="investigation",
-                         cost_username=username)
+                         cost_username=username,
+                         record_type=RECORD_TYPE_INVESTIGATION)
     key = cache_key(tenant_id, datasource_id, _model_name(llm), text)
     if use_cache and (hit := _cache_get(key)) is not None:
         return {**hit, "case_id": cid, "cache_hit": True}
@@ -310,10 +312,12 @@ async def extract_cases(cases: list[dict], *, tenant_id: str = "",
                 "reason": "no_cases"}
     if llm is None:
         try:
+            from ..cost.store import RECORD_TYPE_INVESTIGATION
             from ..llm.langchain_agent import _build_llm
 
             llm = _build_llm(temperature=0.0, cost_label="investigation",
-                             cost_username=username)
+                             cost_username=username,
+                             record_type=RECORD_TYPE_INVESTIGATION)
         except Exception as exc:  # noqa: BLE001 —— 建模型失败 = 整批没抽
             logger.warning("动作指纹：建模型失败：%s", exc)
             return {"status": "failed", "results": [], "extracted": 0,
