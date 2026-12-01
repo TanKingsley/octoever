@@ -264,6 +264,9 @@ def extract_features(row: dict, *, text: str | None = None) -> dict:
         "amount_bucket": amount_bucket(amount_value),
         "method_tokens": method_tokens(body),
         "text": body,
+        # 文本来源三态：report / victim / case_summary / case_column。
+        # 成员概要只用真实原文；`case_summary` 是同类型模板，概要留空。
+        "text_source": str(row.get("text_source") or ""),
         "text_vector": vector,
         "longitude": longitude,
         "latitude": latitude,

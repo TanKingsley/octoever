@@ -3961,7 +3961,7 @@ escape: { enabled: true,
 
 ---
 
-## 3.14 2026-12-01 串并警情明细「概要」过于雷同 —— **待开工**
+## 3.14 2026-12-01 串并警情明细「概要」过于雷同 —— **代码已落（待重灌演示库/回归）**
 
 > 用户实测：全库串并的「簇内警情明细」里，概要大量重复。
 > 已确认**不是模型总结**：
@@ -3972,12 +3972,14 @@ escape: { enabled: true,
 
 ### 两项要同时做
 
-- [ ] **演示数据扩充**：`seed_demo_case_db._NARRATIVE_TEMPLATES` 每类型由 2 套扩到 5~10 套；
-      平台/APP/金额/卡号等区分信息尽量写进前 42 字；确认重复执行不会覆盖人工改过的数据。
-- [ ] **概要算法改抽取式**：不再固定截前 42 字；从原文挑包含手法/金额/渠道的一句，
-      或保留前 80~100 字；抽不出 ⇒ 显示「—」，⛔ 用类型级 `case_summary` 冒充成员概要。
-- [ ] **兜底口径**：`case_report` / 受害人描述 / `case_summary` 的 COALESCE 仍保留，
-      但成员明细的 `summary` 只认真实原文；只有类型模板时明确标「仅类型摘要」或不显示。
+- [x] **演示数据扩充**：每类型从 2 套扩到 **5 套**（原有 2 套 + 3 套额外开场句，
+      中段/结尾复用同类型模板）；开场事实（案发地/金额）前置到前 80 字。
+      ⚠️ 存量库需重灌/增量回填后生效；重复执行不覆盖人工改数仍待演练。
+- [x] **概要算法改抽取式**：不再固定截前 42 字；多句时优先挑包含金额/渠道/手法/动作的句子，
+      上限 80 字；抽不出 ⇒ 空串（前端「—」）。
+- [x] **兜底口径**：`case_report` / 受害人描述 / `case_summary` 的 COALESCE 仍保留，
+      但成员明细的 `summary` 只认真实原文；`text_source=case_summary` 时显示「—」。
+      （已加 `text_source` 三态取数与 `_member_brief` 过滤；待演示库重新生成后验证）
 - [ ] **回归判据**：
       - 同类型不同案件，概要不能大面积为同一句；
       - 无原文时显示「—」，⛔ 显示同一条类型模板；
@@ -4012,9 +4014,17 @@ escape: { enabled: true,
 
 ### 分批
 
+- [x] **P0-a 解析器/归一化**：`utils/case_type_taxonomy.py` 已落——四级路径、稳定
+      node_id、跨刑事/行政同叶 `behavior_key`、`linkable`、版本指纹；测试
+      `tests/test_case_type_taxonomy.py`。
+- [x] **P0-b 后端字段/接口**：`CaseTypeGovernance` 加
+      `taxonomy_id/taxonomy_path/taxonomy_level/behavior_key/taxonomy_version`；
+      启动补列 `ensure_case_type_governance_taxonomy_columns` + 迁移
+      `e9b1c3d5f7a9`；approve/import/coverage/version 接 taxonomy；
+      `GET /api/v1/investigation/type-taxonomy` 返回树。
+- [ ] **P0-c 治理页**：治理页树形选择、按层级显示覆盖率、批量按父节点批准。
 - [ ] **P0 主数据 + 映射**：清洗 taxonomy（稳定 node_id / behavior_key / linkable）；
-      仓库 JSON 为源、启动同步元库；`CaseTypeGovernance` 加 taxonomy 字段 + 迁移；
-      治理页树形选择、覆盖率按层级；**先不改硬门**。
+      仓库 JSON 为源、启动同步元库；治理页树形选择、覆盖率按层级；**先不改硬门**。
 - [ ] **P1 分层硬门**：`type_gate_key` 接入 `eligible()` 与 `similarity_candidates` 预分组；
       支持五种 same 模式；未映射回退、linkable 过滤、覆盖率门槛；默认 `same_raw`。
 - [ ] **P2 跨域同叶 + 转换 + 场景包**：刑事/行政 behavior_key 归并；

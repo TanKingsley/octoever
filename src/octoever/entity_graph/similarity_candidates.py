@@ -71,8 +71,9 @@ def _node(case_id: Any) -> str:
     return f"case:{case_id}"
 
 
-#: 明细表「概要」列的字符上限。只**截原文**，⛔ 用词表拼。
-SUMMARY_MAX = 42
+#: 明细表「概要」列的字符上限。只从**原文**里抽句，⛔ 用词表拼。
+#: 42 字太短 ⇒ 模板化报案的开头几乎一样；80 字能保留「手法/金额/渠道」差异。
+SUMMARY_MAX = 80
 #: 报案套话前缀：`报案人袁伟称：` / `被害人王某报警称，`。
 #: 后面紧跟的时间在剥完前缀后再剥一次（时间列已经单独有）。
 _REPORTER_HEAD = re.compile(
@@ -96,11 +97,37 @@ def _summary_tail(text: str) -> str:
     return out
 
 
+#: 概要优先抽「有信息量」的句子：金额 / 渠道 / 手法 / 动作。只做**选句**，
+#: 不生成、不改写；选不中时仍回退原文首句。
+_SUMMARY_HINTS = (
+    "转账", "金额", "元", "下载", "APP", "app", "平台", "链接", "客服",
+    "刷单", "垫付", "返利", "贷款", "保证金", "解冻", "投资", "充值",
+    "冒充", "安全账户", "银行卡", "账户", "屏幕共享", "扫码", "被骗",
+)
+
+
+def _summary_sentence_score(sentence: str) -> int:
+    return sum(2 if hint in sentence else 0 for hint in _SUMMARY_HINTS)
+
+
+def _pick_summary_sentence(body: str) -> str:
+    """从原文里挑一句信息量最高的；⛔ 模型总结，⛔ 词表拼句。"""
+    parts = [p.strip() for p in re.split(r"(?<=[。；！？!?])\s*", body)
+             if p.strip()]
+    if len(parts) <= 1:
+        return body
+    scored = [(_summary_sentence_score(p), -i, p) for i, p in enumerate(parts)]
+    if max(score for score, _neg, _p in scored) <= 0:
+        return parts[0]
+    return max(scored)[2]
+
+
 def _case_summary(text: Any, limit: int = SUMMARY_MAX) -> str:
-    """成员案件的一句话概要：**原文截句**（用户：「这一列改为概要更好，
+    """成员案件的一句话概要：**原文抽句**（用户：「这一列改为概要更好，
     而不都是手法关联到的」）。
 
-    - 剥掉开头的时间套话（时间列已有；没有标点就不剥，⛔ 吃正文）；
+    - 剥掉开头的时间/报案人套话（时间列已有；没有标点就不剥，⛔ 吃正文）；
+    - 多句时优先挑包含金额/渠道/手法/动作的句子；选不中才用首句；
     - 超长往回退到最近一个标点，⛔ 硬切在第 N 个字上（会切出半截词）；
     - 缺原文 ⇒ 空串，前端画「—」，⛔ 编一句。
     """
@@ -110,6 +137,9 @@ def _case_summary(text: Any, limit: int = SUMMARY_MAX) -> str:
     body = _TIME_HEAD.sub("", body, count=1)
     if len(body) <= limit:
         return body
+    body = _pick_summary_sentence(body)
+    if len(body) <= limit:
+        return _summary_tail(body)
     for i in range(limit, limit // 2, -1):
         if body[i - 1] in _SUMMARY_BREAK:
             return _summary_tail(body[:i])
@@ -131,11 +161,15 @@ def _member_brief(case: dict) -> dict:
     place = "".join(str(case.get(k) or "")
                     for k in ("city", "district", "street"))
     tokens = [str(t) for t in (case.get("method_tokens") or []) if str(t).strip()]
+    # 🔴 来源是 `case_summary` = 同类型一句模板 ⇒ 不作为这一起案件的概要；
+    #    前端画「—」，⛔ 让一整簇成员显示同一句类型话术。
+    source = str(case.get("text_source") or "")
+    summary = "" if source == "case_summary" else _case_summary(case.get("text"))
     return {
         "time": time_text,
         "place": place,
         "method": "、".join(tokens[:4]),
-        "summary": _case_summary(case.get("text")),
+        "summary": summary,
     }
 
 

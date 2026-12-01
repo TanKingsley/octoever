@@ -832,6 +832,8 @@ class TypeGovernanceApproveRequest(BaseModel):
     raw_code: str = Field(..., max_length=64)
     canonical_label: str = Field("", max_length=64)
     group_hint: str = Field("", max_length=64)
+    taxonomy_id: str = Field("", max_length=32)
+    behavior_key: str = Field("", max_length=128)
     status: str = Field("approved", max_length=16)
     note: str = Field("", max_length=255)
 
@@ -881,6 +883,15 @@ def _schedule_type_rebuild(background_tasks: BackgroundTasks, tenant_id: str,
 
     background_tasks.add_task(auto_rebuild_after_approval,
                               tenant_id, ds_id, username)
+
+
+@router.get("/type-taxonomy", dependencies=_GATE)
+def get_type_taxonomy():
+    """警情类型主数据（只读）。文件缺失 ⇒ 空树，不 500。"""
+    from ..utils.case_type_taxonomy import get_taxonomy
+
+    tax = get_taxonomy()
+    return {"version": tax.version, "tree": tax.tree()}
 
 
 @router.get("/type-governance", dependencies=_GATE)
@@ -971,8 +982,10 @@ def approve_type_governance(request: Request,
     try:
         row = approve(tenant_id, ds_id, req.raw_code,
                       canonical_label=req.canonical_label,
-                      group_hint=req.group_hint, status=req.status,
-                      note=req.note, username=username)
+                      group_hint=req.group_hint,
+                      taxonomy_id=req.taxonomy_id,
+                      behavior_key=req.behavior_key,
+                      status=req.status, note=req.note, username=username)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     audit(username, "审批案件类型治理",
@@ -1020,7 +1033,9 @@ def export_type_governance(request: Request, datasource_id: str = ""):
     _require_admin(request)
     tenant_id, ds_id = _gov_ds(request, datasource_id)
     cols = ["raw_code", "raw_name", "canonical_label", "group_hint",
-            "status", "source", "confidence", "case_count", "reason"]
+            "taxonomy_id", "taxonomy_path", "taxonomy_level",
+            "behavior_key", "status", "source", "confidence", "case_count",
+            "reason"]
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     writer.writeheader()

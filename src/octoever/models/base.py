@@ -186,11 +186,15 @@ def init_meta_db() -> None:
     # 🆕 B0 类型治理 `case_type_governance`。
     # 🔴 缺表 ⇒ 治理页 /scan、/propose 当场 500（1146）；启动全绿。
     try:
-        from .utilities import ensure_case_type_governance_table
+        from .utilities import (
+            ensure_case_type_governance_table,
+            ensure_case_type_governance_taxonomy_columns,
+        )
         ensure_case_type_governance_table(engine)
+        ensure_case_type_governance_taxonomy_columns(engine)
     except Exception as e:
         logger.warning(
-            f"⚠️ case_type_governance 建表失败（B0 类型治理不可用）: {e}")
+            f"⚠️ case_type_governance 建表/补列失败（B0 类型治理不可用）: {e}")
     # 🆕 S8a 案例知识条目 `entity_graph_case_knowledge`。
     # 🔴 缺表时确认并案照常成功（草稿是旁路 fail-soft）⇒ 只有日志里的 1146，
     #    表征是「案例知识」永远空，没有任何用户可见报错。

@@ -67,6 +67,13 @@ def _table_cols(engine, table: str) -> set[str]:
 
 
 def _row_dict(row) -> dict:
+    tax_node = None
+    try:
+        from .case_type_taxonomy import node as tax_node_for
+
+        tax_node = tax_node_for(getattr(row, "taxonomy_id", "") or "")
+    except Exception:  # noqa: BLE001 —— 主数据读不到不阻断治理列表
+        tax_node = None
     return {
         "id": row.id,
         "tenant_id": row.tenant_id,
@@ -75,6 +82,15 @@ def _row_dict(row) -> dict:
         "raw_name": row.raw_name,
         "canonical_label": row.canonical_label,
         "group_hint": row.group_hint,
+        "taxonomy_id": getattr(row, "taxonomy_id", "") or "",
+        "taxonomy_path": (tax_node or {}).get("path_label")
+                           or getattr(row, "taxonomy_path", "") or "",
+        "taxonomy_level": int((tax_node or {}).get("level")
+                              or getattr(row, "taxonomy_level", 0) or 0),
+        "behavior_key": (getattr(row, "behavior_key", "") or "")
+                        or (tax_node or {}).get("behavior_key", ""),
+        "linkable": bool((tax_node or {}).get("linkable", False)),
+        "taxonomy_version": (getattr(row, "taxonomy_version", "") or ""),
         "status": row.status,
         "source": row.source,
         "confidence": row.confidence,
@@ -390,8 +406,28 @@ async def propose(tenant_id: str, datasource_id: str, username: str = "",
         session.close()
 
 
+def _tax_node_for(taxonomy_id: str) -> tuple[dict | None, str]:
+    """映射到主数据节点；空 id ⇒ (None, "")；非法 id ⇒ ValueError。"""
+    if not str(taxonomy_id or "").strip():
+        return None, ""
+    from .case_type_taxonomy import get_taxonomy, node as tax_node_for
+
+    tax = get_taxonomy()
+    node = tax_node_for(taxonomy_id)
+    if node is None:
+        raise ValueError(f"taxonomy_id 不存在：{taxonomy_id}")
+    return node, tax.version
+
+
+def _parent_label(node: dict) -> str:
+    path = str(node.get("path_label") or "")
+    parts = path.split("/")
+    return parts[-2] if len(parts) >= 2 else ""
+
+
 def approve(tenant_id: str, datasource_id: str, raw_code: str, *,
             canonical_label: str, group_hint: str = "",
+            taxonomy_id: str = "", behavior_key: str = "",
             status: str = APPROVED, note: str = "",
             username: str = "") -> dict:
     """人工批准/改名/忽略/标未知；approved 必须有规范名。"""
@@ -401,7 +437,12 @@ def approve(tenant_id: str, datasource_id: str, raw_code: str, *,
     state = str(status or APPROVED).strip()
     if state not in STATUSES:
         raise ValueError(f"status 非法：{state}")
+    tax_node, tax_version = _tax_node_for(taxonomy_id)
     label = _clean_label(canonical_label)
+    if tax_node is not None:
+        label = label or tax_node["name"]
+        group_hint = group_hint or _parent_label(tax_node)
+        behavior_key = behavior_key or tax_node.get("behavior_key", "")
     if state == APPROVED and not label:
         raise ValueError("approved 必须给 canonical_label")
     session = _session()
@@ -415,6 +456,12 @@ def approve(tenant_id: str, datasource_id: str, raw_code: str, *,
             raise ValueError(f"没有这个 raw_code：{code}（先 scan）")
         row.canonical_label = label
         row.group_hint = _clean_label(group_hint)
+        if tax_node is not None:
+            row.taxonomy_id = str(taxonomy_id)[:32]
+            row.taxonomy_path = str(tax_node.get("path_label") or "")[:255]
+            row.taxonomy_level = int(tax_node.get("level") or 0)
+            row.behavior_key = str(behavior_key)[:128]
+            row.taxonomy_version = str(tax_version)[:32]
         row.status = state
         row.source = "human"
         row.reason = str(note or "")[:255]
@@ -498,7 +545,20 @@ def import_rows(tenant_id: str, datasource_id: str, rows: list[dict],
                 errors.append(f"第 {idx} 行（{raw}）：status 非法 {status}")
                 skipped += 1
                 continue
+            try:
+                tax_node, tax_version = _tax_node_for(
+                    str(item.get("taxonomy_id") or ""))
+            except ValueError as e:
+                errors.append(f"第 {idx} 行（{raw}）：{e}")
+                skipped += 1
+                continue
             label = _clean_label(item.get("canonical_label"))
+            group_hint = _clean_label(item.get("group_hint"))
+            behavior_key = str(item.get("behavior_key") or "").strip()
+            if tax_node is not None:
+                label = label or tax_node["name"]
+                group_hint = group_hint or _parent_label(tax_node)
+                behavior_key = behavior_key or tax_node.get("behavior_key", "")
             if status == APPROVED and not label:
                 errors.append(f"第 {idx} 行（{raw}）：approved 缺 canonical_label")
                 skipped += 1
@@ -512,7 +572,13 @@ def import_rows(tenant_id: str, datasource_id: str, rows: list[dict],
                 skipped += 1
                 continue
             row.canonical_label = label
-            row.group_hint = _clean_label(item.get("group_hint"))
+            row.group_hint = group_hint
+            if tax_node is not None:
+                row.taxonomy_id = str(item.get("taxonomy_id") or "")[:32]
+                row.taxonomy_path = str(tax_node.get("path_label") or "")[:255]
+                row.taxonomy_level = int(tax_node.get("level") or 0)
+                row.behavior_key = behavior_key[:128]
+                row.taxonomy_version = str(tax_version)[:32]
             row.status = status
             if status == "approved":
                 row.source = "human"
@@ -580,7 +646,10 @@ def approved_rows(tenant_id: str, datasource_id: str) -> list[dict]:
 
 def governance_version(tenant_id: str, datasource_id: str) -> str:
     rows = _all_rows(tenant_id, datasource_id, APPROVED)
-    body = sorted((r.raw_code, r.canonical_label, r.group_hint) for r in rows)
+    body = sorted((r.raw_code, r.canonical_label, r.group_hint,
+                   getattr(r, "taxonomy_id", "") or "",
+                   getattr(r, "behavior_key", "") or "")
+                  for r in rows)
     return hashlib.sha256(json.dumps(body, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -589,11 +658,31 @@ def coverage(tenant_id: str, datasource_id: str) -> dict:
     total_cases = sum(int(r.case_count or 0) for r in rows)
     approved = [r for r in rows if r.status == APPROVED]
     approved_cases = sum(int(r.case_count or 0) for r in approved)
+    # 分层覆盖：按 approved 映射节点的实际层级累计“落在该层及以下”的案件数。
+    levels = {1: 0, 2: 0, 3: 0, 4: 0}
+    mapped_cases = 0
+    for row in approved:
+        if not (getattr(row, "taxonomy_id", "") or ""):
+            continue
+        mapped_cases += int(row.case_count or 0)
+        lv = int(getattr(row, "taxonomy_level", 0) or 0)
+        if lv in levels:
+            levels[lv] += int(row.case_count or 0)
+    try:
+        from .case_type_taxonomy import get_taxonomy
+
+        tax_version = get_taxonomy().version
+    except Exception:  # noqa: BLE001
+        tax_version = ""
     return {
         "total_codes": len(rows),
         "approved_codes": len(approved),
         "total_cases": total_cases,
         "approved_cases": approved_cases,
+        "mapped_cases": mapped_cases,
         "case_coverage": (approved_cases / total_cases) if total_cases else 0.0,
+        "taxonomy_coverage": (mapped_cases / total_cases) if total_cases else 0.0,
+        "levels": levels,
+        "taxonomy_version": tax_version,
         "governance_version": governance_version(tenant_id, datasource_id),
     }

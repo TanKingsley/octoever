@@ -343,6 +343,12 @@ class CaseTypeGovernance(Base):
     raw_name: Mapped[str] = mapped_column(String(128), default="")
     canonical_label: Mapped[str] = mapped_column(String(64), default="")
     group_hint: Mapped[str] = mapped_column(String(64), default="")
+    # 🆕 2026-12-01 taxonomy 映射：只有 approved 且 taxonomy_id 非空才参与分层硬门。
+    taxonomy_id: Mapped[str] = mapped_column(String(32), default="")
+    taxonomy_path: Mapped[str] = mapped_column(String(255), default="")
+    taxonomy_level: Mapped[int] = mapped_column(Integer, default=0)
+    behavior_key: Mapped[str] = mapped_column(String(128), default="")
+    taxonomy_version: Mapped[str] = mapped_column(String(32), default="")
     #: `pending` | `approved` | `ignored` | `merged` | `unknown`
     status: Mapped[str] = mapped_column(String(16), nullable=False,
                                         default="pending", index=True)
@@ -1015,6 +1021,39 @@ def ensure_case_type_governance_table(engine) -> bool:
     CaseTypeGovernance.__table__.create(engine)
     logger.info("🗂️ case_type_governance 表已创建（幂等兜底：类型治理）")
     return True
+
+
+_CT_GOV_TAXONOMY_COLS = [
+    ("taxonomy_id", "VARCHAR(32) NOT NULL DEFAULT ''"),
+    ("taxonomy_path", "VARCHAR(255) NOT NULL DEFAULT ''"),
+    ("taxonomy_level", "INTEGER NOT NULL DEFAULT 0"),
+    ("behavior_key", "VARCHAR(128) NOT NULL DEFAULT ''"),
+    ("taxonomy_version", "VARCHAR(32) NOT NULL DEFAULT ''"),
+]
+
+
+def ensure_case_type_governance_taxonomy_columns(engine) -> list[str]:
+    """给已有 `case_type_governance` 补 taxonomy 列（幂等，跨 SQLite/MySQL）。
+
+    本地元库由 alembic 托管 ⇒ 新迁移没跑时 `create_all` 不会改已有表；缺列时
+    `/type-governance` 读写会 1054。启动兜底与迁移 `e9b1c3d5f7a9` 同构。
+    """
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    inspector = sa_inspect(engine)
+    if "case_type_governance" not in inspector.get_table_names():
+        return []
+    existing = {c["name"] for c in inspector.get_columns("case_type_governance")}
+    added: list[str] = []
+    with engine.begin() as conn:
+        for name, ddl in _CT_GOV_TAXONOMY_COLS:
+            if name in existing:
+                continue
+            conn.execute(sa_text(f"ALTER TABLE case_type_governance ADD COLUMN {name} {ddl}"))
+            added.append(name)
+    if added:
+        logger.info("🗂️ case_type_governance taxonomy 列已补：%s", ", ".join(added))
+    return added
 
 
 def ensure_entity_graph_case_knowledge_table(engine) -> bool:

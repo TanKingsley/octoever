@@ -127,6 +127,15 @@ def _build_sql(spec: SimilaritySpec, table: str, columns: set[str],
     use_sql_text = bool(spec.case_text_sql) and not simple_text
     if use_sql_text:
         selected.append(f"{spec.case_text_sql} AS text")
+        if spec.case_text_source_sql:
+            selected.append(f"{spec.case_text_source_sql} AS text_source")
+    else:
+        # 副表不可见时的兜底文本来自 `case_columns["text"]`；如果它本身就是
+        # case_summary，明确标出来，成员概要据此留空（⛔ 类型模板冒充个案概要）。
+        phys = str(spec.case_columns.get("text") or "")
+        if phys and phys.lower() in columns:
+            source = "case_summary" if "summary" in phys.lower() else "case_column"
+            selected.append(f"'{source}' AS text_source")
     # 🆕 v3（B1b）：画像表达式（可含 `case_victim` 子查询）只在副表可见时拼进去；
     # 表不可见 ⇒ 整块给 `target` / `actor` 判 absent，⛔ 半截取数。
     if spec.case_profile_sql and not simple_profile:

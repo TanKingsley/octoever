@@ -259,6 +259,24 @@ def test_member_brief_is_empty_not_invented_when_fields_are_missing() -> None:
     assert brief == {"time": "", "place": "", "method": "", "summary": ""}
 
 
+def test_member_brief_does_not_use_type_template_as_case_summary() -> None:
+    """来源是 `case_summary`（同类型一句模板）⇒ 概要留空，前端画「—」。"""
+    from octoever.entity_graph.similarity_candidates import _member_brief
+
+    brief = _member_brief({
+        "case_id": 9,
+        "text": "冒充电商客服；受害人多次转账后对方失联。",
+        "text_source": "case_summary",
+    })
+    assert brief["summary"] == ""
+    real = _member_brief({
+        "case_id": 10,
+        "text": "对方要求其下载APP并转账3万元。",
+        "text_source": "report",
+    })
+    assert real["summary"] == "对方要求其下载APP并转账3万元。"
+
+
 def test_case_summary_strips_the_time_clause_but_only_with_punctuation() -> None:
     """「概要」= 原文截句：剥掉开头的时间套话（时间列已有）。
 
@@ -275,8 +293,20 @@ def test_case_summary_strips_the_time_clause_but_only_with_punctuation() -> None
         "3月5日22时许被害人在刷单群接到任务")
     assert _case_summary("") == ""
     assert _case_summary(None) == ""
-    # 超长 ⇒ 退到最近标点，⛔ 硬切在第 42 个字上
+    # 超长 ⇒ 先挑有信息量的句子，再退到最近标点；上限 80 字
     long = "嫌疑人以理赔为由要求被害人下载会议软件并共享屏幕。" * 3
     out = _case_summary(long)
-    assert 0 < len(out) <= 42
+    assert 0 < len(out) <= 80
     assert out.endswith("。")
+
+
+def test_case_summary_prefers_the_informative_sentence_not_the_first() -> None:
+    """模板化报案的开头常是套话；概要要挑带金额/渠道/动作的那句，⛔ 固定首句。"""
+    from octoever.entity_graph.similarity_candidates import _case_summary
+
+    filler = ("其接到陌生电话，对方先寒暄并核对了一些无关信息，双方沟通了较长时间。"
+              * 2)
+    text = (filler + "对方要求其下载APP并转账3万元到指定账户，随后失联。"
+            + "其发现被骗后到派出所报案。")
+    out = _case_summary(text)
+    assert "下载APP" in out and "转账" in out, out

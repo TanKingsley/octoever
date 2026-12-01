@@ -280,7 +280,7 @@ _NARRATIVE_TEMPLATES: dict[int, tuple[tuple[str, str, str], ...]] = {
          "后其账户被冻结，方知所转移资金系电信网络诈骗赃款，涉及金额{amount}元，现主动到"
          "{police}说明情况。"),
         ("报案人{victim}称：{time}，其在一个{plat}里看到“高薪兼职、日结佣金”的广告，"
-         "对方称工作内容是用自己的账户帮忙收转资金。",
+         "对方称工作内容是用自己的账户帮忙跑分收转资金。",
          "对方承诺每转一万元支付数百元佣金，其按要求将名下{bank}银行卡及支付账户交由对方"
          "操作，并多次配合人脸验证。",
          "其账户因异常流水被冻结，涉及资金{amount}元，方知被用于转移诈骗资金，遂到"
@@ -315,6 +315,62 @@ _NARRATIVE_TEMPLATES: dict[int, tuple[tuple[str, str, str], ...]] = {
 }
 
 
+#: 每类型的**额外开场句**（与已有两套完整模板组合，形成 5 套以上变体）。
+#: 🔴 只补开场，中段/结尾沿用同类型已有模板 —— 避免 30 份完整模板各写一遍而漂移。
+_NARRATIVE_OPENINGS: dict[int, tuple[str, ...]] = {
+    1: (
+        "报案人{victim}称：{time}，其在{plat}看到“动动手指日入百元”的广告，添加{contact}后被拉进任务群。",
+        "报案人{victim}称：{time}，其收到{contact}发来的兼职邀请，对方称在{plat}为商家刷销量可返佣金。",
+        "报案人{victim}称：{time}，其通过{plat}下载“{app}”做兼职，平台客服称完成任务即可提现。",
+    ),
+    2: (
+        "报案人{victim}称：{time}，其接到自称{plat}客服的{call}，称其购买的{goods}在运输中损坏，可申请理赔。",
+        "报案人{victim}称：{time}，其在{plat}购买{goods}后收到短信，称订单异常需联系客服处理退款。",
+        "报案人{victim}称：{time}，其接到陌生电话，对方自称{plat}工作人员，准确报出其订单号并称可办理退款。",
+    ),
+    3: (
+        "报案人{victim}称：{time}，其在{plat}看到“内部荐股、稳赚不赔”的广告，添加{contact}后被拉进投资群。",
+        "报案人{victim}称：{time}，其通过{contact}认识一名自称券商经理的人，对方推荐下载“{app}”开户投资。",
+        "报案人{victim}称：{time}，其在{plat}观看直播时被主播引导添加{contact}，称跟着老师操作可获高收益。",
+    ),
+    4: (
+        "报案人{victim}称：{time}，其接到自称{plat}的{call}，称其身份信息被冒用，名下账户涉嫌{issue}。",
+        "报案人{victim}称：{time}，其接到“+00”开头电话，对方自称办案民警，称其银行卡涉嫌{issue}，要求配合资金核查。",
+        "报案人{victim}称：{time}，其在{plat}收到“协查通知”，对方称其涉嫌{issue}，要求下载“{app}”做视频笔录。",
+    ),
+    5: (
+        "报案人{victim}称：{time}，其通过{plat}看到“无抵押、秒到账”的贷款广告，下载“{app}”申请贷款。",
+        "报案人{victim}称：{time}，其收到贷款短信并点击链接，下载“{app}”后填写了身份和银行卡信息。",
+        "报案人{victim}称：{time}，其经{contact}介绍下载“{app}”办理网贷，平台显示额度但无法提现。",
+    ),
+    6: (
+        "报案人{victim}称：{time}，其在{plat}认识一名自称单身的异性，双方聊了数周后确立恋爱关系。",
+        "报案人{victim}称：{time}，其通过{contact}添加一名网友，对方每天关心其生活，逐渐取得信任。",
+        "报案人{victim}称：{time}，其在{plat}结识自称在海外工作的对象，对方称有内部投资渠道可一起赚钱。",
+    ),
+    7: (
+        "报案人{victim}称：{time}，其在{plat}看到低价出售{goods}的帖子，添加{contact}后对方要求私下交易。",
+        "报案人{victim}称：{time}，其通过{contact}购买{goods}，对方发来付款码称先付款再发货。",
+        "报案人{victim}称：{time}，其在{plat}联系卖家购买{goods}，对方以“平台抽成高”为由诱导其站外转账。",
+    ),
+    8: (
+        "报案人{victim}称：{time}，其在{plat}看到“高薪兼职、日结佣金”的广告，添加{contact}后对方称提供银行卡走账可按跑分流水返佣。",
+        "报案人{victim}称：{time}，其经{contact}介绍，将名下{bank}银行卡提供给他人跑分收款转账，并按指示操作。",
+        "报案人{victim}称：{time}，其在{plat}看到跑分广告，对方承诺按流水返佣，其提供了支付账户和验证码。",
+    ),
+    9: (
+        "报案人{victim}称：{time}，其在{plat}添加一名陌生异性，对方主动提出裸聊视频聊天。",
+        "报案人{victim}称：{time}，其通过{contact}认识一名网友，对方发来链接让其下载“{app}”进行裸聊私密视频。",
+        "报案人{victim}称：{time}，其在{plat}与网友裸聊视频后，对方称已录屏并要求其转账删除。",
+    ),
+    10: (
+        "报案人{victim}称：{time}，其在{plat}看到低价出售{goods}的信息，添加{contact}后对方要求微信直接转账。",
+        "报案人{victim}称：{time}，其通过{contact}购买{goods}，对方称平台交易要手续费，诱导其私下付款。",
+        "报案人{victim}称：{time}，其在{plat}联系二手卖家购买{goods}，付款后对方以“解冻订单”为由继续索要钱款。",
+    ),
+}
+
+
 def _fmt_money(value) -> str:
     """金额口语化：≥1 万按「万」表示，否则按整元。"""
     try:
@@ -344,12 +400,20 @@ def case_narrative(case: dict, *, case_id: int, victim: str = "",
                    salt: str = "") -> str:
     """按案件类型生成 100~300 字警情叙述（纯函数，由 `case_id` 派生随机数）。"""
     ctype = int(case.get("case_type") or 1)
-    variants = _NARRATIVE_TEMPLATES.get(ctype) or _NARRATIVE_TEMPLATES[1]
+    base = list(_NARRATIVE_TEMPLATES.get(ctype) or _NARRATIVE_TEMPLATES[1])
+    # 现有两套完整模板 + 三套额外开场 ⇒ 每类型至少 5 套变体；
+    # 中段/结尾复用同类型模板，⛔ 另外手抄 30 份完整文案去漂移。
+    variants = list(base)
+    for i, opening in enumerate(_NARRATIVE_OPENINGS.get(ctype, ())):
+        _o, middle, ending = base[i % len(base)]
+        variants.append((opening, middle, ending))
     rng = random.Random(f"narrative:{salt}:{int(case_id)}")
     opening, middle, ending = rng.choice(variants)
     slots = {
         "victim": str(victim or "").strip(),
         "time": _incident_time(case.get("happen_time")),
+        "district": str(case.get("district") or "").strip(),
+        "street": str(case.get("street") or "").strip(),
         "plat": rng.choice(_NARRATIVE_PLATFORMS.get(ctype, _NARRATIVE_PLATFORMS[1])),
         "app": rng.choice(_NARRATIVE_APPS.get(ctype, _NARRATIVE_APPS[1])),
         "issue": rng.choice(_NARRATIVE_ISSUES.get(ctype, ("涉案",))),
@@ -362,7 +426,16 @@ def case_narrative(case: dict, *, case_id: int, victim: str = "",
         "amount": _fmt_money(case.get("total_loss_money")),
         "police": str(case.get("police_unit") or "派出所"),
     }
-    text = (opening + middle + ending).format(**slots).strip()
+    # 🔴 模板只有两套，但**开场事实**必须随案件变：把案发地/金额放进前 80 字，
+    #    否则明细「概要」会大段雷同（3.14）。只补已存在的事实，⛔ 编造。
+    place = (slots["district"] + slots["street"]).strip()
+    lead_bits = []
+    if place:
+        lead_bits.append(f"案发地{place}")
+    if slots["amount"]:
+        lead_bits.append(f"涉案金额{slots['amount']}元")
+    lead = "，".join(lead_bits) + "。" if lead_bits else ""
+    text = (lead + (opening + middle + ending).format(**slots)).strip()
     if len(text) < 100:
         text += "接报后，民警已对相关聊天记录、转账凭证等证据进行固定，案件正在进一步侦办中。"
     if len(text) > 300:
@@ -1350,7 +1423,8 @@ def _augment_profile_groups(conn) -> dict[str, int]:
         lat, lon = coords_for(cid, district, street)
         unit = f"{district}城东派出所"
         case_stub = {"case_type": ctype, "happen_time": happen,
-                     "total_loss_money": _d(amount), "police_unit": unit}
+                     "total_loss_money": _d(amount), "police_unit": unit,
+                     "district": district, "street": street}
         cases.append({
             "case_id": cid, "case_code": f"FA2026{cid:06d}",
             "case_name": tname + "案", "case_type": ctype,

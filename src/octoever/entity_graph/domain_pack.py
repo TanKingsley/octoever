@@ -211,6 +211,10 @@ class SimilaritySpec:
     #: 🔴 引用的表必须列在 `case_text_tables`：任一张不在 ACL 白名单里就改用回
     #: `case_columns["text"]` 的普通列 —— ⛔ 让整块取数因为副表不可见而失败。
     case_text_sql: str = ""
+    #: 文本来源三态（`report` / `victim` / `case_summary`），与 `case_text_sql` 同批取。
+    #: 🔴 成员明细的「概要」只认真实原文；来源是 `case_summary`（同类型一句模板）时
+    #: 摘要必须留空，⛔ 把类型模板冒充成这一起案件的概要。
+    case_text_source_sql: str = ""
     case_text_tables: tuple[str, ...] = ()
     #: 🆕 v3（B1b）画像取数表达式，每项形如 `expr AS logical`（logical 与
     #: `similarity_features.extract_features` 认的名字一致：`victim_age` /
@@ -462,6 +466,20 @@ DEFAULT_PACK = DomainPack(
               WHERE v.case_id = c.case_id AND v.delete_mark = 0
               ORDER BY v.victim_id LIMIT 1),
             c.case_summary)""",
+        # 🔴 与上面同一套 CASE 顺序：成员概要据此判断“这段文本是不是类型模板”。
+        case_text_source_sql="""CASE
+            WHEN EXISTS (SELECT 1 FROM case_report r
+                          WHERE r.case_id = c.case_id AND r.delete_mark = 0
+                            AND r.report_content IS NOT NULL AND r.report_content <> '')
+              THEN 'report'
+            WHEN EXISTS (SELECT 1 FROM case_victim v
+                          WHERE v.case_id = c.case_id AND v.delete_mark = 0
+                            AND v.victim_desc IS NOT NULL AND v.victim_desc <> '')
+              THEN 'victim'
+            WHEN c.case_summary IS NOT NULL AND c.case_summary <> ''
+              THEN 'case_summary'
+            ELSE ''
+          END""",
         case_text_tables=("case_report", "case_victim"),
         # 🆕 v3：受害人年龄/性别在副表 ⇒ 子查询取出；表不可见 ⇒ 整块画像缺席。
         case_profile_sql=(
