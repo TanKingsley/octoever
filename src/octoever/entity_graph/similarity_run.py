@@ -47,11 +47,11 @@ from typing import Any
 from ..config import settings
 from .domain_pack import SimilaritySpec
 from .gates import GateContext, run_step
-from .similarity_candidates import MAX_CLUSTERS, build_candidates
+from .similarity_candidates import build_candidates
 from .similarity_features import extract_features
 from .step import Step
 
-__all__ = ["analyze", "max_cases"]
+__all__ = ["analyze", "max_cases", "max_clusters"]
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,15 @@ _REQUIRED = ("case_id", "happen_time")
 def max_cases() -> int:
     """单次最多读多少起案件（平台成本旋钮，每次现读）。"""
     return max(1, int(getattr(settings, "entity_graph_similarity_max_cases", 800)))
+
+
+def max_clusters() -> int:
+    """单次最多返回多少个候选簇；**0 = 不限**（默认 100）。"""
+    raw = getattr(settings, "entity_graph_similarity_max_clusters", 100)
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return 100
 
 
 def _degraded(reason: str, message: str = "", **extra: Any) -> dict:
@@ -278,9 +287,10 @@ async def _build_by_scenario(cases: list[dict], spec: SimilaritySpec,
 
     clusters = [c for _key, _w, res in parts for c in res["clusters"]]
     truncated = sum(int(res.get("truncated") or 0) for _k, _w, res in parts)
-    if len(clusters) > MAX_CLUSTERS:
-        truncated += len(clusters) - MAX_CLUSTERS
-        clusters = clusters[:MAX_CLUSTERS]
+    cap = max_clusters()
+    if cap > 0 and len(clusters) > cap:
+        truncated += len(clusters) - cap
+        clusters = clusters[:cap]
     noise = [n for _k, _w, res in parts for n in res["noise"]]
     edge_count = sum(int(res.get("edge_count") or 0) for _k, _w, res in parts)
     return {
@@ -298,7 +308,7 @@ async def _build_by_scenario(cases: list[dict], spec: SimilaritySpec,
             "max_space_km": spec.max_space_km,
             "space_mode": spec.space_mode,
             "max_pairs_per_case": spec.max_pairs_per_case,
-            "max_clusters": MAX_CLUSTERS,
+            "max_clusters": cap,
             # 每个子类型实际用的权重；前端依据条仍按簇内 evidence 画。
             "scenario_weights": {key: dict(w) for key, w, _res in parts},
         },
@@ -489,6 +499,7 @@ async def analyze(ctx: Any, pack: Any) -> dict:
                 max_days=spec.max_days, max_space_km=spec.max_space_km,
                 space_mode=spec.space_mode,
                 max_pairs_per_case=spec.max_pairs_per_case,
+                max_clusters=max_clusters(),
                 dimensions=spec.dimensions,
             )
     except Exception as e:  # noqa: BLE001 —— 纯函数失败说明数据形状坏了，如实降级

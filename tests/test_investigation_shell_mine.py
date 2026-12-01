@@ -193,7 +193,7 @@ def test_right_column_is_summary_actions_and_cluster_cases():
 
     live = _src(LIVE)
     # 左栏更宽：340 → 510（「再宽一半」），右栏单列、上卡内部左右两栏
-    assert "grid-template-columns:510px minmax(0,1fr)" in live
+    assert "grid-template-columns:459px minmax(0,1fr)" in live
     assert "grid-template-columns:minmax(0,1.3fr) minmax(0,0.7fr)" in live, (
         "上卡左右两栏不是 65/35")
     # 上下各一半；整页不滚，只有卡内 `.card-bd` 滚
@@ -390,9 +390,10 @@ def test_ledger_card_is_title_score_and_suggestion_only():
     assert "cluPill(c, n)" in card, "没有建议药丸"
     for text in ("建议并案", "建议复核", "建议人工研判", "证据不足"):
         assert text in live, f"建议药丸缺「{text}」档"
-    # 重点标签：贡献最大的一维 / 时段规律 / 地点集中度（不同簇突出不同特征）
+    # 重点标签：只留时段规律 / 地点集中度；⛔ 不再展示「陈述吻合 1.00」
     assert "cluTags(c)" in card, "卡片没有重点标签"
-    assert "DIM_SHORT[top.key]" in live and "吻合 " in live
+    assert "DIM_SHORT[top.key]" not in live
+    assert "clu-tag dim" not in live
     assert "c.time_buckets" in live and "c.streets" in live
     assert '"跨 " + Number(c.time_bucket_count' in live, (
         "时段不集中时没改说「跨 N 个时段」")

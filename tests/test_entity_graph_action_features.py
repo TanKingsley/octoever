@@ -62,6 +62,44 @@ def test_budget_too_small_skips_without_calling() -> None:
     assert out["llm_calls"] == 0 and out["results"] == []
 
 
+def test_action_cache_persists_across_memory_clear(tmp_path, monkeypatch) -> None:
+    """全库挖掘重启后不应重抽同一批案件：磁盘缓存按文本哈希命中。"""
+    import types
+
+    class _LLM:
+        model_name = "fake"
+
+        def __init__(self):
+            self.calls = 0
+
+        async def ainvoke(self, messages):
+            self.calls += 1
+            return types.SimpleNamespace(content=_raw([
+                {"code": "pay_unfreeze", "evidence": "交3000元解冻费"},
+            ]))
+
+    monkeypatch.setattr(
+        A, "_settings",
+        lambda: types.SimpleNamespace(
+            project_root=tmp_path,
+            entity_graph_similarity_action_concurrency=2))
+    A.clear_cache()
+    first = _LLM()
+    out = asyncio.run(A.extract_cases(
+        [{"case_id": 1, "text": TEXT}], tenant_id="t_persist", llm=first))
+    assert out["llm_calls"] == 1 and first.calls == 1
+    assert (tmp_path / "data" / "t_persist" /
+            "entity_graph_action_cache.json").exists()
+
+    A.clear_cache()          # 只清进程内；磁盘文件应还在
+    second = _LLM()
+    out2 = asyncio.run(A.extract_cases(
+        [{"case_id": 1, "text": TEXT}], tenant_id="t_persist", llm=second))
+    assert out2["cache_hits"] == 1 and out2["llm_calls"] == 0
+    assert second.calls == 0
+    A.clear_cache()
+
+
 def test_action_concurrency_clamps_to_1_20(monkeypatch) -> None:
     import types
 

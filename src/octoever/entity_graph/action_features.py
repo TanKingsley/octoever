@@ -19,7 +19,10 @@
 - 有界并发 `entity_graph_similarity_action_concurrency`（默认 5；夹在 1~20）；
 - 超出预算 ⇒ **整批不抽**（⛔ 抽一半再合并）；
 - 失败一律该案 absent（⛔ 当 0 分），不阻断串并；
-- 文本先过 `mask_case_text`（PII 掩码），evidence 必须在掩码文本里逐字存在。
+- 文本先过 `mask_case_text`（PII 掩码），evidence 必须在掩码文本里逐字存在；
+- 结果**进程内 LRU + 磁盘缓存**（`data/{tenant}/entity_graph_action_cache.json`）：
+  键含租户 / 数据源 / 模型 / 提示词版本 / 文本哈希；磁盘只存动作码与标签，
+  ⛔ 不存 evidence / 原文。案件正文、模型或口径版本一变就自然换键，不需要 TTL 猜失效。
 """
 from __future__ import annotations
 
@@ -27,9 +30,12 @@ import asyncio
 import hashlib
 import json
 import logging
+import threading
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any
 
+from ..utils.atomic_write import atomic_write_json
 from ..utils.json_extract import extract_json_object
 from .implicit_features import mask_case_text
 
@@ -53,6 +59,8 @@ logger = logging.getLogger(__name__)
 PROMPT_VERSION = "action-v1"
 SCHEMA_VERSION = "action-schema-v1"
 CACHE_MAX = 1024
+#: 磁盘缓存的每空间上限。全库挖掘 632 起时约 632 条；留余量给案件文本变更。
+CACHE_DISK_MAX = 5000
 TIMEOUT = 40.0
 
 #: 封闭动作码。v5 先覆盖演示/电诈常见动作；真实客户剧本扩表时升 SCHEMA_VERSION。
@@ -139,8 +147,12 @@ def action_concurrency() -> int:
     🔴 20 是压测上限，不是建议默认：动作抽取是**每案一次模型调用**，20 路会直接
     撞供应商限流；平台配置可调，但默认保持 5。
     """
-    value = int(getattr(
-        _settings(), "entity_graph_similarity_action_concurrency", 5) or 5)
+    raw = getattr(
+        _settings(), "entity_graph_similarity_action_concurrency", 5)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 5
     return max(1, min(20, value))
 
 
@@ -212,17 +224,78 @@ def cache_key(tenant_id: str, datasource_id: str, model: str,
 
 
 _CACHE: OrderedDict[str, dict] = OrderedDict()
+#: 磁盘缓存：按空间加载一次，进程内表 + 原子写回。键已含文本哈希/模型/口径版本，
+#: 所以案件正文一改就自然换键，⛔ 不需要 TTL 去猜「旧结果还准不准」。
+_DISK_LOCK = threading.Lock()
+_DISK: dict[str, dict[str, dict]] = {}
+_DIRTY: set[str] = set()
+
+
+def _tenant_of_key(key: str) -> str:
+    """`cache_key` 的第一段就是 tenant_id（其余段都不含 `|` 以外的分隔）。"""
+    return str(key).split("|", 1)[0]
+
+
+def _safe_tenant(tenant_id: str) -> str:
+    safe = "".join(
+        ch if (ch.isalnum() or ch in "._-") else "_"
+        for ch in str(tenant_id or "default"))[:64]
+    return safe or "default"
+
+
+def _cache_path(tenant_id: str) -> Path:
+    return (Path(_settings().project_root) / "data" / _safe_tenant(tenant_id)
+            / "entity_graph_action_cache.json")
+
+
+def _load_disk_locked(tenant_id: str) -> dict[str, dict]:
+    if tenant_id in _DISK:
+        return _DISK[tenant_id]
+    entries: dict[str, dict] = {}
+    try:
+        raw = json.loads(_cache_path(tenant_id).read_text(encoding="utf-8"))
+        block = raw.get("entries") if isinstance(raw, dict) else None
+        if isinstance(block, dict):
+            entries = {str(k): v for k, v in block.items() if isinstance(v, dict)}
+    except FileNotFoundError:
+        pass
+    except Exception as e:  # noqa: BLE001 —— 缓存读坏不许阻断抽取
+        logger.warning("动作指纹：磁盘缓存读取失败（%s）：%s", tenant_id, e)
+    _DISK[tenant_id] = entries
+    return entries
+
+
+def _persistable(value: dict) -> dict:
+    """落盘只留**计分需要的动作码/标签**，⛔ 不存原文 evidence / 话术短语。"""
+    actions = [
+        {"code": str(a.get("code") or ""), "label": str(a.get("label") or "")}
+        for a in (value.get("actions") or []) if isinstance(a, dict)
+    ]
+    return {"status": "ok", "actions": actions, "phrases": [], "dropped": 0}
 
 
 def clear_cache() -> None:
+    """清进程内缓存；磁盘文件保留（下次读取会重新加载）。"""
     _CACHE.clear()
+    with _DISK_LOCK:
+        _DISK.clear()
+        _DIRTY.clear()
 
 
 def _cache_get(key: str) -> dict | None:
     hit = _CACHE.get(key)
+    if hit is not None:
+        _CACHE.move_to_end(key)
+        return hit
+    tenant = _tenant_of_key(key)
+    with _DISK_LOCK:
+        hit = _load_disk_locked(tenant).get(key)
     if hit is None:
         return None
+    _CACHE[key] = hit
     _CACHE.move_to_end(key)
+    while len(_CACHE) > CACHE_MAX:
+        _CACHE.popitem(last=False)
     return hit
 
 
@@ -231,6 +304,30 @@ def _cache_put(key: str, value: dict) -> None:
     _CACHE.move_to_end(key)
     while len(_CACHE) > CACHE_MAX:
         _CACHE.popitem(last=False)
+    tenant = _tenant_of_key(key)
+    with _DISK_LOCK:
+        entries = _load_disk_locked(tenant)
+        entries[key] = _persistable(value)
+        while len(entries) > CACHE_DISK_MAX:
+            entries.pop(next(iter(entries)), None)
+        _DIRTY.add(tenant)
+
+
+def _flush_disk(tenant_id: str) -> None:
+    """把某空间的动作缓存写回磁盘。失败只记 warning（缓存是优化）。"""
+    tenant = str(tenant_id or "")
+    # 锁到写完：否则「拷贝 → 别案 put → 旧快照写回/清 dirty」会把新条目吞掉。
+    with _DISK_LOCK:
+        if tenant not in _DIRTY:
+            return
+        entries = dict(_DISK.get(tenant) or {})
+        try:
+            atomic_write_json(_cache_path(tenant),
+                              {"version": 1, "entries": entries}, indent=0)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("动作指纹：磁盘缓存写入失败（%s）：%s", tenant, e)
+            return
+        _DIRTY.discard(tenant)
 
 
 def _model_name(llm: Any) -> str:
@@ -340,6 +437,11 @@ async def extract_cases(cases: list[dict], *, tenant_id: str = "",
                         "phrases": [], "dropped": 0, "cache_hit": False}
 
     results = await asyncio.gather(*(_one(case) for case in cases))
+    # 批量结束统一落盘（不是每案写一次）：全库 632 起也只写一个文件一次。
+    try:
+        await asyncio.to_thread(_flush_disk, tenant_id)
+    except Exception as e:  # noqa: BLE001 —— 缓存失败不许让整块相似度失败
+        logger.warning("动作指纹：批量缓存落盘失败（%s）：%s", tenant_id, e)
     llm_calls = 0
     cache_hits = 0
     for out in results:

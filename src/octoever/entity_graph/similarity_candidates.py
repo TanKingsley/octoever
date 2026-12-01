@@ -43,7 +43,9 @@ from .similarity_features import time_bucket as _time_bucket
 
 __all__ = ["MAX_CLUSTERS", "build_candidates", "candidate_edges", "cluster_from_edges"]
 
-MAX_CLUSTERS = 20
+#: 纯函数默认上限（生产由 `similarity_run.max_clusters()` 读平台配置）。
+#: ⚠️ `0` = 不限；⛔ 不是「返回 0 个」。
+MAX_CLUSTERS = 100
 #: 缺省参数从领域包规格取，⛔ 别在这里另写一套数字（两处默认值不同 ⇒ 静默漂移）。
 _SPEC = SimilaritySpec()
 #: 无共同手法词时，按「顶层实际量到的维」说一句**不撒谎**的标题。
@@ -288,7 +290,7 @@ def build_candidates(
     max_space_km: float | None = _SPEC.max_space_km,
     space_mode: str = "radius",
     max_pairs_per_case: int | None = _SPEC.max_pairs_per_case,
-    max_clusters: int = MAX_CLUSTERS,
+    max_clusters: int | None = MAX_CLUSTERS,
     dimensions: tuple[str, ...] | None = None,
     edges_override: Iterable[dict] | None = None,
 ) -> dict:
@@ -542,7 +544,7 @@ def build_candidates(
     clustered = {cid for members in result.clusters for cid in members}
     clusters.sort(key=lambda c: (-c["size"], c["id"]))
     total_clusters = len(clusters)
-    if max_clusters is not None and max_clusters >= 0:
+    if max_clusters is not None and max_clusters > 0:
         clusters = clusters[:max_clusters]
     truncated = max(0, total_clusters - len(clusters))
 
@@ -578,7 +580,7 @@ def cluster_from_edges(cases: Iterable[dict], edges: Iterable[dict], *,
                        weights: dict[str, float] | None = None,
                        dimensions: tuple[str, ...] | None = None,
                        min_pts: int = _SPEC.min_pts,
-                       max_clusters: int = MAX_CLUSTERS) -> dict:
+                       max_clusters: int | None = MAX_CLUSTERS) -> dict:
     """拿一批**已判定**的边重新聚簇（S4 → DBSCAN 的接缝）。
 
     ⚠️ 聚簇入口与 `build_candidates` 共用同一段代码，⛔ 在调用方另算连通分量 ——

@@ -268,6 +268,8 @@ def trim_similarity_payload(sim: dict) -> dict:
         "clusters": clusters,
         "params": params if isinstance(params, dict) else {},
         "case_count": int(_num(sim.get("case_count"))),
+        # 超过本次返回上限被截掉的簇数；⛔ 不丢，否则界面会把「前 100 组」说成全量。
+        "truncated": int(_num(sim.get("truncated"))),
         "text_mode": str(sim.get("text_mode") or ""),
         "degraded": degraded if isinstance(degraded, dict) else None,
         # 🆕 v5：动作指纹三态（off/skipped_budget/failed/ok）—— 串并屏要如实显示

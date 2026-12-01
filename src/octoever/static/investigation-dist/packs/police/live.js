@@ -445,10 +445,6 @@
 
   const DECISION_TEXT = { confirmed: "已确认并案", excluded: "已排除" };
   const DECISION_TAG = { confirmed: "green", excluded: "red" };
-  // 各维的短名（卡片标签用）：服务端 label 是「案发时间/辖区地点/作案手段/报案陈述」，
-  // 卡片里只放两字，长句留给右栏的相似度构成。
-  const DIM_SHORT = { time: "时间", space: "地点", method: "手法", text: "陈述",
-    amount: "金额", target: "对象", actor: "团伙", action: "动作" };
 
   /** 两个端点各读各的：一个失败不该把另一个也拖成空。 */
   async function fetchSafe(url) {
@@ -554,14 +550,16 @@
       // 标题字体选**楷体**：中文标题用黑体像按钮、用等宽会把 15 个字摊成一排方格
       // （且各系统纯等宽中文字形不统一）；楷体像卷宗标题，贴合「警情原文截句」的来源。
       // ⚠️ 只改 `.clu-grid` 前缀下的卡 —— `.cluster-item` 还被金融/口岸包共用。
-      ".clu-grid .cluster-item{padding:15px 16px 14px;border-radius:12px;" +
-        "margin-bottom:10px;border-left:3px solid transparent}",
+      // 卡片高度按现有垂直节奏压到约 7/8（用户 2026-12-01：「高度调到现有的 7/8」）：
+      // 只收上下 padding / 块间距，⛔ 不动字号与横向宽度。
+      ".clu-grid .cluster-item{padding:11px 16px 10px;border-radius:12px;" +
+        "margin-bottom:7px;border-left:3px solid transparent}",
       ".clu-grid .cluster-item.cand{border-left-color:var(--accent)}",
-      ".clu-grid .cluster-item .top{align-items:flex-start;gap:14px;margin-bottom:7px}",
+      ".clu-grid .cluster-item .top{align-items:flex-start;gap:14px;margin-bottom:4px}",
       ".clu-grid .cluster-item .top .name{flex:1;min-width:0;" +
         'font-family:"Kaiti SC",KaiTi,STKaiti,"Kaiti TC",serif;' +
         "font-size:18px;font-weight:700;line-height:1.4;letter-spacing:.01em}",
-      ".clu-grid .cluster-item .dims{margin:0 0 2px;font-size:11.5px;" +
+      ".clu-grid .cluster-item .dims{margin:0;font-size:11.5px;" +
         "color:var(--ink-3);font-variant-numeric:tabular-nums}",
       // 右上角：数字（26px）+ 下面「相似度」小字（说明口径，单看一个裸百分比没意义）
       ".clu-scorebox{display:flex;flex-direction:column;align-items:flex-end;" +
@@ -579,7 +577,7 @@
       ".clu-score.na{font-size:20px;color:var(--ink-3)}",
       ".clu-score-cap{font-size:10.5px;color:var(--ink-3);letter-spacing:.14em;" +
         "margin-top:5px;padding-right:1px}",
-      ".clu-pill-row{margin-top:8px}",
+      ".clu-pill-row{margin-top:5px}",
       ".clu-pill{display:inline-flex;align-items:center;font-size:11.5px;line-height:1.6;" +
         "padding:1px 10px;border-radius:999px;border:1px solid var(--rule-soft);" +
         "background:var(--surface-2);color:var(--ink-2)}",
@@ -590,13 +588,11 @@
       ".clu-pill.bad{border-color:var(--red);color:var(--red)}",
       ".clu-pill.na{color:var(--ink-3)}",
       // 重点标签：一簇一样（贡献最大的一维 / 时段规律 / 地点集中度）
-      ".clu-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}",
+      ".clu-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:5px}",
       ".clu-tag{max-width:100%;overflow:hidden;text-overflow:ellipsis;" +
         "white-space:nowrap;font-size:11px;line-height:1.6;padding:1px 8px;" +
         "border-radius:6px;background:var(--surface-2);" +
         "border:1px solid var(--rule-soft);color:var(--ink-2)}",
-      ".clu-tag.dim{background:var(--accent-soft);border-color:var(--accent);" +
-        "color:var(--accent);font-weight:600}",
       ".mem-chips{display:flex;flex-wrap:wrap;gap:5px;margin:7px 0 8px}",
       ".mem-chip{font-size:11px;padding:1px 7px;border-radius:5px;" +
         "background:var(--surface-2);border:1px solid var(--rule-soft);" +
@@ -614,12 +610,13 @@
       ".clu-dh .t{font-weight:700;font-size:13.5px;display:flex;align-items:center;" +
         "justify-content:space-between;gap:8px}",
       ".clu-dh .m{font-size:11.5px;color:var(--ink-3);margin-top:3px}",
-      // 左 510px（= 原 340 再宽一半）；整屏**不滚**，只有卡内 `.card-bd` 自己滚。
+      // 左 459px（= 原 510 的 9/10，用户 2026-12-01：「左侧串并处置台账再窄一点」）；
+      // 整屏**不滚**，只有卡内 `.card-bd` 自己滚。
       // 🔴 高度 = 视口 - 上 padding 22 - 下 padding 8，**⛔ 不减顶栏 56**：
       //    `framework.js::switch` 把顶栏在非 overview 页 `display:none` 掉了，
       //    这里减 56 会白白在底部留一条 56px 的缝（用户实测「底部空隙太大」）。
       //    先例：图谱页 `.gp-page` 同样按 `100vh - 44px`（22+22）算。
-      ".clu-grid{grid-template-columns:510px minmax(0,1fr);align-items:stretch;" +
+      ".clu-grid{grid-template-columns:459px minmax(0,1fr);align-items:stretch;" +
         "height:calc(100vh - 30px)}",
       ".clu-grid>.clu-left{height:100%;min-height:0;display:flex;flex-direction:column}",
       ".clu-grid>.clu-left>.card{flex:1}",
@@ -864,26 +861,15 @@
       '<span class="sep">·</span>' + n + " 起警情</span>";
   }
 
-  /** 卡片上的「重点」标签：**不同簇突出不同特征** ——
-   *  ① 各维里贡献最大的一维（权重×得分）② 时段规律 ③ 地点集中度。
-   *  全部来自服务端已经算好的 evidence / time_buckets / streets，⛔ 前端再扫一遍。
-   *  集中度不到半数时不硬说「都在某处」，改说「分布 N 个地点 / 跨 N 个时段」。 */
+  /** 卡片上的「重点」标签：时段规律 / 地点集中度。
+   *  全部来自服务端已经算好的 `time_buckets` / `streets`，⛔ 前端再扫一遍。
+   *  集中度不到半数时不硬说「都在某处」，改说「分布 N 个地点 / 跨 N 个时段」。
+   *  ⛔ 2026-12-01：不再展示「各维最大贡献」的「陈述吻合 1.00」标签 ——
+   *  它只是原始维得分，容易被读成整体置信度，且模板化陈述会把这一维虚高。
+   */
   function cluTags(c) {
     const n = Number((c && c.size) || 0);
     const tags = [];
-    const ev0 = c && Array.isArray(c.evidence) ? c.evidence : [];
-    // 🔴 `score` 为 null = 该维**缺数据**（后端显式缺席，⛔ 0 分）⇒ 不参与「贡献最大」比较，
-    // 否则会把一个没参与打分的维说成「吻合 0.00」。
-    const ev = ev0.filter(function (e) { return e && e.score != null; });
-    if (ev.length) {
-      const top = ev.slice().sort(function (a, b) {
-        return Number(b.weight || 0) * Number(b.score || 0) -
-               Number(a.weight || 0) * Number(a.score || 0);
-      })[0];
-      const name = DIM_SHORT[top.key] || String(top.label || "依据");
-      tags.push('<span class="clu-tag dim" title="各维里贡献最大的一维（权重×得分）">' +
-        esc(name) + "吻合 " + Number(top.score || 0).toFixed(2) + "</span>");
-    }
     const tb = c && Array.isArray(c.time_buckets) ? c.time_buckets : [];
     if (tb.length && n) {
       const top = tb[0];
@@ -995,8 +981,13 @@
     }
     const eps = p.params && p.params.eps != null
       ? Number(p.params.eps).toFixed(2) : "—";
+    const cut = Number(p.truncated || 0);
+    const cap = Number((p.params && p.params.max_clusters) || 0);
+    const cutNote = cut > 0
+      ? "；另有 <b>" + cut + "</b> 组未显示" +
+        (cap > 0 ? "（单次上限 " + cap + "）" : "") : "";
     return '<p class="clu-note">本次候选 <b>' + list.length + "</b> 组（读入 " +
-      Number(p.case_count || 0) + " 起案件 · 阈值 eps " + eps +
+      Number(p.case_count || 0) + " 起案件 · 阈值 eps " + eps + cutNote +
       "）。未处置的簇可直接在下面确认/排除。</p>";
   }
 

@@ -84,7 +84,7 @@
   └─ 取数（时间窗 / 上限 800 / 必需列 case_id + happen_time）
       └─ 结构化特征
           └─ LLM 增强
-              ├─ 动作指纹（默认开，预算 800，并发 6）
+              ├─ 动作指纹（默认开，预算 800，并发 5，上限 20）
               └─ S3 隐性特征（默认关，并入手法词）
                   └─ 硬门 eligible()
                       └─ 逐维打分（absent 重归一）
@@ -111,6 +111,8 @@
 - 角色：`case_suspect.suspect_role`，按 `case_id IN (...)` 分批 500 二次查询；
 - 场景：`case_info.scene_type`（v6）；
 - 上限：`entity_graph_similarity_max_cases`（默认 800）；超出 ⇒ **整块降级，不采样**；
+- 返回簇上限：`entity_graph_similarity_max_clusters`（默认 **100**；**0 = 不限**）；
+  超过时按簇规模排序截断，`truncated` 如实下发，界面显示「另有 N 组未显示」；
 - 读表经过现有 `run_step` 闸门（ACL / RLS / 列权限），⛔ 不绕过执行器。
 
 ### 3.2 特征
@@ -141,9 +143,15 @@
 - 配置：
   - `entity_graph_similarity_action` 默认 **true**；
   - `entity_graph_similarity_action_max_cases` 默认 **800**；
-  - `entity_graph_similarity_action_concurrency` 默认 **6**（1~16）；
+  - `entity_graph_similarity_action_concurrency` 默认 **5**（1~20）；
 - 失败 / 超预算 / 关闭 ⇒ 动作维 **absent**，⛔ 当 0 分；串并照常跑；
-- 抽取结果进进程内 LRU 缓存；动作短语只作证据，**不进分数**。
+- 抽取结果：进程内 LRU + `data/{tenant}/entity_graph_action_cache.json` 磁盘缓存。
+  - 键含租户 / 数据源 / 模型 / 提示词版本 / 案件文本哈希；正文或口径一变就换键。
+  - 磁盘只存动作码与标签，⛔ 不存 evidence / 原文；批量结束一次原子写回。
+  - ⚠️ **当前是单机文件缓存，适合单进程部署**。真实生产如果是多副本 / 多 worker，
+    应迁到元库表（唯一键 = 租户 + 文本哈希 + 模型 + 提示词版本）或 Redis；
+    ⛔ 文件版不作为生产最终形态，只作为当前单机的成本兜底。
+- 动作短语只作证据，**不进分数**。
 
 **S3 隐性特征（默认关）**
 
@@ -374,12 +382,16 @@
 7. **动作码封闭**：真实客户剧本要扩表并升 `SCHEMA_VERSION`。
 8. **S4 LLM 精判未接线**；S3 默认关。
 9. **全量动作抽取成本**：558 起约 6 分钟；agent 工具 150s 超时路径仍可能被截断。
+   当前磁盘缓存只省**重复运行**；首次全库仍按案件数逐案调用。
 10. **演示库跨案共享标识符≈0**：E6 / 资金链类演示要另造数据，
     ⛔ 不能拿当前演示库宣布有效。
 11. **「生成串并报告」未接**：仓里没有从簇出报告的端点。
 12. **硬门可配置化（时间窗 `0=不限` / 空间 `off` / 类型组 / 逃生通道）**：
     已登记 [`pending-worklist.md`](pending-worklist.md) §3.11，当前未实现；
     今天仍是 180 天 / 3km / 严格同类型。
+13. **动作缓存落库待优化**：当前 `entity_graph_action_cache.json` 是单机文件缓存；
+    生产多副本 / 多 worker 时应迁到元库表或 Redis（见 §3.3 备注），⛔ 不要直接
+    把 `data/{tenant}/` 当共享缓存目录挂给多个实例。
 13. **研判并发**：`entity_graph_max_parallel_steps` 已改默认 **5** / 上限 **20**；
     动作抽取并发也改成默认 **5** / 上限 **20**（2026-11-30 代码已改，待测试）。
     仍是“一次模型输出一批独立 step，批内 SQL 并发”，不是多路模型调用。

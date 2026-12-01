@@ -1065,6 +1065,9 @@ class Settings(BaseSettings):
     # 单次最多读多少起案件做相似度。超出 ⇒ 整块降级为 `too_many_cases`（⛔ 采样：
     # 抽一批算完再报「全量」会把簇的规模说小，且没有任何地方会报错）。
     entity_graph_similarity_max_cases: int = 800
+    # 单次最多返回多少个候选簇（按簇排序截断）。默认 **100**；**0 = 不限**。
+    # 阈值已经先筛过一轮，这里只是返回体量的成本旋钮，⛔ 不是质量阈值。
+    entity_graph_similarity_max_clusters: int = 100
     # 🆕 S3 隐性特征抽取（LLM 抽「字段装不下」的手法特征）：默认**关**，
     # 租户可在 `Tenant.config["entity_graph"]["similarity_implicit"]` 覆盖。
     # 🔴 只在**全库挖掘**跑到时才读；图谱查询不会触发。

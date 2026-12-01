@@ -151,7 +151,7 @@ _HOT = {
     "nl2sql_breaker_enabled", "nl2sql_breaker_failures", "nl2sql_breaker_cooldown",
     # 🆕 研判图谱 / 全库串并挖掘：读点都在每次请求现读
     # （相似度上限在 `entity_graph/similarity_run.py::max_cases`）
-    "entity_graph_similarity_max_cases",
+    "entity_graph_similarity_max_cases", "entity_graph_similarity_max_clusters",
     "entity_graph_similarity_implicit", "entity_graph_similarity_implicit_max_cases",
     "entity_graph_similarity_action", "entity_graph_similarity_action_max_cases",
     "entity_graph_similarity_action_concurrency",
@@ -280,7 +280,7 @@ _WRITABLE = {
     "query_cost_guard_enabled", "query_cost_guard_max_scan_rows",
     "query_cost_guard_explain_timeout_ms", "query_cost_guard_whitelist",
     # 🆕 全库串并挖掘：上限/增强开关都是成本旋钮（读点在每次挖掘请求）
-    "entity_graph_similarity_max_cases",
+    "entity_graph_similarity_max_cases", "entity_graph_similarity_max_clusters",
     "entity_graph_similarity_implicit", "entity_graph_similarity_implicit_max_cases",
     "entity_graph_similarity_action", "entity_graph_similarity_action_max_cases",
     "entity_graph_similarity_action_concurrency",
@@ -545,6 +545,7 @@ _DESC: dict[str, str] = {
     "entity_graph_labels": "研判图谱：节点标签开关（按领域包规则打「高频通话/资金归集」等标；关掉只是不判标签，研判照跑；缺键=开）",
     "entity_graph_merge_rules": "研判图谱：实体归一的判等规则（逗号分隔，可 id_card/phone/name_birth；空串=关；规则阈值由领域包声明，租户只能开关）",
     "entity_graph_similarity_max_cases": "全库串并挖掘：单次最多读多少起案件（超出=整块降级，不采样；800 覆盖演示库近 180 天 559 起）",
+    "entity_graph_similarity_max_clusters": "全库串并挖掘：单次最多返回多少个候选簇（默认 100；0=不限；阈值已先筛过，这里只是返回体量旋钮）",
     "entity_graph_similarity_implicit": "全库串并挖掘：隐性特征抽取开关（用模型抽话术/渠道/工具等字段装不下的手法特征，并入「作案手段」一维；默认关；空间可在租户配置里覆盖）",
     "entity_graph_similarity_implicit_max_cases": "全库串并挖掘：隐性特征单次最多抽多少起案件（案件数超出=本次不抽、0 次调用；0=不限；⛔ 只抽一半再合并）",
     "entity_graph_similarity_action": "全库串并挖掘：动作指纹抽取开关（用模型抽「交解冻费→交保证金」这类有序动作，作为独立 action 维；默认开；空间可在租户配置里覆盖）",

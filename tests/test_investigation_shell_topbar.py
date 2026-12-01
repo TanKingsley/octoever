@@ -74,15 +74,17 @@ def test_ctrl_k_does_nothing_when_topbar_is_hidden():
 
 
 def test_bell_stays_on_every_entry_page():
-    """铃铛仍在顶栏里（总览页才看得到，但三个入口的顶栏都得有）。"""
+    """铃铛仍在顶栏里（总览页才看得到，但三个入口的顶栏都得有），且紧贴搜索框。"""
     for idx in INDEXES:
         topbar = _src(idx).split('class="topbar"', 1)[1].split("</header>", 1)[0]
         assert "search-box" in topbar, idx.name
-        assert 'class="topbar-center"' in topbar, idx.name, "铃铛没有居中容器"
+        assert 'class="topbar-center"' in topbar, f"{idx.name}: 铃铛没有落点容器"
         assert 'class="bell"' in topbar, idx.name
     css = _src(SHELL / "framework/framework.css")
-    assert ".topbar-center{grid-column:2;justify-self:center;" in css, (
-        "铃铛没有落在顶栏中线")
+    assert ".topbar-center{grid-column:2;justify-self:start;" in css, (
+        "铃铛没有紧贴搜索框右侧")
+    assert ".topbar{height:56px" in css and "gap:10px" in css.split(".topbar{", 1)[1].split("}", 1)[0], (
+        "搜索框与铃铛之间不是约 10px")
 
 
 def test_back_to_workbench_is_topbar_right_on_overview():
@@ -106,13 +108,20 @@ def test_sidebar_foot_layout_avatar_left_status_spread():
         assert man.index('id="srcHealth"') < man.index('id="sideUser"'), (
             f"{pack}：数据源仍在账号下面（要求数据源在上、账号在下）")
     css = _src(SHELL / "framework/framework.css")
-    foot = css.split(".sidebar-foot{", 1)[1].split("}", 1)[0]
+    # ⛔ 不能按子串 split：`.sidebar.collapsed .sidebar-foot{...}` 会先命中，
+    #    取到的是收起态那条 padding。按**行首**匹配真正的 `.sidebar-foot{`。
+    m = re.search(r"(?m)^\.sidebar-foot\{([^}]*)\}", css)
+    assert m is not None, "找不到 .sidebar-foot 规则"
+    foot = m.group(1)
     assert "text-align:center" in foot, "页脚没有居中"
     assert "padding:16px 14px 10px" in foot, "页脚底部留白没有收窄"
     assert ".palette-side{padding:0;}" in css, (
         "返回链接搬走后 palette-side 还留着 12px 底 padding（账号下多一段空白）")
     assert ".avatar{width:36px;height:36px" in css, "账号行没有稍微加高（头像仍 32px）"
-    user = css.split(".user{", 1)[1].split("}", 1)[0]
+    # 同上：`.sidebar.collapsed .user{...}` 会先命中；按行首取真正的 `.user{`。
+    m = re.search(r"(?m)^\.user\{([^}]*)\}", css)
+    assert m is not None, "找不到 .user 规则"
+    user = m.group(1)
     assert "flex-direction:row" in user, "账号不是头像左/文字右"
     assert "justify-content:flex-start" in user, "账号没有左对齐（被居中）"
     assert "align-items:center" in user, "头像与文字没有垂直对齐"
@@ -168,7 +177,7 @@ def test_full_height_pages_do_not_reserve_the_hidden_topbar():
 
 
 def test_topbar_back_is_right_aligned():
-    """返回工作台是**总览顶栏右上角**的按钮；铃铛在中列。"""
+    """返回工作台是右上角按钮；铃铛在搜索框右侧，不再居中。"""
     css = _src(SHELL / "framework/framework.css")
     right = css.split(".topbar-right{", 1)[1].split("}", 1)[0]
     assert "grid-column:3" in right and "justify-self:end" in right, (
@@ -180,8 +189,8 @@ def test_topbar_back_is_right_aligned():
     hover = css.split(".topbar-back:hover{", 1)[1].split("}", 1)[0]
     assert "background:var(--accent-soft)" in hover, "返回按钮 hover 没有淡 accent 底"
     center = css.split(".topbar-center{", 1)[1].split("}", 1)[0]
-    assert "grid-column:2" in center and "justify-self:center" in center, (
-        "铃铛没有居中")
+    assert "grid-column:2" in center and "justify-self:start" in center, (
+        "铃铛没有紧贴搜索框右侧")
     live = _src(SHELL / "packs" / "police" / "live.js")
     lay = live.split(".ov-top-lay{", 1)[1].split(".ov-top-lay:hover", 1)[0]
     assert "font:12.5px/1 var(--font)" in lay

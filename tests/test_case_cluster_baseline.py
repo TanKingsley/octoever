@@ -107,6 +107,14 @@ def test_max_clusters_truncates_but_keeps_noise_meaning() -> None:
     assert out["noise"] == [301, 401, 501]
 
 
+def test_zero_max_clusters_means_unlimited() -> None:
+    base = build_candidates(_cases(), eps=0.55, min_pts=2, max_days=180)
+    out = build_candidates(_cases(), eps=0.55, min_pts=2, max_days=180,
+                           max_clusters=0)
+    assert len(out["clusters"]) == len(base["clusters"])
+    assert out["truncated"] == 0
+
+
 def test_low_eps_merges_by_time_and_space_only() -> None:
     # 阈值降到 0.3，A/B 两组的四维里有时间+空间两条腿，会被并成一个簇；
     # 这不是 bug，是「阈值越低越容易误并」的可解释演示。
