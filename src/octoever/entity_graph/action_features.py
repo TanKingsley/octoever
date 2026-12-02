@@ -20,9 +20,10 @@
 - 超出预算 ⇒ **整批不抽**（⛔ 抽一半再合并）；
 - 失败一律该案 absent（⛔ 当 0 分），不阻断串并；
 - 文本先过 `mask_case_text`（PII 掩码），evidence 必须在掩码文本里逐字存在；
-- 结果**进程内 LRU + 磁盘缓存**（`data/{tenant}/entity_graph_action_cache.json`）：
-  键含租户 / 数据源 / 模型 / 提示词版本 / 文本哈希；磁盘只存动作码与标签，
-  ⛔ 不存 evidence / 原文。案件正文、模型或口径版本一变就自然换键，不需要 TTL 猜失效。
+- 结果走**共享 Redis + 进程内 LRU + 磁盘**（`data/{tenant}/entity_graph_action_cache.json`），
+  读取顺序 Redis → LRU → 磁盘；Redis 不可用时静默降级。键含租户 / 数据源 / 模型 /
+  提示词版本 / 文本哈希；缓存只存动作码与标签，⛔ 不存 evidence / 原文。
+  案件正文、模型或口径版本一变就自然换键，不需要 TTL 猜失效。
 """
 from __future__ import annotations
 
@@ -35,8 +36,10 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from ..utils import redis_client
 from ..utils.atomic_write import atomic_write_json
 from ..utils.json_extract import extract_json_object
+from .feature_cache import ttl as _feature_ttl
 from .implicit_features import mask_case_text
 
 __all__ = [
@@ -56,8 +59,8 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "action-v1"
-SCHEMA_VERSION = "action-schema-v1"
+PROMPT_VERSION = "action-v2"
+SCHEMA_VERSION = "action-schema-v2"
 CACHE_MAX = 1024
 #: 磁盘缓存的每空间上限。全库挖掘 632 起时约 632 条；留余量给案件文本变更。
 CACHE_DISK_MAX = 5000
@@ -80,6 +83,24 @@ ACTION_CODES: dict[str, str] = {
     "block_contact": "拉黑失联",
     "threaten": "威胁恐吓",
     "fake_document": "伪造文书",
+    # 🆕 v2：把高频“动词+对象”补进封闭枚举（⛔ 让模型自造）。
+    "add_contact": "添加好友",
+    "join_group": "加入群聊",
+    "click_link": "点击链接",
+    "provide_card": "提供银行卡",
+    "provide_account": "提供账户/收款码",
+    "provide_phone": "提供电话卡",
+    "face_verify": "配合人脸识别",
+    "send_code": "提供验证码",
+    "top_up": "充值",
+    "bet": "下注",
+    "pay_tax": "缴纳税费",
+    "pay_insurance": "交保价费",
+    "buy_gift_card": "购买礼品卡",
+    "scan_pay": "扫码付款",
+    "video_call": "视频通话",
+    "record_screen": "录屏",
+    "install_remote": "安装远程控制",
     "other": "其他动作",
 }
 
@@ -282,11 +303,22 @@ def clear_cache() -> None:
         _DIRTY.clear()
 
 
+def _redis_key(key: str) -> str:
+    return "eg:action:" + key
+
+
 def _cache_get(key: str) -> dict | None:
     hit = _CACHE.get(key)
     if hit is not None:
         _CACHE.move_to_end(key)
         return hit
+    remote = redis_client.cache_get(_redis_key(key))
+    if isinstance(remote, dict):
+        _CACHE[key] = remote
+        _CACHE.move_to_end(key)
+        while len(_CACHE) > CACHE_MAX:
+            _CACHE.popitem(last=False)
+        return remote
     tenant = _tenant_of_key(key)
     with _DISK_LOCK:
         hit = _load_disk_locked(tenant).get(key)
@@ -304,10 +336,12 @@ def _cache_put(key: str, value: dict) -> None:
     _CACHE.move_to_end(key)
     while len(_CACHE) > CACHE_MAX:
         _CACHE.popitem(last=False)
+    persisted = _persistable(value)
+    redis_client.cache_set(_redis_key(key), persisted, ttl=_feature_ttl())
     tenant = _tenant_of_key(key)
     with _DISK_LOCK:
         entries = _load_disk_locked(tenant)
-        entries[key] = _persistable(value)
+        entries[key] = persisted
         while len(entries) > CACHE_DISK_MAX:
             entries.pop(next(iter(entries)), None)
         _DIRTY.add(tenant)
@@ -391,7 +425,8 @@ def _aggregate(results: list[dict]) -> str:
 async def extract_cases(cases: list[dict], *, tenant_id: str = "",
                         datasource_id: str = "", llm: Any = None,
                         username: str = "", budget: int | None = None,
-                        timeout: float = TIMEOUT) -> dict:
+                        timeout: float = TIMEOUT,
+                        on_progress: Any = None) -> dict:
     """整批抽取。超预算 ⇒ **一次都不调**（⛔ 抽一半再合并）。
 
     🆕 v5：有界并发（`entity_graph_similarity_action_concurrency`，默认 5，上限 20）。
@@ -422,8 +457,10 @@ async def extract_cases(cases: list[dict], *, tenant_id: str = "",
                     "reason": "llm_unavailable"}
 
     sem = asyncio.Semaphore(action_concurrency())
+    done = 0
 
     async def _one(case: dict) -> dict:
+        nonlocal done
         async with sem:
             try:
                 return await extract_case(
@@ -435,6 +472,13 @@ async def extract_cases(cases: list[dict], *, tenant_id: str = "",
                 return {"case_id": case.get("case_id"), "status": "failed",
                         "reason": "internal_error", "actions": [],
                         "phrases": [], "dropped": 0, "cache_hit": False}
+            finally:
+                done += 1
+                if callable(on_progress):
+                    try:
+                        on_progress(done, n)
+                    except Exception:  # noqa: BLE001 —— 进度失败不拖垮抽取
+                        pass
 
     results = await asyncio.gather(*(_one(case) for case in cases))
     # 批量结束统一落盘（不是每案写一次）：全库 632 起也只写一个文件一次。

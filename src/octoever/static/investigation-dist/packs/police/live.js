@@ -443,7 +443,8 @@
        `build_candidates()`，weight/score 都是真算出来的。
      ═════════════════════════════════════════════════════════════════════ */
 
-  const DECISION_TEXT = { confirmed: "已确认并案", excluded: "已排除" };
+  // 🔴 平台只做「串案」线索，**不做并案**（并案是侦查机关的合并决定）。
+  const DECISION_TEXT = { confirmed: "已确认串案", excluded: "已排除" };
   const DECISION_TAG = { confirmed: "green", excluded: "red" };
 
   /** 两个端点各读各的：一个失败不该把另一个也拖成空。 */
@@ -648,7 +649,9 @@
       // 🔴 行高与段距是**高度预算**：整卡不滚（用户：「不需要有下滑按钮」），
       //    改大就会撑出滚动条。
       ".clu-narr{margin:2px 0 10px}",
-      ".clu-narr p{margin:0 0 8px;font-size:13px;line-height:1.8;color:var(--ink-2)}",
+      // 中文段落：首行缩进两字；分段由 `cluNarrHTML` 生成，⛔ 一整坨。
+      ".clu-narr p{margin:0 0 8px;font-size:13px;line-height:1.8;color:var(--ink-2);" +
+        "text-indent:2em}",
       ".clu-narr p:last-child{margin-bottom:0}",
       ".clu-narr b{color:var(--ink);font-weight:600}",
       // 处置按钮：比全局 `.btn.sm` 大一号（用户：「里面的几个按钮弄大点吧」）。
@@ -675,8 +678,16 @@
       ".clu-tbl th.num,.clu-tbl td.num{text-align:right}",
       // 行高：12px × 1.55 + 14×2 + 1px 边框 ≈ 47.6px，约等于旧版（31.6px）的 1.5 倍
       // ——用户：「行高再加高现在的 1/2」。
-      ".clu-tbl tbody td{padding:14px 8px;border-bottom:1px dashed var(--rule-soft);" +
+      ".clu-tbl tbody td{padding:14px 8px;vertical-align:middle;" +
+        "border-bottom:1px dashed var(--rule-soft);" +
         "overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+      // 概要列：数据保留 200 字（案件独有），表格只显示两行，悬浮看全文。
+      // 🔴 截断放在**内层 span**：td 上写 display:-webkit-box 会丢掉 table-cell，
+      //    vertical-align:middle 失效，概要就不会垂直居中了。
+      ".clu-tbl tbody td:nth-child(4){white-space:normal}",
+      ".clu-tbl tbody td:nth-child(4) .clu-sum{display:-webkit-box;" +
+        "-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;" +
+        "line-height:1.45;text-align:left}",
       ".clu-tbl tbody tr:hover td{background:var(--surface-2)}",
       ".clu-tbl tbody tr:last-child td{border-bottom:none}",
       ".clu-tbl td.cid{font-weight:600;color:var(--ink);" +
@@ -725,8 +736,7 @@
       ".clu-model .h{display:flex;align-items:center;gap:5px;" +
         "font-size:11.5px;font-weight:600;color:var(--ink-2);" +
         "margin-bottom:3px}",
-      // ⓘ：同 `ov-info` 的做法（`data-tip` + `::after` 纯文本），但样式挂在本屏，
-      // 因为总览那套 `.ov-info` 只在总览屏注入。气泡向上开，贴着条区、⛔ 被卡底裁掉。
+      // ⓘ：悬停解释「怎么读公式」；不做下划线/按钮外观。
       ".clu-info{position:relative;display:inline-flex;align-items:center;" +
         "color:var(--ink-3);cursor:default}",
       ".clu-info:hover,.clu-info:focus-visible{color:var(--accent);outline:none}",
@@ -740,7 +750,9 @@
         "transition:opacity .12s ease,transform .12s ease}",
       ".clu-info:hover::after,.clu-info:focus-visible::after{opacity:1;" +
         "visibility:visible;transform:none}",
-      ".clu-model .wts{font-variant-numeric:tabular-nums}",
+      // 权重公式：只占一行，超宽省略；完整公式在 title 里。
+      ".clu-model .wts{font-variant-numeric:tabular-nums;" +
+        "white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
       ".clu-model b{color:var(--ink-2)}",
       ".clu-more{margin-top:10px;border-top:1px dashed var(--rule-soft);padding-top:8px}",
       ".clu-more summary{font-size:11.5px;color:var(--ink-3);cursor:pointer}",
@@ -806,28 +818,46 @@
 
   /** 右上角相似度：**未知 ⇒ 「—」**（⛔ 旧结果没有置信度时画成 0%）。
    *  数字下面固定一行小字「相似度」——裸百分比看不出口径（是大是小、是哪一个量）。 */
-  function cluScore(conf) {
+  function cluScore(conf, eps) {
     const v = Number(conf || 0);
     let num;
     if (!(v > 0)) {
       num = '<span class="clu-score na" title="这份结果没有置信度（旧结果或降级）">—</span>';
     } else {
       // 数字颜色与右栏进度条同一套六档（越像越深），⛔ 一律强调色。
+      // 分档名放悬浮提示：卡片上只留数字，⛔ 再写一遍「高度相似 · 建议串案」。
       num = '<span class="clu-score lv' + cluBarTier(v) +
-        '" title="簇内两两相似度的平均值">' +
+        '" title="簇内两两相似度的平均值 · ' + esc(cluAdvice(v, eps).band) + '">' +
         Math.round(v * 100) + "<i>%</i></span>";
     }
     return '<span class="clu-scorebox">' + num +
       '<span class="clu-score-cap">相似度</span></span>';
   }
 
-  /** 建议档位：药丸与研判摘要共用**一份阈值**（⛔ 两处各写一套会漂）。 */
-  function cluAdvice(conf) {
+  /** 相似度分档：按**该簇实际 eps 之上的余量**分档，⛔ 用绝对 95/90/85。
+   *  低 eps 场景（如电诈 .75）的簇平均分天然到不了 95%，绝对档会系统性压低
+   *  处置优先级；这里用 eps + 余量比例，让不同场景可比。
+   *  `text`=卡片标签，`band`=右上角数字的悬浮程度名。
+   */
+  function cluAdvice(conf, eps) {
     const v = Number(conf || 0);
-    if (v >= 0.85) return { cls: "ok", text: "建议并案" };
-    if (v >= 0.75) return { cls: "warn", text: "建议复核" };
-    if (v > 0) return { cls: "warn", text: "建议人工研判" };
-    return { cls: "na", text: "证据不足" };
+    const base = Number(eps);
+    const e = (Number.isFinite(base) && base > 0 && base < 1) ? base : 0.75;
+    const head = Math.max(0.000001, 1 - e);
+    const at = function (frac) { return e + head * frac; };
+    if (v < e) return { cls: "na", text: "证据不足", band: "证据不足" };
+    if (v >= at(0.75)) return { cls: "bad", text: "优先处置", band: "极高相似" };
+    if (v >= at(0.60)) return { cls: "ok", text: "建议串案", band: "高度相似" };
+    if (v >= at(0.45)) return { cls: "ok", text: "建议串案", band: "较高相似" };
+    if (v >= at(0.25)) return { cls: "warn", text: "建议复核", band: "中等相似" };
+    return { cls: "warn", text: "人工研判", band: "较低相似" };
+  }
+
+  /** 该簇实际 eps：场景包可覆盖全局阈值。 */
+  function clusterEpsOf(c) {
+    const sim = (cluState.sim && cluState.sim.ok && cluState.sim.data) || {};
+    const raw = Number(cluEpsFor(c, sim.payload || {}));
+    return Number.isFinite(raw) && raw > 0 ? raw : 0.75;
   }
 
   /** 案件类型码 → 中文。码表唯一出处是 `OV_CASE_TYPE`（抄自演示业务库
@@ -854,41 +884,55 @@
     return OV_CASE_TYPE[code] || ("类型 " + code + "（字典未登记）");
   }
 
-  /** 建议药丸：只给**判断与规模**，不做处置（处置在右栏「簇详情与处置」）。 */
+  /** 卡片底部：**建议标签 + N 起警情**；程度名只在右上角数字的悬浮里。 */
   function cluPill(c, n) {
-    const adv = cluAdvice(c && c.confidence);
+    const adv = cluAdvice(c && c.confidence, clusterEpsOf(c));
     return '<span class="clu-pill ' + adv.cls + '">' + adv.text +
       '<span class="sep">·</span>' + n + " 起警情</span>";
   }
 
-  /** 卡片上的「重点」标签：时段规律 / 地点集中度。
-   *  全部来自服务端已经算好的 `time_buckets` / `streets`，⛔ 前端再扫一遍。
+  /** 卡片上的「重点」标签：共同短语 / 手法 / 类型组 + 时段 / 地点。
+   *  全部来自服务端已经算好的字段，⛔ 前端再扫一遍。
    *  集中度不到半数时不硬说「都在某处」，改说「分布 N 个地点 / 跨 N 个时段」。
-   *  ⛔ 2026-12-01：不再展示「各维最大贡献」的「陈述吻合 1.00」标签 ——
-   *  它只是原始维得分，容易被读成整体置信度，且模板化陈述会把这一维虚高。
+   *  ⛔ 不再展示「各维最大贡献」的「陈述吻合 1.00」标签 —— 那是原始维得分。
    */
   function cluTags(c) {
     const n = Number((c && c.size) || 0);
     const tags = [];
+    const title = String(cluTitle(c) || "");
+    const push = function (text, tip) {
+      if (tags.length >= 3 || !text) return;
+      tags.push('<span class="clu-tag" title="' + tip + '">' + esc(text) + "</span>");
+    };
+    // 🆕 只展示共同特征本身，⛔ 加「手法/共同手法」前缀，⛔ 展示 n/n 计数。
+    // 顺序：内聚不足 > 共同短语 > 共同非泛词手法 > 统一类型组 > 时段 > 地点；最多 3 个。
+    if (c && c.review_required) {
+      push("内聚不足", "平均分 <0.60 或最长链 >3，建议人工复核后再串案");
+    }
+    const phrases = c && Array.isArray(c.shared_phrases) ? c.shared_phrases : [];
+    const methods = c && Array.isArray(c.methods) ? c.methods : [];
+    if (phrases.length && title.indexOf(phrases[0]) < 0) {
+      push(phrases.slice(0, 2).join(" / "), "至少两起共有的短语级手法");
+    } else if (methods.length && title.indexOf(methods[0]) < 0) {
+      push(methods.slice(0, 2).join(" / "), "至少两起共有的非泛词手法");
+    }
+    const group = String((c && c.case_type_group) || "").trim();
+    if (group && group !== "混合类型" && title.indexOf(group) < 0) {
+      push(group, "簇内统一案件类型组");
+    }
     const tb = c && Array.isArray(c.time_buckets) ? c.time_buckets : [];
     if (tb.length && n) {
       const top = tb[0];
-      const share = Number(top.count || 0) / n;
-      tags.push('<span class="clu-tag" title="案发时段分布（全簇成员统计）">' +
-        (share >= 0.6
-          ? esc(top.name) + " " + Number(top.count) + "/" + n
-          : "跨 " + Number(c.time_bucket_count || tb.length) + " 个时段") +
-        "</span>");
+      if (Number(top.count || 0) / n >= 0.6) {
+        push(top.name, "案发时段集中（≥60% 成员）");
+      }
     }
     const st = c && Array.isArray(c.streets) ? c.streets : [];
     if (st.length && n) {
       const top = st[0];
-      const share = Number(top.count || 0) / n;
-      tags.push('<span class="clu-tag" title="案发地点集中度（同街道/路名）">' +
-        (share >= 0.5
-          ? esc(top.name) + " " + Number(top.count) + "/" + n
-          : "分布 " + Number(c.street_count || st.length) + " 个地点") +
-        "</span>");
+      if (Number(top.count || 0) / n >= 0.5) {
+        push(top.name, "案发地点集中（≥50% 成员）");
+      }
     }
     return tags.length ? '<div class="clu-tags">' + tags.join("") + "</div>" : "";
   }
@@ -912,7 +956,7 @@
       '<div class="cluster-item cand' + (cluState.sel === cid ? " selected" : "") +
         '" data-cid="' + esc(cid) + '" data-clu-pick="' + esc(cid) + '">' +
         '<div class="top"><span class="name">' + esc(cluTitle(c)) + "</span>" +
-          cluScore(c.confidence) + "</div>" +
+          cluScore(c.confidence, clusterEpsOf(c)) + "</div>" +
         (meta ? '<div class="dims"><span>' + esc(meta) + "</span></div>" : "") +
         cluTags(c) +
         '<div class="clu-pill-row">' + cluPill(c, n) + "</div>" +
@@ -940,7 +984,7 @@
       '<div class="cluster-item' + (c ? " cand" : "") + selCls +
         '" data-cid="' + cid + '" data-clu-pick="' + cid + '">' +
         '<div class="top"><span class="name">' + title + "</span>" +
-          (c ? cluScore(c.confidence) : cluScore(0)) +
+          (c ? cluScore(c.confidence, clusterEpsOf(c)) : cluScore(0)) +
         "</div>" +
         (meta ? '<div class="dims"><span>' + esc(meta) + "</span></div>" : "") +
         (c ? cluTags(c) : "") +
@@ -977,7 +1021,7 @@
       return '<div class="clu-sim"><div class="h">本次候选簇 ' +
         '<span class="tag green">已算</span></div>读入 <b>' +
         Number(p.case_count || 0) + "</b> 起案件，<b>0</b> 组达到相似阈值。" +
-        '<div class="src-note">0 组是合法结论：算过了，确实没有相似到该并案的。</div></div>';
+        '<div class="src-note">0 组是合法结论：算过了，确实没有相似到该串案的。</div></div>';
     }
     const eps = p.params && p.params.eps != null
       ? Number(p.params.eps).toFixed(2) : "—";
@@ -1026,6 +1070,11 @@
     const pend = items.filter(function (i) { return i.decision === "pending"; }).length;
     const conf = items.filter(function (i) { return i.decision === "confirmed"; }).length;
     const excl = items.filter(function (i) { return i.decision === "excluded"; }).length;
+    // 🆕 极高相似且尚未处置 ⇒ 优先处置数（与分档阈值 0.95 同一口径）。
+    const urgent = items.filter(function (i) {
+      return i.decision === "pending" && i.c
+        && cluAdvice(i.c.confidence, clusterEpsOf(i.c)).cls === "bad";
+    }).length;
     const tab = function (key, label, n) {
       return '<button type="button" class="clu-tab' +
         (cluState.filter === key ? " on" : "") + '" data-clu-filter="' + key + '">' +
@@ -1048,12 +1097,13 @@
       '<div class="clu-fixed">' +
         err +
         '<div class="clu-stats">' +
-          '<div class="clu-stat"><div class="n">' + (cluState.cands || []).length +
-            '</div><div class="l">本次候选簇</div></div>' +
           '<div class="clu-stat"><div class="n" style="color:var(--accent)">' + pend +
             '</div><div class="l">待处置</div></div>' +
+          '<div class="clu-stat"><div class="n" style="color:' +
+            (urgent > 0 ? "var(--red)" : "var(--ink-3)") + '">' + urgent +
+            '</div><div class="l">优先处置</div></div>' +
           '<div class="clu-stat"><div class="n" style="color:var(--green)">' + conf +
-            '</div><div class="l">已确认并案</div></div>' +
+            '</div><div class="l">已确认串案</div></div>' +
           '<div class="clu-stat"><div class="n" style="color:var(--red)">' + excl +
             '</div><div class="l">已排除</div></div>' +
         "</div>" +
@@ -1180,10 +1230,40 @@
     return '<div class="clu-src">还没有相似度结果：未知 ≠ 0 组</div>';
   }
 
+  /** 把一段理由拆成 2~3 个 `<p>`：模型已分段就尊重换行，否则按句号和
+   *  「其次/此外/综合…」转折词分组（每段最多 2 句）。纯文本先转义。 */
+  function cluNarrHTML(text) {
+    const body = String(text || "").trim();
+    if (!body) return "";
+    let paras = body.split(/\n+/).map(function (s) { return s.trim(); })
+      .filter(Boolean);
+    if (paras.length <= 1) {
+      const sentences = body.match(/[^。！？!?]+[。！？!?]?/g) || [body];
+      const out = [];
+      let buf = [];
+      sentences.forEach(function (raw) {
+        const s = String(raw || "").trim();
+        if (!s) return;
+        if (buf.length && /^(其次|此外|同时|上述|综合|这些|因此|另外|最后)/.test(s)) {
+          out.push(buf.join(""));
+          buf = [];
+        }
+        buf.push(s);
+        if (buf.length >= 2) {
+          out.push(buf.join(""));
+          buf = [];
+        }
+      });
+      if (buf.length) out.push(buf.join(""));
+      paras = out.length ? out : [body];
+    }
+    return paras.map(function (p) { return "<p>" + esc(p) + "</p>"; }).join("");
+  }
+
   /** 右① 研判摘要 + 处置按钮（选中簇）。
    *  摘要只写**算得出来**的东西：规模 / 时间跨度 / 空间分布 / 共同手法 /
    *  最像的一维 / 相似强度。⛔ 不写「同一团伙」「系列案」这类结论 ——
-   *  相似度只说明要素接近，是否并案由民警判断。 */
+   *  相似度只说明要素接近，是否串案由民警判断。 */
   function renderCluSummary(b) {
     const item = selectedClu();
     if (!item) {
@@ -1238,63 +1318,109 @@
           (spanDays > 0 ? "。" : "（同一天）。")
         : "");
 
-    // ② 为什么串并 —— 讲**案子本身**（手法 / 陈述 / 时空怎么对上的），
-    //    ⛔ 讲「四维贡献 0.91 × 35%」这种指标解读（用户：「我需要的是为什么要串并的解释」）。
-    const why = [];
-    if (methods.length) {
-      why.push("原文里反复出现同一套说法——" +
-        methods.slice(0, 4).map(function (t) {
-          return "「" + esc(t) + "」";
-        }).join(""));
-    }
-    // `score` 为 null = 该维缺数据（未参与打分）⇒ ⛔ 当 0 分讲结论。
-    const textDim = ev.find(function (e) {
-      return e.key === "text" && e.score != null;
+    // ② 为什么判为串案线索 —— 按**该簇实际贡献最大的维度**展开，150~300 字。
+    //    每个簇的维度排名、得分和具体事实不同 ⇒ 段落不会千篇一律。
+    const DIM_NAME = {
+      method: "手法", spacetime: "时空", target: "对象", actor: "人员",
+      property: "财物", text: "陈述", time: "时间", space: "地点",
+      amount: "金额", action: "动作"
+    };
+    const ranked = ev.filter(function (e) {
+      return e && e.score != null && Number(e.weight || 0) > 0;
+    }).map(function (e) {
+      return {
+        key: e.key, label: DIM_NAME[e.key] || e.label || e.key,
+        score: Number(e.score), weight: Number(e.weight || 0),
+      };
+    }).sort(function (a, b) {
+      return b.score * b.weight - a.score * a.weight;
     });
-    if (textDim) {
-      const ts = Number(textDim.score || 0);
-      if (ts >= 0.85) why.push("报案陈述的经过高度相似，话术和步骤基本一致");
-      else if (ts >= 0.7) why.push("报案陈述的经过大体一致");
-    }
+    const phrases = c && Array.isArray(c.shared_phrases) ? c.shared_phrases : [];
+    const methodBody = function () {
+      if (phrases.length) {
+        return "至少两起都出现「" +
+          phrases.slice(0, 2).map(function (p) { return esc(p); }).join(" / ") +
+          "」这类动作/说法";
+      }
+      if (methods.length) {
+        return "至少两起共同提到「" +
+          methods.slice(0, 3).map(function (t) { return esc(t); }).join(" / ") +
+          "」等作案手段";
+      }
+      return "没有形成两起以上的共同短语，手法词不足以单独支撑串案";
+    };
+    const spaceBits = [];
     if (st.length && n && Number(st[0].count || 0) / n >= 0.5) {
-      why.push("案发地集中在「" + esc(st[0].name) + "」一带（" +
+      spaceBits.push("案发地集中在「" + esc(st[0].name) + "」一带（" +
         Number(st[0].count) + "/" + n + "）");
     } else if (topPlace && n && (placeCount[topPlace] || 0) / n >= 0.5) {
-      why.push("案发地集中在「" + esc(topPlace) + "」一带（" +
+      spaceBits.push("案发地集中在「" + esc(topPlace) + "」一带（" +
         placeCount[topPlace] + "/" + n + "）");
     }
     if (tb.length && n && Number(tb[0].count || 0) / n >= 0.6) {
-      why.push("报案时间以「" + esc(tb[0].name) + "」居多（" +
+      spaceBits.push("案发时段以「" + esc(tb[0].name) + "」为主（" +
         Number(tb[0].count) + "/" + n + "）");
     }
-    if (spanDays >= 30) {
-      why.push("前后拉开 " + spanDays +
-        " 天，更像持续作案的系列案件，而不是偶然重合");
+    const spanPart = spanDays > 0
+      ? "前后跨度 " + spanDays + " 天" + (spanDays >= 30
+        ? "，更像持续作案的系列案件，而不是偶然重合" : "") : "";
+    const bodyOf = function (key) {
+      if (key === "method" || key === "action") return methodBody();
+      if (key === "spacetime" || key === "time" || key === "space") {
+        return (spaceBits.length
+          ? spaceBits.join("，")
+          : "案发地与时段都比较分散") + (spanPart ? "；" + spanPart : "");
+      }
+      if (key === "target") return "受害人画像（年龄 / 性别 / 人数）接近";
+      if (key === "actor") return "涉案人员特征（人数 / 前科 / 职业等）接近";
+      if (key === "property" || key === "amount") {
+        return "涉案金额与资金节奏接近";
+      }
+      if (key === "text") return "报案陈述的经过与话术高度相似";
+      return "该维有可用证据";
+    };
+    const clauses = ranked.slice(0, 3).map(function (e, i) {
+      return (i === 0 ? e.label + "是本簇的主要依据：" : e.label + "方面，") +
+        bodyOf(e.key);
+    });
+    const absent = ev.filter(function (e) {
+      return e && e.score == null;
+    }).map(function (e) {
+      return DIM_NAME[e.key] || e.label || e.key;
+    }).slice(0, 2);
+    let p2 = "为什么判为同一串案线索：" +
+      (clauses.length ? clauses.join("；") : "当前没有足够可用的维度证据") + "。" +
+      (absent.length ? "其中" + absent.join("、") + "缺数据，本次未参与。" : "") +
+      "这些维度同时成立，系统才把 " + n +
+      " 起案件归为同一串案线索；是否串案仍需人工核对联系人、收款账号和话术。";
+    if (p2.length < 150) {
+      p2 += "当前结果里能对上的就是这些维度，其余维度缺数据，未参与打分。";
     }
-    const p2 = why.length
-      ? "为什么串并：" + why.join("；") + "。" +
-        (why.length >= 2
-          ? "这几方面同时吻合，才会被判成同一串并簇。"
-          : "单看这一点还不足以定案，建议人工核对。")
-      : "";
+    if (p2.length > 300) {
+      const cut = p2.lastIndexOf("。", 300);
+      p2 = cut >= 150 ? p2.slice(0, cut + 1) : p2.slice(0, 299) + "。";
+    }
+    // 🆕 新快照优先用后端模型生成的理由；旧快照没有 ⇒ 用上面的规则文案。
+    const modelNarr = c && c.narrative ? String(c.narrative).trim() : "";
+    if (modelNarr) p2 = modelNarr;
 
     // ③ 有多像、下一步怎么做（历史处置行没有当前结果 ⇒ 强度**未知**，⛔ 写 0%）
     let p3;
     if (c) {
       const conf = Number(c.confidence || 0);
-      const adv = cluAdvice(conf);
       const sim = (cluState.sim && cluState.sim.ok && cluState.sim.data) || {};
-      const prm = (sim.payload && sim.payload.params) || {};
-      const eps = prm.eps != null ? Number(prm.eps).toFixed(2) : "";
+      const eps = cluEpsFor(c, sim.payload || {});
+      const level = cluAdvice(conf, Number(eps)).text;
       p3 = "整体相似度 <b>" + Math.round(conf * 100) + "%</b>" +
-        (eps ? "（达到 " + eps + " 才连边）" : "") +
-        "，按现有证据属「<b>" + adv.text + "</b>」：" +
-        (conf >= 0.85
-          ? "核对成员身份后即可并案。"
-          : conf >= 0.75
-            ? "建议先核对这些案件是否同一作案人（联系人、收款账号、话术是否重合），" +
-              "再决定并案或排除。"
-            : "证据偏弱，建议逐起对照原文后再判断，别仅凭相似度并案。");
+        (eps !== "—" ? "（达到 " + eps + " 才连边）" : "") + "：" +
+        (level === "优先处置"
+          ? "建议优先核对成员身份与关键证据，再作串案处理。"
+          : level === "建议串案"
+            ? "核对成员身份与关键证据后，可作串案处理。"
+            : level === "建议复核"
+              ? "建议先核对这些案件是否同一作案人（联系人、收款账号、话术是否重合），" +
+                "再决定串案或排除。"
+              : "证据偏弱，建议逐起对照原文后再判断，别仅凭相似度串案。");
     } else {
       p3 = "这是一条<b>历史处置记录</b>：当前结果里没有这个簇，" +
         "只剩处置记录（无明细与依据），相似强度未知。";
@@ -1304,19 +1430,28 @@
     const canClear = !!item.row;
     const note = item.row && item.row.note
       ? '<div class="clu-note">处置备注：' + esc(item.row.note) + "</div>" : "";
+    // 🆕 same_raw 下出现多个 case_type = 类型门/预分组漏了，必须让处置人看见。
+    const purityNote = c && c.type_purity === false
+      ? '<div class="clu-note" style="color:var(--red)">' +
+        "类型纯度异常：同一簇出现多个案件类型，类型门或预分组可能漏了；" +
+        "先逐条核对，不要直接串案。</div>" : "";
+    const reviewNote = c && c.review_required
+      ? '<div class="clu-note" style="color:var(--amber)">' +
+        "内聚不足：簇内平均分低于 0.60 或最长链超过 3 跳；" +
+        "建议逐起核对后再决定是否串案。</div>" : "";
     b.innerHTML =
       '<div class="clu-dh"><div class="t">' +
         esc(c ? cluTitle(c) : "簇 " + item.cid) + tag + "</div>" +
         '<div class="m">' + esc(meta) + "</div></div>" +
       '<div class="clu-narr">' +
         "<p>" + p1 + "</p>" +
-        (p2 ? "<p>" + p2 + "</p>" : "") +
+        (p2 ? cluNarrHTML(p2) : "") +
         "<p>" + p3 + "</p>" +
       "</div>" +
-      note +
+      note + purityNote + reviewNote +
       '<div class="clu-acts">' +
         '<button type="button" class="btn sm primary" data-clu-act="confirmed"' +
-          ' data-cid="' + esc(item.cid) + '"' + busy + ">确认串并</button>" +
+          ' data-cid="' + esc(item.cid) + '"' + busy + ">确认串案</button>" +
         '<button type="button" class="btn sm" data-clu-act="clear"' +
           ' data-cid="' + esc(item.cid) + '"' + (canClear ? busy : " disabled") +
           (canClear ? "" : ' title="还没有处置记录，无需转待核"') + ">转待核</button>" +
@@ -1337,7 +1472,8 @@
     { key: "time", label: "时间" },
     { key: "place", label: "地点" },
     { key: "summary", label: "概要" },
-    { key: "score", label: "相似度", num: true },
+    // 显示的是「与簇内任意成员的最高分」，不是「与簇心」；⛔ 再写回旧标签。
+    { key: "score", label: "簇内相似度", num: true },
   ];
 
   /** 排序只排**屏上这些行**（服务端只带前 N 起）。
@@ -1418,8 +1554,10 @@
         '<td title="' + esc(m.time || "") + '">' + esc(m.time || "—") + "</td>" +
         '<td title="' + esc(m.place || "") + '">' + esc(m.place || "—") + "</td>" +
         '<td title="' + esc(m.summary || m.method || "") + '">' +
-          esc(m.summary || m.method || "—") + "</td>" +
-        '<td class="num sim">' + (sc > 0 ? sc.toFixed(2) : "—") + "</td>" +
+          '<span class="clu-sum">' + esc(m.summary || m.method || "—") +
+          "</span></td>" +
+        '<td class="num sim" title="与簇内最相似成员的最高相似度">' +
+          (sc > 0 ? sc.toFixed(2) : "—") + "</td>" +
         "</tr>";
     }).join("");
     const omitted = Number(c && c.member_briefs_omitted || 0);
@@ -1454,6 +1592,17 @@
     if (cluState.bdCases) renderCluCases(cluState.bdCases);
   }
 
+  /** 该簇**实际**用的 eps：子类型场景可以覆盖全局阈值（如电诈 embedding .75）。
+   *  ⛔ 用 `params.eps`（全局）给所有簇标阈值，会出现「显示 0.80、成员分 0.77」。 */
+  function cluEpsFor(c, payload) {
+    const p = payload || {};
+    const sc = String((c && c.scenario) || "");
+    const sp = p.params && p.params.scenario_params;
+    const raw = (sp && sc && sp[sc] && sp[sc].eps != null)
+      ? sp[sc].eps : (p.params && p.params.eps);
+    return raw != null ? Number(raw).toFixed(2) : "—";
+  }
+
   /** 条色六档（用户口径：<50 最浅、50~70、70~75、75~80、80~85、≥85 最重），
    *  只用于选样式类；得分本身仍取服务端。 */
   function cluBarTier(s) {
@@ -1475,20 +1624,32 @@
         : "选中一个候选簇后，这里画它的相似度依据。") + "</div>";
       return;
     }
-    // 🔴 右栏固定展示**四类主依据**（用户口径：手法 / 时空 / 目标 / 人员）。
-    // v5 起 `action` 动作序列并入「手法」组（怎么作案），条数仍保持四根。
-    // 陈述 / 金额计入综合分但不在条上（下方一句话讲清）。
-    const GROUPS = [
-      {label: "手法", keys: ["method", "action"]},
-      {label: "时空", keys: ["time", "space"]},
-      {label: "目标", keys: ["target"]},
-      {label: "人员", keys: ["actor"]}
-    ];
     const ev = Array.isArray(c.evidence) ? c.evidence : [];
     if (!ev.length) {
       b.innerHTML = '<div class="empty">这份结果没有带依据明细（旧结果或降级）。</div>';
       return;
     }
+    // 🔴 v7 的 evidence key 是五槽位（`spacetime` / `property`），不是 v6 的
+    // `time/space/amount`。前端若固定按 v6 键分组，时空会误画「缺数据」、财物整条消失。
+    const v7 = ev.some(function (e) {
+      return e.key === "spacetime" || e.key === "property";
+    });
+    // 🔴 v6 右栏固定展示**四类主依据**（用户口径：手法 / 时空 / 目标 / 人员）。
+    // v5 起 `action` 动作序列并入「手法」组（怎么作案），条数仍保持四根。
+    // 陈述 / 金额计入综合分但不在条上（下方一句话讲清）。
+    // v7 改为五槽位：手法 / 时空 / 对象 / 人员 / 财物。
+    const GROUPS = v7 ? [
+      {label: "手法", keys: ["method", "action"]},
+      {label: "时空", keys: ["spacetime", "time", "space"]},
+      {label: "对象", keys: ["target"]},
+      {label: "人员", keys: ["actor"]},
+      {label: "财物", keys: ["property", "amount"]}
+    ] : [
+      {label: "手法", keys: ["method", "action"]},
+      {label: "时空", keys: ["time", "space"]},
+      {label: "目标", keys: ["target"]},
+      {label: "人员", keys: ["actor"]}
+    ];
     const bars = GROUPS.map(function (g) {
       const parts = ev.filter(function (e) {
         return g.keys.indexOf(e.key) >= 0;
@@ -1527,8 +1688,7 @@
     }).join("");
     const p = (cluState.sim && cluState.sim.ok && cluState.sim.data
       && cluState.sim.data.payload) || {};
-    const eps = p.params && p.params.eps != null
-      ? Number(p.params.eps).toFixed(2) : "—";
+    const eps = cluEpsFor(c, p);
     // v5 动作指纹三态：没开 / 预算跳过 / 抽了但没识别到 —— 都如实说，⛔ 静默当 0。
     const act = p.action || {};
     let actNote = "";
@@ -1539,25 +1699,25 @@
     } else if (act.status === "failed") {
       actNote = "动作指纹：抽取失败（该维未参与打分）" +
         (act.reason ? " · " + act.reason : "");
-    } else if (act.status === "ok" && Number(act.used || 0) === 0) {
-      actNote = "动作指纹：本次未识别到动作";
     }
+    // 抽取成功但识别到 0 个动作 ⇒ **不提示**（用户明确不要这条噪音）。
     const actHTML = actNote ? '<div class="clu-note">' + esc(actNote) + "</div>" : "";
-    // 🔴 只说事实：四条是主依据；陈述/金额仍计分但不上条；未接入的不参与打分。
-    //    这段话**不再常驻**，收进 ⓘ 的 data-tip（`white-space:pre-line` 吃 `\n`）。
-    const tip = "综合分按各维权重相加，达到阈值 eps " + eps + " 才连边成簇。" +
-      "\n仅展示手法（含动作）/ 时空 / 目标 / 人员；陈述、金额计入综合分；" +
-      "痕迹 / 关系 / 财物尚未接入（不参与打分）。";
-    // 常驻内容 = 各维权重，**用一句话说清**（用户：「不能只是放数字吧」）：
-    // 权重前三 + 各自指什么 → 「主要看…」；其余 → 「作次要参考」。
-    // 含不上条的陈述/金额（六项之和才是 1），按实发权重排序，缺维自动不出现。
-    const W_ROWS = [
-      {label: "时空", keys: ["time", "space"], desc: "案发时间与地点"},
-      {label: "陈述", keys: ["text"], desc: "报案陈述原文"},
-      {label: "手法", keys: ["method", "action"], desc: "手法与动作"},
-      {label: "目标", keys: ["target"], desc: "受害人群体"},
-      {label: "人员", keys: ["actor"], desc: "团伙角色构成"},
-      {label: "金额", keys: ["amount"], desc: "涉案金额"}
+    // 常驻 = 一条权重公式（用户：「给个公式就够了，尽量一行」）。
+    // ⛔ 不再放 ⓘ 按钮/长句说明；悬浮 `title` 可看完整公式。
+    // v7 按五槽位列权重，⛔ 再把 `time/space/amount` 当成独立维。
+    const W_ROWS = v7 ? [
+      {label: "手法", keys: ["method", "action"]},
+      {label: "时空", keys: ["spacetime", "time", "space"]},
+      {label: "对象", keys: ["target"]},
+      {label: "人员", keys: ["actor"]},
+      {label: "财物", keys: ["property", "amount"]}
+    ] : [
+      {label: "时空", keys: ["time", "space"]},
+      {label: "陈述", keys: ["text"]},
+      {label: "手法", keys: ["method", "action"]},
+      {label: "目标", keys: ["target"]},
+      {label: "人员", keys: ["actor"]},
+      {label: "金额", keys: ["amount"]}
     ];
     const wrows = W_ROWS.map(function (g) {
       const w = ev.filter(function (e) {
@@ -1565,15 +1725,24 @@
       }).reduce(function (sum, e) {
         return sum + Number(e.weight || 0);
       }, 0);
-      return w > 0 ? {desc: g.desc, w: w} : null;
+      return w > 0 ? {label: g.label, w: w} : null;
     }).filter(Boolean).sort(function (a, b) { return b.w - a.w; });
-    const wseg = function (x) {
-      return x.desc + "（" + Math.round(x.w * 100) + "%）";
-    };
-    const whead = wrows.slice(0, 3).map(wseg).join("、");
-    const wtail = wrows.slice(3).map(wseg).join("、");
-    const wts = (whead ? "综合分主要看" + whead : "") +
-      (wtail ? "；" + wtail + "作次要参考" : "") + "。";
+    const formula = wrows.map(function (x) {
+      return Math.round(x.w * 100) + "%" + x.label;
+    }).join(" + ");
+    const wts = formula ? "综合分 = " + formula : "";
+    // ⓘ 保留；公式已经常驻，悬停只解释**怎么读**，⛔ 再复述权重。
+    const tip = v7
+      ? "综合分 = 各槽位权重 × 槽位得分，达到阈值 eps " + eps + " 才连边成簇。\n" +
+        "槽位内按可用子信号加权；某槽位没抽到数据时标「缺数据」，\n" +
+        "不参与分母，⛔ 不当 0 分。\n" +
+        "权重是平台口径（领域包/场景包），不是租户可调滑块；\n" +
+        "陈述只作为特征来源，不是独立维度。"
+      : "综合分 = 各维权重 × 得分，达到阈值 eps " + eps + " 才连边成簇。\n" +
+        "某维没数据时不参与分母，⛔ 不当 0 分。\n" +
+        "权重是平台口径（领域包/场景包），不是租户可调滑块；\n" +
+        "陈述、金额仍计分，但不在上方四条主依据里；\n" +
+        "痕迹 / 关系 / 财物尚未接入（不参与打分）。";
     b.innerHTML =
       '<div class="clu-basis-meta">阈值 eps ' + eps +
         " · 簇内平均置信 " + Math.round(Number(c.confidence || 0) * 100) +
@@ -1581,8 +1750,8 @@
       bars + actHTML +
       '<div class="clu-model">' +
         '<div class="h">加权模型' +
-          '<span class="clu-info" tabindex="0" data-tip="' + tip + '"' +
-            ' aria-label="' + tip + '">' +
+          '<span class="clu-info" tabindex="0" data-tip="' + esc(tip) + '"' +
+            ' aria-label="' + esc(tip) + '">' +
             '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">' +
               '<circle cx="8" cy="8" r="6.3" fill="none" stroke="currentColor"' +
                 ' stroke-width="1.4"/>' +
@@ -1591,7 +1760,7 @@
               '<circle cx="8" cy="4.9" r="0.9" fill="currentColor"/>' +
             "</svg></span>" +
         "</div>" +
-        '<div class="wts">' + wts + "</div>" +
+        '<div class="wts" title="' + esc(wts) + '">' + esc(wts) + "</div>" +
       "</div>";
   }
 
@@ -1745,12 +1914,21 @@
       });
     });
     const rank = { pending: 0, confirmed: 1, excluded: 2 };
+    // 卡片按**相似度降序**；同分时待处置优先，再按簇 id 稳定排序。
+    // 历史处置行没有当前结果 ⇒ 相似度未知（-1），永远沉底。
+    const simOf = function (it) {
+      const v = Number(it && it.c && it.c.confidence);
+      return Number.isFinite(v) && v > 0 ? v : -1;
+    };
     items.sort(function (a, b) {
-      return (rank[a.decision] == null ? 3 : rank[a.decision]) -
-             (rank[b.decision] == null ? 3 : rank[b.decision]);
+      const sa = simOf(a), sb = simOf(b);
+      if (sa !== sb) return sb - sa;
+      return ((rank[a.decision] == null ? 3 : rank[a.decision]) -
+              (rank[b.decision] == null ? 3 : rank[b.decision])) ||
+             String(a.cid).localeCompare(String(b.cid));
     });
     cluState.items = items;
-    // 默认选中：上次选的那簇还在就保留，否则选第一条（排序后「待处置」在前）。
+    // 默认选中：上次选的那簇还在就保留，否则选第一条（相似度最高的）。
     // 🔴 右栏不空着 —— 用户不用先猜「该点哪一条」。
     if (!items.some(function (i) { return i.cid === cluState.sel; })) {
       cluState.sel = items.length ? items[0].cid : "";
@@ -3814,7 +3992,7 @@
                 '<button type="button" class="btn sm" id="gpKnowGo">检索</button>' +
               "</div>" +
               '<div id="gpKnowOut"><p class="src-note">只查已审核入库的案例；草稿与已撤下的不出现。' +
-                "检索结果只作参考，⛔ 不参与并案判断。</p></div>" +
+                "检索结果只作参考，⛔ 不参与串案判断。</p></div>" +
               /* 🆕 审核/入库：把 S8a 的后端端点接到屏上。确认并案生成的草稿在这里
                  改文字、审核入库、丢弃；已入库的可失效（连带删 KB 文档）。
                  🔴 只有 active 能被检索 —— 草稿不出现不是 bug。 */
@@ -3824,7 +4002,7 @@
                   '<button type="button" class="btn sm" id="gpKnowReload">刷新</button>' +
                 "</div>" +
                 '<div id="gpKnowListMsg"></div>' +
-                '<div id="gpKnowList"><p class="src-note">确认并案后这里出现待审核草稿；' +
+                '<div id="gpKnowList"><p class="src-note">确认串案后这里出现待审核草稿；' +
                   "⛔ 未审核的条目不会被检索到。</p></div>" +
                 '<div id="gpKnowEdit" hidden>' +
                   '<label class="gp-kfield">标题<input id="gpKnowTitle" maxlength="200"></label>' +
@@ -4610,7 +4788,7 @@
     }
 
     /* ── 本次串并候选（簇随运行现算，判断落库） ───────────────── */
-    const CLU_TEXT = { confirmed: "已确认并案", excluded: "已排除" };
+    const CLU_TEXT = { confirmed: "已确认串案", excluded: "已排除" };
     /** 按簇 id 找成员案件 id：实体簇取 `cases`（`case:100` ⇒ `"100"`）。
      *  找不到 ⇒ `undefined`（POST 时**不**带 members，服务端保留旧值）。 */
     function clusterMembers(cid) {
@@ -4691,7 +4869,7 @@
               esc(CLU_TEXT[dec] || dec) + "</div>" : "")) +
           '<div class="acts">' +
             '<button type="button" class="btn sm" data-cact="confirmed" data-cid="' +
-              esc(c.id) + '"' + dis + ">确认并案</button>" +
+              esc(c.id) + '"' + dis + ">确认串案</button>" +
             '<button type="button" class="btn sm" data-cact="excluded" data-cid="' +
               esc(c.id) + '"' + dis + ">排除</button>" +
             (dec ? '<button type="button" class="btn sm" data-cact="clear" data-cid="' +
@@ -4710,7 +4888,7 @@
        ⛔ 关闭态不出现块（服务端 404 ⇒ `hidden`），不是「0 条」。
        🔴 请求体只有关键词：`kb_id` 由服务端固定（传了也不认）。 */
     const KB_SRC = {
-      cluster: "已确认串并案", case: "已破案件", doc: "判决书", manual: "人工撰写",
+      cluster: "已确认串案", case: "已破案件", doc: "判决书", manual: "人工撰写",
     };
     const KB_DIM = {
       script: "话术", channel: "渠道", tool: "工具", pressure: "施压",
@@ -4804,7 +4982,7 @@
       if (k.state !== "done") {
         setTag("—");
         out.innerHTML = '<p class="src-note">只查已审核入库的案例；草稿与已撤下的不出现。' +
-          "检索结果只作参考，⛔ 不参与并案判断。</p>";
+          "检索结果只作参考，⛔ 不参与串案判断。</p>";
         return;
       }
       setTag(k.items.length ? k.items.length + " 条" : "0 条");
@@ -4895,7 +5073,7 @@
         return;
       }
       if (!list.length) {
-        box.innerHTML = '<p class="src-note">还没有案例知识条目。确认并案后会自动生成' +
+        box.innerHTML = '<p class="src-note">还没有案例知识条目。确认串案后会自动生成' +
           "待审核草稿。</p>";
         return;
       }
@@ -5749,6 +5927,14 @@
 
     paintChips();
   }
+
+  // 挖掘完成时，如果用户正停在串并屏，自动重读候选簇（⛔ 等手动刷新）。
+  window.addEventListener("fw:mine-done", function () {
+    if (String(FW.current || "") !== "clusters" || !FW.container) return;
+    Promise.resolve(loadClusters(FW.container)).catch(function (e) {
+      console.error("[live] 挖掘完成后刷新串并屏失败", e);
+    });
+  });
 
   // ── 页切换：只接管已接真数据的页，其余页完全不动 ──────────────────
   const LOADERS = {

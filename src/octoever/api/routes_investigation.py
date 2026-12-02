@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from datetime import datetime, time, timedelta
@@ -670,6 +671,12 @@ class MineRequest(BaseModel):
     recent_days: int = Field(default=0, ge=0, le=3650)
 
 
+class MineRunRequest(BaseModel):
+    """手工挖掘确认：预检有警告时，前端第二次点击带回来落审计。"""
+
+    confirmed_warnings: list[str] = Field(default_factory=list, max_length=20)
+
+
 def _mine_latest(tenant_id: str) -> dict | None:
     """挖掘快照的**摘要**（⛔ 不下发 payload：请求体里没有消费方）。"""
     from ..utils.similarity_snapshot_store import latest_any
@@ -700,14 +707,35 @@ def get_similarity_mine(request: Request):
     )
     from ..utils.investigation_plan_store import MAX_RECENT_DAYS
 
+    from ..utils.mine_progress import get as get_mine_progress
+
     tenant_id = get_tenant(request)
     return {
         "config": get_mine_store(tenant_id).get(tenant_id),
         "latest": _mine_latest(tenant_id),
+        "progress": get_mine_progress(tenant_id),
         "default_cron": DEFAULT_CRON,
         "default_recent_days": DEFAULT_RECENT_DAYS,
         "max_recent_days": MAX_RECENT_DAYS,
     }
+
+
+@router.get("/similarity/mine/status", dependencies=_GATE)
+def get_similarity_mine_status(request: Request):
+    """轻量轮询：只回运行进度（没跑过 ⇒ `progress=null`）。"""
+    from ..utils.mine_progress import get as get_mine_progress
+
+    return {"progress": get_mine_progress(get_tenant(request))}
+
+
+@router.get("/similarity/text-preview", dependencies=_GATE)
+async def preview_similarity_text(request: Request):
+    """跑批前预检：文本来源分布 + 掩码样例 + 警告（同执行身份/闸门）。"""
+    from ..entity_graph.similarity_mine import preview_text_sources
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    return await preview_text_sources(get_tenant(request))
 
 
 @router.put("/similarity/mine", dependencies=_GATE)
@@ -740,15 +768,21 @@ async def put_similarity_mine(request: Request, req: MineRequest):
 
 
 @router.post("/similarity/mine/run", dependencies=_GATE)
-async def run_similarity_mine_now(request: Request):
+async def run_similarity_mine_now(request: Request,
+                                  req: MineRunRequest | None = None):
     """「立即挖掘一次」：**后台**跑，立即返回。
 
     🔴 不同步等结果：全库扫描可能几十秒到几分钟，反代 60s 就断；等超时的那次
     其实还在算（用户会再点一次）。结果落快照，串并屏下一次读取就能看到。
     """
     from ..entity_graph.scheduler import get_investigation_scheduler
+    from ..utils.audit_log import audit
 
     tenant_id = get_tenant(request)
+    if req and req.confirmed_warnings:
+        audit(str(request.scope.get("username") or ""), "全库挖掘确认",
+              "预检警告后仍启动：" + "；".join(req.confirmed_warnings)[:500],
+              request.client.host if request.client else "")
     started = await get_investigation_scheduler(tenant_id).run_mine_now()
     return {"ok": True, **started}
 
@@ -817,6 +851,8 @@ async def set_investigation_ui(req: UiPaletteRequest, request: Request):
 class TypeGovernanceScanRequest(BaseModel):
     datasource_id: str = Field("", max_length=64)
     samples: int = Field(3, ge=1, le=3)
+    #: 第 1 步检测出的候选字段；必须由用户确认后再传，默认兼容旧 case_type。
+    source_field: str = Field("case_type", max_length=64)
 
 
 class TypeGovernanceProposeRequest(BaseModel):
@@ -838,6 +874,23 @@ class TypeGovernanceApproveRequest(BaseModel):
     note: str = Field("", max_length=255)
 
 
+class TypeGovernanceRuleRequest(BaseModel):
+    datasource_id: str = Field("", max_length=64)
+    raw_codes: list[str] | None = None
+    limit: int = Field(200, ge=1, le=500)
+
+
+class TypeGovernanceAutoMapRequest(BaseModel):
+    """扫描后的自动映射：规则优先，未命中的再交给模型；仍是待审。"""
+    datasource_id: str = Field("", max_length=64)
+    limit: int = Field(20, ge=1, le=20)
+
+
+class TypeGovernanceResetRequest(BaseModel):
+    """把所有治理行恢复为待审；保留标签/置信度/映射，⛔ 不删除。"""
+    datasource_id: str = Field("", max_length=64)
+
+
 class TypeGovernanceRebuildRequest(BaseModel):
     datasource_id: str = Field("", max_length=64)
 
@@ -852,6 +905,17 @@ class TypeGovernanceBulkRequest(BaseModel):
 class TypeGovernanceImportRequest(BaseModel):
     datasource_id: str = Field("", max_length=64)
     csv_text: str = Field(..., max_length=2_000_000)
+
+
+class CaseTypeOverrideRequest(BaseModel):
+    """单案类型覆盖：一个 raw_code 里混不同案件时的唯一纠正口。"""
+    datasource_id: str = Field("", max_length=64)
+    taxonomy_id: str = Field("", max_length=32)
+    taxonomy_path: str = Field("", max_length=255)
+    taxonomy_level: int = Field(0, ge=0, le=4)
+    behavior_key: str = Field("", max_length=128)
+    canonical_label: str = Field("", max_length=64)
+    linkable: bool = True
 
 
 def _gov_ds(request: Request, ds_id: str) -> tuple[str, str]:
@@ -885,6 +949,159 @@ def _schedule_type_rebuild(background_tasks: BackgroundTasks, tenant_id: str,
                               tenant_id, ds_id, username)
 
 
+class TypeClassifyRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=4000)
+    #: `rule`（默认，零成本）/ `auto`（规则低置信度时才调模型兜底）。
+    mode: str = Field("rule", max_length=8)
+
+
+class ImplicitSchemaRequest(BaseModel):
+    label: str = Field("", max_length=64)
+    keys: dict[str, dict] = Field(default_factory=dict)
+
+
+class ImplicitSuggestRequest(BaseModel):
+    l2: str = Field(..., max_length=64)
+    key: str = Field(..., max_length=32)
+    #: 维度中文名（如“接触渠道”），让模型知道要提炼哪一类标签。
+    label: str = Field("", max_length=64)
+    values: list[str] = Field(default_factory=list, max_length=200)
+    samples: list[str] = Field(default_factory=list, max_length=20)
+    pack_id: str = Field("public-security", max_length=64)
+
+
+@router.get("/implicit-schemas", dependencies=_GATE)
+def get_implicit_schemas(request: Request, pack_id: str = "public-security"):
+    """隐性特征 Schema 注册表（按领域包/诈骗类型）。"""
+    from ..entity_graph.implicit_schema_store import load_registry
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    return load_registry(pack_id)
+
+
+@router.put("/implicit-schemas/l2/{l2_name}", dependencies=_GATE)
+def put_implicit_schema(request: Request, l2_name: str,
+                        req: ImplicitSchemaRequest,
+                        pack_id: str = "public-security"):
+    """保存某个 L2 大类的隐性 Schema；版本随内容自动变。"""
+    from ..entity_graph.implicit_schema_store import (
+        load_registry, save_l2_schema,
+    )
+    from ..utils.audit_log import audit
+    from .routes_crud_stats import _require_admin
+
+    username, _tenant, _super = _require_admin(request)
+    try:
+        saved = save_l2_schema(l2_name, label=req.label,
+                               keys=req.keys, pack_id=pack_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    audit(username, "保存隐性特征Schema",
+          f"包={pack_id} L2={saved.get('l2')} 版本={saved.get('version')}",
+          request.client.host if request.client else "")
+    return {"ok": True, "schema": saved, "registry": load_registry(pack_id)}
+
+
+@router.get("/case-type-options", dependencies=_GATE)
+def get_case_type_options(request: Request, datasource_id: str = ""):
+    """案件类型码 + 字典名，供隐性 Schema 等下拉使用。"""
+    from ..utils.case_type_governance_store import case_type_options
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    tenant_id, ds_id = _gov_ds(request, datasource_id)
+    return {"datasource_id": ds_id,
+            "items": case_type_options(tenant_id, ds_id)}
+
+
+@router.get("/implicit-schemas/stats", dependencies=_GATE)
+def get_implicit_schema_stats(request: Request):
+    """最近一次挖掘的隐性特征分布与「其他」样例（只读）。"""
+    from ..utils.similarity_snapshot_store import latest_with_payload
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    latest = latest_with_payload(get_tenant(request))
+    payload = (latest or {}).get("payload") or {}
+    return {"snapshot_at": str((latest or {}).get("created_at") or ""),
+            "implicit": payload.get("implicit")}
+
+
+@router.post("/implicit-schemas/suggest", dependencies=_GATE)
+async def suggest_implicit_values(request: Request, req: ImplicitSuggestRequest):
+    """根据「其他」样例让模型提议新枚举值；只建议，⛔ 不自动写 schema。"""
+    import json
+
+    from ..cost.store import RECORD_TYPE_INVESTIGATION
+    from ..llm.langchain_agent import _build_llm
+    from ..utils.audit_log import audit
+    from ..utils.json_extract import extract_json_object
+    from ..utils.similarity_snapshot_store import latest_with_payload
+    from .routes_crud_stats import _require_admin
+
+    username, tenant_id, _super = _require_admin(request)
+    samples = [str(s).strip() for s in req.samples if str(s).strip()][:10]
+    if not samples:
+        from ..entity_graph.implicit_schema_store import canonical_l2
+
+        latest = latest_with_payload(tenant_id)
+        implicit = ((latest or {}).get("payload") or {}).get("implicit") or {}
+        schema_id = f"{req.pack_id}/l2:{canonical_l2(req.l2)}"
+        samples = (((implicit.get("other_samples") or {}).get(schema_id) or {})
+                   .get(req.key) or [])[:10]
+    if not samples:
+        return {"ok": True, "values": [], "reason": "没有可用的「其他」样例"}
+    prompt = (
+        "你在维护警情隐性特征枚举。字段："
+        + (req.label or req.key) + f"（key={req.key}）。\n"
+        "现有枚举值：" + (" / ".join(req.values) if req.values else "（空）")
+        + "\n下面是从「其他」类抽出的原文样例。请归纳最多 5 个"
+        "**可直接放进枚举**的标签，不是摘要、不是原句。\n"
+        "硬性要求：\n"
+        "1. 每个值 2~8 个汉字，最多 12 字；名词或动宾短语；\n"
+        "2. ⛔ 含句号/逗号/分号/问号/感叹号，⛔ 写完整句子；\n"
+        "3. ⛔ 具体人名、电话、金额、账号、公司名；\n"
+        "4. 每个值只描述一个特征，彼此互斥；\n"
+        "5. 与现有枚举不重复；宁缺毋滥，没有合适值就返回空数组；\n"
+        "6. 只输出 JSON：{\"values\":[\"...\"]}。\n"
+        "好例：虚假APP、屏幕共享、保密恐吓、拉黑失联、小额试探\n"
+        "坏例：对方让我下载一个叫XX的APP、事主通过电话联系对方\n\n样例：\n"
+        + "\n".join(f"- {s}" for s in samples)
+    )
+    try:
+        llm = _build_llm(temperature=0.0, cost_label="investigation",
+                         cost_username=username,
+                         record_type=RECORD_TYPE_INVESTIGATION)
+        from langchain_core.messages import HumanMessage, SystemMessage
+
+        resp = await llm.ainvoke([SystemMessage(content=prompt),
+                                  HumanMessage(content="请给出候选枚举值。")])
+    except Exception as e:  # noqa: BLE001 —— 建议是辅助，不 500
+        raise HTTPException(status_code=503,
+                            detail=f"模型不可用：{str(e)[:200]}") from e
+    raw = resp.content if hasattr(resp, "content") else str(resp)
+    try:
+        obj = json.loads(extract_json_object(str(raw)) or "{}")
+    except (TypeError, ValueError):
+        obj = {}
+    existing = {str(v) for v in req.values}
+    values = []
+    for value in (obj.get("values") or []) if isinstance(obj, dict) else []:
+        text = " ".join(str(value or "").split()).strip(" 　-—·•\"'“”‘’")
+        # 🔴 模型偶尔仍会返回整句；句读/过长的一律不要，⛔ 塞进枚举。
+        if (not text or len(text) > 16
+                or any(ch in text for ch in "。！？!?；;，,")):
+            continue
+        if text not in existing and text not in values:
+            values.append(text)
+    audit(username, "建议隐性Schema新值",
+          f"L2={req.l2} key={req.key} 候选={values}",
+          request.client.host if request.client else "")
+    return {"ok": True, "values": values[:5],
+            "samples": len(samples), "reason": ""}
+
+
 @router.get("/type-taxonomy", dependencies=_GATE)
 def get_type_taxonomy():
     """警情类型主数据（只读）。文件缺失 ⇒ 空树，不 500。"""
@@ -892,6 +1109,19 @@ def get_type_taxonomy():
 
     tax = get_taxonomy()
     return {"version": tax.version, "tree": tax.tree()}
+
+
+@router.post("/type-classify", dependencies=_GATE)
+async def classify_case_type(request: Request, req: TypeClassifyRequest):
+    """警情文本 → taxonomy 节点（规则优先；`mode=auto` 才调模型兜底）。"""
+    from ..utils.case_type_classifier import classify_text, classify_text_llm
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    if str(req.mode or "rule").lower() == "auto":
+        return await classify_text_llm(
+            req.text, username=str(request.scope.get("username") or ""))
+    return classify_text(req.text)
 
 
 @router.get("/type-governance", dependencies=_GATE)
@@ -920,6 +1150,79 @@ def type_governance_coverage(request: Request, datasource_id: str = ""):
     return coverage(tenant_id, ds_id)
 
 
+@router.get("/type-governance/sources", dependencies=_GATE)
+def type_governance_sources(request: Request, datasource_id: str = ""):
+    """只读检测原始类型来自哪张表/哪些字段，供扫描前人工确认。"""
+    from ..utils.case_type_governance_store import detect_sources
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    tenant_id, ds_id = _gov_ds(request, datasource_id)
+    return detect_sources(tenant_id, ds_id)
+
+
+@router.get("/type-overrides", dependencies=_GATE)
+def list_case_type_overrides(request: Request, datasource_id: str = "",
+                             case_id: str = "", limit: int = 100):
+    """单案覆盖清单；给 case_id 则只回那一条（没有 ⇒ `item=null`）。"""
+    from ..utils import case_type_override_store as store
+    from .routes_extraction_utils import _require_role
+
+    _require_role(request, "analyst")
+    tenant_id, ds_id = _gov_ds(request, datasource_id)
+    if str(case_id or "").strip():
+        return {"datasource_id": ds_id,
+                "item": store.get(tenant_id, ds_id, case_id)}
+    return {"datasource_id": ds_id,
+            "items": store.list_recent(tenant_id, ds_id, limit=limit)}
+
+
+@router.put("/type-overrides/{case_id}", dependencies=_GATE)
+def put_case_type_override(request: Request, case_id: str,
+                           req: CaseTypeOverrideRequest):
+    """人工纠正一起案件的 taxonomy；相似度优先读它，再回退按码映射。"""
+    from ..utils import case_type_override_store as store
+    from ..utils.audit_log import audit
+    from .routes_crud_stats import _require_admin
+
+    username, _tenant, _super = _require_admin(request)
+    tenant_id, ds_id = _gov_ds(request, req.datasource_id)
+    if not (req.taxonomy_id or req.behavior_key):
+        raise HTTPException(status_code=400,
+                            detail="taxonomy_id / behavior_key 至少要有一个")
+    try:
+        item = store.upsert(
+            tenant_id, ds_id, case_id,
+            taxonomy_id=req.taxonomy_id, taxonomy_path=req.taxonomy_path,
+            taxonomy_level=req.taxonomy_level, behavior_key=req.behavior_key,
+            canonical_label=req.canonical_label, linkable=req.linkable,
+            username=username)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    audit(username, "纠正单案案件类型",
+          f"空间={tenant_id} 数据源={ds_id} 案件={case_id} "
+          f"类型={req.taxonomy_path or req.canonical_label}",
+          request.client.host if request.client else "")
+    return {"ok": True, "datasource_id": ds_id, "item": item}
+
+
+@router.delete("/type-overrides/{case_id}", dependencies=_GATE)
+def delete_case_type_override(request: Request, case_id: str,
+                              datasource_id: str = ""):
+    """撤销单案覆盖，回到按 raw_code 的 approved 映射。"""
+    from ..utils import case_type_override_store as store
+    from ..utils.audit_log import audit
+    from .routes_crud_stats import _require_admin
+
+    username, _tenant, _super = _require_admin(request)
+    tenant_id, ds_id = _gov_ds(request, datasource_id)
+    removed = store.delete(tenant_id, ds_id, case_id)
+    audit(username, "撤销单案案件类型覆盖",
+          f"空间={tenant_id} 数据源={ds_id} 案件={case_id}",
+          request.client.host if request.client else "")
+    return {"ok": True, "datasource_id": ds_id, "removed": removed}
+
+
 @router.post("/type-governance/scan", dependencies=_GATE)
 def scan_type_governance(request: Request, req: TypeGovernanceScanRequest):
     """扫描 distinct 案由码。幂等；⛔ 不覆盖 approved 的规范名/状态。"""
@@ -931,13 +1234,66 @@ def scan_type_governance(request: Request, req: TypeGovernanceScanRequest):
     tenant_id, ds_id = _gov_ds(request, req.datasource_id)
     try:
         result = scan(tenant_id, ds_id, username=username,
-                      samples=req.samples)
+                      samples=req.samples, source_field=req.source_field)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     audit(username, "扫描案件类型治理",
           f"空间={tenant_id} 数据源={ds_id} 码={result.get('codes')}",
           request.client.host if request.client else "")
     return {"ok": True, "datasource_id": ds_id, **result}
+
+
+@router.post("/type-governance/rule-propose", dependencies=_GATE)
+def rule_propose_type_governance(request: Request,
+                                 req: TypeGovernanceRuleRequest):
+    """用 taxonomy 节点名做**规则映射**，不调模型；未命中留给模型提议。"""
+    from ..utils.audit_log import audit
+    from ..utils.case_type_governance_store import rule_propose
+    from .routes_crud_stats import _require_admin
+
+    username, _tenant, _super = _require_admin(request)
+    tenant_id, ds_id = _gov_ds(request, req.datasource_id)
+    try:
+        result = rule_propose(tenant_id, ds_id, username=username,
+                              raw_codes=req.raw_codes, limit=req.limit)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    audit(username, "规则映射案件类型",
+          f"空间={tenant_id} 数据源={ds_id} 提议={result.get('proposed')}",
+          request.client.host if request.client else "")
+    return {"ok": True, "datasource_id": ds_id, **result}
+
+
+@router.post("/type-governance/auto-map", dependencies=_GATE)
+async def auto_map_type_governance(request: Request,
+                                   req: TypeGovernanceAutoMapRequest):
+    """扫描后的固定代码路径：先规则映射，未命中再模型补漏。
+
+    🔴 界面上⛔ 不再让用户在「规则 / 模型」之间二选一；两者都只写 pending，
+    仍然必须人工批准。模型失败时规则结果保留，返回 `model.status=error`。
+    """
+    from ..utils.audit_log import audit
+    from ..utils.case_type_governance_store import propose, rule_propose
+    from .routes_crud_stats import _require_admin
+
+    username, _tenant, _super = _require_admin(request)
+    tenant_id, ds_id = _gov_ds(request, req.datasource_id)
+    rule = await asyncio.to_thread(
+        rule_propose, tenant_id, ds_id, username=username,
+        raw_codes=None, limit=req.limit)
+    try:
+        model = await propose(tenant_id, ds_id, username=username,
+                              raw_codes=None, limit=req.limit)
+    except RuntimeError as e:
+        # 规则已落库；模型失败不能把整次自动映射判成失败。
+        model = {"status": "error", "proposed": 0,
+                 "error": str(e) or type(e).__name__}
+    audit(username, "自动映射案件类型",
+          f"空间={tenant_id} 数据源={ds_id} "
+          f"规则={rule.get('proposed')} 模型={model.get('proposed')}",
+          request.client.host if request.client else "")
+    return {"ok": True, "datasource_id": ds_id,
+            "rule": rule, "model": model}
 
 
 @router.post("/type-governance/propose", dependencies=_GATE)
@@ -996,6 +1352,23 @@ def approve_type_governance(request: Request,
         # 审批响应先回；重建在后台跑（覆盖率达标才真的跑）。
         _schedule_type_rebuild(background_tasks, tenant_id, ds_id, username)
     return {"ok": True, "item": row}
+
+
+@router.post("/type-governance/reset", dependencies=_GATE)
+def reset_type_governance(request: Request,
+                          req: TypeGovernanceResetRequest):
+    """全部恢复为待审（含已批准/驳回/未识别），便于重新批量批准。"""
+    from ..utils.audit_log import audit
+    from ..utils.case_type_governance_store import reset_status
+    from .routes_crud_stats import _require_admin
+
+    username, _tenant, _super = _require_admin(request)
+    tenant_id, ds_id = _gov_ds(request, req.datasource_id)
+    result = reset_status(tenant_id, ds_id, username=username)
+    audit(username, "恢复案件类型治理为待审",
+          f"空间={tenant_id} 数据源={ds_id} 行数={result.get('reset')}",
+          request.client.host if request.client else "")
+    return {"ok": True, "datasource_id": ds_id, **result}
 
 
 @router.post("/type-governance/bulk-approve", dependencies=_GATE)
@@ -1149,6 +1522,10 @@ class InvestigationGateRequest(BaseModel):
     max_days: int = Field(180, ge=0, le=3650)
     space_mode: str = Field("radius", max_length=16)
     space_km: float = Field(3.0, ge=0.1, le=50)
+    #: 空串 = 按领域包；非法值由 store 归一回空串（⛔ 400 打断研判）。
+    type_gate_mode: str = Field("", max_length=32)
+    #: `transition` 模式的有向转换表；store 负责清理/限量。
+    transitions: dict[str, list[str]] = Field(default_factory=dict)
 
 
 @router.get("/gate", dependencies=_GATE)
@@ -1170,6 +1547,13 @@ def put_investigation_gate(request: Request, req: InvestigationGateRequest):
     if req.space_mode not in ("radius", "district", "off"):
         raise HTTPException(status_code=400,
                             detail="space_mode 只能是 radius / district / off")
+    from ..utils.investigation_gate_store import TYPE_GATE_MODES
+
+    if req.type_gate_mode not in TYPE_GATE_MODES:
+        raise HTTPException(
+            status_code=400,
+            detail="type_gate_mode 只能是 "
+                   + " / ".join(m or "（按领域包）" for m in TYPE_GATE_MODES))
     username, tenant_id, _super = _require_admin(request)
     saved = get_gate_store().save(tenant_id, req.model_dump())
     if saved is None:

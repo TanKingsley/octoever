@@ -115,6 +115,9 @@ class RunnerContext:
     trigger: str = "manual"
     #: 🆕 A9：定时计划 id（手工运行 = 空串）。台账按它对「这条计划今天跑了几次」。
     plan_id: str = ""
+    #: 🆕 全库挖掘进度回调：`(phase, message, current, total) -> None`。
+    #: 研判图谱运行留 `None`（不需要进度条）；⛔ 在提示词里读它。
+    progress: Any = None
     #: 提示词版本（E4 灰度）。路由/工具在**每次请求**读配置后填进来；
     #: ⛔ 别在这里默认读 settings —— 单测与恢复路径拿不到租户上下文。
     prompt_version: str = prompt_mod.PROMPT_VERSION

@@ -562,12 +562,38 @@ async def query_metric(req: MetricQueryRequest, request: Request):
         _count(tenant_id, "not_found", request)
         raise HTTPException(status_code=404, detail="指标不存在或当前角色不可见")
 
+    # 🆕 taxonomy 虚拟维度：先按 case_type 取数，再按已批准映射 roll-up。
+    from ..utils.taxonomy_metric import (
+        LEVELS, aggregate, fingerprint, mapping, split_dimensions,
+    )
+
+    tax_level, tax_dim = split_dimensions(req.dimensions)
+    tax_dims = [d for d in (req.dimensions or []) if d in LEVELS]
+    if tax_dims and len(req.dimensions) != 1:
+        raise HTTPException(status_code=400,
+                            detail="taxonomy 维度只能单独使用（不能和其他维度混排）")
+    tax_map: dict[str, str] = {}
+    tax_fp = ""
+    sql_req = req
+    if tax_level:
+        if _source_kind(metric) == "sql":
+            raise HTTPException(status_code=400,
+                                detail="SQL 型指标不支持 taxonomy 维度")
+        expr_low = (metric.expr or "").lower()
+        if "avg(" in expr_low or "/" in expr_low:
+            raise HTTPException(
+                status_code=400,
+                detail="taxonomy roll-up 只支持可加指标（COUNT/SUM），不支持均值/比率")
+        sql_req = req.model_copy(update={"dimensions": ["case_type"]})
+        tax_map = mapping(tenant_id, req.datasource_id or "")
+        tax_fp = fingerprint(tax_map)
+
     connector = get_connector(tenant_id, req.datasource_id, req.db_name, req.db_names)
     tables = connector.get_all_tables_info()
     # 方言只影响 SQL 型指标的解析/校验（表型指标手拼 SQL，不需要它）。
     # ⇒ **只在真用得上时问连接器**：表型路径不该因为连接器少个方言方法就 500。
     sql = build_metric_sql(
-        metric, req, tables,
+        metric, sql_req, tables,
         dialect=(connector._get_dialect_name() if _source_kind(metric) == "sql" else ""))
 
     # ---- 结果缓存：键含「谁在问 + 取什么 + 四份策略指纹」（见 `metric_result_cache`）----
@@ -577,6 +603,7 @@ async def query_metric(req: MetricQueryRequest, request: Request):
         tenant_id=tenant_id, username=username, role=role,
         datasource_id=req.datasource_id or "", db_name=req.db_name or "",
         db_names=req.db_names, sql=sql,
+        extra=(f"taxonomy:{tax_dim}:{tax_fp}" if tax_level else ""),
     )
     cached = metric_result_cache.get(cache_key)
     if cached is not None:
@@ -598,6 +625,15 @@ async def query_metric(req: MetricQueryRequest, request: Request):
         _count(tenant_id, "error", request)
         # 成本防护拦下不是「数据库坏了」：判定摘要如实回给调用方（与 `_audit_detail` 同口径）
         return {"metric": metric.name, **out, "cached": False}
+
+    if tax_level:
+        columns, rows, tax_info = aggregate(
+            out.get("columns") or [], out.get("rows") or [],
+            level=tax_level, table=tax_map, dim_name=tax_dim)
+        out["columns"] = columns
+        out["rows"] = rows
+        out["row_count"] = len(rows)
+        out["taxonomy_rollup"] = tax_info
 
     detail = f"指标取数: {metric.name}｜{out['sql'][:120]}｜rows={out['row_count']}"
     if out["rls_applied"]:

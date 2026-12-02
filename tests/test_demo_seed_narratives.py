@@ -23,7 +23,11 @@ sim = importlib.util.module_from_spec(_sim_spec)
 _sim_spec.loader.exec_module(sim)
 
 _CASE = {"happen_time": datetime(2026, 3, 5, 22, 10),  # noqa: DTZ001
-         "total_loss_money": Decimal("286000"), "police_unit": "西湖区城东派出所"}
+         "total_loss_money": Decimal("286000"), "police_unit": "西湖区城东派出所",
+         "crime_address": "浙江省杭州市西湖区文三路 88 号",
+         "district": "西湖区", "street": "文三路",
+         "victim_age": 42, "victim_gender": 2,
+         "victim_occupation": "公司职员", "is_alone": 0}
 
 
 def _text(ctype: int, cid: int = 42, victim: str = "王某") -> str:
@@ -43,11 +47,18 @@ def test_narrative_is_deterministic_per_case_id() -> None:
     assert _text(3, 77) != _text(3, 78)
 
 
+def test_narrative_is_not_one_repeated_template() -> None:
+    """同一类型的案件也必须有多样开头/中段/结尾，⛔ 全库一篇通稿。"""
+    texts = [_text(3, cid) for cid in range(1, 201)]
+    assert len(set(texts)) >= 50, "同类型 200 起案件的正文重复过多"
+    assert len({t[:40] for t in texts}) >= 30, "开头 40 字几乎一样"
+
+
 def test_narrative_carries_the_type_s_method_words() -> None:
     """每种类型至少命中一个手法词 —— 词表见 `similarity_features.METHOD_TERMS`。"""
     words = {
         1: ("刷单", "垫付"), 2: ("客服", "理赔"), 3: ("荐股", "投资"),
-        4: ("安全账户", "通缉令"), 5: ("解冻费", "保证金"), 6: ("投资", "结婚"),
+        4: ("安全账户", "通缉令", "视频笔录"), 5: ("解冻费", "保证金"), 6: ("投资", "结婚"),
         7: ("私下转账", "解冻"), 8: ("跑分",), 9: ("裸聊", "录屏"),
         10: ("私下转账", "解冻"),
     }

@@ -85,7 +85,7 @@ def test_检索_只回active_scope固定且拼标签(on, store):
     kb = CK.ensure_kb("default")
     active_id = _entry(doc_id="doc-1", title="冒充客服串并组",
                        case_ids=["950100", "950101"],
-                       tags={"script": "冒充客服"})
+                       tags={"case_l3": "电信网络诈骗"})
     _entry(doc_id="doc-2", title="还是草稿", case_ids=["950102", "950103"],
            status="draft", cluster_id="cluster:89abcdef")
     _entry(doc_id="doc-3", title="已经撤下", case_ids=["950104", "950105"],
@@ -99,12 +99,13 @@ def test_检索_只回active_scope固定且拼标签(on, store):
          "source": "vector"},
         {"source": "info", "text": "检索模式: vector | 返回 3 条", "score": 1.0},
     ]
-    out = _search(query="冒充客服", tags={"script": "冒充客服"}, top_k=5)
+    out = _search(query="冒充客服", tags={"case_l3": "电信网络诈骗"}, top_k=5)
     assert out["ok"] is True and out["degraded"] is None
     assert [it["entry_id"] for it in out["items"]] == [active_id], \
         "🔴 只回 active：草稿/已撤下即使向量库残留也必须挡掉"
     assert store.calls[0][1] == kb, "🔴 scope 必须是本空间专用 KB"
-    assert "话术模板：冒充客服" in store.calls[0][0], "标签由后端拼进查询"
+    assert "案由：电信网络诈骗" in store.calls[0][0], (
+        "标签由后端拼进查询")
     item = out["items"][0]
     assert item["source_kind"] == "cluster"
     assert item["source_case_count"] == 2

@@ -90,7 +90,8 @@ def policy_fingerprint(tenant_id: str) -> str:
 
 
 def make_key(*, tenant_id: str, username: str, role: str, datasource_id: str = "",
-             db_name: str = "", db_names: Any = None, sql: str = "") -> tuple:
+             db_name: str = "", db_names: Any = None, sql: str = "",
+             extra: str = "") -> tuple:
     """缓存键。🔴 `sql` 是**过 RLS 之前**的原始 SQL：策略指纹负责表达"注入什么"，
     SQL 负责表达"取什么"（指标口径 / 维度 / 过滤 / 时间范围 / limit 全在里面）。"""
     return (
@@ -102,6 +103,7 @@ def make_key(*, tenant_id: str, username: str, role: str, datasource_id: str = "
         db_name or "",
         tuple(db_names or ()),
         sql or "",
+        extra or "",
         policy_fingerprint(tenant_id),
     )
 

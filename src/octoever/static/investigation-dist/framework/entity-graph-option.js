@@ -145,7 +145,7 @@ export function makeTips(legend, clusterOf, mergeOf) {
     // 串并案（E6）：一个实体可以同属多组 ⇒ 逐组列出，⛔ 只报「第一组」。
     // 组的判据（跨 ≥2 起案件、只走身份关系）由后端 `cluster.py` 决定，这里只显示。
     const cs = ((clusterOf && clusterOf.get(n.id)) || [])
-      .map(c => '<br><b>串并案</b>：' + esc(c.label) + '（与 ' + esc(c.others)
+      .map(c => '<br><b>串案</b>：' + esc(c.label) + '（与 ' + esc(c.others)
         + ' 个实体同组）').join('')
     // 实体归一（E7）：逐条列出候选规则，⛔ 不下发证件号/号码原文（后端也不下发）。
     const ms = ((mergeOf && mergeOf.get(n.id)) || [])

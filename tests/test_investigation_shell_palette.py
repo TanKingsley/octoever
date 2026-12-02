@@ -276,20 +276,20 @@ def test_settings_dialog_is_tabbed_and_only_one_pane_visible():
     """
     fw = FWJS.read_text(encoding="utf-8")
     markup = fw[fw.index("wrap.innerHTML ="):fw.index("host.appendChild(wrap)")]
-    for tab in ("appearance", "plans", "mine", "type", "gate"):
+    for tab in ("appearance", "plans", "mine", "type", "implicit", "gate"):
         assert 'data-settab="' + tab + '"' in markup, f"缺 tab {tab}"
         assert 'data-setpane="' + tab + '"' in markup, f"缺 pane {tab}"
-    assert markup.count('role="tab"') == 5
-    assert markup.count('role="tabpanel"') == 5
-    assert markup.count("data-setpane=") == 5
-    # 🆕 顺序 = 影响链路：先治理类型，再定硬门，再自动任务，外观最后。
+    assert markup.count('role="tab"') == 6
+    assert markup.count('role="tabpanel"') == 6
+    assert markup.count("data-setpane=") == 6
+    # 🆕 顺序 = 影响链路：类型治理 → 隐性特征 → 硬门 → 自动任务 → 外观。
     tabs_region = markup[markup.index('role="tablist"'):markup.index('id="setPanes"')]
     assert re.findall(r'data-settab="([\w-]+)"', tabs_region) == [
-        "type", "gate", "plans", "mine", "appearance"]
-    # 默认只有第一个（类型治理）可见；其余四页初始 hidden。
+        "type", "implicit", "gate", "plans", "mine", "appearance"]
+    # 默认只有第一个（类型治理）可见；其余五页初始 hidden。
     assert 'id="setPaneType"' in markup and "hidden" not in markup.split(
         'id="setPaneType"', 1)[1].split(">", 1)[0]
-    for pane in ("Appearance", "Plans", "Mine", "Gate"):
+    for pane in ("Implicit", "Appearance", "Plans", "Mine", "Gate"):
         assert 'id="setPane' + pane + '"' in markup
         assert "hidden" in markup.split('id="setPane' + pane + '"', 1)[1].split(">", 1)[0]
     assert "FW._setSettingsTab(" in fw
@@ -360,8 +360,9 @@ def test_space_default_is_fetched_without_overriding_user_choice():
         "应用空间默认时没有判「用户/URL 是否已经指定」⇒ 会盖掉用户自己的选择")
     assert 'persist: false' in region, (
         "空间默认被写进了 localStorage ⇒ 它变成了「我的选择」，改空间默认再也不跟")
-    assert "setInterval" not in fw, (
-        "⛔ 不轮询：管理员改空间默认不该让全空间的屏当场集体重画（新值下一次开屏生效）")
+    assert "setInterval" not in region, (
+        "⛔ 空间默认不轮询：管理员改它不该让全空间的屏当场集体重画"
+        "（新值下一次开屏生效；挖掘进度轮询不在这个区域）")
 
 
 def test_switcher_shows_origin_and_only_follow_action():
@@ -384,9 +385,9 @@ def test_switcher_shows_origin_and_only_follow_action():
     assert "把当前配色设为空间默认" not in fw, "壳里又出现了管理员写面（应归「空间管理」）"
     assert "paletteSetSpace" not in fw and "saveSpacePalette" not in fw, (
         "管理员写面的代码还留着 —— 没有入口的写路径是下一次「顺手接回来」的入口")
-    # 2026-11-30：壳里有且只有三处合法写面 —— 全库挖掘 / 类型审批 / 串并硬门。
-    # 空间默认的写面若被接回来，计数会变 4；这里立刻红。
-    assert fw.count('method: "PUT"') == 3, "壳里出现了第四处写接口（空间默认写面？）"
+    # 2026-12-01：壳里有且只有四处合法写面 —— 全库挖掘 / 类型审批 / 串并硬门 /
+    # 隐性特征 Schema。空间默认的写面若被接回来，计数会变 5；这里立刻红。
+    assert fw.count('method: "PUT"') == 4, "壳里出现了第五处写接口（空间默认写面？）"
     for endpoint in ("/similarity/mine", "/type-governance/approve", "/gate"):
         assert f'fetch("/api/v1/investigation{endpoint}", {{' in fw, (
             f"缺少合法写面 {endpoint} 或路径变了")

@@ -14,7 +14,32 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from octoever.entity_graph import implicit_features as M
+
+
+@pytest.fixture(autouse=True)
+def _isolated_disk_cache(monkeypatch, tmp_path):
+    from octoever.utils import redis_client
+
+    monkeypatch.setattr(M, "_cache_path",
+                        lambda _tenant: tmp_path / "implicit_cache.json")
+    # Redis 是共享缓存主路径：测试不连真实实例，也避免读到上一次运行的值。
+    monkeypatch.setattr(redis_client, "cache_get", lambda _key: None)
+    monkeypatch.setattr(redis_client, "cache_set", lambda *_a, **_k: False)
+    M.clear_cache()
+    yield
+    M.clear_cache()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_schema(monkeypatch, tmp_path):
+    """测试不读/写仓库 data/ 下的真实 schema 文件。"""
+    from octoever.entity_graph import implicit_schema_store as S
+
+    monkeypatch.setattr(S, "_path", lambda _pack: tmp_path / "schema.json")
+    yield
 
 
 class FakeLLM:
@@ -50,9 +75,9 @@ TEXT = "受害人称被刷单返利诱导，通过社交软件联系，对方要
 
 def test_parse_keeps_only_enum_and_verbatim_evidence():
     raw = _reply(
-        ("script", "刷单返利", "刷单返利"),      # 合法
+        ("case_l3", "电信网络诈骗", "刷单返利"),      # 合法
         ("channel", "社交软件", "社交软件"),    # 合法
-        ("script", "刷单返利", "第一句"),       # 重复 key ⇒ 丢
+        ("case_l3", "电信网络诈骗", "第一句"),  # 重复 key ⇒ 丢
         ("escape", "飞单跑路", "刷单返利"),     # 枚举外（key 还没出现过）⇒ 丢
         ("unknown", "其他", "刷单返利"),        # 未知维度 ⇒ 丢
         ("tool", "屏幕共享", "原文没有这句"),   # 非原文子串 ⇒ 丢
@@ -60,9 +85,9 @@ def test_parse_keeps_only_enum_and_verbatim_evidence():
     out = M.parse_extraction(raw, TEXT)
     assert out["status"] == "ok"
     assert [(f["key"], f["value"]) for f in out["features"]] == [
-        ("script", "刷单返利"), ("channel", "社交软件")]
+        ("case_l3", "电信网络诈骗"), ("channel", "社交软件")]
     assert out["dropped"] == 4
-    assert out["features"][0]["label"] == "话术模板"
+    assert out["features"][0]["label"] == "案由"
 
 
 def test_parse_invalid_json_and_all_invalid_are_failed():
@@ -81,7 +106,7 @@ def test_parse_invalid_json_and_all_invalid_are_failed():
 
 
 def test_prompt_masks_pii_and_keeps_evidence_substring():
-    llm = FakeLLM([_reply(("script", "刷单返利", "刷单返利"))])
+    llm = FakeLLM([_reply(("case_l3", "电信网络诈骗", "刷单返利"))])
     case = _case(1, "刷单返利，电话13800138000，身份证330102199001011234。")
     out = asyncio.run(M.extract_case(case, llm=llm, use_cache=False))
     assert out["status"] == "ok"
@@ -108,7 +133,7 @@ def test_no_text_skips_model_call():
 
 def test_cache_hit_reuses_within_process():
     M.clear_cache()
-    llm = FakeLLM([_reply(("script", "刷单返利", "刷单返利"))])
+    llm = FakeLLM([_reply(("case_l3", "电信网络诈骗", "刷单返利"))])
     first = asyncio.run(M.extract_case(_case(1, TEXT), llm=llm))
     second = asyncio.run(M.extract_case(_case(2, TEXT), llm=llm))
     assert first["status"] == second["status"] == "ok"
@@ -118,6 +143,20 @@ def test_cache_hit_reuses_within_process():
 
 
 # ---------------------------------------------------------------- 预算与聚合
+
+
+def test_disk_cache_survives_memory_clear():
+    """重启后仍应命中：清内存/进程内表，磁盘文件还在。"""
+    llm = FakeLLM([_reply(("case_l3", "电信网络诈骗", "刷单返利"))])
+    cases = [_case(1, TEXT)]
+    first = asyncio.run(M.extract_cases(cases, llm=llm, budget=None))
+    assert first["extracted"] == 1
+    M.clear_cache()  # 清内存 + _DISK，模拟进程重启；文件保留
+    second_llm = FakeLLM([])
+    second = asyncio.run(M.extract_cases(
+        [_case(1, TEXT)], llm=second_llm, budget=None))
+    assert second["cache_hits"] == 1 and second_llm.calls == []
+    assert second["extracted"] == 1
 
 
 def test_budget_overrun_calls_nothing():
@@ -130,7 +169,7 @@ def test_budget_overrun_calls_nothing():
 
 
 def test_aggregate_partial_when_some_fail():
-    replies = [_reply(("script", "刷单返利", "刷单返利")), "坏掉"]
+    replies = [_reply(("case_l3", "电信网络诈骗", "刷单返利")), "坏掉"]
     llm = FakeLLM(replies)
     cases = [_case(1, TEXT), _case(2, "受害人被冒充客服诱导转账。")]
     out = asyncio.run(M.extract_cases(cases, llm=llm, budget=None))
@@ -143,12 +182,18 @@ def test_aggregate_partial_when_some_fail():
 
 def test_merge_only_when_all_ok():
     cases = [_case(1, TEXT), _case(2, TEXT)]
-    ok = [{"status": "ok", "features": [{"key": "script", "value": "刷单返利"}]},
+    ok = [{"status": "ok", "features": [{"key": "case_l3", "value": "电信网络诈骗"}]},
           {"status": "ok", "features": []}]
     assert M.merge_method_tokens(cases, ok) is True
-    assert "implicit:script:刷单返利" in cases[0]["method_tokens"]
-    assert "刷单" in cases[0]["method_tokens"]        # 原有词不丢
-    assert cases[1]["method_tokens"] == ("刷单",)     # 空特征不动
+    # 🔴 不再并入 method_tokens；结构化手法词保持原样。
+    assert cases[0]["method_tokens"] == ("刷单",)
+    assert cases[1]["method_tokens"] == ("刷单",)
+    assert "implicit:case_l3:电信网络诈骗" in cases[0]["implicit_tokens"]
+    # v7 槽位来源：只存枚举，不存原文/evidence。
+    assert cases[0]["implicit_features"] == {"case_l3": "电信网络诈骗"}
+    assert cases[1]["implicit_features"] == {}
+    assert cases[0]["implicit_version"]
+    assert cases[0]["implicit_schema_id"].endswith("/generic")
 
     cases2 = [_case(1, TEXT), _case(2, TEXT)]
     mixed = [ok[0], {"status": "failed", "features": []}]
@@ -159,13 +204,16 @@ def test_merge_only_when_all_ok():
 # ---------------------------------------------------------------- 开关
 
 
-def test_switch_default_off_and_override(monkeypatch):
+def test_switch_default_on_and_override(monkeypatch):
     from octoever.config import settings
 
     monkeypatch.setattr(M, "_tenant_override", lambda tenant: None)
+    monkeypatch.setattr(settings, "entity_graph_similarity_implicit", True)
+    assert M.switch("t1") is True
     monkeypatch.setattr(settings, "entity_graph_similarity_implicit", False)
     assert M.switch("t1") is False
-    monkeypatch.setattr(settings, "entity_graph_similarity_implicit", True)
+    # 租户覆盖优先于平台默认。
+    monkeypatch.setattr(M, "_tenant_override", lambda tenant: True)
     assert M.switch("t1") is True
     monkeypatch.setattr(M, "_tenant_override", lambda tenant: False)
     assert M.switch("t1") is False

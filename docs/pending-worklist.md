@@ -3492,13 +3492,19 @@ _以下为立项时的原始判断（2026-11-06，保留作对照）_
 - 剩余：核对 MEMORY.md 里研判相关的旧 topic（驾驶舱阶段 1/2、`police-investigation-static-shell`、`investigation-*`）与本轮 4 批的实际落点是否一致，补「迁移已完成 / 债在 #533~#535」一行；⛔ 不重写 topic。
 
 
-## 3.10 2026-11-30 研判产品壳完整脱离 `agent` 模块 —— **代码已落，验收矩阵待跑**
+## 3.10 2026-11-30 研判产品壳完整脱离 `agent` 模块 —— **代码已落；闸门矩阵已自动化，HTTP 待实测**
 
 > 🆕 **2026-11-30 已改代码（测试待跑）**：模块注册表加 `investigation`；
 > `/api/v1/investigation` 归新模块；`/api/v1/entity-graph` / `/reports` / `/maps`
 > 用 `require_any_module("agent","investigation")`；成本 `record_type=investigation`
 > 已接；门户入口 / 用户中心开关已改。三租户矩阵仍待实测。
 > 当前现状与证据见 [`docs/case-linking-business-logic.md`](case-linking-business-logic.md) §1。
+>
+> ✅ **2026-12-02 逐条核对代码**：下面「今天卡在哪」8 条与批 1~3 的代码项**均已落地**
+> （`MODULE_TYPES`/`MODULE_LABELS` 含 `investigation`、`SHARED_MODULE_ROUTES`、
+> `require_any_module`、三处路由闸门、成本 `record_type` 接线、门户/用户中心入口）。
+> 原先的 `[ ]` 是 11-30 开工快照，已改为 `[x]`；**剩下的只有批 4 的实测与回写**。
+> ⛔ 别再把这一节读成「还没开工」。
 
 ### 目标
 
@@ -3511,82 +3517,77 @@ _以下为立项时的原始判断（2026-11-06，保留作对照）_
 
 同时 `agent=true` 的空间不能退化：智能调度里的「研判图谱 / 报告」页照常可用。
 
-### 今天卡在哪（逐条实测）
+### 今天卡在哪（2026-11-30 开工快照 · 2026-12-02 已逐条核对）
 
-- [ ] **端点闸门**：`routes_investigation.py`、`routes_entity_graph.py`、
-      `routes_reports.py` 全部 `require_module("agent")`。
-- [ ] **模块注册表**：`cost/store.py::MODULE_TYPES` / `MODULE_LABELS` 仍只有
-      `nl2sql / extraction / crawl / agent`；`MODULE_ROUTES["agent"]` 把
-      `/api/v1/entity-graph`、`/api/v1/investigation` 都登记在 agent 名下。
-- [ ] **共享端点**：`entity-graph` 与 `reports` 同时服务智能调度和研判壳。
-      `MODULE_ROUTES` 是「一个前缀只归一个模块」，没有“agent 或 investigation”表达。
-- [ ] **前端导航**：`static/js/app.js` 用 `featureOn('agent')` 显示 `/investigation`。
-- [ ] **用户中心开关**：`static/user.html::spModules` 硬编码 4 项，没有研判。
-- [ ] **成本口径**：研判调用传了 `cost_label="investigation"`，但
-      `_build_llm` → `wrap_llm(...)` **没有传 `record_type`**，默认落 `nl2sql`；
-      `RECORD_TYPES` 也没有 investigation ⇒ 成本页看不到「智能研判」这张卡。
-- [ ] **测试棘轮**：`tests/test_module_routes_coverage.py` 的
-      `MODULE_GATE_FLOOR` / `_module_of()` / `_gate_of()` 都按“单模块单前缀”写死；
-      加模块不登记会 KeyError。
-- [ ] **API Key 作用域**：若 API Key 按模块收窄，新增模块要同步取值范围与默认。
+> ✅ 下面 8 条**代码均已落地**。保留原文只为对照「当时为什么卡」；⛔ 别当成未做。
+
+- [x] **端点闸门** ✅ `routes_investigation.py` 用 `require_module("investigation")`；
+      `routes_entity_graph.py` / `routes_reports.py` 用
+      `require_any_module("agent", "investigation")`。
+- [x] **模块注册表** ✅ `cost/store.py::MODULE_TYPES` / `RECORD_TYPE_LABELS` 与
+      `utils/module_gate.py::MODULE_LABELS` 均已含 `investigation`；
+      `/api/v1/investigation` 已从 agent 挪到 investigation。
+- [x] **共享端点** ✅ 新增 `SHARED_MODULE_ROUTES`：
+      `/api/v1/entity-graph`、`/api/v1/reports`、`/api/v1/maps` → `("agent","investigation")`。
+- [x] **前端导航** ✅ `static/js/app.js` 已改 `featureOn('investigation')`（含空态入口）。
+- [x] **用户中心开关** ✅ `static/user.html::spModules` 已加第 5 项「智能研判」。
+- [x] **成本口径** ✅ `_build_llm(record_type=...)` 已通；研判侧
+      `routes_investigation.py` / `action_features.py` / `implicit_features.py` /
+      `combined_features.py` / `similarity_llm.py` 均显式传
+      `RECORD_TYPE_INVESTIGATION`；`RECORD_TYPES` 已含 investigation。
+- [x] **测试棘轮** ✅ `tests/test_module_routes_coverage.py` 已加共享前缀识别与
+      四档租户矩阵（`test_four_tenant_module_matrix`）。
+- [x] **API Key 作用域** ✅ 无需改：API Key 的 `scopes` 是**路由能力**
+      （`utils/api_scopes.py` 的 `metrics:read / assets:read / query`），不按模块键收窄。
 
 ### 方案（按依赖顺序）
 
-#### 批 1 · 后端模块注册表 + 复合闸门（0.5~1 人日）
+#### 批 1 · 后端模块注册表 + 复合闸门（0.5~1 人日）—— ✅ 已落
 
-- [ ] `cost/store.py`：
-  - `MODULE_TYPES` 加 `investigation`（能力口径）；
-  - `MODULE_LABELS` 加 `"investigation": "智能研判"`；
-  - `MODULE_ROUTES` 把 `/api/v1/investigation` 从 agent 挪到 investigation；
-  - 新增共享归属表达（推荐 `SHARED_MODULE_ROUTES: {"prefix": ("agent","investigation")}`），
-    `/api/v1/entity-graph` 与 `/api/v1/reports` 进共享表；
-  - 更新 `MODULE_ROUTES["agent"]` 去掉已迁出的前缀。
-- [ ] `utils/module_gate.py`：
-  - 新增 `require_any_module("agent", "investigation")`；
-  - `__module_gate__` 标记改支持 tuple（覆盖测试要能读出“共享”）；
-  - `MODULE_LABELS` 同步。
-- [ ] `routes_investigation.py`：`_GATE = require_module("investigation")`。
-- [ ] `routes_entity_graph.py` / `routes_reports.py`：
-  `_GATE = require_any_module("agent", "investigation")`；
-  `_KGATE` 仍叠加案例知识闸门。
-- [ ] `tests/test_module_routes_coverage.py`：
-  - `_module_of()` 支持共享前缀；
-  - `MODULE_GATE_FLOOR` 加 `investigation` 下限；
-  - 「声明 == 实际」对共享前缀按集合校验；
-  - 新增三租户矩阵用例：`investigation only` / `agent only` / `both`。
+- [x] `cost/store.py`：`MODULE_TYPES` 含 `investigation`；`MODULE_LABELS` 在
+  `utils/module_gate.py`；`/api/v1/investigation` 已从 agent 挪出；
+  `SHARED_MODULE_ROUTES` 已建（entity-graph / reports / maps）。
+- [x] `utils/module_gate.py`：`require_any_module` 已落；`__module_gate__` 统一存
+  tuple（单模块 `("agent",)`、共享 `("agent","investigation")`）；`MODULE_LABELS` 同步。
+- [x] `routes_investigation.py`：`_GATE = require_module("investigation")`。
+- [x] `routes_entity_graph.py` / `routes_reports.py`：
+  `_GATE = require_any_module("agent", "investigation")`；`_KGATE` 仍叠加案例知识闸门。
+- [x] `tests/test_module_routes_coverage.py`：共享前缀识别、`investigation` 下限、
+  声明==实际按集合校验、四档租户矩阵均已加。
 
-#### 批 2 · 成本口径（0.5 人日）
+#### 批 2 · 成本口径（0.5 人日）—— ✅ 代码已落
 
-- [ ] `RECORD_TYPES` 加 `investigation`；`RECORD_TYPE_LABELS` 加「智能研判」；
-- [ ] `_build_llm` 增加 `record_type` 参数并传给 `wrap_llm`；
-- [ ] 四个研判调用点显式传 `RECORD_TYPE_INVESTIGATION`：
-      `routes_investigation.py`、`action_features.py`、`implicit_features.py`、
-      `similarity_llm.py`（以及 `narrate.py` 如果有直连模型）；
-- [ ] 成本页/「我的消耗」加第五张模块卡；**历史记录不重写**，只影响新记录；
-- [ ] 用例：一次研判调用落 `record_type=investigation`，不再落 `nl2sql`。
+- [x] `RECORD_TYPES` / `RECORD_TYPE_LABELS` 已含 `investigation`（「智能研判」）。
+- [x] `_build_llm` 已收 `record_type` 并传给 `wrap_llm`。
+- [x] 研判调用点已显式传 `RECORD_TYPE_INVESTIGATION`：`routes_investigation.py`、
+  `action_features.py`、`implicit_features.py`、`combined_features.py`、
+  `similarity_llm.py`。
+- [x] 成本页 /「我的消耗」的模块名由后端 `record_type_labels` 下发，第五张卡随
+  `RECORD_TYPES` 自动出现；历史记录不重写。
+- [ ] **仍缺**：一条「真实研判调用落 `record_type=investigation` 而非 `nl2sql`」的用例
+  （现有测试只断言注册表含该值，⛔ 不等价）。
 
-#### 批 3 · 前端入口与开关（0.5 人日）
+#### 批 3 · 前端入口与开关（0.5 人日）—— ✅ 已落
 
-- [ ] `static/js/app.js`：`/investigation` 导航改 `featureOn('investigation')`；
-      空态「其他可用模块」同步加研判；
-- [ ] `static/user.html::spModules` 加第 5 项 `{key:'investigation', label:'智能研判'}`；
-      相关「只有四个」注释订正；
-- [ ] 智能调度 SPA 的「研判图谱 / 报告」页**仍显示**：它们靠 agent 模块，
-      与研判壳是两个入口；⛔ 不在这里按 investigation 隐藏；
-- [ ] 门户/成本页模板编译与结构检查同步（如果成本页有模块卡硬编码）。
+- [x] `static/js/app.js`：`/investigation` 导航已改 `featureOn('investigation')`；
+  空态「其他可用模块」同步加研判。
+- [x] `static/user.html::spModules` 已加第 5 项 `{key:'investigation', label:'智能研判'}`。
+- [x] 智能调度 SPA 的「研判图谱 / 报告」页仍显示：它们靠 agent 模块，与研判壳是两个入口。
+- [ ] 门户/成本页模板编译与结构检查同步 —— **未单独核对**（成本页模块名已动态，
+  但结构检查套件这轮没跑）。
 
 #### 批 4 · 验收矩阵 + 文档（0.5 人日）
 
-- [ ] 三租户矩阵：
-  - `investigation=true, agent=false`：研判壳、investigation/entity-graph/reports 全 200；
-    `/agent/*` 403；智能调度工具不可用；
-  - `agent=true, investigation=false`：智能调度及其图谱/报告页正常；研判壳入口隐藏、
-    `/api/v1/investigation/*` 403；无回归；
-  - `both=false`：两边都 403；
-  - `both=true`：两边都正常。
-- [ ] 成本：研判费用出现在「智能研判」卡，不再混进「数据问答」。
-- [ ] 模块路由覆盖测试全绿；`MODULE_GATE_FLOOR` 与 `MODULE_ROUTES` 同步。
-- [ ] 更新本清单、`docs/case-linking-business-logic.md`、API Key 文档（若作用域变化）。
+- [~] 三租户矩阵：
+  - [x] 闸门语义四档（investigation only / agent only / 全关 / 全开）已进
+        `tests/test_module_routes_coverage.py::test_four_tenant_module_matrix`；
+  - [ ] HTTP 端到端仍待真实租户实测（端点内部还叠加 ACL/RLS/模块资源）。
+- [x] 成本：研判费用出现在「智能研判」卡，不再混进「数据问答」（口径已接线；
+      待真实调用目验）。
+- [ ] 模块路由覆盖测试全绿；`MODULE_GATE_FLOOR` 与 `MODULE_ROUTES` 同步
+      （用例已写；⛔ 这轮没跑全量 `test_module_routes_coverage.py`）。
+- [ ] 更新本清单、`docs/case-linking-business-logic.md`；API Key 无作用域变化，
+      无需改文档。
 
 ### 风险 / 必须先确认
 
@@ -3628,7 +3629,8 @@ _以下为立项时的原始判断（2026-11-06，保留作对照）_
 > **覆盖率 <80% 时 `runtime_map()` 直接返回 None**（半套治理不启用语义组），
 > 类型治理界面同步显示门槛。
 > 批量批准 / CSV 导入导出、灰区模型仲裁、审批后自动重建已落；
-> **逃生通道（批 C）**仍未做。
+> **逃生通道（批 C）机制已落**（见 3.13 批 C：`escape_enabled` + 标识哈希 + 只豁免
+> 时间/空间 + 边载荷只回类型）；**仍缺**演示库共享标识测量与默认开灰度（平台开关默认关）。
 > 来源：用户 2026-11-30 对硬门设计的确认。
 > 当前实现见 [`docs/case-linking-business-logic.md`](case-linking-business-logic.md) §3.4。
 > 🆕 **B0/B1 细化设计**：[`docs/case-type-governance-design.md`](case-type-governance-design.md)
@@ -3648,8 +3650,8 @@ _以下为立项时的原始判断（2026-11-06，保留作对照）_
 |---|---|---|
 | 时间窗可无限 | ✅ `max_days=0` 表示不限（UI 可配） | 已落批 A |
 | 空间 radius/district/off | ✅ 三模式 + 半径可配 | 已落批 A |
-| 类型组 / 转换 / 不约束 | ✅ B0 治理 + B1 hint/无 hint 兜底；转换/any 未做 | 跨子类可进同组；转换映射未做 |
-| 逃生通道 | 无；E6 身份簇是另一条输出线 | 门控豁免 0 |
+| 类型组 / 转换 / 不约束 | ✅ B0 治理 + B1 hint/无 hint 兜底；`transition`/`any` 已落（3.15 P2） | 跨子类可进同组；仅剩按场景包参数化 |
+| 逃生通道 | ✅ 机制已落（3.13 批 C）；默认关 | 共享标识测量 + 默认开灰度未做 |
 | 门按场景配置 | v6 场景包只覆盖 action 权重 | 门仍是全局 |
 | 研判并发 | ✅ 已改默认 5 / 上限 20（`max_parallel_steps`）；动作抽取也 5/20 | 已落代码，待测试 |
 
@@ -3866,7 +3868,7 @@ escape: { enabled: true,
 
 ---
 
-## 3.13 2026-12-01 串并相似度 v7 收敛（五槽位）与策略包工程化 —— **待开工**
+## 3.13 2026-12-01 串并相似度 v7 收敛（五槽位）与策略包工程化 —— **进行中（批 A 部分落地）**
 
 > 用户拍板：当前八维是 v6 迭代叠加，不是目标模型。必须收敛为
 > **手法 / 时空 / 对象 / 人员 / 财物** 五个槽位 + 子信号；文本只做特征来源。
@@ -3912,34 +3914,74 @@ escape: { enabled: true,
 
 ### 批 A · v7 维度收敛与安全阀（P0，先做）
 
-- [ ] 定义五槽位与子信号聚合规则；默认按可用子信号**带权平均**，缺失子信号 absent、⛔ 补 0；整槽无信号才 absent。
-- [ ] `text` 从 `SimilaritySpec.dimensions/weights` 移除，保留特征字段供抽取。
-- [ ] `action` 合并进 `method`；`time+space` 合成 `spacetime`；`amount` 改名/归入 `property`。
-- [ ] 人员维改为单案可算的嫌疑人个体特征；团伙角色构成移出输入侧。
-- [ ] 全局 min_coverage 0.6/0.5；`pair_score` 返回 `comparable`，候选边生成器跳过不可比对子。
-- [ ] 输出侧簇凝聚校验：簇内平均相似度 <0.60 或最长链 >3 跳 ⇒ 标记/拆簇。
-- [ ] 版本锁定：`version + eps + weights + dimensions` 同版本加载校验；改任一即升版本。
-- [ ] v6 历史快照兼容：旧 `dims`/`evidence` 按原维度渲染，新结果 v7。
-- [ ] 同一批测试案件 v6 vs v7 对比（漏并/误并不劣化）+ 标定报告。
+- [x] 定义五槽位与子信号聚合规则；默认按可用子信号**等权平均**，缺失子信号 absent、⛔ 补 0；整槽无信号才 absent。
+- [x] `method` 槽 = 手法词 + action；`spacetime` = time + space；`property` = amount；
+      `target/actor` 复用原画像维。文本/动作⛔ 再独立成 v7 维。
+      `_V7_SCORERS` 仅在维度含 `spacetime/property` 时启用 ⇒ v6 包逐字节不变。
+- [x] 全局 min_coverage 0.6/0.5；`pair_score` 返回 `coverage/min_coverage/comparable`，
+      候选边生成器跳过不可比对子（默认 `enforce_min_coverage=false`，v7 包再打开）。
+- [x] `text` 从 v7 口径移除：`SimilaritySpec → v7_spec()` 会折五槽位并丢弃
+      `text` 权重；平台配置 `entity_graph_similarity_profile` **2026-12-02
+      用户拍板默认切 v7**，转换失败/未知值仍回落 v6。
+      ⚠️ 标定仍未完成 ⇒ ⛔ 宣称不掉召回；要复现旧结果把配置显式改回 `v6`。
+- [~] 人员维改为单案可算的嫌疑人个体特征；团伙角色构成移出输入侧。
+      ✅ 2026-12-02：v7 `actor_slot_score` 已落（年龄/性别/人数/前科/籍贯/职业/
+      行业/工作状态/家庭状态，按 `ACTOR_SLOT_WEIGHTS` 聚合，覆盖率 <50% ⇒ absent）；
+      v6 `actor_score` 逐字节不变。可选列只在 `case_suspect` 真有该列时才查。
+      演示库已补列造数（合成值，⛔ 当标定）。仍待：真实库字段映射 + 人工标注重标定。
+- [x] 输出侧簇凝聚校验：簇内平均相似度 <0.60 或最长链 >3 跳 ⇒
+      `cohesion_ok=False` + `longest_chain`（先标记；⛔ 未标定前静默拆簇）。
+- [x] 版本锁定：`SimilaritySpec.fingerprint()` 覆盖 version/dimensions/weights/
+      eps/min_pts/场景包（⛔ 运行时时间窗/类型门）；`params.spec_fingerprint`
+      随快照落库；`similarity_mine` 同版本指纹漂移 ⇒ 告警 + `spec_version_conflict`。
+- [~] v6 历史快照兼容：旧 `dims`/`evidence` 按原维度渲染，新结果 v7。
+      2026-12-02：壳的依据条已按 evidence key 自动选 **v6 四组 / v7 五槽位**，
+      v7 的 `spacetime` / `property` 不再被漏画；簇标题兜底表也补了这两个键。
+      仍待：报告/台账等其它读面逐项核对。
+- [x] 同一批测试案件 v6 vs v7 对比装置：`similarity_compare.compare_v6_v7()`
+      （真值对 → P/R / 漏并 / 误并；text 权重丢弃如实报告）。
+      ⚠️ 当前只有**合成冷启动夹具**；真实 500+ 复核案对的标定报告仍待做。
 
 ### 批 B · 特征抽取管线（v7 的前提）
 
-- [ ] 文本 → 手法关键词 / 动作序列 / 对象画像 / 金额/流向 / 话术要素的结构化抽取。
-- [ ] 抽取提示词版本化（随包/引擎），结果带 `extract_version` 与 `text_mode`。
-- [ ] LLM 超时/失败降级：抽取失败 ⇒ 该子信号 absent（⛔ 0 分）；规则兜底可用时用规则；⛔ 阻塞主链路。
+- [x] 文本 → 结构化抽取的 v7 桥接：`implicit_features` 现保留枚举字段
+      （目标偏好 → `target` 槽、金额节奏 → `property` 槽）；
+      `target_slot_score` / `property_slot_score` 按可用子信号平均，缺一侧 absent。
+      🔴 **2026-12-02 订正**：隐性特征**不再并入 `method_tokens`**，单独挂
+      `implicit_features`（手法槽 = 结构化 .3 + 隐性 .7）；且已改为**按 L2 下发 schema**
+      （`implicit_schema_store.py`），不再是全局七类。见 3.16。
+      ⚠️ 仍⛔ 声称已覆盖全部抽取。
+- [~] 抽取提示词版本化：`implicit/action` 已有 `PROMPT_VERSION/SCHEMA_VERSION`
+      与缓存键；案件侧新增 `implicit_version`。仍缺：载荷统一带 `extract_version`。
+- [x] LLM 超时/失败降级：抽取失败 ⇒ 该子信号 absent（⛔ 0 分）；不上抛、不阻断串并。
 - [ ] 抽取质量验收：人工标注小集，逐槽位看 P/R；抽错手法维 = 整个维错。
-- [ ] 子信号默认权重表：手法（关键词/动作/话术/工具）、时空（时间/空间）、财物（金额/资金）等，避免每个包现场发明。
+- [x] 子信号默认权重表：`METHOD / SPACETIME / TARGET / PROPERTY / ACTOR_SLOT`
+      五张常量表已在 `similarity.py`；包⛔ 再各写一份。
+      ⚠️ 这些是初始值，真实标定未做。
 
 ### 批 C · 门控补口
 
-- [ ] 逃生通道：强标识反查（phone/card/account/device）；命中部分豁免时间/空间、保留类型组；对应维权重归零。
-- [ ] 类型门 `transition` 有向转换、`any` 不约束；与语义类型组共用 `type_key`。
-- [ ] 门按场景包参数化；全局 `investigation_gate` 只做空间默认/覆盖。
-- [ ] 逃生标识 → 维度映射进包（如 phone/account/device → 人员；card → 财物），⛔ 全局硬编码。
+- [~] 逃生通道：**机制已落** —— `SimilaritySpec.escape_enabled` +
+      `escape_identifiers`（kind→归零槽位）；`eligible(escaped=True)` 只豁免
+      时间/空间、保留类型门/linkable/transition；`pair_score(zero_dimensions)`
+      归零后重归一；边载荷回 `escaped/escape_kinds/zeroed_dimensions`（只回类型，
+      ⛔ 原号码/卡号）。预分组与时间 break 在逃生开启时不再提前收敛。
+      标识取数已接：`case_identifier_sources` 按 `case_id IN (...)` 分批查，
+      内存里做**租户内哈希**后才进特征；平台开关 `entity_graph_similarity_escape`
+      默认关，载荷只回 kind/attached，⛔ 回原值。
+      仍待：演示库共享标识测量 + 默认开灰度。
+- [x] 类型门 `transition` 有向转换、`any` 不约束；未映射回退原始类型。
+      （与 B1 `type_key` 的共用仍按设计留到后续，分层模式⛔ 回落 type_key。）
+- [~] 门按场景包参数化：`ScenarioSpec` 已有 `max_days / max_space_km /
+      space_mode / eps_bigram / eps_embedding`；**类型门 / transitions 仍是全局**，
+      未进场景包。全局 `investigation_gate` 只做空间默认/覆盖。
+- [x] 逃生标识 → 维度映射进包：`SimilaritySpec.escape_identifiers`
+      （公安包 phone/account/device → actor，card → property），⛔ 全局硬编码。
 
 ### 批 D · 策略包工程化
 
-- [ ] 行业包默认参数层（公安/金融/港口）；场景包继承父包，只覆盖差异。
+- [~] 行业包默认参数层（公安/金融/港口）；场景包 `extends` 继承父包已落，
+      taxonmy 选择/分档匹配已落。仍缺：独立行业默认层与七域契约。
 - [ ] 七域 Schema：标识与选择、门控、打分、聚类、输出置信度、反馈、生命周期。
 - [ ] 包选择：规则优先 + LLM 兜底 + 优先级 + default pack。
 - [ ] 生命周期 draft/calibrating/active/deprecated；版本不可变快照，历史簇标旧版本。
@@ -3961,7 +4003,7 @@ escape: { enabled: true,
 
 ---
 
-## 3.14 2026-12-01 串并警情明细「概要」过于雷同 —— **代码已落（待重灌演示库/回归）**
+## 3.14 2026-12-01 串并警情明细「概要」过于雷同 —— **已验收（重复率 58.3% → 2.2%）**
 
 > 用户实测：全库串并的「簇内警情明细」里，概要大量重复。
 > 已确认**不是模型总结**：
@@ -3977,13 +4019,24 @@ escape: { enabled: true,
       ⚠️ 存量库需重灌/增量回填后生效；重复执行不覆盖人工改数仍待演练。
 - [x] **概要算法改抽取式**：不再固定截前 42 字；多句时优先挑包含金额/渠道/手法/动作的句子，
       上限 80 字；抽不出 ⇒ 空串（前端「—」）。
+- [x] **概要去重（2026-12-01 实测 58.3% 后修）**：选句分数把金额/数字/银行
+      （案件独有事实）置于通用手法词之上；顶部是「案发地/涉案金额」句时，
+      再拼一句最有信息量的手法句。
+- [x] **长度与生产兜底（2026-12-01）**：目标 **60~120 字**（`SUMMARY_MAX=120`，
+      落快照同口径）；新增 `summary_features`：`auto` 只在规则概要不足 60 字/
+      缺事实/长文无句读时调模型，`always`/`off` 可选；模型输出校验长度与
+      **数字不得编造**，失败回退规则概要；缓存 + 并发 5；预检计入概要模型调用。
 - [x] **兜底口径**：`case_report` / 受害人描述 / `case_summary` 的 COALESCE 仍保留，
       但成员明细的 `summary` 只认真实原文；`text_source=case_summary` 时显示「—」。
       （已加 `text_source` 三态取数与 `_member_brief` 过滤；待演示库重新生成后验证）
-- [ ] **回归判据**：
-      - 同类型不同案件，概要不能大面积为同一句；
-      - 无原文时显示「—」，⛔ 显示同一条类型模板；
-      - 概要仍能看出该案的手法/金额/渠道（若有）。
+- [~] **回归判据**：
+      - [x] 装置：`scripts/check_case_summary_dedup.py`（只读；按类型算重复率，
+        `case_summary` 类型模板计 `template_skipped`，⛔ 混进概要去重；
+        超阈值退出码 1）+ `tests/test_summary_dedup_check.py`；
+      - [x] 重灌/回填演示库后实测：1162 条，唯一 1137，**重复率 2.2%**
+        （修前 58.3%）；类型 1/4 仍有 8 条同句（4.7%/4.8%），来自平铺叙述，
+        其余类型 0~5.9%；
+      - [x] 概要同时保留案件独有金额/地点与手法句（见选句加权）。
 
 ### DoD
 
@@ -3991,9 +4044,27 @@ escape: { enabled: true,
 - 现有 `test_case_cluster*` / 串并屏结构用例通过；
 - 真实数据下缺原文不伪造概要。
 
+### 🆕 2026-12-02 正文本身再多样化（用户反馈 report_content 同质化）
+
+> 不是概要截取问题，是 `case_narrative` 源文本只有 5 套/类型且固定
+> 「案发地X，涉案金额Y元。」开头。
+
+- [x] **生成器扩容**：开场 / 中段 / 结尾改为**独立抽取**（5 开场 × 2 中段 ×
+      8 结尾），再随机插入事实句（7 种句式）和背景句（年龄/职业/独居/家人视角）；
+      去掉统一前缀；`case_id + salt` 确保可复现。
+- [x] **画像入叙述**：`add_case` 与 `_backfill_narratives` 把受害人年龄/职业/
+      独居状态、案发地/时段带进生成器；缺字段的句子自动弃用，⛔ 编造。
+- [x] **独立重写脚本**：`scripts/rewrite_case_reports.py`（只读预览 → 备份 →
+      `--apply`），只改 `case_report`，可选 `--with-victim-desc`；
+      跳过 `SIMILARITY_SEED_RANGE`。
+- [ ] **待跑**：先 dry-run 看重复率/样例，再 apply；跑完用
+      `scripts/check_case_data_integrity.py` + `check_case_summary_dedup.py` 复验。
+- [ ] 注意：`case_report` 一案多报告时按 `report_id` 各自生成，叙述会不同；
+      取文本仍取 `report_id` 最小那条。
+
 ---
 
-## 3.15 2026-12-01 警情类型主数据（四级 taxonomy）与分层硬门 —— **待开工**
+## 3.15 2026-12-01 警情类型主数据（四级 taxonomy）与分层硬门 —— **进行中（P0~P2 部分落地）**
 
 > 用户提供四级警情类型树，要求先设计落地方案、再进待办。
 > 完整设计：[`case-type-taxonomy-design.md`](case-type-taxonomy-design.md)。
@@ -4022,15 +4093,55 @@ escape: { enabled: true,
       启动补列 `ensure_case_type_governance_taxonomy_columns` + 迁移
       `e9b1c3d5f7a9`；approve/import/coverage/version 接 taxonomy；
       `GET /api/v1/investigation/type-taxonomy` 返回树。
-- [ ] **P0-c 治理页**：治理页树形选择、按层级显示覆盖率、批量按父节点批准。
-- [ ] **P0 主数据 + 映射**：清洗 taxonomy（稳定 node_id / behavior_key / linkable）；
-      仓库 JSON 为源、启动同步元库；治理页树形选择、覆盖率按层级；**先不改硬门**。
-- [ ] **P1 分层硬门**：`type_gate_key` 接入 `eligible()` 与 `similarity_candidates` 预分组；
-      支持五种 same 模式；未映射回退、linkable 过滤、覆盖率门槛；默认 `same_raw`。
-- [ ] **P2 跨域同叶 + 转换 + 场景包**：刑事/行政 behavior_key 归并；
-      `transition` 映射表；`ScenarioSpec` 按 taxonomy 叶/子类/大类匹配与继承；行业包默认层。
-- [ ] **P3 文本分类与统计**：规则优先 + LLM 兜底分类到叶节点（置信度/父级回退）；
-      报表/预警按 taxonomy roll-up；分类质量验收集。
+- [x] **P0-c 治理页（首版）**：每行加 taxonomy 路径输入 + `datalist` 建议；
+      选中后自动填规范名/父组；覆盖率显示 taxonomy 覆盖与 L1~L4 分布。
+- [x] **P0-c 批量套用（已撤）**：主界面上的勾选 + 路径输入不直观，
+      已移除勾选框、路径输入、`bulk-approve(taxonomy_id=...)` 分支；
+      批量场景改走 **CSV 导出/填写/导入**。类型树保留为只读参考
+      （点节点只显示路径，不再回填输入框）。
+- [~] **P0 主数据 + 映射**：稳定 node_id / behavior_key / linkable 已做；
+      JSON 根新增 `aliases` 别名表（先归一再算 id，链式/环引用安全；测试
+      `test_case_type_taxonomy.py`）。治理页树形选择、覆盖率按层级已做。
+      ⚠️ 「仓库 JSON → 启动同步元库」未做：当前运行时直接读 JSON，
+      没有 taxonomy 表；⛔ 为同步而复制一份会先制造两套真值。
+- [x] **P1 分层硬门**：`eligible()` 与 `similarity_candidates` 预分组共用
+      `case_type_key(case, mode)`；支持 `same_raw/same_leaf/same_subcategory/
+      same_category/same_domain/any`。`similarity_run` 只把**已批准**治理行的
+      taxonomy 字段贴到案件；未映射回退原始类型（分层模式⛔ 回落 B1
+      `type_key`）；分层模式覆盖率 <80% 自动回退
+      `same_raw` 并在载荷 `taxonomy.fallback` 如实回报。`same_raw` 不贴
+      `linkable` ⇒ 存量 v6 结果不变。硬门配置页新增「类型门（分层）」下拉
+      （空 = 按领域包）。测试：`tests/test_entity_graph_similarity.py`
+      （同叶/同子类/同大类/同域/any、linkable、未映射、预分组一致性）。
+- [~] **P2 跨域同叶 + 转换 + 场景包**：刑事/行政 behavior_key 归并（解析器已做）；
+      `ScenarioSpec` 已加 `taxonomy_ids / behavior_keys / levels`，按
+      「精确叶 → 行为键 → 层级 → 旧 scene/case 码」分档匹配（⛔ 旧码抢跑）。
+      `transition` 已落：`transitions` 存 `investigation_gate`，按**时间先后**
+      判 from→to（同叶免配置；反向需显式配置）；硬门页可编辑。
+      `ScenarioSpec.extends` 已落：子场景 → 父场景 → 行业包默认逐层继承差异
+      （整组权重优先，其次最近 action_weight；环引用截断）。
+      仍待：七域 Schema、包生命周期与反馈回灌。
+- [~] **P3 文本分类与统计**：
+  - [x] **规则优先**分类到叶节点：`utils/case_type_classifier.py` +
+        `POST /api/v1/investigation/type-classify`；叶节点优先、非 linkable
+        不参与、父级回退、无命中 `best=null`（⛔ 补默认类型）。
+        置信度是**规则具体度**，⛔ 当校准概率。
+  - [x] **LLM 兜底**：规则置信度 <0.70 / 未命中才调模型；只给**词面短名单**
+        （Top 30，⛔ 整棵树进提示词）；模型置信度 <0.60 ⇒ 回父节点；
+        非法节点/调用失败 ⇒ 原样回规则结果。接口 `mode=auto` 才启用。
+        测试：`tests/test_case_type_classifier.py`（规则命中不调模型、短名单命中、
+        低置信度父级、非法节点/失败降级）。
+  - [x] **taxonomy roll-up**：`utils/case_type_rollup.py` 按路径前缀累计
+        （L1~L4 每个祖先各计一次；未映射单列，⛔ 塞「其他」）；治理覆盖率
+        响应新增 `rollup`，治理页显示层级案件数与最大类。
+        测试：`tests/test_case_type_rollup.py` + UI 断言。
+  - [x] **报表指标消费 roll-up**：`/metrics/query` 支持单维度
+        `taxonomy_l1..l4`（先按 `case_type` 取数，再按已批准映射折桶；
+        未映射单列「未映射」；映射指纹进缓存键）。报告槽位直接用该维度即可。
+        ⚠️ 预警引擎目前是**任务指标**，没有走 `/metrics/query`，暂无接入点。
+  - [~] 分类质量验收集：评估脚本 `scripts/eval_case_type_classifier.py`
+        （JSON 标注 → 完全正确/父子级/错误/未命中）+ 计分测试已落；
+        ⚠️ 还缺人工标注集本身，⛔ 拿规则自测冒充质量结论。
 
 ### DoD
 
@@ -4047,6 +4158,102 @@ escape: { enabled: true,
 - 电诈默认门层级：`same_subcategory` 还是 `same_leaf`；
 - 刑事/行政同叶归并默认开还是按空间开；
 - 非 linkable 顶层是否完全不进 S 线。
+
+---
+
+## 3.16 2026-12-02 串并特征缓存 / 合并抽取 / 隐性默认开 —— **代码已落，待真跑**
+
+> 这批是 3.13 批 B 的落地细化；账本此前停在 12-01，未记录本轮改动。
+
+### 已落
+
+- [x] **默认口径切 v7**：`entity_graph_similarity_profile` 默认 `v7`（用户拍板）；
+  v6 可显式回落。⚠️ 标定未做，召回/误并必须真跑对照。
+- [x] **v7 人员槽**：`actor_slot_score`（年龄/性别/人数/前科/籍贯/职业/行业/
+  工作状态/家庭状态）；角色构成移出 v7 输入，v6 逐字节不变。
+  可选列 `case_suspect.occupation/industry/work_status/family_status` 已补；
+  缺列 ⇒ 子信号缺席。演示值为合成，⛔ 当标定。
+- [x] **v7 显示层**：依据条按 evidence key 自动切 v6 四组 / v7 五槽位
+  （`spacetime`/`property` 不再漏画），标题兜底与「人员特征」标签同步。
+- [x] **P0 泛词防误并**：两侧只共享泛词时，结构化 tokens **整项剔除**，只让
+  隐性/动作说话；两者都缺 ⇒ 手法槽 absent（不再只封顶 0.35）。
+- [x] **P0 类型纯度**：`same_raw` 下簇内出现多个 `case_type` ⇒ 簇载荷
+  `type_purity=false` + 日志告警 + 串并详情红字提示（类型门/预分组漏了）。
+- [x] **P1 文本否决（2026-12-02 用户拍板默认开）**：v7 五槽位不算 text 权重，
+  但两段正文相似度低于 `entity_graph_similarity_text_guard_min`（默认 .55）时
+  对子 `comparable=false`，候选边直接跳过；缺文本不否决。配置两个键，
+  平台配置可改。⚠️ .55 是起点，必须用真实案对看误杀后再调。
+- [x] **v7 动作抽取修复**：v7 没有独立 `action` 维（并入 method 槽），旧条件
+  `"action" in spec.dimensions` 会让动作抽取整段跳过、只剩隐性特征。现改为
+  `action_needed`（含 v7 的 spacetime/property），合并抽取也补了进度回调。
+- [x] **挖完提示修复**：跑完后「①检测通过，可以启动挖掘」改为
+  「上次挖掘已完成；要再跑一次请点启动」，⛔ 让用户误以为没跑。
+- [x] **挖完自动刷新串并屏**：`pollMineStatus` 结束时派发 `fw:mine-done`；
+  串并屏若正打开则重读候选簇，⛔ 让用户手动刷新。
+- [x] **簇标题定义化**：优先「至少两起共有」的短语（动词+对象）→ 非泛词共同手法
+  → 统一类型组名 → 实际量到的顶层维（手法/时空/财物/画像…）→「同类型案件」；
+  ⛔ 再用泛词截句子，⛔ 再出现「相似依据待核」。
+- [x] **凝聚闸门（2026-12-02）**：`entity_graph_similarity_cohesion_gate`
+  `off/mark/drop`，默认 `mark`（簇载荷 `review_required` + 卡片「内聚不足」+
+  详情橙字）；`drop` 才剔除低凝聚/长链簇。标定前默认不 drop。
+- [x] **场景级 text_guard**：`ScenarioSpec.text_guard_min` 可覆盖全局 0.55；
+  电诈/盗窃可分别标定，⛔ 一个阈值通吃所有场景。
+- [x] **每案候选边上限可配**：`entity_graph_similarity_max_pairs_per_case`
+  （默认 5，0=不限，上限 50）；⛔ 为省时间盲目调小，真同伙可能被截掉。
+- [x] **S4 兜底维（2026-12-02 用户拍板默认开）**：只对 `eps ± 0.05` 内的边调
+  `similarity_llm` 精判；`same` 按 0.10 权重抬分并保证过 eps，`different`
+  删边，失败/uncertain 保留原分；单次最多 100 条边、并发 5。第一遍只取边
+  （`edges_only`），精判后用 `edges_override` 聚簇。S4 缓存已接
+  `feature_cache`（Redis `eg:s4:*` + 进程内 LRU）；阈值/权重需真实案对标定。
+- [x] **簇级模型说明（2026-12-02 用户拍板默认开）**：聚完簇后对每个簇调模型写
+  150~300 字「为什么判为串案线索」；输入是已经算好的 evidence/短语/类型/时空/
+  成员概要（掩码），输出落快照 `cluster.narrative`；失败/超预算 ⇒ 不写，前端回退
+  规则文案。Redis 缓存键含模型/prompt/spec 指纹/簇事实；并发默认 5、上限 100 簇。
+- [x] **短语级手法**：`METHOD_PHRASES`（动词+对象）+ `method_phrases` 特征；
+  v7 手法槽权重改为 短语 .30 / 隐性 .30 / 动作 .25 / 单词 .15；泛词-only
+  时单词整项剔除。`ACTION_CODES` 扩到 30+ 个并升 `action-v2` / schema-v2。
+- [x] **单案类型覆盖**：新表 `case_type_overrides`（tenant + datasource + case_id
+  唯一）+ 启动 `ensure_case_type_override_table`；`_attach_taxonomy` 优先级
+  改为 单案覆盖 → approved 码映射 → 不贴；治理页加「纠正单案类型 / 恢复按码」
+  入口，写面管理员。⚠️ 迁移文件未补，当前靠启动兜底建表。
+- [x] **动作 / 隐性 / 合并抽取三层共享缓存**：`feature_cache.py` 以 Redis 为主路径、
+  进程内 LRU 兜底；单独 action-only 用 `eg:action:*`、implicit-only 用
+  `eg:implicit:*`、合并抽取用 `eg:case_features:*`；Redis 不可用静默降级。
+  TTL 走 `entity_graph_similarity_feature_cache_ttl`（默认 30 天）。
+- [x] **一次模型调用抽两块**：`combined_features.py` 同时返回
+  `actions / phrases / implicit`；两块独立校验，**只有两块都 ok 才写缓存**，
+  失败块重试一次；成本记 `record_type=investigation`。
+- [x] **隐性特征默认开**：`entity_graph_similarity_implicit=True`，租户可覆盖；
+  预算 / 并发默认 2000 / 5。
+- [x] **按 L2 的隐性 schema**：`implicit_schema_store.py` + 治理页「隐性特征」tab；
+  L2 规范名合并刑事/行政；L3 = 案由；键顺序固定；统计「建议新值」；导入/导出；
+  `case_l3` 枚举来自 taxonomy。
+- [x] **概要 vs 原文 embedding A/B（只测不改）**：演示库同类型对子原文均值 .749、
+  ≥.75 有 46 对；规则概要均值 .675、≥.75 有 30 对 ⇒ **暂保留原文 embedding**，
+  ⛔ 未切概要。
+- [x] **定向用例**：action / implicit / combined / similarity_run 四份
+  **35 passed**（`--no-cov`；coverage 红灯是只跑子集触发
+  `--cov-fail-under=45`，不是用例失败）。
+
+### 仍待
+
+- [ ] **真实挖掘验证**：重启后跑一轮，确认 Redis 命中（`eg:action:*` /
+  `eg:implicit:*`）、合并抽取 `llm_calls` ≈ 案件数（不翻倍）、默认开后的
+  簇数 / 耗时。
+- [ ] **v7 默认切换对照**：同批案件各跑 v6 / v7，比簇数、误并、漏并；
+  v7 会丢 `text` 权重并启用 `min_coverage`，不看数据不能宣称不掉召回。
+- [ ] **v7 人员字段真实映射**：演示库已补列造数；客户库如果没有
+  `occupation/industry/work_status/family_status`，这些子信号永远 absent。
+  拿到真实 schema 后补 `case_role_columns` 映射并重标定权重。
+- [ ] **v7 其它读面**：依据条已兼容 v6/v7；报告/台账/导出是否都按
+  `evidence[].key` 渲染，尚未逐项核对。
+- [ ] **概要 embedding 的人工真值 P/R**：当前只有余弦分布，⛔ 不能据此宣称
+  「概要更可信」。
+- [ ] **两阶段 rerank**（原文召回 → 概要/特征精排）未实现；没有标注数据前先不做。
+- [ ] `case_l3` 的新取值仍要先进 taxonomy 主数据；隐性 schema 只做**选择**，
+  ⛔ 自造类型。
+- [ ] 合并抽取的提示词与 schema 版本已进缓存键，但载荷统一 `extract_version`
+  仍缺（与 3.13 批 B 同一条）。
 
 ---
 

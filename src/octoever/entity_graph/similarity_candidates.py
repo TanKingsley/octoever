@@ -20,9 +20,10 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
@@ -39,9 +40,14 @@ from .similarity import (
     normalize_weights,
     pair_score,
 )
-from .similarity_features import time_bucket as _time_bucket
+from .similarity_features import (
+    GENERIC_METHOD_TERMS,
+    time_bucket as _time_bucket,
+)
 
 __all__ = ["MAX_CLUSTERS", "build_candidates", "candidate_edges", "cluster_from_edges"]
+
+logger = logging.getLogger(__name__)
 
 #: 纯函数默认上限（生产由 `similarity_run.max_clusters()` 读平台配置）。
 #: ⚠️ `0` = 不限；⛔ 不是「返回 0 个」。
@@ -56,11 +62,19 @@ _TITLE_FALLBACK = {
     "space": "时空高度重合·手法待核",
     "amount": "涉案金额相近·手法待核",
     # 🆕 v3：画像两子维也可能成为实际量到的顶层维
-    "target": "受害人画像相近·手法待核",
-    "actor": "团伙结构相近·手法待核",
+    "target": "对象特征相近·手法待核",
+    "actor": "人员特征相近·手法待核",
     # 🆕 v5：动作序列成为实际量到的顶层维
     "action": "动作序列相似·手法待核",
+    # 🆕 v7 五槽位：旧键不会出现在 v7 结果里，缺了就会落到最后兜底
+    "spacetime": "时空高度重合·手法待核",
+    "property": "财物特征相近·手法待核",
+    # 🆕 v7 手法槽存在、但没有共同短语/非泛词 ⇒ 明确说“手法相近”，
+    #     ⛔ 再落到「相似依据待核」这种没信息量的文案。
+    "method": "手法相近·待核",
 }
+#: v7 人员槽改用个体/结构特征后，标题⛔ 再说「团伙结构」。
+_V7_TITLE_FALLBACK = {"actor": "人员特征相近·手法待核"}
 
 
 def _sort_key(value: Any):
@@ -73,7 +87,10 @@ def _node(case_id: Any) -> str:
 
 #: 明细表「概要」列的字符上限。只从**原文**里抽句，⛔ 用词表拼。
 #: 42 字太短 ⇒ 模板化报案的开头几乎一样；80 字能保留「手法/金额/渠道」差异。
-SUMMARY_MAX = 80
+#: 概要目标长度：60~120 字（产品口径）。短于 60 的原文不硬凑；
+#: 超过 120 的长文压到 120，前端两行截断 + 悬浮看全文。
+SUMMARY_MIN = 60
+SUMMARY_MAX = 120
 #: 报案套话前缀：`报案人袁伟称：` / `被害人王某报警称，`。
 #: 后面紧跟的时间在剥完前缀后再剥一次（时间列已经单独有）。
 _REPORTER_HEAD = re.compile(
@@ -104,14 +121,65 @@ _SUMMARY_HINTS = (
     "刷单", "垫付", "返利", "贷款", "保证金", "解冻", "投资", "充值",
     "冒充", "安全账户", "银行卡", "账户", "屏幕共享", "扫码", "被骗",
 )
+_SUMMARY_AMOUNT = re.compile(r"\d+(?:\.\d+)?\s*(?:万|千|百)?\s*元")
+_SUMMARY_BANKS = ("银行", "支付宝", "微信", "农商", "微众")
 
 
 def _summary_sentence_score(sentence: str) -> int:
-    return sum(2 if hint in sentence else 0 for hint in _SUMMARY_HINTS)
+    """选句分数：金额/数字/银行是**案件独有**事实，权重高于通用手法词。"""
+    score = sum(2 if hint in sentence else 0 for hint in _SUMMARY_HINTS)
+    if re.search(r"\d", sentence):
+        score += 4
+    if _SUMMARY_AMOUNT.search(sentence):
+        score += 6
+    if any(bank in sentence for bank in _SUMMARY_BANKS):
+        score += 2
+    if sentence.startswith(("案发地", "涉案金额")):
+        score += 3
+    return score
 
 
-def _pick_summary_sentence(body: str) -> str:
-    """从原文里挑一句信息量最高的；⛔ 模型总结，⛔ 词表拼句。"""
+def _is_lead_sentence(sentence: str) -> bool:
+    return sentence.startswith(("案发地", "涉案金额"))
+
+
+def _has_unique_facts(sentence: str) -> bool:
+    """数字/金额/银行/笔数才是**案件独有**事实；通用手法句不算。"""
+    return bool(re.search(r"\d", sentence)
+                or _SUMMARY_AMOUNT.search(sentence)
+                or any(bank in sentence for bank in _SUMMARY_BANKS))
+
+
+def _compose_summary(body: str, limit: int = SUMMARY_MAX) -> str:
+    """长文概要：首句保上下文 + 按分数补事实/手法句，拼到 limit。
+
+    🔴 只截原文、不生成；首句放不下第二句时回退「最高分单句」。
+    """
+    parts = [p.strip() for p in re.split(r"(?<=[。；！？!?])\s*", body)
+             if p.strip()]
+    if len(parts) <= 1:
+        return body
+    scored = sorted(((_summary_sentence_score(p), -i, i) for i, p in enumerate(parts)),
+                    reverse=True)
+    chosen = [0]
+    used = len(parts[0])
+    for _score, _neg, idx in scored:
+        if idx == 0 or idx in chosen:
+            continue
+        if used + len(parts[idx]) <= limit:
+            chosen.append(idx)
+            used += len(parts[idx])
+    if len(chosen) == 1:
+        return _pick_summary_sentence(body, limit)
+    return "".join(parts[idx] for idx in sorted(chosen))
+
+
+def _pick_summary_sentence(body: str, limit: int = SUMMARY_MAX) -> str:
+    """从原文里挑信息量最高的句子；⛔ 模型总结，⛔ 词表拼句。
+
+    🔴 案件独有事实（金额/地点）与通用手法句各挑一句拼起来：只留手法句会让
+    同类型案件大段雷同（3.14 实测重复率 58.3%）。
+    """
     parts = [p.strip() for p in re.split(r"(?<=[。；！？!?])\s*", body)
              if p.strip()]
     if len(parts) <= 1:
@@ -119,7 +187,29 @@ def _pick_summary_sentence(body: str) -> str:
     scored = [(_summary_sentence_score(p), -i, p) for i, p in enumerate(parts)]
     if max(score for score, _neg, _p in scored) <= 0:
         return parts[0]
-    return max(scored)[2]
+    ranked = sorted(scored, reverse=True)
+    best = ranked[0][2]
+    if not _is_lead_sentence(best):
+        return best
+    # 事实句 + 手法句；优先带数字/银行的那句（簇内同类型时只有它还能区分案件）。
+    rest = [sentence for _score, _neg, sentence in ranked[1:]
+            if sentence != best and not _is_lead_sentence(sentence)]
+    factual = [s for s in rest if _has_unique_facts(s)]
+    for sentence in factual:
+        combined = best + sentence
+        if len(combined) <= limit:
+            return combined
+    if factual:
+        # 🔴 事实句拼不下时**单独用它**；⛔ 退通用手法句（同簇会大段雷同）。
+        for sentence in factual:
+            if len(sentence) <= limit:
+                return sentence
+        return best
+    for sentence in rest:
+        combined = best + sentence
+        if len(combined) <= limit:
+            return combined
+    return best
 
 
 def _case_summary(text: Any, limit: int = SUMMARY_MAX) -> str:
@@ -137,7 +227,7 @@ def _case_summary(text: Any, limit: int = SUMMARY_MAX) -> str:
     body = _TIME_HEAD.sub("", body, count=1)
     if len(body) <= limit:
         return body
-    body = _pick_summary_sentence(body)
+    body = _compose_summary(body, limit)
     if len(body) <= limit:
         return _summary_tail(body)
     for i in range(limit, limit // 2, -1):
@@ -164,7 +254,12 @@ def _member_brief(case: dict) -> dict:
     # 🔴 来源是 `case_summary` = 同类型一句模板 ⇒ 不作为这一起案件的概要；
     #    前端画「—」，⛔ 让一整簇成员显示同一句类型话术。
     source = str(case.get("text_source") or "")
-    summary = "" if source == "case_summary" else _case_summary(case.get("text"))
+    if source == "case_summary":
+        summary = ""
+    else:
+        # 模型兜底成功时优先用它；失败/未启用 ⇒ 规则抽句。
+        summary = (str(case.get("summary_text") or "").strip()
+                   or _case_summary(case.get("text")))
     return {
         "time": time_text,
         "place": place,
@@ -300,6 +395,35 @@ def _std(values: list[float]) -> float:
     return math.sqrt(sum((v - m) ** 2 for v in values) / len(values))
 
 
+#: 🆕 v7 输出侧簇凝聚校验（冷启动口径；标定后改这里必须升版本）。
+CLUSTER_MIN_AVG = 0.60
+CLUSTER_MAX_CHAIN = 3
+
+
+def longest_chain(members: Iterable[Any], edges: Iterable[dict]) -> int:
+    """簇内最长跳数（图直径）。仅用于标记，⛔ 反过来改聚类。"""
+    member_set = set(members)
+    adjacency: dict[Any, set[Any]] = {cid: set() for cid in member_set}
+    for edge in edges:
+        lo, hi = edge.get("from"), edge.get("to")
+        if lo in member_set and hi in member_set:
+            adjacency[lo].add(hi)
+            adjacency[hi].add(lo)
+    best = 0
+    for start in adjacency:
+        dist = {start: 0}
+        queue = deque([start])
+        while queue:
+            current = queue.popleft()
+            for neighbor in adjacency[current]:
+                if neighbor not in dist:
+                    dist[neighbor] = dist[current] + 1
+                    queue.append(neighbor)
+        if dist:
+            best = max(best, max(dist.values()))
+    return best
+
+
 def _dedupe(cases: Iterable[dict]) -> list[dict]:
     out: list[dict] = []
     seen: set[Any] = set()
@@ -314,6 +438,22 @@ def _dedupe(cases: Iterable[dict]) -> list[dict]:
     return out
 
 
+def _shared_escape(a: dict, b: dict,
+                   mapping: dict[str, str] | None) -> list[str]:
+    """共享的强标识 kind；只认映射里声明的 kind，⛔ 任意共享字段都放行。"""
+    if not mapping:
+        return []
+    ia = a.get("identifiers") or {}
+    ib = b.get("identifiers") or {}
+    shared = []
+    for kind in mapping:
+        left = {str(x) for x in (ia.get(kind) or ()) if str(x)}
+        right = {str(x) for x in (ib.get(kind) or ()) if str(x)}
+        if left & right:
+            shared.append(str(kind))
+    return shared
+
+
 def build_candidates(
     cases: Iterable[dict],
     *,
@@ -323,10 +463,18 @@ def build_candidates(
     max_days: int = _SPEC.max_days,
     max_space_km: float | None = _SPEC.max_space_km,
     space_mode: str = "radius",
+    type_gate_mode: str = "same_raw",
+    transitions: dict[str, Any] | None = None,
+    enforce_min_coverage: bool = False,
+    escape_enabled: bool = False,
+    escape_identifiers: dict[str, str] | None = None,
     max_pairs_per_case: int | None = _SPEC.max_pairs_per_case,
     max_clusters: int | None = MAX_CLUSTERS,
     dimensions: tuple[str, ...] | None = None,
     edges_override: Iterable[dict] | None = None,
+    text_guard: bool = False,
+    text_guard_min: float = 0.55,
+    edges_only: bool = False,
 ) -> dict:
     """纯函数入口。`cases` 是 `similarity_features.extract_features()` 的输出。
 
@@ -346,11 +494,18 @@ def build_candidates(
     items = _dedupe(cases)
 
     by_id: dict[Any, dict] = {c["case_id"]: c for c in items}
+    escaped_edges = 0
+    escape_kind_counts: Counter[str] = Counter()
     if edges_override is not None:
         edges: dict[tuple, dict] = {}
         for edge in edges_override:
             lo, hi = sorted((edge["from"], edge["to"]), key=_sort_key)
-            edges[(lo, hi)] = dict(edge)
+            item = dict(edge)
+            # 覆盖边可能只带最小字段（from/to/score/dims）；下游聚合要共享词与文本模式。
+            item.setdefault("dims", {})
+            item.setdefault("shared_terms", [])
+            item.setdefault("text_mode", "")
+            edges[(lo, hi)] = item
     else:
         groups: dict[tuple, list[dict]] = {}
         for case in items:
@@ -358,11 +513,15 @@ def build_candidates(
             # 分组会在 `eligible()` 之前就把这种对子丢掉。无空间门时才按区县收敛。
             # 🔴 B1：类型 key 必须与 `eligible()` 共用 `case_type_key`；只改一处
             #    ⇒ 跨子类对子在预分组阶段就被静默丢掉。
-            tkey = case_type_key(case)
+            tkey = case_type_key(case, type_gate_mode)
             # 🔴 只有 `district` 模式能先按区县收敛；`off`/`radius` 都不能
             #    （radius 允许跨区县 3km；off 根本不看空间）。
-            key = ((tkey,) if str(space_mode or "radius") != "district"
-                   else (tkey, case.get("district") or ""))
+            # 🔴 逃生通道开启时⛔ 按区县/时间提前收敛：共享标识可能跨辖区，
+            #    预分组/break 会把它们静默丢掉，`eligible(escaped=True)` 永远走不到。
+            if escape_enabled or str(space_mode or "radius") != "district":
+                key = (tkey,)
+            else:
+                key = (tkey, case.get("district") or "")
             groups.setdefault(key, []).append(case)
 
         edges = {}
@@ -373,14 +532,34 @@ def build_candidates(
                     ha, hb = a.get("happen_time"), b.get("happen_time")
                     # 🔴 `max_days=0` = 不限：不能 break，否则同一批案件被当成
                     #    「超过 0 天」全部跳过（0 是合法值，不是「没配」）。
-                    if (max_days and ha is not None and hb is not None
+                    if (not escape_enabled and max_days
+                            and ha is not None and hb is not None
                             and abs((hb - ha).total_seconds()) > max_days * 86400):
                         break
+                    shared_escape = (_shared_escape(
+                        a, b, escape_identifiers) if escape_enabled else [])
+                    escaped = bool(shared_escape)
                     if not eligible(a, b, max_days=max_days,
                                     max_space_km=max_space_km,
-                                    space_mode=space_mode):
+                                    space_mode=space_mode,
+                                    type_gate_mode=type_gate_mode,
+                                    transitions=transitions,
+                                    escaped=escaped):
                         continue
-                    scored = pair_score(a, b, weights=w, dimensions=dims)
+                    # 🔴 当前打分维**不消费** phone/account/card/device：
+                    #    actor 是角色集合、property 是金额量级。此时把映射槽位
+                    #    归零不会消除双计，只会无故删掉无关证据 ⇒ 先不归零。
+                    #    等以后有真正的“账号/卡号维”再启用。
+                    zeroed: tuple[str, ...] = ()
+                    scored = pair_score(
+                        a, b, weights=w, dimensions=dims,
+                        enforce_min_coverage=enforce_min_coverage,
+                        zero_dimensions=zeroed,
+                        text_guard=text_guard,
+                        text_guard_min=text_guard_min)
+                    # 🆕 v7：参与维不足门槛 ⇒ 不可比，⛔ 靠重归一硬凑一条边。
+                    if not scored["comparable"]:
+                        continue
                     if scored["score"] < eps:
                         continue
                     lo, hi = sorted((a["case_id"], b["case_id"]), key=_sort_key)
@@ -396,9 +575,18 @@ def build_candidates(
                         "same_street": scored["same_street"],
                         "time_gap_days": scored["time_gap_days"],
                         "text_mode": scored["text_mode"],
+                        "text_guard_ok": scored["text_guard_ok"],
+                        "text_guard_score": scored["text_guard_score"],
                         "distance_km": scored["distance_km"],
                         "spatial_mode": scored["spatial_mode"],
+                        # 🆕 逃生通道：命中的标识只回**类型**，⛔ 原号码/卡号。
+                        "escaped": escaped,
+                        "escape_kinds": list(shared_escape),
+                        "zeroed_dimensions": list(zeroed),
                     }
+                    if escaped:
+                        escaped_edges += 1
+                        escape_kind_counts.update(shared_escape)
 
         if max_pairs_per_case is not None:
             per_node: dict[Any, list[tuple[Any, float]]] = {}
@@ -411,6 +599,15 @@ def build_candidates(
                 for other, _score in nbrs[:max_pairs_per_case]:
                     keep.add(tuple(sorted((node, other), key=_sort_key)))
             edges = {key: edges[key] for key in edges if key in keep}
+
+    if edges_only:
+        # 🆕 S4 兜底：第一遍只拿边（含 eps 附近），精判后再用 edges_override 聚簇。
+        return {
+            "edges": sorted(edges.values(),
+                            key=lambda e: (_sort_key(e["from"]),
+                                           _sort_key(e["to"]))),
+            "case_count": len(items), "edge_count": len(edges),
+        }
 
     adjacency: dict[Any, set[Any]] = {cid: set() for cid in by_id}
     for lo, hi in edges:
@@ -427,6 +624,9 @@ def build_candidates(
         confidence = _mean(scores)
         std = _std(scores)
         cohesion = max(0.0, min(1.0, 1.0 - (std / confidence))) if confidence > 0 else 0.0
+        chain = longest_chain(members, internal)
+        cohesion_ok = (confidence >= CLUSTER_MIN_AVG
+                       and chain <= CLUSTER_MAX_CHAIN)
 
         incident: dict[Any, float] = {cid: 0.0 for cid in members}
         for edge in internal:
@@ -435,11 +635,18 @@ def build_candidates(
         center = min(members, key=lambda cid: (-incident.get(cid, 0.0),
                                                _sort_key(cid)))
         center_edges = {}
+        # 🆕 簇内最强边：成员可能只通过其他成员连进簇，和簇心没有直连边；
+        #    界面「相似度」列改为显示它与簇内**任意成员**的最高分，避免整列「—」。
+        best_edges: dict[Any, float] = {cid: 0.0 for cid in members}
         for edge in internal:
             if edge["from"] == center:
                 center_edges[edge["to"]] = edge["score"]
             elif edge["to"] == center:
                 center_edges[edge["from"]] = edge["score"]
+            best_edges[edge["from"]] = max(
+                best_edges.get(edge["from"], 0.0), edge["score"])
+            best_edges[edge["to"]] = max(
+                best_edges.get(edge["to"], 0.0), edge["score"])
 
         # 🔴 `dims[d]` 可能是 `None`（缺数据）⇒ 只对有值的边求均值，并把覆盖率留档。
         # `edges_override` 传进来的旧边没有这一维的键 ⇒ 同样算 absent（没有分就是没有分）。
@@ -449,6 +656,7 @@ def build_candidates(
         # 卡片标题用「至少两起共有」的手法词（单案里的孤立词不算共同手法）；
         # 时间跨度与辖区同样只从已算好的结构化字段取，⛔ 再扫库。
         token_counts: Counter[str] = Counter()
+        phrase_counts: Counter[str] = Counter()
         district_counts: Counter[str] = Counter()
         street_counts: Counter[str] = Counter()
         bucket_counts: Counter[str] = Counter()
@@ -470,6 +678,9 @@ def build_candidates(
             token_counts.update(
                 str(t).strip() for t in (case.get("method_tokens") or ())
                 if str(t).strip())
+            phrase_counts.update(
+                str(p).strip() for p in (case.get("method_phrases") or ())
+                if str(p).strip())
             district = str(case.get("district") or "").strip()
             if district:
                 district_counts[district] += 1
@@ -485,29 +696,46 @@ def build_candidates(
                 bucket_counts[bucket] += 1
             if case.get("happen_time") is not None:
                 times.append(case["happen_time"])
-        methods = [term for term, cnt in token_counts.most_common(6)
-                   if cnt >= 2][:3]
-        # 标题优先用**簇心案件原文**里的一段短语（如「破坏U型锁入室盗窃」）；
-        # 簇心原文截不出就按排序找第一个能截出来的成员。⛔ 调模型、⛔ 编词凑长度。
-        title = ""
-        for cid in [center] + [m for m in sorted(members, key=_sort_key)
-                               if m != center]:
-            title = _method_phrase((by_id.get(cid) or {}).get("text"), methods)
-            if title:
-                break
-        if not title and not methods:
-            # 没有「两起以上共有」的手法词（词表没覆盖 / 混合簇）⇒ 只说**已经量到**
-            # 的那一维，⛔ 猜手法，也⛔ 回落「手法相似」（用户已明确嫌它没信息）。
-            # 只在**有数据的维**里挑冠军：手写 `max` 遇到全 `None` 会直接抛。
+        # 🔴 标题只认**至少两起共有**的证据，且排除「银行卡/客服」这类泛词：
+        #    泛词会截出「前两次小额充值均有盈利」这种像句子、实则没有共性的标题。
+        methods = [term for term, cnt in token_counts.most_common(12)
+                   if cnt >= 2 and term not in GENERIC_METHOD_TERMS][:3]
+        shared_phrases = [phrase for phrase, cnt in phrase_counts.most_common(4)
+                          if cnt >= 2][:2]
+        title = " · ".join(shared_phrases)[:24] if shared_phrases else ""
+        if not title and methods:
+            # 有共同的非泛词：**至少两个**才从簇心原文截短语；只有一个词时
+            # 直接列词，⛔ 用一个词去原文截「前两次小额充值均有盈利」这种句子。
+            if len(methods) >= 2:
+                for cid in [center] + [m for m in sorted(members, key=_sort_key)
+                                       if m != center]:
+                    title = _method_phrase(
+                        (by_id.get(cid) or {}).get("text"), methods)
+                    if title:
+                        break
+            if not title:
+                title = " · ".join(methods[:2])
+        if not title and len(group_counts) == 1 \
+                and sum(group_counts.values()) == len(members):
+            # 没有共同短语/手法词 ⇒ 用簇内统一的类型组名，仍比「依据待核」可读。
+            title = str(next(iter(group_counts))).strip()[:24]
+        if not title:
+            # 最后只声明**实际量到的顶层维**；⛔ 再出现「相似依据待核」。
             present = [d for d in dims if dim_means[d] is not None and w[d] > 0]
             top = max(present, key=lambda d: w[d] * dim_means[d]) if present else ""
-            # 🔴 标题必须说**顶层实际量到的那一维**：v1 只有「陈述/时空」两种落点，
-            # 加维后 `top` 可能是金额 —— 不映射就会把「金额相近」写成「时空高度重合」。
-            title = _TITLE_FALLBACK.get(top, "相似依据待核")
+            fallback = _TITLE_FALLBACK
+            if "spacetime" in dims or "property" in dims:
+                fallback = {**_TITLE_FALLBACK, **_V7_TITLE_FALLBACK}
+            title = fallback.get(top, "同类型案件")
+        v7_dims = "spacetime" in dims or "property" in dims
         nodes = [_node(cid) for cid in sorted(members, key=_sort_key)]
         evidence = [
             {
-                "key": d, "label": DIM_LABELS.get(d, d), "weight": w[d],
+                "key": d,
+                "label": (("人员特征" if d == "actor" else "对象")
+                          if v7_dims and d in ("actor", "target")
+                          else DIM_LABELS.get(d, d)),
+                "weight": w[d],
                 # 🔴 absent ⇒ `score`/`contribution` 都是 `None`（JSON null），
                 # ⛔ 0：前端画「缺数据」，不是一根 0% 的条。
                 "score": dim_means[d],
@@ -518,6 +746,14 @@ def build_candidates(
             }
             for d in dims
         ]
+        # 🔴 类型纯度：`same_raw` 下簇里出现多个 case_type 说明门/预分组已经漏了，
+        #    这是硬缺陷，必须留痕（先标记，⛔ 静默当正常混合簇）。
+        type_purity = not (str(type_gate_mode) == "same_raw"
+                           and len(type_counts) > 1)
+        if not type_purity:
+            logger.warning(
+                "串并簇类型纯度异常：same_raw 下出现 %s 种 case_type（簇 %s）",
+                sorted(type_counts), cluster_id(nodes))
         top_edges = sorted(internal, key=lambda e: (-e["score"],
                                                     _sort_key(e["from"]),
                                                     _sort_key(e["to"])))[:3]
@@ -533,6 +769,8 @@ def build_candidates(
             # 🆕 B1：簇的语义类型组。只有一个组且**全员都有组**才写组名；
             #    多组写「混合类型」，部分缺组留空 —— ⛔ 拿多数码冒充整簇类型。
             "case_types": sorted(type_counts),
+            # 🆕 类型纯度检查：same_raw 下必须为 True；False = 门/预分组漏了。
+            "type_purity": type_purity,
             "case_type_group": (
                 group_counts.most_common(1)[0][0]
                 if len(group_counts) == 1
@@ -544,12 +782,17 @@ def build_candidates(
             "min_edge": min(scores) if scores else 0.0,
             "max_edge": max(scores) if scores else 0.0,
             "cohesion": cohesion,
+            # 🆕 v7：输出侧校验只**标记**；低凝聚/长链不静默拆簇（拆簇策略待标定）。
+            "cohesion_ok": cohesion_ok,
+            "longest_chain": chain,
             "member_count": len(members),
             "verdict_coverage": 0.0,
             "members": [
                 {
                     "case_id": cid, "node": _node(cid),
                     "edge_to_center": 1.0 if cid == center else center_edges.get(cid, 0.0),
+                    # 🆕 与簇内任意成员的最高相似度；界面默认显示这个。
+                    "edge_to_cluster": best_edges.get(cid, 0.0),
                     "brief": _member_brief(by_id.get(cid) or {}),
                 }
                 for cid in sorted(members, key=_sort_key)
@@ -557,6 +800,8 @@ def build_candidates(
             "center": center,
             "title": title,
             "methods": methods,
+            # 🆕 至少两起共有的短语级手法（动词+对象）；卡片标签用。
+            "shared_phrases": shared_phrases,
             "districts": [d for d, _cnt in district_counts.most_common(2)],
             "streets": [{"name": d, "count": cnt}
                         for d, cnt in street_counts.most_common(2)],
@@ -597,6 +842,11 @@ def build_candidates(
         "case_count": len(items),
         "edge_count": len(edges),
         "truncated": truncated,
+        "escape": {
+            "enabled": escape_enabled,
+            "escaped_edges": escaped_edges,
+            "kinds": dict(escape_kind_counts),
+        },
         "params": {
             # 🆕 口径指纹：簇是**在哪个维度集合、哪组权重下**算出来的。
             # 前端/台账只看 `evidence` 画条，改口径时靠这两项区分「簇变了」与「口径变了」。
@@ -604,6 +854,12 @@ def build_candidates(
             "absent_dims": absent_dims,
             "weights": w, "eps": eps, "min_pts": min_pts, "max_days": max_days,
             "max_space_km": max_space_km, "space_mode": space_mode,
+            "enforce_min_coverage": enforce_min_coverage,
+            "text_guard": bool(text_guard),
+            "text_guard_min": float(text_guard_min),
+            "escape_enabled": escape_enabled,
+            "cluster_min_avg": CLUSTER_MIN_AVG,
+            "cluster_max_chain": CLUSTER_MAX_CHAIN,
             "max_pairs_per_case": max_pairs_per_case,
             "max_clusters": max_clusters,
         },

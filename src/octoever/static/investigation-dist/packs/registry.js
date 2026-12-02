@@ -29,7 +29,7 @@ window.INDUSTRY_PACKS = [
     dir: "police",                  // 前端包目录 packs/<dir>/
     name: "公安",
     en: "PUBLIC SECURITY",
-    tagline: "警情态势 · 串并案 · 重点人员",
+    tagline: "警情态势 · 串并研判 · 重点人员",
     icon: "警",
     accent: "var(--accent)",
     status: "live",

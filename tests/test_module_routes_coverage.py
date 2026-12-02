@@ -249,6 +249,41 @@ async def test_require_any_module_accepts_either(monkeypatch):
     assert e.value.status_code == 403
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled, investigation_ok, agent_ok, shared_ok", [
+    ({"investigation"}, True, False, True),
+    ({"agent"}, False, True, True),
+    (set(), False, False, False),
+    ({"agent", "investigation"}, True, True, True),
+])
+async def test_four_tenant_module_matrix(monkeypatch, enabled,
+                                        investigation_ok, agent_ok, shared_ok):
+    """investigation only / agent only / 全关 / 全开 四档闸门语义。
+
+    🔴 只钉闸门矩阵，不代替 HTTP 端到端（端点内部还叠加 ACL/RLS/模块资源）。
+    """
+    from fastapi import HTTPException
+
+    from octoever.utils import module_gate as MG
+
+    class _Req:
+        scope = {"tenant_id": "t_matrix"}
+
+    monkeypatch.setattr(MG, "is_enabled", lambda _t, m: m in enabled)
+    cases = [
+        (MG.require_module("investigation"), investigation_ok),
+        (MG.require_module("agent"), agent_ok),
+        (MG.require_any_module("agent", "investigation"), shared_ok),
+    ]
+    for guard, ok in cases:
+        if ok:
+            await guard(_Req())
+            continue
+        with pytest.raises(HTTPException) as e:
+            await guard(_Req())
+        assert e.value.status_code == 403
+
+
 def test_exempt_paths_all_exist():
     """例外清单里的路径必须真实存在 —— 写错一个字就等于「以为放行了，其实没这条」。"""
     paths = {_path_of(c) for c in _all()}

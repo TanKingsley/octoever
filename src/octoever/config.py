@@ -1064,26 +1064,71 @@ class Settings(BaseSettings):
     # 触发只来自 `entity_graph/similarity_mine.py` 的显式配置 / 定时 / 「立即挖掘」。
     # 单次最多读多少起案件做相似度。超出 ⇒ 整块降级为 `too_many_cases`（⛔ 采样：
     # 抽一批算完再报「全量」会把簇的规模说小，且没有任何地方会报错）。
-    entity_graph_similarity_max_cases: int = 800
+    entity_graph_similarity_max_cases: int = 2000
     # 单次最多返回多少个候选簇（按簇排序截断）。默认 **100**；**0 = 不限**。
     # 阈值已经先筛过一轮，这里只是返回体量的成本旋钮，⛔ 不是质量阈值。
     entity_graph_similarity_max_clusters: int = 100
-    # 🆕 S3 隐性特征抽取（LLM 抽「字段装不下」的手法特征）：默认**关**，
+    # 🆕 相似度口径档位：`v7`（默认，五槽位）/ `v6`（旧八维，可显式回落）。
+    # v7 会把 `text` 权重**丢弃**（⛔ 不再当独立维），只保留结构/抽取子信号。
+    # 🔴 2026-12-02 用户拍板默认切 v7：抽取覆盖不足或未标定时召回会变，
+    #    上线后必须盯簇数/误并；要复现旧结果把本项改成 `v6`。
+    entity_graph_similarity_profile: str = "v7"
+    # 🆕 逃生通道：共享强标识（手机/账户/卡/设备）豁免时间+空间，保留类型门。
+    # 默认关；打开后每案多 4 次标识查询（分批 IN），且会改变候选簇。
+    entity_graph_similarity_escape: bool = False
+    # 🆕 v7 文本否决（2026-12-02 用户拍板默认开）：五槽位不算 text 权重，
+    # 但两段正文明显不同时不靠剩余维硬凑成边；缺文本 ⇒ 不否决。
+    # 🔴 .55 是起点，必须用真实案对看误杀后再调；embedding 不可用时退 bigram。
+    entity_graph_similarity_text_guard: bool = True
+    entity_graph_similarity_text_guard_min: float = 0.55
+    # 🆕 簇级模型说明（2026-12-02 用户拍板）：聚完簇只对**簇**调模型写
+    # 「为什么判为同一串案线索」，150~300 字；失败/超预算回退规则文案。
+    entity_graph_similarity_cluster_narrative: bool = True
+    entity_graph_similarity_cluster_narrative_max_clusters: int = 100
+    entity_graph_similarity_cluster_narrative_concurrency: int = 5
+    # 🆕 S4 兜底维（2026-12-02 用户拍板）：只对 eps 附近的边调 LLM 精判；
+    # same ⇒ 按权重抬分并保证过 eps，different ⇒ 删边，失败 ⇒ 保留原分。
+    entity_graph_similarity_fallback: bool = True
+    entity_graph_similarity_fallback_margin: float = 0.05
+    entity_graph_similarity_fallback_weight: float = 0.10
+    entity_graph_similarity_fallback_max_pairs: int = 100
+    entity_graph_similarity_fallback_concurrency: int = 5
+    # 🆕 凝聚校验闸门：`off` 只保留字段 / `mark` 标 review_required（默认）/
+    # `drop` 直接从候选簇里剔除。标定前默认 mark，⛔ 静默拆簇。
+    entity_graph_similarity_cohesion_gate: str = "mark"
+    # 🆕 每案保留多少条最强候选边（召回/性能旋钮；0 = 不限）。默认 5，
+    # 需用真实复核案对标定；⛔ 为省时间盲目调小，真同伙可能排在 top5 之外。
+    entity_graph_similarity_max_pairs_per_case: int = 5
+    # 🆕 文本来源策略：`auto`（默认，按包声明 COALESCE/兜底）/
+    # `require_report`（所有案件都必须有报案正文，否则本次整块拒绝）。
+    entity_graph_similarity_text_policy: str = "auto"
+    # 🆕 概要模型兜底：`off` / `auto`（规则不达标才调）/ `always`。
+    # `auto` 不会在规整数据上白调；生产口语化长文才触发。
+    entity_graph_similarity_summary: str = "auto"
+    entity_graph_similarity_summary_max_cases: int = 2000
+    entity_graph_similarity_summary_concurrency: int = 5
+    # 🆕 S3 隐性特征抽取（LLM 抽「字段装不下」的手法特征）：默认**开**，
     # 租户可在 `Tenant.config["entity_graph"]["similarity_implicit"]` 覆盖。
     # 🔴 只在**全库挖掘**跑到时才读；图谱查询不会触发。
-    entity_graph_similarity_implicit: bool = False
+    # 与动作抽取同时开启时合并成一次模型调用（见 combined_features）。
+    entity_graph_similarity_implicit: bool = True
     # 单次最多抽多少起案件。案件数**超过就不抽**（0 次调用，状态 `skipped_budget`），
     # ⛔ 抽前 N 起再因「不全」丢弃（白花钱）；也⛔ 部分合并（见 implicit_features 抬头）。
-    entity_graph_similarity_implicit_max_cases: int = 200
+    # ⚠️ 2000 是成本上限：每案一次模型调用，打开隐性特征前先确认预算。
+    entity_graph_similarity_implicit_max_cases: int = 2000
+    # 隐性特征并发（1~20，默认 5）；每案一次模型调用，打开前注意预算。
+    entity_graph_similarity_implicit_concurrency: int = 5
+    # 动作 + 隐性特征合并抽取的缓存 TTL（秒）；Redis 不可用时降级进程内。
+    entity_graph_similarity_feature_cache_ttl: int = 2592000
     # 🆕 v5 动作指纹（LLM 抽骗子要求受害人做的有序动作 → 独立 `action` 维）：
     # 默认**开**（用户 2026-11-30 拍板）。租户可在
     # `Tenant.config["entity_graph"]["similarity_action"]` 覆盖。
     # 🔴 只在**全库挖掘**跑到、且领域包声明了 `action` 维时才抽。
     entity_graph_similarity_action: bool = True
     # 单次最多抽多少起案件。超过 ⇒ **整批不抽**（0 次调用，状态 `skipped_budget`）；
-    # 默认 800（与 `entity_graph_similarity_max_cases` 同档 ⇒ 覆盖演示库近 180 天
-    # 558 起全量）；0 = 不限（仍受相似度案件上限约束）。
-    entity_graph_similarity_action_max_cases: int = 800
+    # 默认 2000（与 `entity_graph_similarity_max_cases` 同档，覆盖当前演示库 1162 起）；
+    # 0 = 不限（仍受相似度案件上限约束）。
+    entity_graph_similarity_action_max_cases: int = 2000
     # 同时在途的动作抽取调用数（夹在 1~20；默认 **5**，2026-11-30 用户拍板）。
     # 全库 558 起约 7~8 分钟；20 是压测上限，会直接并发打模型，注意供应商限流。
     entity_graph_similarity_action_concurrency: int = 5

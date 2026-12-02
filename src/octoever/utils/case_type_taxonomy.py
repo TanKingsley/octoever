@@ -14,6 +14,12 @@
 
 输出是**扁平节点表**：每个中文路径都成为节点；叶节点可再往下没有列表。
 
+可选别名表（清洗重复/错字，⛔ 事后改库）：
+
+```json
+{"case_mapping_dict": {...}, "aliases": {"行政类警情": "行政（治安）类警情"}}
+```
+
 三条口径：
 
 1. **node_id 稳定**：由完整中文 path 哈希得到，⛔ 不依赖数据库自增 id；
@@ -120,22 +126,34 @@ def _make_node(path: tuple[str, ...], *, domain: str, parent_id: str | None,
     }
 
 
+def _canonical(name: str, aliases: dict[str, str]) -> str:
+    """别名归一（支持链式）；环引用在重复项处截断，⛔ 死循环。"""
+    current = _clean(name)
+    seen: set[str] = set()
+    while current in aliases and current not in seen:
+        seen.add(current)
+        current = aliases[current]
+    return current
+
+
 def _walk_value(value: Any, path: tuple[str, ...], domain: str,
-                out: dict[str, dict], parent_id: str | None) -> None:
+                out: dict[str, dict], parent_id: str | None,
+                aliases: dict[str, str]) -> None:
     """递归展开 `{名称: 子字典}` 或 `{名称: [叶名, ...]}`。"""
     if isinstance(value, dict):
         for raw_name, child in value.items():
-            name = _clean(raw_name)
+            name = _canonical(raw_name, aliases)
             if not name:
                 continue
             node = _make_node(path + (name,), domain=domain,
                               parent_id=parent_id, name=name)
             out[node["node_id"]] = node
-            _walk_value(child, path + (name,), domain, out, node["node_id"])
+            _walk_value(child, path + (name,), domain, out, node["node_id"],
+                        aliases)
         return
     if isinstance(value, (list, tuple)):
         for raw_name in value:
-            name = _clean(raw_name)
+            name = _canonical(raw_name, aliases)
             if not name:
                 continue
             node = _make_node(path + (name,), domain=domain,
@@ -155,15 +173,21 @@ def parse(raw: Any) -> Taxonomy:
         block = raw if isinstance(raw, dict) else {}
     if not isinstance(block, dict):
         block = {}
+    aliases: dict[str, str] = {}
+    if isinstance(raw, dict) and isinstance(raw.get("aliases"), dict):
+        for old, new in raw["aliases"].items():
+            src, dst = _clean(old), _clean(new)
+            if src and dst and src != dst:
+                aliases[src] = dst
     out: dict[str, dict] = {}
     for raw_top, categories in block.items():
-        top = _clean(raw_top)
+        top = _canonical(raw_top, aliases)
         if not top:
             continue
         domain = top
         root = _make_node((top,), domain=domain, parent_id=None, name=top)
         out[root["node_id"]] = root
-        _walk_value(categories, (top,), domain, out, root["node_id"])
+        _walk_value(categories, (top,), domain, out, root["node_id"], aliases)
     fingerprint = hashlib.sha1(
         "\n".join(sorted(
             "|".join([n["node_id"], n["parent_id"] or "", n["path_label"],

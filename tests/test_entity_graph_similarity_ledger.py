@@ -80,6 +80,7 @@ def test_trim_similarity_payload_keeps_only_ui_keys():
         "clusters": [{
             "id": "abc", "label": "手法相似 · 3 起案件", "type": "feature_similar",
             "size": 3, "confidence": 0.8, "cohesion": 0.6,
+            "cohesion_ok": False, "longest_chain": 4,
             "members": [{"case_id": 1, "node": "case:1", "edge_to_center": 1.0},
                         {"case_id": 2, "node": "case:2", "edge_to_center": 0.8}],
             "evidence": [{"key": "time", "label": "时空", "weight": 0.4,
@@ -93,8 +94,26 @@ def test_trim_similarity_payload_keeps_only_ui_keys():
     assert c["evidence"][0] == {"key": "time", "label": "时空",
                                 "weight": 0.4, "score": 0.9}
     assert "top_edges" not in c and "nodes" not in c
+    # v7 凝聚标记必须活过瘦身，否则串并屏看不到。
+    assert c["cohesion_ok"] is False and c["longest_chain"] == 4
     assert trimmed["params"] == {"eps": 0.7}
     assert trimmed["case_count"] == 5
+
+
+def test_trim_keeps_long_member_summary_for_cluster_detail():
+    """🔴 落快照时再切 80 字 = 生成侧改口径白改；概要保留到 120。"""
+    long_summary = "案" * 150
+    trimmed = trim_similarity_payload({
+        "evaluated": True, "case_count": 1, "params": {},
+        "clusters": [{
+            "id": "abc", "size": 1,
+            "members": [{"case_id": 1, "edge_to_center": 1.0,
+                         "brief": {"summary": long_summary, "time": "",
+                                   "place": "", "method": ""}}],
+        }],
+    })
+    got = trimmed["clusters"][0]["member_briefs"][0]["summary"]
+    assert len(got) == 120, "成员概要没有按 120 字落快照"
 
 
 def test_trim_keeps_member_briefs_separate_from_members():

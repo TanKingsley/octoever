@@ -169,11 +169,12 @@ def test_丢弃草稿_物理删行(on):
 def test_标签_枚举外拒绝(on):
     from octoever.entity_graph import case_knowledge as CK
 
-    assert CK.clean_tags({"script": "刷单返利"}) == {"script": "刷单返利"}
+    assert CK.clean_tags({"case_l3": "电信网络诈骗"}) == {
+        "case_l3": "电信网络诈骗"}
     with pytest.raises(ValueError):
         CK.clean_tags({"no_such_dim": "x"})
     with pytest.raises(ValueError):
-        CK.clean_tags({"script": "不存在的枚举值"})
+        CK.clean_tags({"case_l3": "不存在的枚举值"})
 
 
 def test_租户隔离(on):

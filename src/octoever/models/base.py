@@ -189,9 +189,11 @@ def init_meta_db() -> None:
         from .utilities import (
             ensure_case_type_governance_table,
             ensure_case_type_governance_taxonomy_columns,
+            ensure_case_type_override_table,
         )
         ensure_case_type_governance_table(engine)
         ensure_case_type_governance_taxonomy_columns(engine)
+        ensure_case_type_override_table(engine)
     except Exception as e:
         logger.warning(
             f"⚠️ case_type_governance 建表/补列失败（B0 类型治理不可用）: {e}")

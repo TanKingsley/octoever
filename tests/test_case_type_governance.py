@@ -67,6 +67,81 @@ def gov(monkeypatch):
     return store, engine
 
 
+def test_detect_sources_lists_table_field_and_name_dict(gov):
+    """第 1 步提示：扫哪张表、哪个字段、名称从哪来；⛔ 把摘要当类型字段。"""
+    store, _engine = gov
+    out = store.detect_sources(T, DS)
+    assert out["table"] == "case_info"
+    assert out["primary"] == "case_type"
+    fields = {c["field"] for c in out["candidates"]}
+    assert "case_type" in fields
+    assert "case_summary" not in fields, "摘要文本被当成类型候选字段"
+    first = out["candidates"][0]
+    assert first["field"] == "case_type" and first["primary"] is True
+    assert first["samples"][:3] == ["A", "B", "C"]
+    assert out["name_source"] == {
+        "table": "case_type_dict", "code_field": "type_code",
+        "name_field": "type_name"}
+    text_fields = {(t["table"], t["field"]) for t in out["text_sources"]}
+    assert ("case_report", "report_content") in text_fields
+
+
+def test_scan_can_use_confirmed_source_field(gov):
+    """检测出多个候选时，用户选中的列必须真的进入扫描 SQL。"""
+    store, engine = gov
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE case_info ADD COLUMN case_category TEXT"))
+        conn.execute(text(
+            "UPDATE case_info SET case_category = CASE case_type "
+            "WHEN 'A' THEN 'cat_a' WHEN 'B' THEN 'cat_b' ELSE 'cat_c' END"))
+    detected = store.detect_sources(T, DS)
+    assert {"case_type", "case_category"} <= {
+        c["field"] for c in detected["candidates"]}
+    assert any("多个候选" in w for w in detected["warnings"])
+    out = store.scan(T, DS, username="admin", source_field="case_category")
+    assert out["codes"] == 3 and out["total_cases"] == 4
+    rows = {r["raw_code"]: r for r in store.list_rows(T, DS)["items"]}
+    assert set(rows) == {"cat_a", "cat_b", "cat_c"}
+    with pytest.raises(ValueError, match="没有字段"):
+        store.scan(T, DS, source_field="not_a_column")
+    with pytest.raises(ValueError, match="不像类型字段"):
+        store.scan(T, DS, source_field="case_summary")
+
+
+def test_approve_and_backfill_map_labels_to_taxonomy(gov):
+    """只填规范名也必须落 taxonomy；旧 approved 行读时幂等回填。"""
+    from octoever.models.base import get_meta_session
+    from octoever.models.utilities import CaseTypeGovernance
+
+    store, engine = gov
+    store.scan(T, DS, username="admin")
+    out = store.approve(T, DS, "A", canonical_label="刷单返利诈骗",
+                        username="admin")
+    assert out["taxonomy_id"], "批准时没有按规范名补 taxonomy"
+    assert "刷单返利" in out["taxonomy_path"]
+
+    # 模拟旧版模型提议：只有 label，没有 taxonomy 字段。
+    s = get_meta_session()
+    try:
+        row = s.query(CaseTypeGovernance).filter(
+            CaseTypeGovernance.tenant_id == T,
+            CaseTypeGovernance.datasource_id == DS,
+            CaseTypeGovernance.raw_code == "A").first()
+        row.taxonomy_id = ""
+        row.taxonomy_path = ""
+        row.taxonomy_level = 0
+        row.behavior_key = ""
+        s.commit()
+    finally:
+        s.close()
+    filled = store.backfill_taxonomy(T, DS)
+    assert filled["filled"] == 1
+    row = [r for r in store.list_rows(T, DS)["items"]
+           if r["raw_code"] == "A"][0]
+    assert row["taxonomy_id"] and "刷单返利" in row["taxonomy_path"]
+    assert store.coverage(T, DS)["taxonomy_coverage"] > 0
+
+
 def test_scan_upserts_and_never_overwrites_approved(gov):
     store, engine = gov
     first = store.scan(T, DS, username="admin")
@@ -198,9 +273,31 @@ def test_bulk_approve_only_high_confidence_rows(gov):
         s.close()
     out = store.bulk_approve(T, DS, username="admin", min_confidence=0.85)
     assert out["approved"] == 1 and out["codes"] == ["A"]
+    assert out["threshold"] == 0.85
+    assert out["labeled_pending"] == 2
+    assert out["max_confidence"] == pytest.approx(0.92)
     rows = {r["raw_code"]: r for r in store.list_rows(T, DS)["items"]}
     assert rows["A"]["status"] == "approved"
     assert rows["B"]["status"] == "pending", "低置信提议被批量放行了"
+    # 阈值可调低：0 个时界面必须能解释/继续操作。
+    out2 = store.bulk_approve(T, DS, username="admin", min_confidence=0.5)
+    assert out2["approved"] == 1 and out2["codes"] == ["B"]
+
+
+def test_reset_status_restores_all_rows_without_deleting_labels(gov):
+    store, _engine = gov
+    store.scan(T, DS, username="admin")
+    store.approve(T, DS, "A", canonical_label="刷单返利诈骗",
+                  username="admin")
+    store.approve(T, DS, "B", canonical_label="冒充公检法诈骗",
+                  status="ignored", username="admin")
+    out = store.reset_status(T, DS, username="admin")
+    assert out["reset"] == 3
+    rows = {r["raw_code"]: r for r in store.list_rows(T, DS)["items"]}
+    assert rows["A"]["status"] == "pending"
+    assert rows["B"]["status"] == "pending"
+    assert rows["A"]["canonical_label"] == "刷单返利诈骗", "恢复把已有标签清掉了"
+    assert rows["A"]["taxonomy_id"], "恢复把映射清掉了"
 
 
 def test_csv_import_updates_existing_and_reports_unknown(gov):
@@ -230,7 +327,10 @@ def test_routes_are_registered_under_investigation():
             got.setdefault(path, set()).update(route.methods or ())
     assert got["/investigation/type-governance"] == {"GET"}
     assert got["/investigation/type-governance/coverage"] == {"GET"}
+    assert got["/investigation/type-governance/sources"] == {"GET"}
     assert got["/investigation/type-governance/scan"] == {"POST"}
+    assert got["/investigation/type-governance/auto-map"] == {"POST"}
+    assert got["/investigation/type-governance/reset"] == {"POST"}
     assert got["/investigation/type-governance/propose"] == {"POST"}
     assert got["/investigation/type-governance/approve"] == {"PUT"}
     assert got["/investigation/type-governance/rebuild"] == {"POST"}

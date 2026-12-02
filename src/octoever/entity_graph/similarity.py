@@ -20,32 +20,49 @@
 from __future__ import annotations
 
 import math
+from datetime import date, datetime
 from typing import Any
 
 from .domain_pack import SimilaritySpec
+from .similarity_features import GENERIC_METHOD_TERMS
 from .geo import haversine_km
 from .similarity_features import bigram_jaccard
 
 __all__ = [
     "DEFAULT_SPEC",
     "DIMENSIONS",
+    "ACTOR_SLOT_WEIGHTS",
+    "METHOD_SLOT_WEIGHTS",
     "DIM_LABELS",
     "actor_score",
+    "actor_slot_score",
     "action_score",
     "case_type_key",
     "dimensions_of",
     "eligible",
+    "implicit_similarity",
     "method_score",
+    "method_slot_score",
+    "min_coverage_for",
     "normalize_weights",
     "pair_score",
+    "property_slot_score",
+    "spacetime_score",
+    "target_slot_score",
     "space_score",
     "target_score",
     "text_score",
     "time_score",
+    "V7_DIMENSIONS",
     "weights_from_pack",
 ]
 
 DIMENSIONS: tuple[str, ...] = ("time", "space", "method", "text")
+#: 🆕 v7 五槽位（输出轴）：手法 / 时空 / 对象 / 人员 / 财物。
+#: `text` / `action` / `script` 是**特征来源**，不再单独成维；
+#: 由下面各槽位的子信号聚合进来。
+V7_DIMENSIONS: tuple[str, ...] = ("method", "spacetime", "target",
+                                  "actor", "property")
 DIM_LABELS: dict[str, str] = {
     "time": "案发时间",
     "space": "辖区地点",
@@ -58,6 +75,9 @@ DIM_LABELS: dict[str, str] = {
     "actor": "团伙结构",
     # 🆕 v5：动作指纹（骗子要求受害人做的有序动作）
     "action": "动作序列",
+    # 🆕 v7 五槽位（`method/target/actor` 标签复用原维）
+    "spacetime": "时空",
+    "property": "财物",
 }
 DEFAULT_SPEC = SimilaritySpec()
 
@@ -108,6 +128,12 @@ def _resolve_dimensions(dimensions: tuple[str, ...]) -> tuple[str, ...]:
         raise ValueError(f"未知的相似度维度：{unknown}（已实现：{tuple(_DIM_SCORERS)}）")
     if not dims:
         raise ValueError("相似度维度不能为空")
+    # 🔴 v7 五槽位是输出轴：⛔ 与 v6 的 text/action 等旧维混用
+    #    （混用会让 `_scorers_for` 选错打分表，数值静默漂移）。
+    if "spacetime" in dims or "property" in dims:
+        extra = [d for d in dims if d not in V7_DIMENSIONS]
+        if extra:
+            raise ValueError(f"v7 五槽位不能与旧维度混用：{extra}")
     return dims
 
 
@@ -143,8 +169,45 @@ def space_score(a: dict, b: dict) -> float:
     return 0.0
 
 
-def method_score(a: dict, b: dict) -> float:
-    """手法词 Jaccard；两边都没词时只保留案件类型这层弱证据（同类型=0.5）。"""
+#: 隐性特征在手法分里的权重。🔴 只对**双方都有值**的 key 计算；
+#: 一侧缺失的 key 直接跳过，⛔ 按 0 分惩罚。用户口径：隐性更重要。
+IMPLICIT_WEIGHT = 0.7
+
+
+def _implicit_values(value: Any) -> set[str]:
+    if value is None:
+        return set()
+    if isinstance(value, (list, tuple, set)):
+        return {str(v).strip() for v in value if str(v).strip()}
+    text = str(value).strip()
+    return {text} if text else set()
+
+
+def implicit_similarity(a: dict, b: dict) -> tuple[float | None, float]:
+    """隐性特征分：只比较双方都有值的 key；无共同 key ⇒ 不上权。
+
+    返回 `(score, coverage)`；`coverage` 仅用于展示，⛔ 不做硬门槛。
+    """
+    ia = a.get("implicit_features") or {}
+    ib = b.get("implicit_features") or {}
+    if not isinstance(ia, dict) or not isinstance(ib, dict):
+        return None, 0.0
+    scores: list[float] = []
+    common = 0
+    for key in set(ia) & set(ib):
+        va, vb = _implicit_values(ia.get(key)), _implicit_values(ib.get(key))
+        if not va or not vb:
+            continue
+        common += 1
+        scores.append(len(va & vb) / len(va | vb))
+    if not scores:
+        return None, 0.0
+    union = len(set(ia) | set(ib))
+    return sum(scores) / len(scores), (common / union if union else 0.0)
+
+
+def _structured_method_score(a: dict, b: dict) -> float:
+    """结构化手法词 Jaccard；两边都没词时只保留同类型这层弱证据（0.5）。"""
     ta = set(a.get("method_tokens") or ())
     tb = set(b.get("method_tokens") or ())
     if ta and tb:
@@ -153,6 +216,33 @@ def method_score(a: dict, b: dict) -> float:
         return 0.5 if (a.get("case_type") is not None
                        and a.get("case_type") == b.get("case_type")) else 0.0
     return 0.0
+
+
+def phrase_similarity(a: dict, b: dict) -> float | None:
+    """短语级手法 Jaccard；任一侧没有短语 ⇒ `None`（⛔ 0 分）。"""
+    pa = {str(p) for p in (a.get("method_phrases") or ()) if str(p).strip()}
+    pb = {str(p) for p in (b.get("method_phrases") or ()) if str(p).strip()}
+    if not pa or not pb:
+        return None
+    return len(pa & pb) / len(pa | pb)
+
+
+def method_score(a: dict, b: dict) -> float:
+    """手法分：结构化手法词 + 隐性特征分开算，再按 0.3/0.7 合并。
+
+    - 一侧没有隐性特征 ⇒ 只用结构化分（⛔ 不上权、⛔ 扣 0 分）；
+    - 两边都没有结构化词 ⇒ 隐性分兜底；
+    - 否则 `0.3 * structured + 0.7 * implicit`。
+    """
+    structured = _structured_method_score(a, b)
+    implicit, _coverage = implicit_similarity(a, b)
+    if implicit is None:
+        return structured
+    ta = set(a.get("method_tokens") or ())
+    tb = set(b.get("method_tokens") or ())
+    if not ta and not tb:
+        return implicit
+    return (1.0 - IMPLICIT_WEIGHT) * structured + IMPLICIT_WEIGHT * implicit
 
 
 def _cosine(va: list[float], vb: list[float]) -> float:
@@ -224,6 +314,20 @@ TARGET_FEATURE_WEIGHTS: dict[str, float] = {
 #: `actor` 整维 absent（与设计稿「ACL 裁表 ⇒ actor absent」一致）。
 ACTOR_FEATURE_WEIGHTS: dict[str, float] = {
     "roles": 0.6, "suspect_count": 0.4,
+}
+#: v7 人员槽：单案可算的嫌疑人个体/结构特征。与 v6 的 `ACTOR_FEATURE_WEIGHTS`
+#: 分开 —— v6 仍是角色集合 + 人数，**结果逐字节不变**；v7 才用这一组。
+#: 🔴 角色构成是输出侧解释，⛔ 再进 v7 输入；权重封顶后仍不足以单独撑过 eps。
+ACTOR_SLOT_WEIGHTS: dict[str, float] = {
+    "age": 0.15,
+    "gender": 0.10,
+    "suspect_count": 0.10,
+    "prior_record": 0.20,
+    "native_place": 0.10,
+    "occupation": 0.15,
+    "industry": 0.10,
+    "work_status": 0.05,
+    "family": 0.05,
 }
 #: 子维最低覆盖率：低于它 ⇒ absent（⛔ 用 1~2 个特征假装画像可比）。
 PROFILE_MIN_COVERAGE = 0.5
@@ -302,6 +406,106 @@ def actor_score(a: dict, b: dict) -> float | None:
                          ACTOR_FEATURE_WEIGHTS)
 
 
+def _suspect_profile(case: dict, key: str) -> tuple:
+    block = case.get("suspect_profile")
+    if not isinstance(block, dict):
+        return ()
+    values = block.get(key)
+    if isinstance(values, (str, bytes)):
+        values = (values,)
+    return tuple(values) if values else ()
+
+
+def _birth_year(value: Any) -> int | None:
+    if isinstance(value, datetime):
+        return value.year
+    if isinstance(value, date):
+        return value.year
+    text = str(value or "").strip()
+    if len(text) >= 4 and text[:4].isdigit():
+        return int(text[:4])
+    return None
+
+
+def _mean(values: list[float]) -> float:
+    return sum(values) / len(values) if values else 0.0
+
+
+def _value_jaccard(a: tuple, b: tuple) -> float | None:
+    if not a or not b:
+        return None
+    set_a = {str(v).strip() for v in a if str(v).strip()}
+    set_b = {str(v).strip() for v in b if str(v).strip()}
+    if not set_a or not set_b:
+        return None
+    return len(set_a & set_b) / len(set_a | set_b)
+
+
+def _province(value: Any) -> str:
+    text = str(value or "").strip()
+    for suffix in ("自治区", "省", "市"):
+        index = text.find(suffix)
+        if index > 0:
+            return text[:index + len(suffix)]
+    return text
+
+
+def actor_slot_score(a: dict, b: dict) -> float | None:
+    """v7 人员槽：嫌疑人个体/结构特征的可用子信号加权平均。
+
+    只算**单案可算**的特征，⛔ 不做跨案身份匹配（那是 E6 身份簇）：
+    年龄段、性别比、人数档、前科、籍贯省市、职业/行业/工作状态/家庭状态。
+    每个子信号任一侧缺失 ⇒ 该子信号 absent；总覆盖率 < 50% ⇒ 整槽 absent。
+    """
+    years_a = [y for y in (_birth_year(v) for v in _suspect_profile(a, "birth")) if y]
+    years_b = [y for y in (_birth_year(v) for v in _suspect_profile(b, "birth")) if y]
+    age = (math.exp(-abs(_mean(years_a) - _mean(years_b)) / AGE_SCALE_YEARS)
+           if years_a and years_b else None)
+
+    genders_a = [int(v) for v in _suspect_profile(a, "gender")
+                 if str(v).strip() in ("1", "2")]
+    genders_b = [int(v) for v in _suspect_profile(b, "gender")
+                 if str(v).strip() in ("1", "2")]
+    gender = None
+    if genders_a and genders_b:
+        female_a = sum(1 for v in genders_a if v == 2) / len(genders_a)
+        female_b = sum(1 for v in genders_b if v == 2) / len(genders_b)
+        gender = 1.0 - abs(female_a - female_b)
+
+    band_a = _suspect_count_band(a.get("suspect_count"))
+    band_b = _suspect_count_band(b.get("suspect_count"))
+    count = ((1.0 if band_a == band_b else 0.0)
+             if band_a is not None and band_b is not None else None)
+
+    priors_a = [int(v) for v in _suspect_profile(a, "prior_record")
+                if str(v).strip() in ("0", "1")]
+    priors_b = [int(v) for v in _suspect_profile(b, "prior_record")
+                if str(v).strip() in ("0", "1")]
+    prior = None
+    if priors_a and priors_b:
+        rate_a = sum(1 for v in priors_a if v == 1) / len(priors_a)
+        rate_b = sum(1 for v in priors_b if v == 1) / len(priors_b)
+        prior = 1.0 - abs(rate_a - rate_b)
+
+    native = _value_jaccard(
+        tuple(_province(v) for v in _suspect_profile(a, "native_place")),
+        tuple(_province(v) for v in _suspect_profile(b, "native_place")))
+    occupation = _value_jaccard(_suspect_profile(a, "occupation"),
+                                _suspect_profile(b, "occupation"))
+    industry = _value_jaccard(_suspect_profile(a, "industry"),
+                              _suspect_profile(b, "industry"))
+    work_status = _value_jaccard(_suspect_profile(a, "work_status"),
+                                 _suspect_profile(b, "work_status"))
+    family = _value_jaccard(_suspect_profile(a, "family_status"),
+                            _suspect_profile(b, "family_status"))
+    return _feature_mean({
+        "age": age, "gender": gender, "suspect_count": count,
+        "prior_record": prior, "native_place": native,
+        "occupation": occupation, "industry": industry,
+        "work_status": work_status, "family": family,
+    }, ACTOR_SLOT_WEIGHTS)
+
+
 def _levenshtein(a: list[str], b: list[str]) -> int:
     if not a:
         return len(b)
@@ -339,9 +543,122 @@ def action_score(a: dict, b: dict) -> float | None:
     return max(0.0, min(1.0, 0.65 * set_j + 0.35 * max(0.0, edit)))
 
 
+#: v7 子信号权重（槽位内部；缺失子信号从分母剔除，⛔ 补 0）。
+#: 未标定前用等权是最保守的假设；标定后改这里**必须升 spec 版本**。
+#: v7 手法槽子信号权重：短语（动词+对象）> 隐性 > 动作 > 单词 tokens。
+#: 缺失子信号从分母剔除，⛔ 补 0；泛词-only 时 tokens 不进分母。
+METHOD_SLOT_WEIGHTS: dict[str, float] = {
+    "tokens": 0.15, "phrases": 0.30, "implicit": 0.30, "action": 0.25,
+}
+SPACETIME_SIGNAL_WEIGHTS: dict[str, float] = {"time": 0.5, "space": 0.5}
+TARGET_SIGNAL_WEIGHTS: dict[str, float] = {"profile": 0.5, "preference": 0.5}
+PROPERTY_SIGNAL_WEIGHTS: dict[str, float] = {"amount": 0.5, "rhythm": 0.5}
+
+
+def _sub_signal_mean(scores: dict[str, float | None],
+                     weights: dict[str, float]) -> float | None:
+    """槽位内可用子信号的加权平均；一个都没有 ⇒ `None`（整槽 absent）。"""
+    used = {k: v for k, v in scores.items() if v is not None}
+    denominator = sum(weights[k] for k in used)
+    if denominator <= 0:
+        return None
+    return sum(weights[k] * used[k] for k in used) / denominator
+
+
+def method_slot_score(a: dict, b: dict) -> float | None:
+    """v7 手法槽：短语（动词+对象）> 隐性 > 动作 > 单词 tokens。
+
+    🔴 **泛词防误并**：两侧共享的单词如果全是「银行卡/客服/充值…」，
+    结构化 tokens **整项剔除**，不参与分母；只要有短语/隐性/动作就能算，
+    三者都没有 ⇒ 手法槽 absent（⛔ 用泛词 1.0 顶上）。
+    """
+    ta = set(a.get("method_tokens") or ())
+    tb = set(b.get("method_tokens") or ())
+    shared = ta & tb
+    structured: float | None = None
+    if ta or tb:
+        if not (shared and not (shared - GENERIC_METHOD_TERMS)):
+            structured = _structured_method_score(a, b)
+    implicit, _ = implicit_similarity(a, b)
+    return _sub_signal_mean({
+        "tokens": structured,
+        "phrases": phrase_similarity(a, b),
+        "implicit": implicit,
+        "action": action_score(a, b),
+    }, METHOD_SLOT_WEIGHTS)
+
+
+def spacetime_score(a: dict, b: dict) -> float | None:
+    """时空槽：时间接近 + 空间接近；子信号缺失各自 absent（⛔ 当 0 分）。"""
+    time_known = a.get("happen_time") is not None and b.get("happen_time") is not None
+    space_known = (bool(a.get("district") or b.get("district")
+                        or a.get("city") or b.get("city"))
+                   or (a.get("latitude") is not None and a.get("longitude") is not None
+                       and b.get("latitude") is not None
+                       and b.get("longitude") is not None))
+    return _sub_signal_mean(
+        {"time": time_score(a, b) if time_known else None,
+         "space": space_score(a, b) if space_known else None},
+        SPACETIME_SIGNAL_WEIGHTS)
+
+
+def _implicit_value(case: dict, key: str) -> str:
+    return str((case.get("implicit_features") or {}).get(key) or "")
+
+
+def _enum_match(a: dict, b: dict, key: str) -> float | None:
+    """单案抽取的封闭枚举是否相同；任一侧没抽到 ⇒ `None`（⛔ 0 分）。"""
+    va, vb = _implicit_value(a, key), _implicit_value(b, key)
+    if not va or not vb:
+        return None
+    return 1.0 if va == vb else 0.0
+
+
+def target_slot_score(a: dict, b: dict) -> float | None:
+    """对象槽：受害人画像 + 模型抽到的「目标偏好」（v7）。"""
+    return _sub_signal_mean(
+        {"profile": target_score(a, b),
+         "preference": _enum_match(a, b, "target")},
+        TARGET_SIGNAL_WEIGHTS)
+
+
+def property_slot_score(a: dict, b: dict) -> float | None:
+    """财物槽：金额接近 + 模型抽到的「金额节奏」（v7）。"""
+    return _sub_signal_mean(
+        {"amount": amount_score(a, b),
+         "rhythm": _enum_match(a, b, "rhythm")},
+        PROPERTY_SIGNAL_WEIGHTS)
+
+
+#: v7 五槽位 → 子信号聚合函数；文本/动作⛔ 不再是独立维。
+_V7_SCORERS: dict[str, Any] = {
+    "method": method_slot_score,
+    "spacetime": spacetime_score,
+    "target": target_slot_score,
+    # v7 人员槽用个体/结构特征；v6 仍走 `actor_score` 的角色集合（逐字节不变）。
+    "actor": actor_slot_score,
+    "property": property_slot_score,
+}
+
+
+def _is_v7_dimensions(dimensions: tuple[str, ...]) -> bool:
+    """含 v7 专有槽位 ⇒ 走槽位聚合；否则沿用 v6 每维独立打分。"""
+    return "spacetime" in dimensions or "property" in dimensions
+
+
+def _scorers_for(dimensions: tuple[str, ...]) -> dict[str, Any]:
+    return _V7_SCORERS if _is_v7_dimensions(dimensions) else _DIM_SCORERS
+
+
+def min_coverage_for(dimensions: tuple[str, ...]) -> float:
+    """全局最低参与比例：≥5 维 ⇒ 0.6（至少 3 维）；<5 维 ⇒ 0.5（至少 2 维）。"""
+    return 0.6 if len(dimensions) >= 5 else 0.5
+
+
 #: 维度名 → 打分函数（`text` 多回一个模式串；其余返回 `float`，`None` = 该维 absent）。
 #: 这是「spec 声明哪些维就能算哪些维」的唯一真值：加维 = 在这里登记一个函数 +
 #: 在 spec 里声明，⛔ 改 `DIMENSIONS` 常量。
+#: v7 槽位也在这里登记**只为通过权重校验**；真正打分走 `_V7_SCORERS`。
 _DIM_SCORERS: dict[str, Any] = {
     "time": time_score,
     "space": space_score,
@@ -353,6 +670,9 @@ _DIM_SCORERS: dict[str, Any] = {
     "actor": actor_score,
     # 🆕 v5：动作指纹（缺动作 ⇒ absent，权重在剩余维重新归一）
     "action": action_score,
+    # 🆕 v7 槽位（校验用；`_scorers_for()` 会切到聚合函数）
+    "spacetime": spacetime_score,
+    "property": property_slot_score,
 }
 
 
@@ -365,32 +685,119 @@ def distance_km(a: dict, b: dict) -> float | None:
     return haversine_km(float(la), float(oa), float(lb), float(ob))
 
 
-def case_type_key(case: dict) -> tuple[str, Any]:
-    """类型门的 key：有 B1 `type_key` ⇒ 用组；否则原始 `case_type` 精确匹配。
+TYPE_GATE_MODES = ("same_raw", "same_leaf", "same_subcategory",
+                   "same_category", "same_domain", "any", "transition")
+
+
+def _taxonomy_prefix(case: dict, depth: int) -> tuple[str, ...] | None:
+    path = str(case.get("taxonomy_path") or "").strip()
+    parts = tuple(p for p in path.split("/") if p)
+    return parts[:depth] if len(parts) >= depth else None
+
+
+def case_type_key(case: dict, mode: str = "same_raw") -> tuple[str, Any]:
+    """类型门的 key。
+
+    默认 `same_raw` 与历史完全一致：有 B1 `type_key` 用组，否则原始 `case_type`。
+    新分层模式只认**已批准的 taxonomy 映射**；缺映射 ⇒ 回退 exact，⛔ 猜父节点。
 
     🔴 `eligible()` 与 `build_candidates()` 的预分组**必须共用这一函数**：
     只改一处 ⇒ 跨子类对子在硬门前/预分组时被静默丢掉。
     """
-    key = str(case.get("type_key") or "").strip()
-    if key:
-        return ("group", key)
+    mode = str(mode or "same_raw")
+    if mode not in TYPE_GATE_MODES:
+        mode = "same_raw"
+    if mode == "any":
+        return ("any", "*")
+    if mode == "transition":
+        # 有向关系不是等价关系，没法压缩成单 key；全部进一个候选池，
+        # 由 `eligible()` 按 `transitions` + 时间先后逐对判。
+        return ("transition", "*")
+    if mode == "same_leaf":
+        behavior = str(case.get("behavior_key") or "").strip()
+        if behavior:
+            return ("leaf", behavior)
+    elif mode == "same_subcategory":
+        prefix = _taxonomy_prefix(case, 3)
+        if prefix:
+            return ("subcategory", prefix)
+    elif mode == "same_category":
+        prefix = _taxonomy_prefix(case, 2)
+        if prefix:
+            return ("category", prefix)
+    elif mode == "same_domain":
+        prefix = _taxonomy_prefix(case, 1)
+        if prefix:
+            return ("domain", prefix)
+    # 🔴 非 `same_raw` 模式：缺 taxonomy 字段 ⇒ **原始类型精确匹配**，
+    #    ⛔ 回落 B1 语义组 —— 设计明确「未映射不参与语义合并」，否则分层门
+    #    会借旧快照把未治理的码悄悄并到一起。
+    if mode == "same_raw":
+        # 🔴 单案人工覆盖优先：一个 raw_code 里混了不同案件时，覆盖必须能把
+        #    这一起从原码的候选池里拆出去；否则「纠正」只影响显示，不影响门。
+        override = str(case.get("type_override_key") or "").strip()
+        if override:
+            return ("override", override)
+        key = str(case.get("type_key") or "").strip()
+        if key:
+            return ("group", key)
     return ("exact", case.get("case_type"))
+
+
+def _transition_ok(a: dict, b: dict,
+                   transitions: dict[str, Any] | None) -> bool:
+    """有向转换：按**时间先后**取 from→to（早 → 晚）。
+
+    - 同 behavior_key ⇒ 允许（同叶本身不需要转换）；
+    - 任一侧缺 behavior_key ⇒ 回退原始 `case_type` 精确匹配；
+    - 两侧都有但不同 ⇒ 只有 `transitions[from]` 含 `to` 才放行，
+      ⛔ 反向自动放行 —— 方向由配置决定。
+    """
+    ba = str(a.get("behavior_key") or "").strip()
+    bb = str(b.get("behavior_key") or "").strip()
+    if not ba or not bb:
+        raw_a, raw_b = a.get("case_type"), b.get("case_type")
+        return raw_a is not None and raw_a == raw_b
+    if ba == bb:
+        return True
+    ha, hb = a.get("happen_time"), b.get("happen_time")
+    if ha is None or hb is None:
+        return False
+    earlier, later = (a, b) if ha <= hb else (b, a)
+    key = str(earlier.get("behavior_key") or "").strip()
+    target = str(later.get("behavior_key") or "").strip()
+    table = transitions or {}
+    allowed = table.get(key) or ()
+    return target in allowed
 
 
 def eligible(a: dict, b: dict, *, max_days: int = 180,
              max_space_km: float | None = None,
-             space_mode: str = "radius") -> bool:
-    """硬门：同案件类型（或同一 B1 语义类型组）+ 时间窗内 + 空间邻域。
+             space_mode: str = "radius",
+             type_gate_mode: str = "same_raw",
+             transitions: dict[str, Any] | None = None,
+             escaped: bool = False) -> bool:
+    """硬门：类型门（可分层/有向转换）+ 时间窗内 + 空间邻域。
 
-    - `max_days=0` ⇒ **不限时间**（⛔ 当成「0 天内」把同一天的也挡掉）；
-    - `space_mode=off` ⇒ 不做空间门；`district` ⇒ 只按区县；
-    - `radius`（默认）⇒ 两侧都有坐标时按 km，缺坐标回落同区县。
+    - `type_gate_mode`：见 `TYPE_GATE_MODES`；缺映射回退 exact；
+    - `transitions`：仅 `transition` 模式使用，`{from_behavior: [to_behavior]}`；
+    - `escaped=True`：共享强标识命中 ⇒ 只豁免时间/空间，**类型门仍保留**；
+    - `linkable=false` 的案件不进入 S 线（任一側 false 即拒绝）；
+    - `max_days=0` ⇒ **不限时间**；`space_mode=off` ⇒ 不做空间门。
     """
     if a.get("case_id") == b.get("case_id"):
         return False
-    ka, kb = case_type_key(a), case_type_key(b)
-    if ka[1] is None or kb[1] is None or ka != kb:
+    if a.get("linkable") is False or b.get("linkable") is False:
         return False
+    if type_gate_mode != "transition":
+        ka, kb = case_type_key(a, type_gate_mode), case_type_key(b, type_gate_mode)
+        if ka[1] is None or kb[1] is None or ka != kb:
+            return False
+    # 类型门（含 transition 的有向关系）**永远保留**；逃生只豁免一级门。
+    if type_gate_mode == "transition" and not _transition_ok(a, b, transitions):
+        return False
+    if escaped:
+        return True
     ha, hb = a.get("happen_time"), b.get("happen_time")
     if ha is None or hb is None:
         return False
@@ -410,21 +817,40 @@ def eligible(a: dict, b: dict, *, max_days: int = 180,
 
 
 def pair_score(a: dict, b: dict, *, weights: dict[str, float] | None = None,
-               dimensions: tuple[str, ...] | None = None) -> dict:
+               dimensions: tuple[str, ...] | None = None,
+               enforce_min_coverage: bool = False,
+               zero_dimensions: tuple[str, ...] = (),
+               text_guard: bool = False,
+               text_guard_min: float = 0.55) -> dict:
     """一对案件 → `score` + 各维分数 + 加权贡献 + 可解释证据。
 
     `dimensions` 缺省 = v1 四维（**逐字节与历史一致**）；spec v2 起由领域包声明。
+    含 `spacetime` / `property` 的维度集合走 v7 五槽位聚合（`_V7_SCORERS`）。
 
     🔴 **`None` = 该维 absent**（数据缺，⛔ 不是「不相似」）：absent 的维
     权重不计入分母，分在**剩余维**上重新归一。v1 四维没有会缺席的打分函数 ⇒
     这条分支一次都不会走，`score` 逐字节不变。
+
+    🆕 v7 `enforce_min_coverage`：参与维 / 总维低于门槛 ⇒ `comparable=False`，
+    候选边生成器必须跳过（⛔ 靠重归一硬凑）。默认关 ⇒ v6 行为不变。
+    `zero_dimensions`：逃生通道防双计，指定维权重归零后其余维重归一。
     """
     dims_order = _resolve_dimensions(dimensions or DIMENSIONS)
     w = normalize_weights(weights, dimensions=dims_order)
+    if zero_dimensions:
+        # 🔴 逃生通道防双计：共享标识所属维**权重归零**，其余维按原比例重分配。
+        zero = set(zero_dimensions)
+        w = {key: (0.0 if key in zero else value)
+             for key, value in w.items()}
+        total = sum(w.values())
+        if total <= 0:
+            raise ValueError("zero_dimensions 把所有维度权重都归零了")
+        w = {key: value / total for key, value in w.items()}
+    scorers = _scorers_for(dims_order)
     dims: dict[str, float | None] = {}
     x_mode = ""
     for name in dims_order:
-        value = _DIM_SCORERS[name](a, b)
+        value = scorers[name](a, b)
         if name == "text":
             value, x_mode = value
         dims[name] = None if value is None else float(value)
@@ -439,6 +865,24 @@ def pair_score(a: dict, b: dict, *, weights: dict[str, float] | None = None,
     else:
         weight_used = sum(w[key] for key in dims_order)
         score = raw
+    coverage = ((len(dims_order) - len(absent)) / len(dims_order)
+                if dims_order else 0.0)
+    min_coverage = min_coverage_for(dims_order)
+    comparable = (coverage >= min_coverage) if enforce_min_coverage else True
+    # 🆕 v7 文本否决（非维度）：五槽位里没有 text，但两段正文明显不同时，
+    # 不能只靠剩下几维把对子顶过 eps。只在两侧都有文本时生效；缺文本 ⇒ 不否决。
+    text_guard_ok: bool | None = None
+    text_guard_score: float | None = None
+    text_guard_mode = ""
+    if text_guard and "text" not in dims_order:
+        ta = str(a.get("text") or "").strip()
+        tb = str(b.get("text") or "").strip()
+        if ta and tb:
+            text_guard_score, text_guard_mode = text_score(a, b)
+            text_guard_ok = text_guard_score >= float(text_guard_min)
+            if not text_guard_ok:
+                comparable = False
+    _implicit, implicit_coverage = implicit_similarity(a, b)
     ha, hb = a.get("happen_time"), b.get("happen_time")
     gap_days = (abs((ha - hb).total_seconds()) / 86400.0
                 if ha is not None and hb is not None else None)
@@ -451,11 +895,24 @@ def pair_score(a: dict, b: dict, *, weights: dict[str, float] | None = None,
         # v1 恒为 `[]` / `1.0` ⇒ 旧载荷只多两个常量键，不改变任何数值。
         "absent": absent,
         "weight_used": weight_used,
+        # 🆕 v7 可比性：覆盖率与门槛；`enforce=False` 时恒 True（v6 不变）。
+        "coverage": coverage,
+        "min_coverage": min_coverage,
+        "comparable": comparable,
         "shared_terms": sorted(set(a.get("method_tokens") or ())
                                & set(b.get("method_tokens") or ())),
+        "shared_phrases": sorted(set(a.get("method_phrases") or ())
+                                 & set(b.get("method_phrases") or ())),
         "same_street": bool(a.get("street") and a.get("street") == b.get("street")),
         "time_gap_days": gap_days,
         "text_mode": x_mode,
+        # 🆕 隐性特征覆盖只作展示：低覆盖不代表 0 分。
+        "implicit_coverage": implicit_coverage,
+        # 🆕 v7 文本否决的审计面；`None` = 不适用/一侧没文本（⛔ 当失败）。
+        "text_guard_ok": text_guard_ok,
+        "text_guard_score": (None if text_guard_score is None
+                             else round(text_guard_score, 4)),
+        "text_guard_mode": text_guard_mode,
         "distance_km": round(km, 3) if km is not None else None,
         "spatial_mode": "geo" if km is not None else "district",
     }

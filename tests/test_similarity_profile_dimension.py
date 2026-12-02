@@ -19,6 +19,7 @@ from octoever.entity_graph.domain_pack import SimilaritySpec
 from octoever.entity_graph.gates import GateContext, SchemaSnapshot
 from octoever.entity_graph.similarity import (
     actor_score,
+    actor_slot_score,
     pair_score,
     target_score,
 )
@@ -93,6 +94,58 @@ def test_actor_without_roles_is_absent_not_count_only() -> None:
     assert actor_score(empty_a, empty_b) is None
     # 一侧为空也不当「完全不同」
     assert actor_score(empty_a, _profile(suspect_count=4)) is None
+
+
+def _slot(**kw) -> dict:
+    base = {
+        "suspect_count": 4,
+        "suspect_profile": {
+            "birth": ("1988-01-01", "1992-06-01"),
+            "gender": (1, 1),
+            "prior_record": (0, 1),
+            "native_place": ("福建省安溪县",),
+            "occupation": ("无业", "务工"),
+            "industry": ("电信网络",),
+            "work_status": ("无业",),
+            "family_status": ("已婚有子女",),
+        },
+    }
+    base.update(kw)
+    return base
+
+
+def test_v7_actor_slot_uses_individual_features_not_roles() -> None:
+    """v7 人员槽不比角色构成：角色完全不同但个体特征一致仍应接近满分。
+
+    角色构成留给输出侧解释；v6 的 `actor_score` 逐字节不变。
+    """
+    a = _slot(suspect_roles=("引流",))
+    b = _slot(suspect_roles=("卡农",))
+    assert actor_slot_score(a, b) == pytest.approx(1.0)
+    assert actor_score(a, b) == pytest.approx(
+        0.6 * 0.0 + 0.4 * 1.0)  # v6：角色 Jaccard 0 + 同人数档
+
+
+def test_v7_actor_slot_penalizes_different_individual_profile() -> None:
+    a = _slot()
+    b = _slot(suspect_profile={
+        "birth": ("1975-01-01",),
+        "gender": (2,),
+        "prior_record": (0,),
+        "native_place": ("广东省深圳市",),
+        "occupation": ("公司职员",),
+        "industry": ("金融",),
+        "work_status": ("在职",),
+        "family_status": ("未婚",),
+    })
+    score = actor_slot_score(a, b)
+    assert score is not None and score < 0.35
+
+
+def test_v7_actor_slot_only_count_is_absent() -> None:
+    """只有人数档 ⇒ 覆盖率 0.10 < 0.5 ⇒ 整槽 absent（⛔ 人数冒充人员画像）。"""
+    only = {"suspect_count": 4}
+    assert actor_slot_score(only, only) is None
 
 
 # ---------------------------------------------------------------- 硬护栏
@@ -238,6 +291,30 @@ def _bigram(monkeypatch):
     monkeypatch.setattr(S, "_attach_vectors", _attach)
 
 
+@pytest.fixture(autouse=True)
+def _implicit_off(monkeypatch):
+    from octoever.entity_graph import implicit_features as IM
+
+    monkeypatch.setattr(IM, "switch", lambda _tenant: False)
+
+
+@pytest.fixture(autouse=True)
+def _v6_profile(monkeypatch):
+    """本文件的 analyze 用例固定 v6；v7 人员槽另行单测。"""
+    from octoever.config import settings
+
+    monkeypatch.setattr(settings, "entity_graph_similarity_profile", "v6")
+
+
+@pytest.fixture(autouse=True)
+def _no_cluster_narrative(monkeypatch):
+    """簇级模型说明 / S4 兜底另测；这里不连模型。"""
+    from octoever.entity_graph import cluster_narrative, edge_fallback
+
+    monkeypatch.setattr(cluster_narrative, "switch", lambda: False)
+    monkeypatch.setattr(edge_fallback, "switch", lambda: False)
+
+
 def test_analyze_attaches_roles_from_second_query() -> None:
     """角色集合来自 `case_id IN (...)` 的第二条查询；取不到时 actor 整维 absent。"""
     spec = SimilaritySpec(
@@ -286,6 +363,117 @@ def test_analyze_attaches_roles_from_second_query() -> None:
     ev = {e["key"]: e for e in out["clusters"][0]["evidence"]}
     assert ev["target"]["score"] == pytest.approx(1.0)
     assert ev["actor"]["score"] == pytest.approx(1.0)
+
+
+def test_attach_roles_reads_optional_suspect_profile_columns() -> None:
+    """v7 人员槽的可选列：映射里写了 + schema 里存在才查；缺列不报错。"""
+    keys = {
+        "case_id": "case_id", "role": "suspect_role",
+        "birth": "birth", "gender": "gender", "prior_record": "prior_record",
+        "native_place": "native_place", "occupation": "occupation",
+        "industry": "industry", "work_status": "work_status",
+        "family_status": "family_status",
+    }
+    spec = _sql_spec(case_role_columns=keys)
+    cols = ["case_id", "role", "birth", "gender", "prior_record",
+            "native_place", "occupation", "industry", "work_status",
+            "family_status"]
+    rows = [
+        [101, "引流", "1985-01-01", 1, 0, "福建省安溪县", "无业", "电信网络",
+         "无业", "已婚有子女"],
+        [101, "客服", "1990-01-01", 1, 1, "福建省安溪县", "无业", "电信网络",
+         "无业", "已婚有子女"],
+    ]
+    executor = _QueuedExecutor([_result(cols, rows)])
+    schema = SchemaSnapshot(
+        table_names={"case_suspect"},
+        columns={"case_suspect": set(cols) | {"delete_mark"}},
+    )
+    gate = GateContext(tenant_id="t1", dialect="mysql", schema=schema,
+                       validator=SQLValidator(dialect="mysql"),
+                       executor=executor, audit_enabled=False,
+                       breaker_enabled=False)
+    cases = [{"case_id": 101}]
+    status = __import__("asyncio").run(
+        S._attach_roles(gate, spec, _Ctx(schema, gate), cases))
+    assert status == "ok"
+    assert set(cases[0]["suspect_roles"]) == {"引流", "客服"}
+    # 每个嫌疑人一条 ⇒ 两人同职业时保留两条（分布计数有意义；Jaccard 会去重）。
+    assert cases[0]["suspect_profile"]["occupation"] == ("无业", "无业")
+    assert set(cases[0]["suspect_profile"]["family_status"]) == {"已婚有子女"}
+
+
+def test_escape_hash_is_tenant_scoped_and_never_raw() -> None:
+    from octoever.entity_graph.similarity_run import _hash_identifier
+
+    h1 = _hash_identifier("t1", "phone", "13800001111")
+    h2 = _hash_identifier("t2", "phone", "13800001111")
+    assert h1 != h2 and len(h1) == 32
+    assert "13800001111" not in h1
+
+
+def test_analyze_attaches_hashed_identifiers_for_escape() -> None:
+    """逃生标识只保留哈希；载荷回 kind 状态，⛔ 回原号码。"""
+    spec = _sql_spec(
+        case_role_table="", escape_enabled=True,
+        case_identifier_sources=(("phone", "case_account", "register_phone"),),
+        escape_identifiers={"phone": "actor"},
+    )
+    pack = type("P", (), {"similarity": spec})()
+    case_cols = ["case_id", "case_type", "crime_address", "happen_time",
+                 "text", "victim_count", "suspect_count"]
+    now = datetime(2026, 5, 1, 10)
+    case_rows = [[101, 1, "杭州市西湖区文三路", now, "刷单 返利", 1, 4],
+                 [102, 1, "杭州市西湖区文三路", now, "刷单 返利", 1, 4]]
+    ident_rows = [[101, "13800001111"], [102, "13800001111"]]
+    executor = _QueuedExecutor([
+        _result(case_cols, case_rows),
+        _result(["case_id", "ident"], ident_rows),
+    ])
+    schema = SchemaSnapshot(
+        table_names={"case_info", "case_account"},
+        columns={"case_info": set(case_cols),
+                 "case_account": {"case_id", "register_phone", "delete_mark"}},
+    )
+    gate = GateContext(tenant_id="t1", dialect="mysql", schema=schema,
+                       validator=SQLValidator(dialect="mysql"),
+                       executor=executor, audit_enabled=False,
+                       breaker_enabled=False)
+    out = __import__("asyncio").run(S.analyze(_Ctx(schema, gate), pack))
+    assert out["evaluated"] is True
+    assert out["identifiers"] == {"kinds": {"phone": "ok"}, "attached": 2}
+    assert "13800001111" not in __import__("json").dumps(out, ensure_ascii=False)
+
+
+def test_text_preview_counts_sources_masks_samples_and_warns(monkeypatch):
+    from types import SimpleNamespace
+
+    spec = _sql_spec(case_role_table="", case_text_sql="c.case_summary",
+                     case_text_source_sql="'report'",
+                     case_text_tables=("case_report",))
+    pack = type("P", (), {"similarity": spec})()
+    rows = [
+        {"case_id": 1, "text": "报案人电话13800001111被骗", "text_source": "report"},
+        {"case_id": 2, "text": "受害人称转账", "text_source": "victim"},
+        {"case_id": 3, "text": "同类型模板", "text_source": "case_summary"},
+    ]
+    async def fake_fetch(*_a, **_k):
+        return SimpleNamespace(state="ok", rows=rows, message="")
+    monkeypatch.setattr(S, "_fetch", fake_fetch)
+    monkeypatch.setattr(S, "_visible_table", lambda *_a, **_k: "case_info")
+    monkeypatch.setattr(S, "_visible_tables", lambda *_a, **_k: True)
+    monkeypatch.setattr(S, "_columns_of", lambda *_a, **_k: {"happen_time"})
+    ctx = SimpleNamespace(schema=SimpleNamespace(degraded=None),
+                          time_from="", time_to="",
+                          gate_context=lambda: SimpleNamespace(executor=object()))
+    out = __import__("asyncio").run(S.preview_text_sources(ctx, pack))
+    assert out["ok"] is True and out["total_cases"] == 3
+    assert out["by_source"] == {"report": 1, "victim": 1, "case_summary": 1}
+    assert out["warnings"], "模板占 1/3 应报警"
+    assert "13800001111" not in str(out["samples"])
+    assert out["samples"]["report"][0]["case_id"] == 1
+    assert out["text_policy"] == "auto"
+    assert out["estimates"]["max_model_calls"] >= 0
 
 
 def test_analyze_without_role_table_marks_actor_absent() -> None:

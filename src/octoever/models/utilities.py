@@ -320,6 +320,37 @@ class EntityGraphCaseKnowledge(Base):
     updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
 
 
+class CaseTypeOverride(Base):
+    """🆕 单案类型覆盖：raw_code 内部混了不同案件时，按 case_id 纠正。
+
+    🔴 与 `case_type_governance`（按 raw_code）分开：治理表表达“这个码是什么”，
+    本表表达“这一起案件实际是什么”。`_attach_taxonomy()` 优先读本表，再回退
+    按码映射。
+    """
+    __tablename__ = "case_type_overrides"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "datasource_id", "case_id",
+                         name="uq_ct_override_tenant_ds_case"),
+        Index("ix_ct_override_list", "tenant_id", "datasource_id"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    datasource_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    case_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    taxonomy_id: Mapped[str] = mapped_column(String(32), default="")
+    taxonomy_path: Mapped[str] = mapped_column(String(255), default="")
+    taxonomy_level: Mapped[int] = mapped_column(Integer, default=0)
+    behavior_key: Mapped[str] = mapped_column(String(128), default="")
+    canonical_label: Mapped[str] = mapped_column(String(64), default="")
+    linkable: Mapped[bool] = mapped_column(Boolean, default=True)
+    source: Mapped[str] = mapped_column(String(16), default="human")
+    updated_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, default=None)
+
+
 class CaseTypeGovernance(Base):
     """🆕 B0 类型治理：客户的 raw case_type → 人工/模型提议的 canonical_label。
 
@@ -1004,6 +1035,18 @@ def ensure_entity_graph_cluster_decision_members_column(engine) -> bool:
             "ALTER TABLE entity_graph_cluster_decisions ADD COLUMN members TEXT"))
     logger.info("🧩 entity_graph_cluster_decisions.members 列已补"
                 "（幂等兜底：S6 回测的簇成员）")
+    return True
+
+
+def ensure_case_type_override_table(engine) -> bool:
+    """缺 `case_type_overrides` 表时建表（幂等，跨 SQLite/MySQL）。"""
+    from sqlalchemy import inspect as sa_inspect
+
+    inspector = sa_inspect(engine)
+    if "case_type_overrides" in inspector.get_table_names():
+        return False
+    CaseTypeOverride.__table__.create(engine)
+    logger.info("🗂️ case_type_overrides 表已创建（幂等兜底：单案类型覆盖）")
     return True
 
 

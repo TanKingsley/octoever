@@ -42,9 +42,16 @@ def _reply(judgement: str, spans: list[tuple[str, str]], **kw) -> str:
 
 
 @pytest.fixture(autouse=True)
-def _fresh_cache():
+def _fresh_cache(monkeypatch):
+    from octoever.entity_graph import feature_cache
+    from octoever.utils import redis_client
+
+    monkeypatch.setattr(redis_client, "cache_get", lambda _key: None)
+    monkeypatch.setattr(redis_client, "cache_set", lambda *_a, **_k: False)
+    feature_cache.clear_cache()
     M.clear_cache()
     yield
+    feature_cache.clear_cache()
     M.clear_cache()
 
 

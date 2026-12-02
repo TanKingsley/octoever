@@ -255,6 +255,22 @@ def get_mine_store(tenant_id: str = "default") -> SimilarityMineStore:
 # ── 执行 ─────────────────────────────────────────────────────────
 
 
+def spec_version_conflict(previous: dict | None, payload: dict | None) -> bool:
+    """同 `spec_version` 但口径指纹不同 ⇒ 有人改了权重/维度/eps 却没升版本。
+
+    `previous` 是 `latest_with_payload()` 的快照行（`payload` 在 `.payload` 下）。
+    指纹缺失（旧快照）⇒ 不下结论，返回 False（⛔ 把缺数据当冲突）。
+    """
+    prev_params = ((previous or {}).get("payload") or {}).get("params") or {}
+    cur_params = (payload or {}).get("params") or {}
+    prev_version = str(prev_params.get("spec_version") or "")
+    cur_version = str(cur_params.get("spec_version") or "")
+    prev_fp = str(prev_params.get("spec_fingerprint") or "")
+    cur_fp = str(cur_params.get("spec_fingerprint") or "")
+    return bool(prev_version and cur_version and prev_version == cur_version
+                and prev_fp and cur_fp and prev_fp != cur_fp)
+
+
 def _time_range(recent_days: int) -> tuple[str, str]:
     """与计划同一条折算（`scheduler.plan_time_range` 的语义）：0 ⇒ 两个空串。"""
     from .scheduler import plan_time_range
@@ -262,16 +278,61 @@ def _time_range(recent_days: int) -> tuple[str, str]:
     return plan_time_range({"recent_days": recent_days})
 
 
+async def preview_text_sources(tenant_id: str) -> dict:
+    """跑批前预检：用与挖掘**相同的执行身份/数据范围/闸门**看文本来源。"""
+    from ..api.deps import get_connector, get_executor, get_validator
+    from . import session as session_mod
+    from .runner import RunnerContext
+    from .scheduler import creator_identity
+    from .similarity_run import preview_text_sources as preview
+
+    cfg = get_mine_store(tenant_id).get(tenant_id)
+    username = str(cfg.get("created_by") or "")
+    ident = creator_identity(tenant_id, username)
+    if ident is None:
+        return {"ok": False,
+                "error": f"执行身份「{username}」不存在或不在本空间，无法预检。"}
+    try:
+        connector = get_connector(tenant_id, "", "", None)
+        executor = get_executor(tenant_id, "", "", None)
+        dialect = connector._get_dialect_name()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[investigation] 文本来源预检数据源不可用: %s", e)
+        return {"ok": False, "error": "数据源不可用，请检查连接配置"}
+    time_from, time_to = _time_range(int(cfg.get("recent_days") or 0))
+    schema = session_mod.snapshot(connector, tenant_id=tenant_id,
+                                 role=ident["role"], datasource_id="",
+                                 db_name="", db_names=[])
+    ctx = RunnerContext(
+        tenant_id=tenant_id, username=ident["username"], role=ident["role"],
+        datasource_id="", db_name="", db_names=[], dialect=dialect, schema=schema,
+        validator=get_validator(dialect=(dialect or None)), executor=executor,
+        question="", seeds=[], time_from=time_from, time_to=time_to,
+        relations=session_mod.relations(tenant_id),
+        prompt_version=session_mod.prompt_version(),
+        audit_ip="mine", request_id=uuid.uuid4().hex[:8],
+        trigger="preview", plan_id="", cancel=lambda: False,
+    )
+    out = await preview(ctx, session_mod.pack_for(tenant_id))
+    return {**out, "recent_days": int(cfg.get("recent_days") or 0),
+            "checked_by": ident["username"]}
+
+
 async def run_once(tenant_id: str, *, trigger: str = "manual") -> dict:
     """跑一次全库挖掘并落快照。**不抛**（除取消）；返回 `{status, error, ...}`。"""
     from ..api.deps import get_connector, get_executor, get_validator
     from ..utils.entity_graph_run_store import trim_similarity_payload
-    from ..utils.similarity_snapshot_store import save as save_snapshot
+    from ..utils.similarity_snapshot_store import (
+        latest_with_payload, save as save_snapshot)
     from . import session as session_mod
     from .runner import RunnerContext
     from .scheduler import creator_identity
     from .similarity_run import analyze, max_cases
 
+    from ..utils import mine_progress
+
+    mine_progress.start(tenant_id, trigger=trigger)
+    mine_progress.update(tenant_id, phase="preparing", message="准备执行身份与数据源")
     cfg = get_mine_store(tenant_id).get(tenant_id)
     username = str(cfg.get("created_by") or "")
     ident = creator_identity(tenant_id, username)
@@ -307,7 +368,11 @@ async def run_once(tenant_id: str, *, trigger: str = "manual") -> dict:
         prompt_version=session_mod.prompt_version(),
         audit_ip="mine", request_id=uuid.uuid4().hex[:8],
         trigger=trigger, plan_id="", cancel=lambda: False,
+        progress=lambda phase, message, current, total: mine_progress.update(
+            tenant_id, phase=phase, message=message,
+            current=current, total=total),
     )
+    mine_progress.update(tenant_id, phase="analyzing", message="开始扫描全库")
     try:
         payload = await analyze(ctx, pack)
     except Exception as e:  # noqa: BLE001 —— 旁路任务不炸调度
@@ -327,6 +392,20 @@ async def run_once(tenant_id: str, *, trigger: str = "manual") -> dict:
             degraded = "unknown"
     cases = int(payload.get("case_count") or 0)
     clusters = len(payload.get("clusters") or []) if evaluated else 0
+    if evaluated:
+        # 🆕 版本锁定装置：同版本指纹漂移 ⇒ 快照里如实标记 + 告警，
+        #    ⛔ 阻断挖掘（旁路任务不因口径漂移停摆），但也⛔ 静默当没发生。
+        try:
+            previous = latest_with_payload(tenant_id)
+            if spec_version_conflict(previous, payload):
+                payload.setdefault("params", {})["spec_version_conflict"] = True
+                logger.warning(
+                    "🕸️ 串并口径漂移：spec_version=%s 的指纹与上次快照不一致"
+                    "（改权重/维度/eps 必须升版本）tenant=%s",
+                    (payload.get("params") or {}).get("spec_version"), tenant_id)
+        except Exception as e:  # noqa: BLE001 —— 校验失败只让该标记缺席
+            logger.warning("🕸️ 串并口径指纹校验失败（本次照常落快照）：%s", e)
+    mine_progress.update(tenant_id, phase="saving", message="写入候选簇快照")
     trimmed = trim_similarity_payload(payload) if evaluated else None
     saved = save_snapshot(
         tenant_id, evaluated=evaluated, payload=trimmed, degraded=degraded,

@@ -13,6 +13,17 @@ from octoever.entity_graph import similarity as S
 TEXT = "受害人在短信中看到贷款广告，下载APP后要求交3000元解冻费，再交保证金。"
 
 
+@pytest.fixture(autouse=True)
+def _no_shared_redis(monkeypatch):
+    """缓存走真实 Redis 时测试会读到上一次运行的值 ⇒ 一律断开共享缓存。"""
+    from octoever.utils import redis_client
+
+    monkeypatch.setattr(redis_client, "cache_get", lambda _key: None)
+    monkeypatch.setattr(redis_client, "cache_set", lambda *_a, **_k: False)
+    yield
+    A.clear_cache()
+
+
 def _raw(actions, phrases=None):
     return json.dumps({"actions": actions, "phrases": phrases or []},
                       ensure_ascii=False)

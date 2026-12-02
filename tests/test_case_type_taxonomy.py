@@ -70,6 +70,31 @@ def test_linkable_excludes_non_criminal_domains_and_other_buckets() -> None:
     assert _by_label(tax, "其他刑事类盗窃")["linkable"] is False
 
 
+def test_aliases_normalize_names_before_stable_node_id() -> None:
+    """别名表先归一、再算 node_id：错字/重复名不应产生第二个节点。"""
+    canonical = {
+        "case_mapping_dict": {
+            "刑事类警情": {"侵犯财产权利": {"电信网络诈骗": ["刷单返利"]}},
+        },
+    }
+    aliased = {
+        "case_mapping_dict": {
+            "刑事类警情": {"侵犯财产权利": {"电信网络诈骗": ["刷单", "刷单 返利"]}},
+        },
+        "aliases": {"刷单": "刷单返利", "刷单 返利": "刷单返利"},
+    }
+    a, b = parse(aliased), parse(canonical)
+    assert a.version == b.version, "别名归一后口径应与规范名一致"
+    assert [n["name"] for n in a.nodes.values()].count("刷单返利") == 1
+    assert all(n["name"] != "刷单" for n in a.nodes.values())
+    # 环引用：截断在重复项，⛔ 死循环。
+    loop = parse({
+        "case_mapping_dict": {"刑事类警情": ["甲"]},
+        "aliases": {"甲": "乙", "乙": "甲"},
+    })
+    assert any(n["name"] == "甲" for n in loop.nodes.values())
+
+
 def test_missing_file_is_empty_not_crash(tmp_path) -> None:
     tax = load_file(tmp_path / "nope.json")
     assert tax.nodes == {} and tax.version == ""

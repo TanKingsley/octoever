@@ -230,11 +230,14 @@ class InvestigationScheduler:
         live.add_done_callback(self._live.discard)
 
     async def _run_mine(self, *, trigger: str) -> None:
+        from ..utils import mine_progress
         from .similarity_mine import get_mine_store, run_once
 
         try:
             result = await run_once(self._tenant_id, trigger=trigger)
         except asyncio.CancelledError:
+            mine_progress.finish(self._tenant_id, status="failed",
+                                 error="cancelled")
             raise
         except Exception as e:  # noqa: BLE001 —— 一次失败只落状态
             logger.exception("🕸️ 全库挖掘执行异常（tenant=%s）", self._tenant_id)
@@ -242,6 +245,12 @@ class InvestigationScheduler:
                       "cases": 0, "clusters": 0}
         finally:
             self._running.discard(self._MINE_SLOT)
+        mine_progress.finish(
+            self._tenant_id, status=str(result.get("status") or "failed"),
+            error=str(result.get("error") or ""),
+            current=int(result.get("cases") or 0),
+            total=int(result.get("cases") or 0),
+        )
         if trigger != "mine":
             return  # 手工试跑不覆盖「定时那次怎么样」（与计划试跑同一条）
         try:

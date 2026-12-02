@@ -134,9 +134,9 @@ def test_ledger_payload_keeps_absent_amount_as_null() -> None:
 
 
 def test_police_pack_keeps_amount_and_adds_profile_dims() -> None:
-    """v2 金额；v3 画像；v4 模式 eps；v5 action；v6 子类型 action 权重。"""
+    """v2 金额；v3 画像；v4 模式 eps；v5 action；v6.1 电诈场景策略。"""
     spec = domain_pack.DEFAULT_PACK.similarity
-    assert spec.version == "v6"
+    assert spec.version == "v6.1"
     assert spec.dimensions == ("time", "space", "method", "text", "amount",
                                "target", "actor", "action")
     assert "amount" in spec.weights

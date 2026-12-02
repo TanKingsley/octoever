@@ -114,6 +114,31 @@ def _bigram(monkeypatch):
     monkeypatch.setattr(S, "_attach_vectors", _attach)
 
 
+@pytest.fixture(autouse=True)
+def _implicit_off(monkeypatch):
+    """默认开关已改为开；这些用例只测接线，⛔ 真调模型。"""
+    from octoever.entity_graph import implicit_features as IM
+
+    monkeypatch.setattr(IM, "switch", lambda _tenant: False)
+
+
+@pytest.fixture(autouse=True)
+def _v6_profile(monkeypatch):
+    """本文件测的是取数/聚类接线，口径固定在 v6；v7 转换另有专测。"""
+    from octoever.config import settings
+
+    monkeypatch.setattr(settings, "entity_graph_similarity_profile", "v6")
+
+
+@pytest.fixture(autouse=True)
+def _no_cluster_narrative(monkeypatch):
+    """簇级模型说明 / S4 兜底另测；这里不连模型。"""
+    from octoever.entity_graph import cluster_narrative, edge_fallback
+
+    monkeypatch.setattr(cluster_narrative, "switch", lambda: False)
+    monkeypatch.setattr(edge_fallback, "switch", lambda: False)
+
+
 # ---------------------------------------------------------------- 解耦
 
 
@@ -246,7 +271,7 @@ def test_implicit_on_reports_status_and_merges(monkeypatch):
         calls.append(len(cases))
         return {"status": "ok", "reason": "",
                 "results": [{"case_id": c["case_id"], "status": "ok",
-                             "features": [{"key": "script", "value": "刷单返利"}]}
+                             "features": [{"key": "case_l3", "value": "电信网络诈骗"}]}
                             for c in cases],
                 "extracted": len(cases), "failed": 0,
                 "cache_hits": 0, "llm_calls": len(cases)}

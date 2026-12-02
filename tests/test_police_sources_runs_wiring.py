@@ -396,7 +396,7 @@ def test_clusters_page_lists_real_candidates_with_three_states():
     # 卡片 = 手法标题 + 大字相似度 + 建议药丸；⛔ 成员编号 / 四维分值 / 卡内按钮
     card = src.split("function candidateCard", 1)[1].split("function decisionCard", 1)[0]
     assert "cluTitle(c)" in card, "卡片标题没走共同手法词（会退回空泛的「手法相似」）"
-    assert "cluScore(c.confidence)" in card, "右上角没画相似度"
+    assert "cluScore(c.confidence, clusterEpsOf(c))" in card, "右上角没画相似度"
     assert "cluPill(c, n)" in card, "没画建议药丸"
     for dead in ("cluChips(", "cluEvidence(", "data-clu-act=", "内聚 "):
         assert dead not in card, f"候选卡里又出现了「{dead}」（用户要求卡片只做展示）"
@@ -405,9 +405,12 @@ def test_clusters_page_lists_real_candidates_with_three_states():
         "候选簇三态被合并了 —— 「没跑」会被画成「0 组」")
     assert "0 组是合法结论" in src, "true + 0 组 的合法结论没有说清楚"
     assert "降级 ≠ 0 组" in src, "降级态没有与 0 组区分"
-    # 合并列表：簇 id 相同取候选那条，历史行单独保留
+    # 合并列表：簇 id 相同取候选那条，历史行单独保留；主排序 = 相似度降序，
+    # 同分才按「待处置 → 已确认 → 已排除」。
+    assert "const simOf = function (it)" in src and "return sb - sa;" in src, (
+        "合并列表没按相似度降序排")
     assert "rank = { pending: 0, confirmed: 1, excluded: 2 }" in src, (
-        "合并列表没按「待处置 → 已确认 → 已排除」排")
+        "同分时没有待处置优先的次序")
 
 
 def test_graph_page_has_no_full_library_similarity_block():

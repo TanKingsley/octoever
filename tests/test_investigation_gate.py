@@ -69,6 +69,16 @@ def test_gate_store_preserves_zero_and_falls_back_on_garbage():
     assert normalize({"max_days": "bad"})["max_days"] == 180
     assert normalize({"space_mode": "nope"})["space_mode"] == "radius"
     assert normalize({"space_km": 999})["space_km"] == 50.0
+    # 类型门：空串 = 按领域包；非法值回落空串（⛔ 猜一个模式偷偷放宽硬门）。
+    assert normalize({})["type_gate_mode"] == ""
+    assert normalize({"type_gate_mode": "same_leaf"})["type_gate_mode"] == "same_leaf"
+    assert normalize({"type_gate_mode": "transition"})["type_gate_mode"] == "transition"
+    assert normalize({"type_gate_mode": "bogus"})["type_gate_mode"] == ""
+    # 有向转换表：去空/去重/去掉自环；坏形状 ⇒ 空表。
+    assert normalize({"transitions": {"a": ["b", "b", "", "a"]}})[
+        "transitions"] == {"a": ("b",)}
+    assert normalize({"transitions": "bad"})["transitions"] == {}
+    assert normalize({"transitions": {"": ["b"]}})["transitions"] == {}
 
     s = get_meta_session()
     try:
@@ -79,8 +89,12 @@ def test_gate_store_preserves_zero_and_falls_back_on_garbage():
         s.close()
     store = get_gate_store()
     saved = store.save("t_gate", {"max_days": 0, "space_mode": "off",
-                                  "space_km": 7.5})
-    assert saved == {"max_days": 0, "space_mode": "off", "space_km": 7.5}
+                                  "space_km": 7.5,
+                                  "type_gate_mode": "transition",
+                                  "transitions": {"bk_a": ["bk_b"]}})
+    assert saved == {"max_days": 0, "space_mode": "off", "space_km": 7.5,
+                     "type_gate_mode": "transition",
+                     "transitions": {"bk_a": ("bk_b",)}}
     assert store.get("t_gate") == saved
 
 

@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 import sys
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -268,7 +269,7 @@ _NARRATIVE_TEMPLATES: dict[int, tuple[tuple[str, str, str], ...]] = {
          "{police}报案。"),
         ("报案人{victim}称：{time}，其通过{plat}购买{goods}，对方发来商品链接并称“走平台"
          "要扣点，私下转账可再优惠”。",
-         "其转账后，对方以“货物被海关扣留”“需要缴纳保证金”“快递保价费”等名义不断索要"
+         "其转账后，对方以“货物被海关扣留”“需要缴纳解冻费”“快递保价费”等名义不断索要"
          "钱款，承诺到货后一并退还。",
          "其分{count}笔共支付{amount}元，对方始终未发货并失联，现到{police}报案。"),
     ),
@@ -326,12 +327,12 @@ _NARRATIVE_OPENINGS: dict[int, tuple[str, ...]] = {
     2: (
         "报案人{victim}称：{time}，其接到自称{plat}客服的{call}，称其购买的{goods}在运输中损坏，可申请理赔。",
         "报案人{victim}称：{time}，其在{plat}购买{goods}后收到短信，称订单异常需联系客服处理退款。",
-        "报案人{victim}称：{time}，其接到陌生电话，对方自称{plat}工作人员，准确报出其订单号并称可办理退款。",
+        "报案人{victim}称：{time}，其接到陌生电话，对方自称{plat}客服，准确报出其订单号并称可办理退款。",
     ),
     3: (
         "报案人{victim}称：{time}，其在{plat}看到“内部荐股、稳赚不赔”的广告，添加{contact}后被拉进投资群。",
         "报案人{victim}称：{time}，其通过{contact}认识一名自称券商经理的人，对方推荐下载“{app}”开户投资。",
-        "报案人{victim}称：{time}，其在{plat}观看直播时被主播引导添加{contact}，称跟着老师操作可获高收益。",
+        "报案人{victim}称：{time}，其在{plat}观看直播时被主播引导添加{contact}，称跟着老师荐股可获高收益。",
     ),
     4: (
         "报案人{victim}称：{time}，其接到自称{plat}的{call}，称其身份信息被冒用，名下账户涉嫌{issue}。",
@@ -371,6 +372,45 @@ _NARRATIVE_OPENINGS: dict[int, tuple[str, ...]] = {
 }
 
 
+#: 通用事实句：把案发地/金额/受害人信息用**不同句式**带出来，⛔ 每篇都用同一条
+#: 「案发地X，涉案金额Y元。」开头（那正是之前 `report_content` 同质化的主因）。
+_NARRATIVE_FACT_LEADS = (
+    "案发地位于{place}，涉案金额{amount}元。",
+    "{time_phrase}，{place}的{victim}向{police}报案，称自己遭遇诈骗，损失{amount}元。",
+    "据{police}接报，{place}一居民在{time_phrase}遭遇{type_name}，共计损失{amount}元。",
+    "这起警情发生在{time_phrase}，地点为{place}，受害人共转出{amount}元。",
+    "{victim}，{age}，{occupation_text}，在{place}遭遇{type_name}，损失{amount}元。",
+    "“当时根本没往坏处想。”{place}的{victim}回忆，自己前后共损失{amount}元。",
+    "日前，{place}发生一起{type_name}案件，受害人损失{amount}元。",
+)
+
+#: 通用背景句：补充受害人的年龄/职业/居住状态/家人视角，打破固定三段式。
+_NARRATIVE_BACKGROUNDS = (
+    "{victim}今年{age}岁，{occupation_text}，平时很少接触此类平台。",
+    "据了解，{victim}{alone_note}，案发前并未察觉异常。",
+    "受害人表示，对方说话很专业，自己一开始并没有起疑。",
+    "其家人事后回忆，受害人转账时神情紧张，曾多次被对方催促。",
+    "其曾提出疑问，被对方以各种理由搪塞过去。",
+)
+
+#: 通用结尾：不同收束方式（报案 / 民警处置 / 家人陪同 / 资金核查）。
+_NARRATIVE_ENDINGS = (
+    "其发现被骗后，立即停止转账并到{police}报案，目前案件正在进一步侦办中。",
+    "接报后，民警已对相关聊天记录、转账凭证进行固定，案件正在进一步侦办中。",
+    "其随后多次联系对方，电话和消息均无人回应，遂到{police}报案。",
+    "其家人发现异常后陪同其到{police}报案，警方已介入调查。",
+    "目前，{police}已受理该案，相关资金流向正在进一步核查。",
+)
+
+_PLACEHOLDER_RE = re.compile(r"\{(\w+)\}")
+
+
+def _fillable(template: str, slots: dict) -> bool:
+    """模板里每个占位符都必须有非空值；缺年龄/职业/独居信息时自动弃用该句。"""
+    return all(str(slots.get(key) or "").strip()
+               for key in _PLACEHOLDER_RE.findall(template))
+
+
 def _fmt_money(value) -> str:
     """金额口语化：≥1 万按「万」表示，否则按整元。"""
     try:
@@ -396,24 +436,67 @@ def _incident_time(value) -> str:
     return f"{value.month}月{value.day}日{value.hour}时许"
 
 
+def _time_phrase(value) -> str:
+    """时段口语：凌晨 / 清晨 / 上午 / 中午 / 下午 / 傍晚 / 深夜；解析不了 ⇒ 近日。"""
+    if not isinstance(value, datetime):
+        return "近日"
+    hour = value.hour
+    if hour < 6:
+        return "凌晨"
+    if hour < 9:
+        return "清晨"
+    if hour < 12:
+        return "上午"
+    if hour < 14:
+        return "中午"
+    if hour < 18:
+        return "下午"
+    if hour < 20:
+        return "傍晚"
+    return "深夜"
+
+
 def case_narrative(case: dict, *, case_id: int, victim: str = "",
                    salt: str = "") -> str:
-    """按案件类型生成 100~300 字警情叙述（纯函数，由 `case_id` 派生随机数）。"""
+    """按案件类型生成 100~300 字警情叙述（纯函数，由 case_id + salt 派生随机数）。
+
+    🆕 反同质化：开场 / 中段 / 结尾**独立抽取**，再随机插入事实句和背景句；
+    ⛔ 每篇固定用同一句「案发地X，涉案金额Y元。」开头。
+    """
     ctype = int(case.get("case_type") or 1)
     base = list(_NARRATIVE_TEMPLATES.get(ctype) or _NARRATIVE_TEMPLATES[1])
-    # 现有两套完整模板 + 三套额外开场 ⇒ 每类型至少 5 套变体；
-    # 中段/结尾复用同类型模板，⛔ 另外手抄 30 份完整文案去漂移。
-    variants = list(base)
-    for i, opening in enumerate(_NARRATIVE_OPENINGS.get(ctype, ())):
-        _o, middle, ending = base[i % len(base)]
-        variants.append((opening, middle, ending))
+    openings = [t[0] for t in base] + list(_NARRATIVE_OPENINGS.get(ctype, ()))
+    middles = [t[1] for t in base]
+    endings = [t[2] for t in base] + list(_NARRATIVE_ENDINGS)
+
     rng = random.Random(f"narrative:{salt}:{int(case_id)}")
-    opening, middle, ending = rng.choice(variants)
+    district = str(case.get("district") or "").strip()
+    street = str(case.get("street") or "").strip()
+    place = (district + street).strip()
+    if not place:
+        place = str(case.get("crime_address") or "").strip()
+    age_raw = case.get("victim_age")
+    try:
+        age_text = f"{int(age_raw)}岁" if age_raw not in (None, "") else ""
+    except (TypeError, ValueError):
+        age_text = ""
+    occupation = str(case.get("victim_occupation") or "").strip()
+    alone = case.get("is_alone")
+    try:
+        alone = int(alone) if alone not in (None, "") else None
+    except (TypeError, ValueError):
+        alone = None
     slots = {
         "victim": str(victim or "").strip(),
         "time": _incident_time(case.get("happen_time")),
-        "district": str(case.get("district") or "").strip(),
-        "street": str(case.get("street") or "").strip(),
+        "time_phrase": _time_phrase(case.get("happen_time")),
+        "place": place,
+        "age": age_text,
+        "occupation_text": f"职业为{occupation}" if occupation else "",
+        "alone_note": "独自居住" if alone == 1 else ("与家人同住" if alone == 0 else ""),
+        "type_name": CASE_TYPE_NAMES.get(ctype, ("诈骗",))[0],
+        "district": district,
+        "street": street,
         "plat": rng.choice(_NARRATIVE_PLATFORMS.get(ctype, _NARRATIVE_PLATFORMS[1])),
         "app": rng.choice(_NARRATIVE_APPS.get(ctype, _NARRATIVE_APPS[1])),
         "issue": rng.choice(_NARRATIVE_ISSUES.get(ctype, ("涉案",))),
@@ -426,22 +509,33 @@ def case_narrative(case: dict, *, case_id: int, victim: str = "",
         "amount": _fmt_money(case.get("total_loss_money")),
         "police": str(case.get("police_unit") or "派出所"),
     }
-    # 🔴 模板只有两套，但**开场事实**必须随案件变：把案发地/金额放进前 80 字，
-    #    否则明细「概要」会大段雷同（3.14）。只补已存在的事实，⛔ 编造。
-    place = (slots["district"] + slots["street"]).strip()
-    lead_bits = []
-    if place:
-        lead_bits.append(f"案发地{place}")
-    if slots["amount"]:
-        lead_bits.append(f"涉案金额{slots['amount']}元")
-    lead = "，".join(lead_bits) + "。" if lead_bits else ""
-    text = (lead + (opening + middle + ending).format(**slots)).strip()
+
+    opening = rng.choice(openings)
+    middle = rng.choice(middles)
+    ending = rng.choice(endings)
+    parts: list[str] = []
+    leads = [t for t in _NARRATIVE_FACT_LEADS if _fillable(t, slots)]
+    if leads and rng.random() < 0.65:
+        parts.append(rng.choice(leads))
+    backgrounds = [t for t in _NARRATIVE_BACKGROUNDS if _fillable(t, slots)]
+    background = rng.choice(backgrounds) if backgrounds and rng.random() < 0.35 else ""
+    if background and not parts and rng.random() < 0.35:
+        parts.append(background)
+        background = ""
+    parts.append(opening)
+    parts.append(middle)
+    if background:
+        parts.append(background)
+    parts.append(ending)
+    text = "".join(p.format(**slots) for p in parts).strip()
     if len(text) < 100:
-        text += "接报后，民警已对相关聊天记录、转账凭证等证据进行固定，案件正在进一步侦办中。"
+        text += ("接报后，民警已对相关聊天记录、转账凭证等证据进行固定，"
+                 "案件正在进一步侦办中。")
     if len(text) > 300:
         head = text[:300]
         cut = max(head.rfind("。"), head.rfind("；"))
-        text = head[:cut + 1] if cut >= 120 else head.rstrip("，；") + "。"
+        text = (head[:cut + 1] if cut >= 120
+                else head[:299].rstrip("，；") + "。")
     return text
 
 
@@ -1230,7 +1324,24 @@ _PROFILE_COLUMNS = (
      "TINYINT NOT NULL DEFAULT 2 COMMENT '是否独居：0否 1是 2未知（未知≠否）'"),
     ("case_suspect", "prior_record",
      "TINYINT NOT NULL DEFAULT 2 COMMENT '前科：0无 1有 2未知（未知≠无）'"),
+    # 🆕 v7 人员槽（合成演示值；真实客户库有这些列才会被相似度消费）
+    ("case_suspect", "occupation",
+     "VARCHAR(32) NOT NULL DEFAULT '' COMMENT '嫌疑人职业（v7 人员特征）'"),
+    ("case_suspect", "industry",
+     "VARCHAR(32) NOT NULL DEFAULT '' COMMENT '嫌疑人所处行业（v7 人员特征）'"),
+    ("case_suspect", "work_status",
+     "VARCHAR(32) NOT NULL DEFAULT '' COMMENT '嫌疑人工作状态（v7 人员特征）'"),
+    ("case_suspect", "family_status",
+     "VARCHAR(32) NOT NULL DEFAULT '' COMMENT '嫌疑人家庭状态（v7 人员特征）'"),
 )
+
+#: 演示用合成值。🔴 只验证管道，⛔ 拿它当真实案件标定。
+_SUSPECT_PROFILE_CHOICES = {
+    "occupation": ("无业", "务工", "公司职员", "个体经营", "学生", "退休人员", "其他"),
+    "industry": ("电信网络", "金融", "居民服务", "制造", "建筑", "农业", "无固定行业"),
+    "work_status": ("在职", "灵活就业", "无业", "学生", "退休", "未知"),
+    "family_status": ("未婚", "已婚无子女", "已婚有子女", "离异", "丧偶", "未知"),
+}
 
 
 def _ensure_profile_columns(conn, dry_run: bool = False) -> list[str]:
@@ -1262,6 +1373,37 @@ def _backfill_scene_types(conn) -> int:
         "UPDATE case_info SET scene_type = CASE WHEN case_type IN (2, 4) THEN 2 ELSE 1 END "
         "WHERE scene_type IS NULL"))
     return int(res.rowcount or 0)
+
+
+def _backfill_suspect_profiles(conn) -> int:
+    """给嫌疑人补职业/行业/工作状态/家庭状态的**演示值**；幂等（只填空串）。
+
+    🔴 按 `suspect_id` 确定性取值 ⇒ 重复执行结果一致；真实客户库不跑这段。
+    """
+    from sqlalchemy import text
+
+    columns = tuple(_SUSPECT_PROFILE_CHOICES)
+    rows = conn.execute(text(
+        "SELECT suspect_id, occupation, industry, work_status, family_status "
+        "FROM case_suspect")).all()
+    filled = 0
+    for row in rows:
+        sid = int(row[0])
+        current = dict(zip(columns, row[1:]))
+        rng = random.Random(f"suspect-profile:{sid}")
+        values = {
+            col: rng.choice(_SUSPECT_PROFILE_CHOICES[col])
+            for col in columns
+            if not str(current.get(col) or "").strip()
+        }
+        if not values:
+            continue
+        sets = ", ".join(f"`{col}`=:{col}" for col in values)
+        conn.execute(text(
+            f"UPDATE case_suspect SET {sets} WHERE suspect_id=:sid"),
+            {**values, "sid": sid})
+        filled += 1
+    return filled
 
 
 #: 画像分组造数（2026-11-30）。🔴 **合成真值**：只用来验证画像维与装置，
@@ -1424,7 +1566,10 @@ def _augment_profile_groups(conn) -> dict[str, int]:
         unit = f"{district}城东派出所"
         case_stub = {"case_type": ctype, "happen_time": happen,
                      "total_loss_money": _d(amount), "police_unit": unit,
-                     "district": district, "street": street}
+                     "district": district, "street": street,
+                     # 🆕 叙述多样性：带上受害人画像，用于年龄/职业/独居句
+                     "victim_age": victim_age, "victim_gender": victim_gender,
+                     "victim_occupation": occupation, "is_alone": is_alone}
         cases.append({
             "case_id": cid, "case_code": f"FA2026{cid:06d}",
             "case_name": tname + "案", "case_type": ctype,
@@ -1452,7 +1597,7 @@ def _augment_profile_groups(conn) -> dict[str, int]:
             "loss_money": _d(amount), "report_time": file_dt,
             "report_way": rng.choice([1, 2, 3, 4]), "harm_level": 2,
             "victim_desc": narrative or case_narrative(
-                case_stub, case_id=cid, victim=victim_name),
+                case_stub, case_id=cid, victim=victim_name, salt="victim"),
             "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
         })
         for s in suspect_list:
@@ -1473,7 +1618,7 @@ def _augment_profile_groups(conn) -> dict[str, int]:
             "case_id": cid, "victim_id": vid, "report_time": file_dt,
             "report_way": 1,
             "report_content": narrative or case_narrative(
-                case_stub, case_id=cid, victim=victim_name),
+                case_stub, case_id=cid, victim=victim_name, salt="report"),
             "police_unit": unit, "accept_status": 1,
             "create_at": file_dt, "update_at": file_dt, "delete_mark": 0,
         })
@@ -1735,11 +1880,12 @@ def _is_similarity_seed_case(case_id) -> bool:
     return SIMILARITY_SEED_RANGE[0] <= cid <= SIMILARITY_SEED_RANGE[1]
 
 
-def _backfill_narratives(conn) -> dict[str, int]:
+def _backfill_narratives(conn, *, rewrite: bool = False) -> dict[str, int]:
     """把 100 字以下的报案正文 / 受害人描述补成 100~300 字警情叙述。
 
-    幂等：只改 `CHAR_LENGTH(...) < 100` 的行，且生成文本由案件 id 派生 ⇒
+    幂等：默认只改 `CHAR_LENGTH(...) < 100` 的行，且生成文本由案件 id 派生 ⇒
     第二遍不会再命中（`case_narrative` 输出必然 ≥100 字），内容也逐字节一致。
+    改了模板要重生成全部叙述时用 `--rewrite-narratives`（仍跳过相似度种子段）。
     老演示行（`case_id <= 100`）的长文本原样保留。
     🔴 相似度种子段（`SIMILARITY_SEED_RANGE`）**整段跳过**：那批叙述是场景差异的
     载体，补成通用模板会把正/硬负例抹平。
@@ -1747,44 +1893,58 @@ def _backfill_narratives(conn) -> dict[str, int]:
     from sqlalchemy import text
 
     cases: dict[int, dict] = {}
-    for cid, ctype, happen, loss, unit in conn.execute(text(
-            "SELECT case_id, case_type, happen_time, total_loss_money, police_unit "
-            "FROM case_info WHERE delete_mark=0")).all():
-        cases[int(cid)] = {"case_type": int(ctype or 1), "happen_time": happen,
-                           "total_loss_money": loss, "police_unit": str(unit or "")}
+    for cid, ctype, happen, loss, unit, address in conn.execute(text(
+            "SELECT case_id, case_type, happen_time, total_loss_money, police_unit, "
+            "crime_address FROM case_info WHERE delete_mark=0")).all():
+        addr = str(address or "")
+        cases[int(cid)] = {
+            "case_type": int(ctype or 1), "happen_time": happen,
+            "total_loss_money": loss, "police_unit": str(unit or ""),
+            "crime_address": addr, "district": district_of(addr),
+            "street": street_of(addr),
+        }
     counts = {"case_report": 0, "case_victim": 0, "skipped_similarity": 0}
 
     reports = conn.execute(text(
-        "SELECT r.report_id, r.case_id, COALESCE(v.name, '') FROM case_report r "
+        "SELECT r.report_id, r.case_id, COALESCE(v.name, ''), "
+        "       v.age, v.gender, v.occupation, v.is_alone "
+        "FROM case_report r "
         "LEFT JOIN case_victim v ON v.victim_id = r.victim_id "
-        "WHERE r.delete_mark = 0 AND CHAR_LENGTH(r.report_content) < 100")).all()
-    for rid, cid, name in reports:
+        "WHERE r.delete_mark = 0"
+        + ("" if rewrite else " AND CHAR_LENGTH(r.report_content) < 100"))).all()
+    for rid, cid, name, age, gender, occupation, alone in reports:
         if _is_similarity_seed_case(cid):
             counts["skipped_similarity"] += 1
             continue
-        case = cases.get(int(cid))
+        case = dict(cases.get(int(cid)) or {})
         if not case:
             continue
+        case.update({"victim_age": age, "victim_gender": gender,
+                     "victim_occupation": occupation, "is_alone": alone})
         conn.execute(text(
             "UPDATE case_report SET report_content=:c WHERE report_id=:i"),
-            {"c": case_narrative(case, case_id=int(cid), victim=str(name or "")),
+            {"c": case_narrative(case, case_id=int(cid), victim=str(name or ""),
+                                 salt=f"report:{int(rid)}"),
              "i": int(rid)})
         counts["case_report"] += 1
 
     victims = conn.execute(text(
-        "SELECT victim_id, case_id, name FROM case_victim "
-        "WHERE delete_mark = 0 AND CHAR_LENGTH(victim_desc) < 100")).all()
-    for vid, cid, name in victims:
+        "SELECT victim_id, case_id, name, age, gender, occupation, is_alone "
+        "FROM case_victim WHERE delete_mark = 0"
+        + ("" if rewrite else " AND CHAR_LENGTH(victim_desc) < 100"))).all()
+    for vid, cid, name, age, gender, occupation, alone in victims:
         if _is_similarity_seed_case(cid):
             counts["skipped_similarity"] += 1
             continue
-        case = cases.get(int(cid))
+        case = dict(cases.get(int(cid)) or {})
         if not case:
             continue
+        case.update({"victim_age": age, "victim_gender": gender,
+                     "victim_occupation": occupation, "is_alone": alone})
         conn.execute(text(
             "UPDATE case_victim SET victim_desc=:c WHERE victim_id=:i"),
             {"c": case_narrative(case, case_id=int(cid), victim=str(name or ""),
-                                 salt="victim"),
+                                 salt=f"victim:{int(vid)}"),
              "i": int(vid)})
         counts["case_victim"] += 1
     return counts
@@ -1827,6 +1987,8 @@ def text_stub(table: str, cols: list[str]):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--rewrite-narratives", action="store_true",
+                    help="改模板后强制重写全部警情叙述（仍跳过相似度种子段）")
     args = ap.parse_args()
 
     from sqlalchemy import create_engine, text
@@ -1865,7 +2027,7 @@ def main() -> int:
             print("[dry] 追加 嫌疑人↔受害人/嫌疑人的通话、跨案复用账户 + 通话号码索引")
             print("[dry] 回填 case_info 缺坐标的行（区县中心 + 街道偏移 + id 抖动）")
             print("[dry] 补画像/场所列：case_info.scene_type / case_victim.occupation·is_alone"
-                  " / case_suspect.prior_record")
+                  " / case_suspect.prior_record·occupation·industry·work_status·family_status")
             print("[dry] 回填 case_info.scene_type（按案件类型：冒充客服/公检法走电话，其余网络）")
             print("[dry] 追加 画像组 24 起 + 硬负例 16 起 + 身份组 9 起（合成真值 JSON）")
             print("[dry] 回填 100 字以下的报案正文/受害人描述（生成 100~300 字警情叙述）")
@@ -1908,6 +2070,9 @@ def main() -> int:
         smax = max_id("case_suspect", "suspect_id")
         if smax < N_SUSPECT:
             _insert(conn, "case_suspect", _new_suspects(smax + 1, N_SUSPECT, case_ids))
+        profile_filled = _backfill_suspect_profiles(conn)
+        if profile_filled:
+            print(f"✅ case_suspect 回填职业/行业/工作/家庭 {profile_filled} 行")
 
         # ---- 关联映射（读回来，保证新流水引用真实存在的行）----
         suspect_by_case: dict[int, list[int]] = {}
@@ -1987,7 +2152,8 @@ def main() -> int:
                 _insert(conn, table, rows)
 
         # 警情叙述（相似度文本的第一来源）：把样板句/短描述补成 100~300 字
-        print("补警情叙述:", _backfill_narratives(conn))
+        print("补警情叙述:", _backfill_narratives(
+            conn, rewrite=args.rewrite_narratives))
 
         # ---- 增量补链路（只在原有数据上追加，幂等）----
         # 图检索/研判要的是「一个手机号 → 受害人/同伙/账户/案件」这样的多跳链路，
@@ -1998,6 +2164,10 @@ def main() -> int:
         print("补画像/身份组:", _augment_profile_groups(conn) or "已存在（seed_meta）")
         # 团伙结构组（actor 维真值，写进同一个 truth 文件的 `actor_groups` 键）
         print("补团伙结构组:", _augment_actor_groups(conn) or "已存在（seed_meta）")
+        # 增量组会插入新嫌疑人 ⇒ 再补一次 v7 个体字段（幂等，只填空串）
+        profile_filled = _backfill_suspect_profiles(conn)
+        if profile_filled:
+            print(f"✅ case_suspect 回填职业/行业/工作/家庭 {profile_filled} 行")
 
     # 索引单独一个事务：MySQL 里 CREATE INDEX 会**隐式提交**，混在主事务里会让回滚失去意义
     with engine.begin() as conn:

@@ -147,14 +147,14 @@ window.PACK.pages = {
         <div class="card-bd" style="padding:8px 18px">${items}</div>
       </div>
       <div class="card">
-        <div class="card-hd"><h3 id="previewTitle">关于滨江区入室盗窃串并案研判报告</h3><span class="tag hot">结论可溯源</span></div>
+        <div class="card-hd"><h3 id="previewTitle">关于滨江区入室盗窃串并研判报告</h3><span class="tag hot">结论可溯源</span></div>
         <div class="card-bd doc-preview" id="previewBody">
           <h4>一、案件概况</h4>
           <p>2026 年 11 月 19 日至 23 日，滨江区西兴、长河、浦沿街道相继发生 5 起入室盗窃案，均为夜间撬锁进入，目标为现金与香烟。</p>
           <h4>二、串并依据</h4>
           <p>手法一致（撬锁，工具痕迹相似）；时空集中（滨江城区，夜间 22:00-03:00）；卡口轨迹吻合（浙A·8K22）；前科人员王某关联命中。</p>
           <h4>三、研判结论</h4>
-          <p>5 起案件高度关联，建议并案侦查，同步布控车辆与手机号。置信度 0.87。</p>
+          <p>5 起案件高度关联，建议串案侦查，同步布控车辆与手机号。置信度 0.87。</p>
           <p class="src-note">依据来源：警情 P001-P005 · 现场勘查记录 · 卡口轨迹 · 前科档案（11-23 10:20 生成）</p>
         </div>
       </div>

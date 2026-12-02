@@ -28,6 +28,8 @@ from typing import Any
 from .geo import parse_coord
 
 __all__ = [
+    "GENERIC_METHOD_TERMS",
+    "METHOD_PHRASES",
     "METHOD_TERMS",
     "amount_bucket",
     "bigram_jaccard",
@@ -59,6 +61,29 @@ METHOD_TERMS: tuple[str, ...] = (
     "短信链接", "银行卡", "验证码", "盗刷", "身份证",
     # 演化样本的不变特征（S1b）
     "订单信息", "任务APP", "会员费", "App",
+)
+
+#: 泛词：出现在太多类型里，**不能单独作为“同一手法”的证据**。
+#: 典型误并：冒充熟人（598）和卖卡跑分（792/922）都只命中「银行卡」，
+#: v7 丢掉文本权重后 Jaccard 直接 1.0 ⇒ 不同案件被拉过 eps。
+#: 它们仍保留在 `method_tokens` 里供展示/解释，只在 v7 的手法槽里降权。
+GENERIC_METHOD_TERMS: frozenset[str] = frozenset({
+    "银行卡", "客服", "平台客服", "充值", "流水", "验证码", "身份证",
+})
+
+#: 🆕 短语级手法：**动词 + 对象**，比单词更接近“怎么作的案”。
+#: 只给 v7 手法槽用（`method_phrases` 单独成字段），v6 的 `method_tokens` 不变。
+#: ⛔ 再做单词 Jaccard 的同义词堆叠；短语命中仍是规则，但语义粒度更高。
+METHOD_PHRASES: tuple[str, ...] = (
+    "下载安装APP", "下载APP", "添加好友", "加入群聊", "点击链接",
+    "开启屏幕共享", "共享屏幕", "验证账户", "刷流水", "垫付货款",
+    "完成刷单任务", "缴纳解冻费", "缴纳保证金", "缴纳会员费",
+    "缴纳保价费", "提供银行卡", "提供电话卡", "提供收款码", "提供账户",
+    "配合人脸识别", "发送验证码", "转入安全账户", "转账到安全账户",
+    "投资充值", "无法提现", "拒绝提现", "提现失败", "拉黑失联",
+    "威胁群发视频", "下载会议软件", "视频笔录", "伪造通缉令",
+    "购买礼品卡", "购买卡密", "扫码付款", "脱离平台交易", "私下转账",
+    "高价收购银行卡", "跑分收款", "按流水返佣",
 )
 
 _DISTRICT_RE = re.compile(r"杭州市([一-鿿]{1,8}?区)")
@@ -157,6 +182,13 @@ def method_tokens(text: str | None) -> tuple[str, ...]:
     """词表子串命中 → 排序后的手法词集合。"""
     body = str(text or "")
     return tuple(sorted({term for term in METHOD_TERMS if term in body}))
+
+
+def method_phrases(text: str | None) -> tuple[str, ...]:
+    """短语级手法命中（动词+对象）；长的优先，供 v7 手法槽单独打分。"""
+    body = str(text or "")
+    hits = {phrase for phrase in METHOD_PHRASES if phrase in body}
+    return tuple(sorted(hits, key=lambda item: (-len(item), item)))
 
 
 def bigram_jaccard(a: str | None, b: str | None) -> float:
@@ -263,6 +295,8 @@ def extract_features(row: dict, *, text: str | None = None) -> dict:
         "amount": amount_value,
         "amount_bucket": amount_bucket(amount_value),
         "method_tokens": method_tokens(body),
+        # 🆕 v7 短语级手法（动词+对象）；v6 不消费。
+        "method_phrases": method_phrases(body),
         "text": body,
         # 文本来源三态：report / victim / case_summary / case_column。
         # 成员概要只用真实原文；`case_summary` 是同类型模板，概要留空。

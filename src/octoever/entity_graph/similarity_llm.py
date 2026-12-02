@@ -36,6 +36,7 @@ from collections import OrderedDict
 from typing import Any
 
 from ..utils.json_extract import extract_json_object
+from . import feature_cache
 
 __all__ = [
     "CACHE_MAX",
@@ -169,12 +170,23 @@ def clear_cache() -> None:
     _CACHE.clear()
 
 
+def _remote_key(key: str) -> str:
+    return "eg:s4:" + key
+
+
 def _cache_get(key: str) -> dict | None:
     hit = _CACHE.get(key)
-    if hit is None:
-        return None
-    _CACHE.move_to_end(key)
-    return hit
+    if hit is not None:
+        _CACHE.move_to_end(key)
+        return hit
+    remote = feature_cache.get(_remote_key(key))
+    if isinstance(remote, dict):
+        _CACHE[key] = remote
+        _CACHE.move_to_end(key)
+        while len(_CACHE) > CACHE_MAX:
+            _CACHE.popitem(last=False)
+        return remote
+    return None
 
 
 def _cache_put(key: str, value: dict) -> None:
@@ -182,6 +194,7 @@ def _cache_put(key: str, value: dict) -> None:
     _CACHE.move_to_end(key)
     while len(_CACHE) > CACHE_MAX:
         _CACHE.popitem(last=False)
+    feature_cache.put(_remote_key(key), value)
 
 
 def _clip(value: Any, limit: int) -> str:

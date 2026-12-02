@@ -22,6 +22,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -137,16 +139,43 @@ class EdgeKind:
 class ScenarioSpec:
     """子类型/场景策略：只覆盖**权重**，不新增打分函数（结构差异仍进函数库）。
 
-    匹配顺序：`scene_types` 优先，其次 `case_types`；都不命中 ⇒ 默认包权重。
-    `action_weight` 是当前唯一场景旋钮（v6）；`weights` 留给以后整组覆盖。
+    匹配顺序（taxonomy 优先，旧码表兜底）：
+    `taxonomy_ids`（精确叶）→ `behavior_keys`（行为叶）→ `levels`（层级）
+    → `scene_types` → `case_types`；都不命中 ⇒ 默认包权重。
+    前一档命中后⛔ 再往下匹配 —— 场景包应只覆盖差异，不靠多档叠加。
+
+    `taxonomy_*` 字段依赖 `similarity_run` 从 approved 治理行附加的
+    `taxonomy_id / behavior_key / taxonomy_level`；缺失时自然落到旧码表匹配。
+    `action_weight` 是 v6 场景旋钮；`weights` 留给整组覆盖。
+
+    🆕 P2：`extends` 指向父场景 id，只覆盖差异（权重/action 缺失则向上继承）；
+    最终仍回落到**行业包默认** `SimilaritySpec.weights`。环引用按已访问集截断，
+    ⛔ 递归爆栈。
     """
 
     id: str
     label: str
+    #: 父场景 id；空串 = 直接继承行业包默认参数。
+    extends: str = ""
+    #: 🆕 P2：按 taxonomy 精确叶节点匹配（稳定 node_id）。
+    taxonomy_ids: tuple[str, ...] = ()
+    #: 🆕 P2：按行为归一键匹配（跨刑事/行政同叶共享）。
+    behavior_keys: tuple[str, ...] = ()
+    #: 🆕 P2：按 taxonomy 层级匹配（1~4）；⛔ 不拿父节点猜 key。
+    levels: tuple[int, ...] = ()
     scene_types: tuple[int, ...] = ()
     case_types: tuple[int, ...] = ()
     action_weight: float | None = None
     weights: dict[str, float] | None = None
+    #: 🆕 场景级门控/阈值：None/空 = 沿用行业包默认。电诈可放宽时空或关空间门。
+    max_days: int | None = None
+    max_space_km: float | None = None
+    space_mode: str = ""
+    eps_bigram: float | None = None
+    eps_embedding: float | None = None
+    #: 🆕 场景级文本否决阈值；None = 用全局 `text_guard_min`。
+    #: 盗窃类模板文本区分度低，可按场景放宽；⛔ 一个阈值通吃所有场景。
+    text_guard_min: float | None = None
 
 
 @dataclass(frozen=True)
@@ -196,6 +225,27 @@ class SimilaritySpec:
     #: `district`（只按区县，忽略坐标）/ `off`（不做空间门）。
     #: 运行时由空间级配置覆盖（`investigation_gate`）；包默认逐字节不变。
     space_mode: str = "radius"
+    #: 类型门模式：`same_raw`（默认，保持 v6 精确匹配）/ `same_leaf` /
+    #: `same_subcategory` / `same_category` / `same_domain` / `any`。
+    #: 需要案件带 taxonomy 字段（`taxonomy_path` / `behavior_key`），由
+    #: `similarity_run` 从 approved 治理行附加；缺映射 ⇒ 回退 exact。
+    type_gate_mode: str = "same_raw"
+    #: `transition` 模式的有向转换表：`{from_behavior_key: (to_behavior_key, ...)}`。
+    #: 运行时由空间级配置覆盖；⛔ 从 taxonomy 父子关系自动推导。
+    transitions: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: 🆕 v7：参与维不足门槛时是否判为不可比（默认关 ⇒ v6 行为不变）。
+    #: ⛔ 在 v6 四维/八维包上打开 —— 会静默丢掉缺数据对子。
+    enforce_min_coverage: bool = False
+    #: 🆕 逃生通道（默认关）：共享强标识 ⇒ 豁免时间/空间，保留类型门。
+    #: 标识必须是**租户内哈希**，⛔ 原号码/卡号进特征字典。
+    escape_enabled: bool = False
+    #: 逃生标识 → 要归零的维度/槽位（避免同一证据算两遍）：
+    #: 如 `{"phone": "actor", "card": "property"}`。键必须与案件
+    #: `identifiers` 字典的键一致；空表 ⇒ 逃生关闭语义（不豁免）。
+    escape_identifiers: dict[str, str] = field(default_factory=dict)
+    #: 标识取数来源：`(kind, table, column)`。按 `case_id IN (...)` 分批查，
+    #: 值在内存里做**租户内哈希**后才进案件特征；⛔ 原值回传/落快照。
+    case_identifier_sources: tuple[tuple[str, str, str], ...] = ()
     #: 每起案件最多保留多少条候选边；⛔ None = 不裁，1k 演示库会变成稠密图。
     max_pairs_per_case: int | None = 5
     # ---- S5 取数来源（只声明形状，⛔ 不是可查范围）----
@@ -234,8 +284,64 @@ class SimilaritySpec:
     #: 空 = 所有案件用同一套 `weights`（v5 行为）。
     scenarios: tuple[ScenarioSpec, ...] = ()
 
+    def fingerprint(self) -> str:
+        """口径指纹：`version + dimensions + weights + eps + min_pts + 场景包`。
+
+        🔴 只覆盖**口径**，不含 `max_days/space_mode/type_gate_mode/transitions`
+        这类租户运行时门控 —— 改时间窗不该被误报成「同版本口径漂移」。
+        同 `version` 指纹不同 ⇒ 必须升版本（`similarity_mine` 落快照时校验）。
+        """
+        body = {
+            "version": self.version,
+            "dimensions": list(self.dimensions),
+            "weights": {k: float(self.weights[k]) for k in sorted(self.weights)},
+            "eps": float(self.eps),
+            "eps_bigram": float(self.eps_bigram),
+            "eps_embedding": float(self.eps_embedding),
+            "min_pts": int(self.min_pts),
+            "enforce_min_coverage": bool(self.enforce_min_coverage),
+            "scenarios": [{
+                "id": s.id,
+                "extends": s.extends,
+                "taxonomy_ids": list(s.taxonomy_ids),
+                "behavior_keys": list(s.behavior_keys),
+                "levels": list(s.levels),
+                "scene_types": list(s.scene_types),
+                "case_types": list(s.case_types),
+                "action_weight": s.action_weight,
+                "weights": ({k: float(v) for k, v in sorted(s.weights.items())}
+                            if s.weights else None),
+                "text_guard_min": s.text_guard_min,
+            } for s in self.scenarios],
+        }
+        raw = json.dumps(body, sort_keys=True, ensure_ascii=False,
+                         separators=(",", ":"))
+        return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
     def scenario_for(self, case: dict) -> ScenarioSpec | None:
-        """按 scene_type 优先、case_type 次之匹配；都不中 ⇒ None（默认权重）。"""
+        """按 taxonomy 精确叶 → 行为键 → 层级 → scene_type → case_type 匹配。
+
+        匹配顺序按**档位**走，不按场景声明顺序混排：否则先声明的旧 `scene_type`
+        包会抢在精确 taxonomy 包前面，场景权重静默用错。
+        """
+        tax_id = str(case.get("taxonomy_id") or "").strip()
+        behavior = str(case.get("behavior_key") or "").strip()
+        try:
+            level = int(case.get("taxonomy_level") or 0)
+        except (TypeError, ValueError):
+            level = 0
+        if tax_id:
+            for scenario in self.scenarios:
+                if tax_id in scenario.taxonomy_ids:
+                    return scenario
+        if behavior:
+            for scenario in self.scenarios:
+                if behavior in scenario.behavior_keys:
+                    return scenario
+        if level:
+            for scenario in self.scenarios:
+                if level in scenario.levels:
+                    return scenario
         scene = case.get("scene_type")
         ctype = case.get("case_type")
         for scenario in self.scenarios:
@@ -249,15 +355,37 @@ class SimilaritySpec:
         scenario = self.scenario_for(case)
         return scenario.id if scenario else "default"
 
+    def _scenario_chain(self, scenario: ScenarioSpec) -> list[ScenarioSpec]:
+        """场景 → 父场景 → …；环引用在重复 id 处截断（⛔ 无限循环）。"""
+        by_id = {item.id: item for item in self.scenarios}
+        chain: list[ScenarioSpec] = []
+        seen: set[str] = set()
+        current: ScenarioSpec | None = scenario
+        while current is not None and current.id not in seen:
+            seen.add(current.id)
+            chain.append(current)
+            current = by_id.get(current.extends) if current.extends else None
+        return chain
+
     def weights_for(self, case: dict) -> dict[str, float]:
-        """当前案件的权重；场景只覆盖 `action_weight`，其余维等比缩放。"""
+        """当前案件的权重：子场景 → 父场景 → 行业包默认，逐层继承差异。
+
+        整组 `weights` 命中即返回；否则取链上最近一个 `action_weight`，
+        在**行业包默认**上做等比缩放（与 v6 行为一致）。
+        """
         scenario = self.scenario_for(case)
-        if scenario is not None and scenario.weights:
-            return dict(scenario.weights)
+        chain = self._scenario_chain(scenario) if scenario is not None else []
+        for node in chain:
+            if node.weights:
+                return dict(node.weights)
         base = dict(self.weights)
-        if (scenario is not None and scenario.action_weight is not None
-                and "action" in base):
-            weight = max(0.0, min(1.0, float(scenario.action_weight)))
+        action_weight = None
+        for node in chain:
+            if node.action_weight is not None:
+                action_weight = node.action_weight
+                break
+        if action_weight is not None and "action" in base:
+            weight = max(0.0, min(1.0, float(action_weight)))
             others = {k: v for k, v in base.items() if k != "action"}
             total = sum(others.values())
             if total > 0:
@@ -433,7 +561,7 @@ DEFAULT_PACK = DomainPack(
         # v5：加 `action` 动作指纹维。
         # v6：action 默认 .18（通用集 1.0），`copycat` 子类型（scene_type=9）
         #     覆盖为 .20（硬集 1.0）——单一全局权重在两组不可兼得。
-        version="v6",
+        version="v6.1",
         eps=0.70,
         eps_bigram=0.70,
         eps_embedding=0.80,
@@ -447,6 +575,20 @@ DEFAULT_PACK = DomainPack(
         scenarios=(
             ScenarioSpec(id="copycat", label="同家族 copycat",
                          scene_types=(9,), action_weight=0.20),
+            # 🆕 电信网络诈骗是**远程接触**：空间距离没有判别力，硬门关闭、
+            # 空间权重 0；时空让位给手法/动作/文本/人员结构。这是领域事实，
+            # ⛔ 不暴露成租户可调参数。时间窗仍按包默认（180 天）。
+            ScenarioSpec(
+                id="telecom_fraud", label="电信网络诈骗",
+                case_types=(1, 2, 3, 4, 5, 6, 7, 8, 9, 10),
+                space_mode="off",
+                # 真实更新后的叙述在 embedding 下大量落在 0.70~0.80；
+                # 0.80 只剩 14 对，先以 0.75 保守放宽，待人工抽查后再调。
+                eps_embedding=0.75,
+                weights={"time": 0.08, "space": 0.0, "method": 0.20,
+                         "text": 0.22, "amount": 0.06, "target": 0.10,
+                         "actor": 0.14, "action": 0.20},
+            ),
         ),
         case_table="case_info",
         case_columns={
@@ -481,6 +623,15 @@ DEFAULT_PACK = DomainPack(
             ELSE ''
           END""",
         case_text_tables=("case_report", "case_victim"),
+        # 🆕 逃生通道标识：只取脱敏列，再在内存里做租户内哈希。
+        case_identifier_sources=(
+            ("phone", "case_account", "register_phone"),
+            ("account", "case_account", "account_no"),
+            ("card", "case_bank_card", "card_no"),
+            ("device", "case_device", "imei"),
+        ),
+        escape_identifiers={"phone": "actor", "account": "actor",
+                            "device": "actor", "card": "property"},
         # 🆕 v3：受害人年龄/性别在副表 ⇒ 子查询取出；表不可见 ⇒ 整块画像缺席。
         case_profile_sql=(
             """(SELECT MAX(v.age) FROM case_victim v
@@ -493,7 +644,15 @@ DEFAULT_PACK = DomainPack(
         case_profile_tables=("case_victim",),
         # 🆕 v3：角色集合由第二次查询（`case_id IN (...)`）补齐；表不可见 ⇒ actor absent。
         case_role_table="case_suspect",
-        case_role_columns={"case_id": "case_id", "role": "suspect_role"},
+        case_role_columns={
+            "case_id": "case_id", "role": "suspect_role",
+            # v7 人员槽：单案可算的个体字段。客户库缺哪列 ⇒ 该子信号缺席，
+            # ⛔ 因为映射里写了就假设一定有值。
+            "birth": "birth", "gender": "gender",
+            "prior_record": "prior_record", "native_place": "native_place",
+            "occupation": "occupation", "industry": "industry",
+            "work_status": "work_status", "family_status": "family_status",
+        },
     ),
     notes="表名为演示库口径；换成客户自己的公安库时缺表只是提示，不影响研判。",
 )

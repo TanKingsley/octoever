@@ -47,7 +47,8 @@ def test_dialog_has_a_mining_section_with_its_own_actions():
     for node_id in ("mineSec", "mineCard", "mineStatus", "mineEdit",
                     "mineEnabled", "mineCron", "mineRecent"):
         assert 'id="' + node_id + '"' in block, f"挖掘区缺 #{node_id}"
-    for act in ("mine-edit", "mine-preset", "mine-run", "mine-save"):
+    for act in ("mine-edit", "mine-preset", "mine-check", "mine-run",
+                "mine-save"):
         assert 'data-mact="' + act + '"' in block, f"挖掘区缺动作 {act}"
     # 🔴 用独立前缀：与计划区的 `data-pact` 分开，委托不会接错分支。
     assert 'const mAct = e.target.closest("[data-mact]");' in fw
@@ -120,6 +121,53 @@ def test_mining_status_is_a_block_not_ellipsized():
     block = block[:block.index("}", 0)]
     assert "white-space:normal" in block, "状态行不换行（长原因码会被截掉）"
     assert "text-overflow" not in block, "状态行还挂着 ellipsis"
+
+
+def test_mining_progress_is_visible_and_polled():
+    """挖掘是分钟级后台任务：必须有运行态、进度条与轮询，⛔ 只显示「上次结果」。"""
+    fw = _src(FW)
+    for node_id in ("mineProgress", "mineBar", "minePct"):
+        assert 'id="' + node_id + '"' in fw, f"进度区缺 #{node_id}"
+    assert 'fetch("/api/v1/investigation/similarity/mine/status"' in fw
+    assert "pollMineStatus" in fw and "setInterval" in fw
+    assert '"挖掘中："' in fw
+    assert "FW._paintMineProgress();" in fw
+    css = _src(CSS)
+    assert ".mine-progress{" in css and ".mine-bar{" in css
+    assert "transition:width" in css
+
+
+def test_run_requires_text_source_preview_and_explicit_confirm():
+    """跑批前必须先检测文本来源；有风险时第二次点击才确认继续。"""
+    fw = _src(FW)
+    run = _run_fn()
+    assert 'fetch("/api/v1/investigation/similarity/text-preview"' in fw
+    assert 'id="minePreview"' in fw
+    assert "FW._minePreview(true)" in run, "跑批前没先预检"
+    assert "再点一次「立即挖掘」确认继续" in run, "有风险没有二次确认"
+    assert "warnings" in run
+    assert "confirmed_warnings: confirmed" in run, "确认动作没有进审计请求"
+    assert "预计模型调用" in fw and "逃生标识挂载" in fw
+    assert "mine-preflight-grid" in fw and "mine-preflight-warn" in _src(CSS)
+
+
+def test_mining_is_split_into_three_cards_in_order():
+    """①检测 → ②立即挖掘 → ③定时设置：三件事分开，⛔ 挤在一个表单里。"""
+    fw = _src(FW)
+    for node_id in ("mineStepCheck", "mineStepRun", "mineStepSchedule"):
+        assert 'id="' + node_id + '"' in fw, f"缺卡片 #{node_id}"
+    assert fw.index('id="mineStepCheck"') < fw.index('id="mineStepRun"') \
+        < fw.index('id="mineStepSchedule"')
+    assert "① 文本来源检测" in fw
+    assert "② 立即挖掘" in fw
+    assert "③ 定时设置" in fw
+
+
+def test_cluster_summary_cell_is_two_lines_with_full_tooltip():
+    """概要数据保留完整（200 字），表格只做视觉截断；悬浮能看全文。"""
+    live = _src(LIVE)
+    assert "-webkit-line-clamp:2" in live
+    assert 'esc(m.summary || m.method || "")' in live
 
 
 def test_save_is_the_primary_action():
@@ -228,6 +276,11 @@ def test_right_column_is_summary_actions_and_cluster_cases():
     assert "'<div class=\"clu-tabs\">'" in live.split(
         "'<div class=\"clu-fixed\">'", 1)[1].split(
         "'<div class=\"clu-scroll\">'", 1)[0], "页签被挪出了固定区（会随列表滚）"
+    # 卡片按相似度降序；历史处置行没有当前结果 ⇒ 未知沉底。
+    assert "const simOf = function (it)" in live and "return sb - sa;" in live, (
+        "台账卡片没有按相似度降序排")
+    assert "Number(it && it.c && it.c.confidence)" in live, (
+        "排序读的不是卡片上的相似度")
 
     summary = live.split("function renderCluSummary", 1)[1].split(
         "function renderCluCases", 1)[0]
@@ -235,7 +288,19 @@ def test_right_column_is_summary_actions_and_cluster_cases():
     # ⛔ 结构化清单。三段：什么案/什么时候 → 为什么串并 → 多像·怎么处置。
     assert 'class="clu-narr"' in summary, "摘要又退回结构化清单"
     assert "本组 <b>" in summary, "第一段没说什么案、几起"
-    assert "为什么串并" in summary, "用户最关心的一问（为什么串并）没有答"
+    assert "为什么判为同一串案线索" in summary, "用户最关心的一问（为什么判为串案）没有答"
+    assert "是本簇的主要依据：" in summary, "串案理由没有点出主导维度"
+    assert 'e.label + "方面，"' in summary, "串案理由没有按次要维度展开"
+    assert "DIM_NAME" in summary, "串案理由没有把维度名映射成人话"
+    # 新快照有模型 narrative 时优先用它；旧快照回退规则文案。
+    assert "c.narrative" in summary and "modelNarr" in summary, (
+        "没有优先使用簇级模型说明")
+    assert "cluNarrHTML(p2)" in summary and "text-indent:2em" in live, (
+        "模型说明没有分段或首行缩进")
+    assert "esc(modelNarr)" not in summary, (
+        "模型说明应交给 cluNarrHTML 统一转义，⛔ 先转义再拼段落")
+    assert "if (p2.length < 150)" in summary and "if (p2.length > 300)" in summary, (
+        "串案理由没有按 150~300 字兜底")
     # 第二段讲**案子本身**（手法词 / 陈述 / 地址 / 时段 / 跨度），
     # ⛔ 又退回「四维贡献 0.91 × 权重 35%」这种指标解读（用户明确不要）。
     for junk in ("四维中贡献最大", '" × 权重 "', "其次 作案手段"):
@@ -243,8 +308,8 @@ def test_right_column_is_summary_actions_and_cluster_cases():
     assert "系列案件" in summary, "没有把时间跨度讲成持续作案的意义"
     assert "整体相似度 <b>" in summary, "第三段没给整体相似度"
     assert "member_briefs" in summary, "摘要没读成员明细（时间/地点/手法算不出来）"
-    # 四个操作按钮：确认串并 / 转待核 / 排除重复 / 生成串并报告
-    for label in ("确认串并", "转待核", "排除重复", "生成串并报告"):
+    # 四个操作按钮：确认串案 / 转待核 / 排除重复 / 生成串并报告
+    for label in ("确认串案", "转待核", "排除重复", "生成串并报告"):
         assert label in summary, f"缺操作按钮「{label}」"
     assert 'canClear ? busy : " disabled"' in summary, (
         "没有处置记录时「转待核」仍可点（DELETE 一个不存在的簇只会 404）")
@@ -294,33 +359,40 @@ def test_right_column_is_summary_actions_and_cluster_cases():
         assert 'label: "' + label + '"' in basis, f"四类依据少了「{label}」"
     assert 'keys: ["time", "space"]' in basis, (
         "时空没有聚合时间与地点（只画了其中一维）")
-    assert "陈述、金额计入综合分" in basis, (
+    assert "陈述、金额仍计分" in basis, (
         "没说明陈述/金额仍计分但不在条上")
-    # 「加权模型」块：**常驻显示各维权重**，口径说明收进标题右侧 ⓘ（悬停/聚焦才出现）
-    # （用户：「直接显示的应该是各部分维度的权重」「在加权模型右侧加个 svg，悬停时显示这部分内容」）
+    # 子类型场景有独立 eps；依据条必须读 `params.scenario_params`，⛔ 用全局 eps。
+    assert "function cluEpsFor" in live and "scenario_params" in live, (
+        "依据条 eps 没按场景取，会显示 0.80 但成员分 0.75")
+    # 🆕 v7 五槽位：evidence key 变成 spacetime/property；前端必须能认出来，
+    # 否则时空误画「缺数据」、财物整条消失。
+    assert 'e.key === "spacetime" || e.key === "property"' in basis, (
+        "没有识别 v7 五槽位的 evidence key")
+    assert 'keys: ["spacetime", "time", "space"]' in basis, (
+        "v7 时空槽没有聚合 spacetime/time/space")
+    assert 'keys: ["property", "amount"]' in basis, (
+        "v7 财物槽没有聚合 property/amount")
+    # 「加权模型」块 = 一条公式 + 保留 ⓘ；悬停解释公式怎么读。
     assert 'class="clu-model"' in basis and "加权模型" in basis, "缺加权模型块"
-    assert 'class="wts"' in basis and "W_ROWS" in basis, "没有常驻的权重说明"
-    # 用自然语言说清权重（用户：「不能只是放数字吧」）：前三 + 各自指什么，其余作次要参考
-    assert "综合分主要看" in basis and "作次要参考" in basis, (
-        "权重只是干巴巴的数字（要一句话说清主要看什么）")
-    for desc in ("案发时间与地点", "报案陈述原文", "手法与动作",
-                 "受害人群体", "团伙角色构成", "涉案金额"):
-        assert desc in basis, f"权重说明缺「{desc}」这层含义"
+    assert 'class="wts"' in basis and "W_ROWS" in basis, "没有常驻的权重公式"
+    assert "综合分 = " in basis and 'join(" + ")' in basis, (
+        "权重没有按公式展示")
+    assert 'class="clu-info"' in basis and "data-tip=" in basis, (
+        "悬停说明的 ⓘ 被删了")
+    for text in ("各槽位权重 × 槽位得分", "不参与分母", "权重是平台口径",
+                 "陈述只作为特征来源"):
+        assert text in basis, f"悬停说明缺「{text}」"
+    assert "综合分主要看" not in basis and "作次要参考" not in basis, (
+        "权重又变成长句说明")
+    assert ".clu-model .wts{font-variant-numeric:tabular-nums;" in live and \
+        "white-space:nowrap;overflow:hidden;text-overflow:ellipsis" in live, (
+        "权重公式没有强制一行")
+    for label in ("手法", "时空", "对象", "人员", "财物"):
+        assert '{label: "' + label + '"' in basis, (
+            f"v7 权重公式漏了「{label}」")
     for label in ("陈述", "金额"):
         assert '{label: "' + label + '"' in basis, (
-            f"权重说明漏了仍计分但不上条的「{label}」")
-    assert 'class="clu-info"' in basis and "data-tip=\"' + tip + '\"" in basis, (
-        "口径说明没挂到标题右侧的 ⓘ（悬停才显示）")
-    assert "<p>综合分" not in basis and 'class="gap"' not in basis, (
-        "口径说明又变成常驻长文（用户要的是悬停显示）")
-    assert "权重相加" in basis and "eps " in basis, (
-        "悬停说明没写清权重与阈值")
-    assert 'class="lg' not in basis, "颜色图例又回来了（用户明确不要）"
-    # 覆盖范围要如实写：第二/三层增强维**未接入就不参与打分**
-    assert "尚未接入" in basis and "不参与打分" in basis, (
-        "加权模型没写清覆盖范围（把计划中的维度说成已算）")
-    assert "仅展示手法（含动作）/ 时空 / 目标 / 人员" in basis, (
-        "没写清四条只是主依据、不是全部计分维")
+            f"v6 权重公式漏了仍计分的「{label}」")
 
     # 点卡片换选中：右栏跟着换，⛔ 重读整屏
     assert 'data-clu-pick' in live
@@ -376,7 +448,7 @@ def test_ledger_card_is_title_score_and_suggestion_only():
     assert "c.methods" in live, "标题没有共同手法词这层兜底"
     assert 'return (c && c.label) || "手法相似簇";' in live, (
         "没有手法词时的兜底丢了")
-    assert "cluScore(c.confidence)" in card, "右上角没有相似度"
+    assert "cluScore(c.confidence, clusterEpsOf(c))" in card, "右上角没有相似度"
     assert ".clu-score{font-size:26px" in live, "相似度字号不够大（卡片主体）"
     # 数字下面必须有一行小字说明口径（用户：「相似度下方加中文相似度，字体小点」）
     assert '<span class="clu-score-cap">相似度</span>' in live, (
@@ -388,18 +460,35 @@ def test_ledger_card_is_title_score_and_suggestion_only():
     assert ".clu-grid .cluster-item .top .name{" in live, (
         "标题样式没限定在本屏的卡上（`.cluster-item` 被金融/口岸包共用）")
     assert "cluPill(c, n)" in card, "没有建议药丸"
-    for text in ("建议并案", "建议复核", "建议人工研判", "证据不足"):
-        assert text in live, f"建议药丸缺「{text}」档"
-    # 重点标签：只留时段规律 / 地点集中度；⛔ 不再展示「陈述吻合 1.00」
+    for text in ("极高相似", "高度相似", "较高相似", "中等相似",
+                 "较低相似", "证据不足"):
+        assert text in live, f"相似度分档名缺「{text}」"
+    for text in ("优先处置", "建议串案", "建议复核", "人工研判", "证据不足"):
+        assert text in live, f"建议标签缺「{text}」档"
+    assert "adv.text +" in live and "起警情</span>" in live, (
+        "卡片底部没有「建议标签 · N 起警情」")
+    # 重点标签：共同短语 / 手法 / 类型组 + 时段 / 地点；⛔ 只剩时间地点。
     assert "cluTags(c)" in card, "卡片没有重点标签"
+    assert "shared_phrases" in live and "至少两起共有的短语级手法" in live, (
+        "重点标签没展示共同短语手法")
+    assert "簇内统一案件类型组" in live, "重点标签没展示类型组"
+    assert "review_required" in live and "内聚不足" in live, (
+        "低凝聚/长链簇没有「需复核」标识")
+    tags_src = live.split("function cluTags", 1)[1].split("function decPill", 1)[0]
+    assert "tags.length >= 3" in tags_src, "重点标签没有限制在 2~3 个"
+    assert '"/" + n' not in tags_src, "标签又出现 n/n 计数"
+    assert '"共同手法 " +' not in tags_src and '"手法 " +' not in tags_src, (
+        "标签又加「手法」前缀")
+    # 卡片只报规模；相似度看右上角，⛔ 再写「高度相似 · 建议串案」。
+    assert "优先处置" in live and "起警情" in live, "卡片没有规模/紧急标识"
     assert "DIM_SHORT[top.key]" not in live
     assert "clu-tag dim" not in live
     assert "c.time_buckets" in live and "c.streets" in live
-    assert '"跨 " + Number(c.time_bucket_count' in live, (
-        "时段不集中时没改说「跨 N 个时段」")
-    assert '"分布 " + Number(c.street_count' in live, (
-        "地点不集中时没改说「分布 N 个地点」")
-    assert "share >= 0.6" in live and "share >= 0.5" in live, (
+    assert '"跨 " + Number(c.time_bucket_count' not in tags_src, (
+        "时段不集中时又用「跨 N 个时段」凑标签")
+    assert '"分布 " + Number(c.street_count' not in tags_src, (
+        "地点不集中时又用「分布 N 个地点」凑标签")
+    assert "/ n >= 0.6" in tags_src and "/ n >= 0.5" in tags_src, (
         "集中度阈值被改了（硬说「都在某处」）")
     # 三态：没有置信度 ⇒ 「—」，⛔ 画 0%
     score = live.split("function cluScore", 1)[1].split("function cluPill", 1)[0]
@@ -426,9 +515,9 @@ def test_cluster_case_table_is_a_real_table_with_sortable_headers():
     live = _src(LIVE)
     assert '<table class="clu-tbl"><thead><tr>' in live, "明细不是真表格"
     assert "</tr></thead><tbody>" in live, "没有 thead/tbody 分体"
-    for col in ("案件编号", "时间", "地点", "概要", "相似度"):
+    for col in ("案件编号", "时间", "地点", "概要", "簇内相似度"):
         assert '"' + col + '"' in live, f"列名「{col}」丢了"
-    assert '"与簇心"' not in live, "「与簇心」看不懂，已改叫「相似度」"
+    assert '"与簇心"' not in live, "「与簇心」看不懂，已改叫「簇内相似度」"
     # 概要 = 原文截句（旧快照没有 summary ⇒ 退回 method，⛔ 整列变「—」）
     assert "m.summary || m.method" in live, "概要列没读原文摘要"
     # 明细卡右上角要有规模（用户：「右边加下数字，比如 N 起」）
@@ -443,6 +532,12 @@ def test_cluster_case_table_is_a_real_table_with_sortable_headers():
         "明细丢了一行里的时间/地点")
     assert ".clu-tbl tbody td{padding:14px 8px;" in live, (
         "明细行高退回旧值（用户要求加高到现在的一半）")
+    # 概要两行截断放在内层 span，td 保持 table-cell 才能 vertical-align:middle。
+    assert "vertical-align:middle" in live, "明细单元格没有垂直居中"
+    assert 'class="clu-sum"' in live and ".clu-tbl tbody td:nth-child(4) .clu-sum" in live, (
+        "概要截断没放进内层 span（会顶掉 td 的垂直居中）")
+    assert "与簇内最相似成员的最高相似度" in live, (
+        "「簇内相似度」没有说明口径")
     sort = live.split("function cluSortBriefs", 1)[1].split(
         "function renderCluCases", 1)[0]
     assert "if (!st.key) return list.slice();" in sort, (
@@ -477,7 +572,7 @@ MUTATIONS = [
     ("N4 上一次还在跑却说「已开始」",
      "src/octoever/static/investigation-dist/framework/framework.js",
      '        FW._mineNote("上一次挖掘还在跑 —— 本次没有重复启动。");',
-     '        FW._mineNote("已开始挖掘：扫完到「串并案」屏看候选簇。");',
+     '        FW._mineNote("已开始挖掘：扫完到「串并」屏看候选簇。");',
      ("tests/test_investigation_shell_mine.py::"
      "test_run_now_reports_already_running_honestly")),
 
@@ -675,15 +770,15 @@ MUTATIONS = [
 
     ("N32 为什么串并退回指标解读（用户要的是案子层面的解释）",
      "src/octoever/static/investigation-dist/packs/police/live.js",
-     '      ? "为什么串并：" + why.join("；") +',
-     '      ? "四维中贡献最大的是「陈述」，" + why.join("；") +',
+     '    let p2 = "为什么判为同一串案线索：" +',
+     '    let p2 = "四维中贡献最大的是「陈述」，" +',
      ("tests/test_investigation_shell_mine.py::"
       "test_right_column_is_summary_actions_and_cluster_cases")),
 
     ("N33 把未接入的增强维说成已接入（模型战力和事实不符）",
      "src/octoever/static/investigation-dist/packs/police/live.js",
-     '      "痕迹 / 关系 / 财物尚未接入（不参与打分）。";',
-     '      "痕迹 / 关系 / 财物已接入（不参与打分）。";',
+     '"痕迹 / 关系 / 财物尚未接入（不参与打分）。"',
+     '"痕迹 / 关系 / 财物已接入（不参与打分）。"',
      ("tests/test_investigation_shell_mine.py::"
       "test_right_column_is_summary_actions_and_cluster_cases")),
 
@@ -724,14 +819,14 @@ MUTATIONS = [
 
     ("N39 加权模型只剩标题，权重行被删（用户要看的就是权重）",
      "src/octoever/static/investigation-dist/packs/police/live.js",
-     '        \'<div class="wts">\' + wts + "</div>" +',
+     '        \'<div class="wts" title="\' + esc(wts) + \'">\' + esc(wts) + "</div>" +',
      '        "" +',
      ("tests/test_investigation_shell_mine.py::"
       "test_right_column_is_summary_actions_and_cluster_cases")),
 
     ("N40 口径说明又变成常驻长文（用户要的是悬停显示）",
      "src/octoever/static/investigation-dist/packs/police/live.js",
-     '        \'<div class="wts">\' + wts + "</div>" +',
+     '        \'<div class="wts" title="\' + esc(wts) + \'">\' + esc(wts) + "</div>" +',
      '        "<p>综合分按各维权重相加，达到阈值 <b>eps " + eps + "</b> 才连边成簇。</p>" +',
      ("tests/test_investigation_shell_mine.py::"
       "test_right_column_is_summary_actions_and_cluster_cases")),

@@ -163,6 +163,9 @@ def _num(value: Any, default: float = 0.0) -> float:
 
 
 MEMBER_BRIEFS_MAX = 60
+#: 成员概要保留长度。与 `similarity_candidates.SUMMARY_MAX` 同口径；
+#: 🔴 这里再切一次 80 会让生成侧改口径白改（前端看到的仍是被截断的模板句）。
+MEMBER_BRIEFS_SUMMARY_MAX = 120
 
 
 def trim_similarity_payload(sim: dict) -> dict:
@@ -193,8 +196,11 @@ def trim_similarity_payload(sim: dict) -> dict:
                 "place": str(b.get("place") or ""),
                 "method": str(b.get("method") or ""),
                 # 明细表「概要」列（原文截句，⛔ 词表拼接）
-                "summary": str(b.get("summary") or "")[:80],
-                "score": _num(m.get("edge_to_center")),
+                "summary": str(b.get("summary") or "")[:MEMBER_BRIEFS_SUMMARY_MAX],
+                # 🆕 优先「与簇内任意成员的最高分」；旧快照没有该键 ⇒ 回退簇心。
+                "score": _num(m.get("edge_to_cluster")
+                              if m.get("edge_to_cluster") is not None
+                              else m.get("edge_to_center")),
             })
         evidence = [{
             "key": str(e.get("key") or ""),
@@ -216,16 +222,28 @@ def trim_similarity_payload(sim: dict) -> dict:
             # 🆕 B1：类型组与簇内类型码清单（混合簇必须如实写，⛔ 只留多数码）
             "case_type_group": str(c.get("case_type_group") or "")[:64],
             "case_types": [int(_num(x)) for x in (c.get("case_types") or [])][:20],
+            # 🆕 same_raw 下应为 True；False = 类型门/预分组漏了，界面/台账要能看见。
+            "type_purity": bool(c.get("type_purity", True)),
             "confidence": _num(c.get("confidence")),
             "min_edge": _num(c.get("min_edge")),
             "max_edge": _num(c.get("max_edge")),
             "cohesion": _num(c.get("cohesion")),
+            # 🆕 v7：输出侧凝聚校验只标记；瘦身时⛔ 丢掉，否则串并屏看不到。
+            "cohesion_ok": bool(c.get("cohesion_ok", True)),
+            # 🆕 凝聚闸门 `mark`：低凝聚/长链簇仍需人工复核。
+            "review_required": bool(c.get("review_required", False)),
+            "longest_chain": int(_num(c.get("longest_chain"))),
             "members": members,
             # 卡片标题/概况：原文短语标题、共同手法词、涉及辖区、时间跨度
             # （均由挖掘时算好；`title` 缺 ⇒ 前端回落共同手法词）
             "title": str(c.get("title") or "")[:40],
+            # 🆕 模型生成的簇说明（150~300 字）；空 = 前端回退规则文案。
+            "narrative": str(c.get("narrative") or "")[:400],
+            "narrative_source": str(c.get("narrative_source") or ""),
             "methods": [str(t) for t in (c.get("methods") or [])
                         if str(t).strip()][:3],
+            "shared_phrases": [str(t) for t in (c.get("shared_phrases") or [])
+                               if str(t).strip()][:2],
             "districts": [str(d) for d in (c.get("districts") or [])
                           if str(d).strip()][:2],
             # 卡片「重点」标签：地点集中度 / 时段规律（服务端按全簇成员统计）
@@ -247,6 +265,8 @@ def trim_similarity_payload(sim: dict) -> dict:
     params = sim.get("params")
     degraded = sim.get("degraded")
     action = sim.get("action")
+    summary = sim.get("summary")
+    implicit = sim.get("implicit")
     tg = sim.get("type_groups")
     type_groups = None
     if isinstance(tg, dict):
@@ -268,10 +288,23 @@ def trim_similarity_payload(sim: dict) -> dict:
         "clusters": clusters,
         "params": params if isinstance(params, dict) else {},
         "case_count": int(_num(sim.get("case_count"))),
+        "edge_count": int(_num(sim.get("edge_count"))),
         # 超过本次返回上限被截掉的簇数；⛔ 不丢，否则界面会把「前 100 组」说成全量。
         "truncated": int(_num(sim.get("truncated"))),
         "text_mode": str(sim.get("text_mode") or ""),
+        # 🆕 取数状态：victim=ok/unavailable；roles=ok/unavailable/failed。
+        "profile_mode": (sim.get("profile_mode")
+                         if isinstance(sim.get("profile_mode"), dict) else None),
         "degraded": degraded if isinstance(degraded, dict) else None,
+        # 🆕 S4 兜底：精判了多少条边、same/different/uncertain 各多少。
+        "fallback": (sim.get("fallback")
+                     if isinstance(sim.get("fallback"), dict) else None),
+        "cohesion_gate": (sim.get("cohesion_gate")
+                          if isinstance(sim.get("cohesion_gate"), dict) else None),
+        # 🆕 簇级模型说明的调用统计（narrative 本身在每簇里）。
+        "cluster_narrative": (sim.get("cluster_narrative")
+                              if isinstance(sim.get("cluster_narrative"), dict)
+                              else None),
         # 🆕 v5：动作指纹三态（off/skipped_budget/failed/ok）—— 串并屏要如实显示
         # 「这次动作维为什么没参与」，⛔ 静默当 0 分。
         "action": ({
@@ -283,9 +316,44 @@ def trim_similarity_payload(sim: dict) -> dict:
             "llm_calls": int(_num(action.get("llm_calls"))),
             "reason": str(action.get("reason") or ""),
         } if isinstance(action, dict) else None),
+        # 🆕 隐性特征：状态 + 按 schema/key/value 的分布 + 「其他」样例。
+        "implicit": ({
+            "status": str(implicit.get("status") or ""),
+            "used": int(_num(implicit.get("used"))),
+            "failed": int(_num(implicit.get("failed"))),
+            "cache_hits": int(_num(implicit.get("cache_hits"))),
+            "llm_calls": int(_num(implicit.get("llm_calls"))),
+            "retries": int(_num(implicit.get("retries"))),
+            "reason": str(implicit.get("reason") or ""),
+            "stats": (implicit.get("stats") or {}),
+            "other_samples": (implicit.get("other_samples") or {}),
+        } if isinstance(implicit, dict) else None),
+        # 🆕 概要模型兜底三态（off/skipped/ok/partial/failed）。
+        "summary": ({
+            "status": str(summary.get("status") or ""),
+            "used": int(_num(summary.get("used"))),
+            "failed": int(_num(summary.get("failed"))),
+            "cache_hits": int(_num(summary.get("cache_hits"))),
+            "llm_calls": int(_num(summary.get("llm_calls"))),
+            "skipped_budget": int(_num(summary.get("skipped_budget"))),
+            "reason": str(summary.get("reason") or ""),
+        } if isinstance(summary, dict) else None),
         # 🆕 B1：类型组三态（None = 本次没启用/没有快照）。⛔ 不要把「没快照」
         #    写成 `mode=exact`：那会让台账看起来「跑过精确模式」。
         "type_groups": type_groups,
+        # 🆕 逃生标识取数状态（ok/unavailable/failed + 挂载案件数）。
+        "identifiers": ({
+            "attached": int(_num((sim.get("identifiers") or {}).get("attached"))),
+            "kinds": {str(k): str(v) for k, v in
+                      ((sim.get("identifiers") or {}).get("kinds") or {}).items()},
+        } if isinstance(sim.get("identifiers"), dict) else None),
+        # 🆕 逃生通道：只留计数/kind，⛔ 原值。
+        "escape": ({
+            "enabled": bool((sim.get("escape") or {}).get("enabled")),
+            "escaped_edges": int(_num((sim.get("escape") or {}).get("escaped_edges"))),
+            "kinds": {str(k): int(_num(v)) for k, v in
+                      ((sim.get("escape") or {}).get("kinds") or {}).items()},
+        } if isinstance(sim.get("escape"), dict) else None),
     }
 
 
