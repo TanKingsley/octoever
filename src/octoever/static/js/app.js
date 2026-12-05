@@ -331,6 +331,11 @@ app.component('status-bar', {
       // ⚠️ 代价如实登记：门户与 agent SPA 是两个页面（`/agent` 不引 vue-router、
       //    不吃 query 路由）⇒ 这里只能整页跳过去，落点是**对话屏**而不是任务屏。
       //    ⛔ 别把它写成 /agent?task=xxx —— 那个 query 今天没有任何东西会读。
+      // 布控命中是研判壳的通知；门户/agent SPA 都没有它的页面，统一落到壳的人员屏。
+      if (n.kind === 'control_hit') {
+        window.location.href = '/investigation#persons';
+        return;
+      }
       if (n.task_id) window.location.href = '/agent';
     },
 

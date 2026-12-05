@@ -88,6 +88,26 @@ def test_决定_非法簇id_写路径_400_读路径跳过():
     _wipe()
 
 
+def test_端点_待处置角标只数当前候选里没处置的(monkeypatch):
+    """角标口径：当前候选簇 − 已确认/已排除；缺席 = 待处置。"""
+    from octoever.utils import entity_graph_cluster_store as CS
+    from octoever.utils import entity_graph_run_store as RS
+
+    _wipe()
+    monkeypatch.setattr(RS, "latest_similarity", lambda _tenant: {
+        "evaluated": True,
+        "payload": {"clusters": [{"id": CID}, {"id": CID2}, {"id": CID}]},
+    })
+    CS.decide("default", "alice", cluster_id=CID, decision="confirmed")
+    c = _client()
+    r = c.get("/api/v1/investigation/clusters/pending")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["total"] == 2, "同一簇重复出现不能重复计数"
+    assert data["pending"] == 1, "已确认的簇不该算待处置"
+    _wipe()
+
+
 def test_端点_走真实接缝_写入读出撤消():
     _wipe()
     c = _client()

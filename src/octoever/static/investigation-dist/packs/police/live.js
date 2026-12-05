@@ -1,8 +1,9 @@
 /* ═══════════════════════════════════════════════════════════════════════
-   接真数据：**已接「研判总览」+「研判报告库」+「重复警情与串并」+「研判图谱」**。
-   第五页「重点人员与布控」不归本文件管 —— 它没有数据来源（没有人员对象库，
-   见 `docs/police-wiring-map.md` §1.11），整页空态直接写在 `views.js::persons()` 里，
-   **不是演示数据**。页面顶栏有明示条（`framework/demo-banner.js`），别把这个区别藏起来。
+   接真数据：**「研判总览」+「研判报告库」+「重复警情与串并」+「研判图谱」+
+   「重点人员与布控（批 1：人员主索引/一人一档）」**。
+   重点人员页读 `/api/v1/investigation/personnel/*`；人员索引由客户库
+   `case_suspect / case_victim` 归并成元库派生表，⛔ 不写客户库、⛔ 不画假人口。
+   布控规则/命中是后续批次，未落地前页面上不出现“已布控”。
 
    ## 为什么是这四页
 
@@ -42,7 +43,8 @@
 
   /** 服务端的取值域（`models/report.py:49-52`），照原义翻译，⛔ 不另起措辞。 */
   const STATUS_TEXT = { ok: "全部取到", partial: "有缺口", failed: "一个都没取到" };
-  const TRIGGER_TEXT = { chat: "即时", schedule: "定时" };
+  const TRIGGER_TEXT = { chat: "即时", schedule: "定时",
+                         cluster: "串并报告" };
 
   /** 本会话缓存的运行记录（点击左列时按序号取）。 */
   let runs = [];
@@ -98,8 +100,14 @@
     const st = document.createElement("style");
     st.id = "rp-live-style";
     st.textContent =
-      ".rp-grid{grid-template-columns:minmax(290px,1fr) minmax(0,1.45fr);align-items:start}" +
-      ".rp-listcard .card-bd.rp-list{padding:4px 10px 8px;max-height:calc(100vh - 176px);overflow:auto}" +
+      ".rp-grid{grid-template-columns:459px minmax(0,1fr);align-items:stretch;" +
+        "height:calc(100vh - 30px);min-height:0}" +
+      ".rp-listcard{display:flex;flex-direction:column;min-height:0}" +
+      ".rp-listcard .card-bd.rp-list{padding:4px 10px 8px;flex:1;min-height:0;" +
+        "max-height:none;overflow:auto}" +
+      ".rp-grid>.card:not(.rp-listcard){display:flex;flex-direction:column;min-height:0}" +
+      ".rp-grid>.card:not(.rp-listcard)>.card-bd{flex:1;min-height:0;overflow:auto}" +
+      ".content:has(.rp-grid){overflow:hidden;padding-bottom:8px}" +
       ".rp-row{display:flex;gap:11px;align-items:flex-start;width:100%;text-align:left;" +
         "background:transparent;border:0;border-bottom:1px solid var(--rule-soft);" +
         "border-left:3px solid transparent;padding:11px 6px 11px 9px;cursor:pointer;" +
@@ -139,6 +147,22 @@
       ".rp-block-hd{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;" +
         "color:var(--ink);padding-bottom:6px;border-bottom:1px solid var(--rule-soft);margin-bottom:10px}" +
       ".rp-list-ul{margin:0;padding-left:18px;font-size:12.5px;line-height:1.8;color:var(--ink-2)}" +
+      ".rp-doc{padding:2px 2px 0}" +
+      ".rp-doc-sec{margin:0 0 18px}" +
+      ".rp-doc-sec h3{margin:0 0 8px;padding-bottom:5px;font-size:15px;font-weight:700;" +
+        "font-family:\"Noto Serif SC\",\"Songti SC\",SimSun,serif;color:var(--ink);" +
+        "border-bottom:1px solid var(--rule-soft)}" +
+      ".rp-doc-sec p{margin:0 0 7px;font-size:12.5px;line-height:1.9;color:var(--ink-2);" +
+        "text-indent:2em}" +
+      ".rp-doc-tblwrap{margin-top:8px;border:1px solid var(--rule-soft);border-radius:6px;" +
+        "overflow:auto}" +
+      ".rp-doc-tbl{width:100%;border-collapse:collapse;font-size:11.5px;min-width:640px}" +
+      ".rp-doc-tbl th,.rp-doc-tbl td{padding:6px 8px;border-bottom:1px solid var(--rule-soft);" +
+        "text-align:left;vertical-align:top;line-height:1.6}" +
+      ".rp-doc-tbl th{background:var(--surface-3);color:var(--ink-3);font-weight:600;" +
+        "white-space:nowrap}" +
+      ".rp-doc-tbl td{color:var(--ink-2)}" +
+      ".rp-doc-tbl tr:last-child td{border-bottom:0}" +
       ".rp-sec{margin-bottom:14px}" +
       ".rp-sec-hd{display:flex;justify-content:space-between;gap:10px;align-items:baseline;" +
         "font-size:13px;font-weight:600;color:var(--ink);margin-bottom:8px}" +
@@ -177,8 +201,9 @@
       ".rp-grid .sk-stack{display:flex;flex-direction:column;gap:10px;padding:4px 0}" +
       "@keyframes rp-shine{0%{background-position:100% 0}100%{background-position:0 0}}" +
       "@media (prefers-reduced-motion:reduce){.rp-grid .sk{animation:none}}" +
-      "@media (max-width:1080px){.rp-grid{grid-template-columns:1fr}" +
-        ".rp-listcard .card-bd.rp-list{max-height:none}}";
+      "@media (max-width:1080px){.rp-grid{grid-template-columns:1fr;height:auto}" +
+        ".rp-listcard .card-bd.rp-list{max-height:none}" +
+        ".content:has(.rp-grid){overflow:auto;padding-bottom:22px}}";
     document.head.appendChild(st);
   }
 
@@ -284,7 +309,38 @@
     }).join("");
   }
 
+  function clusterReportBodyHTML(d) {
+    const secs = Array.isArray(d.sections) ? d.sections : [];
+    if (!secs.length) {
+      return '<div class="rp-empty">这份串并报告没有保存章节正文。</div>';
+    }
+    const body = secs.map(function (sec) {
+      const paras = (Array.isArray(sec.narrative) ? sec.narrative : [])
+        .map(function (p) { return "<p>" + esc(p) + "</p>"; }).join("");
+      const tbl = sec.table && Array.isArray(sec.table.columns)
+        ? '<div class="rp-doc-tblwrap"><table class="rp-doc-tbl"><thead><tr>' +
+          sec.table.columns.map(function (c) {
+            return "<th>" + esc(c) + "</th>";
+          }).join("") + "</tr></thead><tbody>" +
+          (sec.table.rows || []).map(function (row) {
+            return "<tr>" + (row || []).map(function (cell) {
+              return "<td>" + esc(cell === null || cell === undefined
+                ? "—" : cell) + "</td>";
+            }).join("") + "</tr>";
+          }).join("") + "</tbody></table></div>"
+        : "";
+      return '<section class="rp-doc-sec"><h3>' + esc(sec.heading || "") +
+        "</h3>" + paras + tbl + "</section>";
+    }).join("");
+    return '<div class="rp-doc">' + body +
+      '<div class="rp-foot">生成于 ' + esc(d.created_at || "—") +
+      " · 运行 id <code>" + esc(d.id || "—") + "</code></div></div>";
+  }
+
   function runBodyHTML(d) {
+    if (String(d.report_id || "") === "cluster_similarity") {
+      return clusterReportBodyHTML(d);
+    }
     const out = [];
     if (d.sections_error) {
       out.push('<div class="rp-alert">逐槽位证据读不出来：' + esc(d.sections_error) + "</div>");
@@ -519,12 +575,92 @@
    *  `items` = 本次候选簇（合并处置行后）+ 没有对应候选的历史处置行，一份列表。 */
   const cluState = {
     rows: [], cands: [], items: [], sim: null, runs: null,
-    filter: "all", busy: "", err: "", bd: null, container: null,
+    filter: "all", busy: "", busyAct: "", confirmClear: "",
+    err: "", bd: null, container: null,
+    // 从人员档案/命中行点「串并」带过来的簇 id；loadClusters 选中后即清空。
+    pendingCid: "",
     // 右栏画的是「选中的那一个簇」：摘要+按钮 / 相似度构成 / 簇内警情明细。
     sel: "", bdSummary: null, bdBasis: null, bdCases: null,
     // 明细表排序（跨簇保留：换个簇还按同一列看）。key 为空 = 服务端顺序。
     sort: { key: "", dir: -1 },
   };
+
+  /** 案件 → 串并屏：在最近一次候选快照里找含该案的簇，带到串并屏选中。
+   *  🔴 只读快照，不重新挖掘；找不到就如实说，⛔ 不把用户带到空屏还装作已定位。 */
+  async function openClusterForCase(caseId, hintEl) {
+    const cid = String(caseId || "").trim();
+    if (!cid) return;
+    if (hintEl) {
+      hintEl.textContent = "正在查找这起案件的串并簇…";
+      hintEl.className = "psn-note";
+    }
+    const r = await fetchSafe(
+      "/api/v1/entity-graph/similarity/candidates");
+    const payload = r.ok && r.data && r.data.evaluated === true
+      ? r.data.payload : null;
+    const clusters = payload && Array.isArray(payload.clusters)
+      ? payload.clusters : [];
+    const target = clusters.find(function (c) {
+      return (c.members || []).some(function (m) {
+        // 瘦身快照的 members 是案件 id 字符串；防御旧结果/对象成员。
+        const mid = m && typeof m === "object" ? m.case_id : m;
+        return String(mid) === cid;
+      });
+    });
+    if (target && target.id) {
+      cluState.pendingCid = String(target.id);
+      FW.switch("clusters");
+      return;
+    }
+    const msg = !r.ok
+      ? "读取串并结果失败：" + (r.error || "未知错误")
+      : (r.data && r.data.evaluated === true
+        ? "最近一次串并结果里没有这起案件。"
+        : "还没有可用的串并结果，先在「重复警情与串并」里挖掘一次。");
+    if (hintEl) {
+      hintEl.textContent = msg;
+      hintEl.className = "psn-note err";
+    } else {
+      psnHitMsg(msg, true);
+    }
+  }
+
+  /** 人员 → 研判图谱：只把问题**预填**进输入框，⛔ 不自动跑（会花模型 token）。 */
+  async function openGraphForPerson(person) {
+    const name = String(person
+      && (person.name || person.person_name) || "").trim();
+    const pid = String(person && (person.id || person.person_id) || "");
+    const samePerson = !pid || pid === psnState.selected;
+    let idCard = String((samePerson && psnState.plain
+                         && psnState.plain.id_card || [])[0]
+                        || person && person.id_card || "").trim();
+    let phone = String((samePerson && psnState.plain
+                        && psnState.plain.phone || [])[0] || "").trim();
+    const ds = psnState.dsId;
+    if ((!idCard || !phone) && pid && ds) {
+      const r = await fetchSafe("/api/v1/investigation/personnel/" +
+        encodeURIComponent(pid) + "/identifiers/reveal?datasource_id=" +
+        encodeURIComponent(ds));
+      if (r.ok) {
+        const items = (r.data || {}).items || [];
+        const hit = items.find(function (x) {
+          return x.kind === "id_card" && x.value;
+        });
+        const tel = items.find(function (x) {
+          return x.kind === "phone" && x.value;
+        });
+        if (!idCard && hit) idCard = String(hit.value);
+        if (!phone && tel) phone = String(tel.value);
+      }
+    }
+    const mask = String(person && person.id_card_mask || "").trim();
+    const idText = idCard || phone || mask;
+    if (!name && !idText) return;
+    FW.pendingGraphQuery = "研判重点人员" + (name || "（未具名）") +
+      (idText ? "（" + idText + "）" : "") +
+      "涉及的案件、账户、设备、同案关系与活动轨迹，找出可疑关联。";
+    FW.switch("graph");
+  }
 
   /** 串并屏专用样式（一次注入；⛔ 别改 framework.css —— 那是三个包共用的）。 */
   function ensureCluStyle() {
@@ -659,6 +795,9 @@
       ".clu-acts{display:flex;flex-wrap:wrap;gap:9px;margin-top:2px}",
       ".clu-acts .btn{font-size:13.5px;padding:8px 18px;border-radius:8px;" +
         "line-height:1.25;min-height:34px}",
+      ".clu-acts .btn[disabled]{opacity:.55;cursor:progress}",
+      ".clu-acts .btn[aria-busy=\"true\"]{opacity:.75;cursor:progress;" +
+        "box-shadow:inset 0 0 0 1px var(--accent)}",
       ".clu-src{font-size:11.5px;color:var(--ink-3);margin-top:8px;line-height:1.5}",
       // 簇内警情明细：**真表格**（thead 列名可点排序）。
       // ⛔ 不用 div 拼列：列名要能点排序、要能贴顶、读屏也要认得这是表。
@@ -1426,8 +1565,14 @@
         "只剩处置记录（无明细与依据），相似强度未知。";
     }
 
-    const busy = cluState.busy === item.cid ? " disabled" : "";
+    const busyHere = cluState.busy === item.cid;
+    const busy = busyHere ? " disabled" : "";
+    const busyLabel = function (act, label) {
+      return busyHere && cluState.busyAct === act ? "处理中…" : label;
+    };
     const canClear = !!item.row;
+    const clearLabel = cluState.confirmClear === item.cid
+      ? "确认转待核？" : "转待核";
     const note = item.row && item.row.note
       ? '<div class="clu-note">处置备注：' + esc(item.row.note) + "</div>" : "";
     // 🆕 same_raw 下出现多个 case_type = 类型门/预分组漏了，必须让处置人看见。
@@ -1451,15 +1596,21 @@
       note + purityNote + reviewNote +
       '<div class="clu-acts">' +
         '<button type="button" class="btn sm primary" data-clu-act="confirmed"' +
-          ' data-cid="' + esc(item.cid) + '"' + busy + ">确认串案</button>" +
+          ' data-cid="' + esc(item.cid) + '"' + busy +
+          ' aria-busy="' + (busyHere && cluState.busyAct === "confirmed") +
+          '">' + busyLabel("confirmed", "确认串案") + "</button>" +
         '<button type="button" class="btn sm" data-clu-act="clear"' +
           ' data-cid="' + esc(item.cid) + '"' + (canClear ? busy : " disabled") +
-          (canClear ? "" : ' title="还没有处置记录，无需转待核"') + ">转待核</button>" +
+          (canClear ? "" : ' title="还没有处置记录，无需转待核"') + ">" +
+          busyLabel("clear", clearLabel) + "</button>" +
         '<button type="button" class="btn sm" data-clu-act="excluded"' +
-          ' data-cid="' + esc(item.cid) + '"' + busy + ">排除重复</button>" +
-        '<button type="button" class="btn sm" disabled' +
-          ' title="报告出件走「报告」屏；本屏暂未接串并报告出件端点">' +
-          "生成串并报告</button>" +
+          ' data-cid="' + esc(item.cid) + '"' + busy +
+          ' aria-busy="' + (busyHere && cluState.busyAct === "excluded") +
+          '">' + busyLabel("excluded", "排除重复") + "</button>" +
+        '<button type="button" class="btn sm" data-clu-act="report"' +
+          ' data-cid="' + esc(item.cid) + '"' + busy +
+          ' aria-busy="' + (busyHere && cluState.busyAct === "report") +
+          '">' + busyLabel("report", "生成串并报告") + "</button>" +
       "</div>" +
       simSourceLine();
   }
@@ -1784,6 +1935,7 @@
       const cid = pick.getAttribute("data-clu-pick") || "";
       if (!cid || cid === cluState.sel) return;
       cluState.sel = cid;
+      cluState.confirmClear = "";
       paintCluList(cluState.bd);
       paintCluRight();
       return;
@@ -1797,11 +1949,44 @@
     const act = el.getAttribute("data-clu-act");
     const cid = el.getAttribute("data-cid");
     if (!act || !cid || cluState.busy) return;
-    if (act === "clear" && window.confirm &&
-        !window.confirm("转待核会删掉这个簇的处置记录，界面回到「待确认」。继续？")) {
+    // 转待核是破坏性动作：用按钮内的二次确认，⛔ 不弹全局 confirm。
+    if (act === "clear") {
+      if (cluState.confirmClear !== cid) {
+        cluState.confirmClear = cid;
+        paintCluList(cluState.bd);
+        paintCluRight();
+        const armedCid = cid;
+        setTimeout(function () {
+          if (cluState.confirmClear !== armedCid) return;
+          cluState.confirmClear = "";
+          paintCluList(cluState.bd);
+          paintCluRight();
+        }, 5000);
+        return;
+      }
+      cluState.confirmClear = "";
+    }
+    if (act === "report") {
+      cluState.busy = cid;
+      cluState.busyAct = "report";
+      cluState.err = "";
+      paintCluList(cluState.bd);
+      paintCluRight();
+      const rep = await postSafe(
+        "/api/v1/investigation/clusters/report", {cluster_id: cid});
+      cluState.busy = "";
+      cluState.busyAct = "";
+      if (!rep.ok) {
+        cluState.err = "生成串并报告失败：" + (rep.error || "未知错误");
+        paintCluList(cluState.bd);
+        paintCluRight();
+        return;
+      }
+      FW.switch("reports");
       return;
     }
     cluState.busy = cid;
+    cluState.busyAct = act;
     cluState.err = "";
     paintCluList(cluState.bd);
     paintCluRight();
@@ -1821,6 +2006,7 @@
         const mem = (item && item.members) || [];
         if (mem.length < 2) {
           cluState.busy = "";
+          cluState.busyAct = "";
           cluState.err = "这个候选簇没有成员清单（不是本次运行算出的），不能落处置。";
           paintCluList(cluState.bd);
           paintCluRight();
@@ -1831,6 +2017,7 @@
       res = await postSafe("/api/v1/investigation/clusters/decision", body);
     }
     cluState.busy = "";
+    cluState.busyAct = "";
     if (!res.ok) {
       cluState.err = (act === "clear" ? "转待核失败：" : "保存失败：") +
         (res.error || "未知错误");
@@ -1839,6 +2026,13 @@
       return;
     }
     await loadClusters(cluState.container);
+  }
+
+  /** 侧栏「重复警情与串并」角标：当前候选簇里还没处置的数量。 */
+  async function refreshClusterPendingBadge() {
+    const r = await fetchSafe("/api/v1/investigation/clusters/pending");
+    if (!r.ok) return;
+    FW.setNavBadge("clusters", Number((r.data || {}).pending || 0));
   }
 
   async function loadClusters(container) {
@@ -1865,6 +2059,8 @@
     cluState.container = container;
     cluState.bd = bd;
     cluState.busy = "";
+    cluState.busyAct = "";
+    cluState.confirmClear = "";
     cluState.err = "";
     // 事件委托只绑一次：重载走的是同一个 `bd`。
     if (!bd.dataset.cluBound) {
@@ -1928,11 +2124,25 @@
              String(a.cid).localeCompare(String(b.cid));
     });
     cluState.items = items;
+    // 从人员档案/命中行带过来的目标簇：还在就选中；不在了如实提示并回落到默认。
+    if (cluState.pendingCid) {
+      const wanted = String(cluState.pendingCid);
+      cluState.pendingCid = "";
+      if (items.some(function (i) { return i.cid === wanted; })) {
+        cluState.sel = wanted;
+      } else {
+        cluState.err = "目标簇已不在最近一次串并结果里，已显示最新候选。";
+      }
+    }
     // 默认选中：上次选的那簇还在就保留，否则选第一条（相似度最高的）。
     // 🔴 右栏不空着 —— 用户不用先猜「该点哪一条」。
     if (!items.some(function (i) { return i.cid === cluState.sel; })) {
       cluState.sel = items.length ? items[0].cid : "";
     }
+    // 侧栏角标与这一屏同源：处置/转待核后重载会同步刷新。
+    FW.setNavBadge("clusters", items.filter(function (i) {
+      return i.decision === "pending";
+    }).length);
 
     // ── 左：候选簇 + 处置台账 ─────────────────────────────────────────
     if (!dec.ok) {
@@ -1975,6 +2185,14 @@
       cluState.bdCases.dataset.cluSortBound = "1";
       cluState.bdCases.addEventListener("click", onCluCasesClick);
     }
+    // 🔴 处置按钮在**右栏**摘要卡里，之前只把 onCluClick 绑在左卡 ⇒
+    //    点「确认串案 / 排除重复 / 转待核」没有任何后续。右栏也要绑。
+    [cluState.bdSummary, cluState.bdBasis].forEach(function (el) {
+      if (el && !el.dataset.cluBound) {
+        el.dataset.cluBound = "1";
+        el.addEventListener("click", onCluClick);
+      }
+    });
     paintCluRight();
   }
 
@@ -2186,7 +2404,16 @@
   function loadSourceHealth() {
     if (!srcHealthPromise) {
       srcHealthPromise = fetchSafe("/api/v1/investigation/datasources")
-        .then(function (r) { paintSourceHealth(r); return r; });
+        .then(function (r) {
+          paintSourceHealth(r);
+          // 🔴 只缓存成功结果：页面刚好在服务重启时打开 ⇒ 失败的 Promise
+          //    会被永久复用，侧栏一直显示「数据源读取失败」，刷新前无法自愈。
+          if (!r.ok) {
+            srcHealthPromise = null;
+            setTimeout(function () { loadSourceHealth(); }, 5000);
+          }
+          return r;
+        });
     }
     return srcHealthPromise;
   }
@@ -2224,9 +2451,12 @@
     const line = document.getElementById("srcHealth");
     if (!line) return;
     if (!r.ok) {
-      line.title = "数据源健康：读取失败（⛔ 不等于连不上）";
+      const why = String(r.error || "未知错误");
+      line.title = "数据源健康：读取失败（" + why +
+        "；⛔ 不等于连不上）";
       line.innerHTML = '<span class="src-left"><span class="dot" ' +
-        'style="background:var(--dot-idle)"></span> 数据源读取失败</span>';
+        'style="background:var(--dot-idle)"></span> 数据源读取失败（' +
+        esc(why) + "）</span>";
       return;
     }
     const s = srcSummary(r.data);
@@ -3448,6 +3678,8 @@
       const display = String((u && u.nickname) || name).trim() || name;
       const avatar = String((u && u.avatar) || "").trim();
       const role = String((u && u.role) || "");
+      FW.currentRole = role;
+      if (typeof FW.applyPersonnelRole === "function") FW.applyPersonnelRole();
       const roleText = (u && u.role_label) || ROLE_TEXT[role] || role || "当前账号";
       const dept = String((u && u.department) || "").trim();
       // 个人信息只留角色 · 部门；空间名已在上下文/切换器里，不重复。
@@ -4027,6 +4259,15 @@
       "</div>";
 
     const q = (s) => container.querySelector(s);
+    // 人员档案/命中行点「研判」带过来的问题：只写进输入框，等人点「开始研判」。
+    if (FW.pendingGraphQuery) {
+      const ta = q("#gpQ");
+      if (ta) {
+        ta.value = String(FW.pendingGraphQuery);
+        if (ta.focus) ta.focus();
+      }
+      FW.pendingGraphQuery = "";
+    }
     const note = (msg, bad) => {
       const el = q("#gpNote");
       if (!el) return;
@@ -5936,6 +6177,2577 @@
     });
   });
 
+  // ── 重点人员（批 1）──────────────────────────────────────────────
+  // 🔴 只读派生索引：人员主索引由 /personnel/rebuild 从客户库生成；
+  //    页面不画“已布控/风险分”，布控规则与命中是后续批次。
+  let psnState = { dsId: "", selected: "", items: [], pendingMode: "",
+                   pendingPerson: "", plain: {} };
+  // 跨页下钻：分析页点重复受害人 → 人员页直接打开该人（一次性）。
+  let psnOpenPerson = "";
+
+  function psnMsg(text, err) {
+    const el = document.getElementById("psnMsg");
+    if (!el) return;
+    // 人员屏不再显示常驻说明文字；这个节点只承载失败原因，空着就隐藏。
+    if (!err) {
+      el.textContent = "";
+      el.className = "psn-note";
+      return;
+    }
+    el.textContent = text || "";
+    el.className = "psn-note err";
+  }
+
+  function psnRoleText(role) {
+    return ({ suspect: "嫌疑人", victim: "受害人" })[role] || role || "";
+  }
+
+  function psnStatusText(status) {
+    return ({ resolved: "已解析", candidate: "身份待核",
+              unresolved: "未解析" })[status] || status || "";
+  }
+
+  const PSN_TAG_TONES = ["tone-1", "tone-2", "tone-3", "tone-4", "tone-5"];
+
+  function psnTag(text, tone) {
+    return '<span class="psn-tag ' + esc(tone || "tone-1") + '">' +
+      esc(text) + "</span>";
+  }
+
+  function psnTags(tags) {
+    return (Array.isArray(tags) ? tags : []).map(function (t, i) {
+      return psnTag(t, PSN_TAG_TONES[i % PSN_TAG_TONES.length]);
+    }).join("");
+  }
+
+  function psnWatchText(status) {
+    return ({ confirmed: "已列管", candidate: "待确认",
+              suspended: "挂起", excluded: "已排除",
+              none: "普通" })[status] || "普通";
+  }
+
+  function psnVictimText(status) {
+    return ({ urgent: "待保护", watch: "重点关注", routine: "常态保护",
+              unreachable: "暂不可触达", pending: "待保护",
+              contacted: "已回访", educated: "已宣防",
+              excluded: "保护排除", none: "" })[status] || status || "";
+  }
+
+  function psnVictimLogText(status) {
+    return (!status || status === "none" || status === "clear")
+      ? "无" : (psnVictimText(status) || status);
+  }
+
+  function psnVictimHistory(rows) {
+    if (!Array.isArray(rows) || !rows.length) return "";
+    return '<div class="psn-victim-history"><div class="psn-vh-hd">保护记录</div>' +
+      rows.slice(0, 6).map(function (h) {
+        return '<div class="psn-vh-row"><span>' +
+          esc(fmtISO(h.created_at) || "—") + "</span><b>" +
+          esc(psnVictimLogText(h.from_status)) + " → " +
+          esc(psnVictimLogText(h.to_status)) + "</b><em>" +
+          esc(h.changed_by || "—") +
+          (h.note ? " · " + esc(h.note) : "") + "</em></div>";
+      }).join("") + "</div>";
+  }
+
+  function psnVictimBlock(p, history) {
+    const v = p.victim_listing;
+    const manual = p.victim_watch_status || "";
+    if (!v && !manual) {
+      return '<div class="empty">重建人员索引后生成受害人保护建议。</div>';
+    }
+    const status = manual || (v && v.status) || "none";
+    const label = psnVictimText(status);
+    const reasons = ((v && v.reasons) || []).map(function (x) {
+      return '<span class="psn-q-r">' + esc(x) + "</span>";
+    }).join("");
+    const buttons = [
+      ["pending", "待保护"], ["contacted", "已回访"],
+      ["educated", "已宣防"], ["excluded", "保护排除"],
+    ].map(function (x) {
+      return '<button type="button" class="btn sm" data-psn-victim="' +
+        x[0] + '"' + (manual === x[0] ? " disabled" : "") + ">" +
+        x[1] + "</button>";
+    }).join("") + (manual
+      ? '<button type="button" class="btn sm" data-psn-victim="clear">' +
+        "恢复自动建议</button>" : "");
+    const meta = (manual
+      ? '<div class="psn-victim-meta">最近保护动作：' + esc(label || manual) +
+        (p.victim_watch_updated_by
+          ? " · " + esc(p.victim_watch_updated_by) : "") +
+        (p.victim_watch_updated_at
+          ? " · " + esc(fmtISO(p.victim_watch_updated_at)) : "") +
+        (p.victim_watch_note
+          ? " · " + esc(p.victim_watch_note) : "") + "</div>"
+      : "") + (p.victim_follow_up_sla
+        ? '<div class="psn-victim-meta">回访周期 ' +
+          Number(p.victim_follow_up_sla) + " 天 · 距上次 " +
+          Number(p.victim_follow_up_days || 0) + " 天" +
+          (p.victim_follow_up_due
+            ? ' · <b class="psn-victim-due">已超期</b>' : "") + "</div>"
+        : "");
+    return '<div class="psn-victim">' +
+      '<div class="psn-victim-hd">' +
+      psnBadge(label || "无", "victim-" + esc(status)) +
+      '<span>重复受害 ' + Number((v && v.victim_case_count) || 0) +
+      " 起 · 涉案金额 " + esc(psnMoney(v && v.victim_amount)) +
+      (v && v.last_victim_time
+        ? " · 最近受害 " + esc(fmtISO(v.last_victim_time)) : "") +
+      "</span></div>" +
+      (v ? '<div class="psn-victim-facts">' +
+        '<span>' + (v.vulnerable ? "✓ 易感人群" : "· 常态人群") + "</span>" +
+        '<span>' + (v.reachable ? "✓ 可触达" : "✗ 不可触达") + "</span>" +
+        '<span>' + (v.can_intercept ? "✓ 可止付" : "· 无止付抓手") +
+        "</span></div>" + reasons : "") + meta +
+      '<div class="psn-victim-acts">' + buttons + "</div>" +
+      psnVictimHistory(history) + "</div>";
+  }
+
+  function psnRiskText(level) {
+    return ({ high: "高风险", medium: "中风险", low: "低风险",
+              none: "无风险信号" })[level] || "无风险信号";
+  }
+
+  function psnBadge(text, cls) {
+    return '<span class="psn-badge ' + esc(cls || "") + '">' +
+      esc(text) + "</span>";
+  }
+
+  function psnMoney(value) {
+    const n = Number(value || 0);
+    if (!n) return "—";
+    return n >= 10000 ? (n / 10000).toFixed(1) + " 万" : n.toFixed(0) + " 元";
+  }
+
+  function psnPaintList() {
+    const list = document.getElementById("psnList");
+    if (!list) return;
+    const items = psnState.items || [];
+    if (!items.length) {
+      list.innerHTML = '<div class="empty">还没有人员索引，点「更多 → 全量重建」。</div>';
+      return;
+    }
+    list.innerHTML = items.map(function (item, index) {
+      const active = item.id === psnState.selected ? " on" : "";
+      const roles = (item.role_flags || []).map(psnRoleText).join(" · ");
+      const initial = String(item.name || "?").trim().slice(0, 1) || "?";
+      const sev = ({ high: "高", medium: "中", low: "低" })
+        [item.risk_level] || "无";
+      // 行高固定：整行最多两个标签，按紧急度取前两个；⛔ 不再叠 +N。
+      const tags = (item.risk_tags || []).filter(Boolean);
+      const chips = [];
+      if (item.watch_expired) {
+        chips.push(psnBadge("列管到期", "watch-expired"));
+      }
+      if (item.victim_follow_up_due) {
+        chips.push(psnBadge("回访超期", "victim-due"));
+      }
+      if (item.hit_open_count) {
+        chips.push(psnBadge("命中待处置 " + Number(item.hit_open_count),
+                            "hit-new"));
+      }
+      if (item.watch_status && item.watch_status !== "none"
+          && item.watch_status !== "candidate") {
+        chips.push(psnBadge(psnWatchText(item.watch_status),
+                            "watch-" + esc(item.watch_status)));
+      }
+      if (item.listing_status === "conditional") {
+        chips.push(psnBadge("暂不具备", "listing-conditional"));
+      }
+      if (item.victim_protection_status
+          && item.victim_protection_status !== "routine"
+          && item.victim_protection_status !== "none") {
+        chips.push(psnBadge(psnVictimText(item.victim_protection_status),
+                            "victim-" + esc(item.victim_protection_status)));
+      }
+      tags.forEach(function (t, i) {
+        chips.push(psnTag(t, PSN_TAG_TONES[i % PSN_TAG_TONES.length]));
+      });
+      const chipBits = chips.slice(0, 2).join("");
+      return '<button type="button" class="psn-row' + active +
+        '" data-pid="' + esc(item.id) + '">' +
+        '<span class="psn-row-idx">' + (index + 1) + "</span>" +
+        '<span class="psn-row-avatar">' + esc(initial) + "</span>" +
+        '<span class="psn-row-main"><span class="psn-row-name"><b>' +
+        esc(item.name || "未具名") + "</b>" +
+        '<span class="psn-row-sev risk-' + esc(item.risk_level || "none") +
+        '">' + esc(sev) + "</span></span>" +
+        '<span class="psn-row-sub"><span class="psn-row-roles">' +
+        esc(roles || "角色未知") + " · " + Number(item.case_count || 0) +
+        " 起</span>" +
+        '<span class="psn-row-tags">' + chipBits + "</span>" +
+        '<span class="psn-row-time">' +
+        (fmtISO(item.last_case_time) || "—") + "</span></span></span></button>";
+    }).join("");
+  }
+
+  /** 一人一档的时序视图：只排涉案与布控命中。
+   *  🔴 关注态变更是操作日志，⛔ 不进人员动态（审计日志里留痕即可）。
+   *  🔴 只排已有时间的事实；没有时间的旧数据沉底，⛔ 不拿「现在」补。 */
+  function psnTimeline(data) {
+    const events = [];
+    (data.cases || []).forEach(function (c) {
+      const amount = Number(c.amount || 0);
+      events.push({
+        at: c.case_time || "",
+        kind: "case",
+        title: "涉案 · " + (psnRoleText(c.role) || "角色未知"),
+        meta: [c.case_name || c.case_id, c.case_type || "类型未知",
+               c.district || "辖区未知"].filter(Boolean).join(" · "),
+        amount: amount > 0 ? psnMoney(amount) : "",
+      });
+    });
+    (data.control_hits || []).forEach(function (h) {
+      events.push({
+        at: h.last_seen_at || h.created_at || "",
+        kind: "hit",
+        title: "布控命中 · " + (h.rule_name || "布控规则"),
+        meta: psnHitStatusText(h.status) + " · 命中 " +
+          Number(h.hit_count || 0) + " 次" +
+          (h.handled_by ? " · 处置人 " + h.handled_by : "") +
+          (h.note ? " · " + h.note : ""),
+        amount: "",
+      });
+    });
+    events.sort(function (a, b) {
+      return String(b.at || "").localeCompare(String(a.at || ""));
+    });
+    return events.slice(0, 12).map(function (e) {
+      return '<div class="psn-tl ' + esc(e.kind) + '">' +
+        '<div class="psn-tl-when">' + esc(fmtISO(e.at) || "时间未知") +
+        "</div>" +
+        '<div class="psn-tl-body"><div class="psn-tl-head">' +
+        '<span class="psn-tl-title">' + esc(e.title) + "</span>" +
+        (e.amount ? '<span class="psn-tl-amount">' + esc(e.amount) +
+          "</span>" : "") + "</div>" +
+        '<div class="psn-tl-detail">' + esc(e.meta) + "</div></div></div>";
+    }).join("") || '<div class="empty">暂无动态</div>';
+  }
+
+  function psnListingStatus(p) {
+    const L = p && p.listing || {};
+    const autoStatus = { listed: "可列管", conditional: "暂不具备条件",
+                         none: "不列管" };
+    const manual = p && p.watch_status === "confirmed" ? "人工确认列管"
+      : p && p.watch_status === "suspended" ? "人工挂起"
+      : p && p.watch_status === "excluded" ? "人工排除" : "";
+    return {
+      text: manual || autoStatus[L.status] || L.status || "",
+      cls: manual === "人工确认列管" ? "listed"
+        : manual === "人工挂起" ? "conditional"
+        : manual === "人工排除" ? "excluded" : (L.status || "none"),
+    };
+  }
+
+  function psnListingBlock(p) {
+    const L = p && p.listing;
+    if (!L) {
+      return '<div class="empty">重建人员索引后生成四问列管判定。</div>';
+    }
+    const q1 = { A: "A · 跨簇/组织者", B: "B · 串并可扩展", C: "C · 单案" };
+    const q2 = { high: "高风险", medium: "中风险", low: "低风险",
+                 none: "无本体风险信号" };
+    const q3 = { regular: "可列管（常规）", tracking: "可列管（轨迹·手段单一）",
+                 conditional: "暂不具备条件" };
+    const q4 = { immediate: "立即列管", watch: "持续关注", defer: "暂缓" };
+    const listingStatus = psnListingStatus(p);
+    const statusCls = listingStatus.cls;
+    const statusText = listingStatus.text;
+    const reasons = function (q) {
+      const list = (q && q.reasons) || [];
+      return list.map(function (x) {
+        return '<span class="psn-q-r">' + esc(x) + "</span>";
+      }).join("");
+    };
+    const q1Score = { A: 3, B: 2, C: 1 }[L.q1.level] || 1;
+    const q2Score = { high: 3, medium: 2, low: 1 }[L.q2.level] || 0.5;
+    const q3Score = { regular: 3, tracking: 2, conditional: 1 }[
+      L.q3.level] || 1;
+    const q4Score = { immediate: 3, watch: 2, defer: 1 }[
+      L.q4.level] || 1;
+    const short = {
+      q1: L.q1.level || "—",
+      q2: ({ high: "高", medium: "中", low: "低", none: "无" })[
+        L.q2.level] || "—",
+      q3: ({ regular: "常规", tracking: "轨迹", conditional: "待补" })[
+        L.q3.level] || "—",
+      q4: ({ immediate: "立即", watch: "持续", defer: "暂缓" })[
+        L.q4.level] || "—",
+    };
+    const axes = [
+      { title: "Q1 串并价值", chart: "串并价值 " + short.q1,
+        level: q1[L.q1.level] || L.q1.level, q: L.q1, v: q1Score, deg: -90 },
+      { title: "Q2 危害性", chart: "危害性 " + short.q2,
+        level: q2[L.q2.level] || L.q2.level, q: L.q2, v: q2Score, deg: 0 },
+      { title: "Q3 可管控性", chart: "可管控 " + short.q3,
+        level: q3[L.q3.level] || L.q3.level, q: L.q3, v: q3Score, deg: 90 },
+      { title: "Q4 时效性", chart: "时效 " + short.q4,
+        level: q4[L.q4.level] || L.q4.level, q: L.q4, v: q4Score, deg: 180 },
+    ];
+    const cx = 120, cy = 120, R = 74;
+    const pt = function (v, deg) {
+      const rad = deg * Math.PI / 180;
+      const r = R * v / 3;
+      return [cx + r * Math.cos(rad), cy + r * Math.sin(rad)];
+    };
+    const ring = function (n) {
+      return [0, 90, 180, 270].map(function (d) {
+        const p = pt(n, d - 90); return p[0] + "," + p[1];
+      }).join(" ");
+    };
+    const shape = axes.map(function (a) {
+      const p = pt(a.v, a.deg); return p[0] + "," + p[1];
+    }).join(" ");
+    const grid = [1, 2, 3].map(function (n) {
+      return '<polygon class="psn-radar-grid" points="' + ring(n) + '"></polygon>';
+    }).join("");
+    const spokes = axes.map(function (a) {
+      const p = pt(3, a.deg);
+      return '<line class="psn-radar-spoke" x1="' + cx + '" y1="' + cy +
+        '" x2="' + p[0] + '" y2="' + p[1] + '"></line>';
+    }).join("");
+    const labels = axes.map(function (a) {
+      const p = pt(3, a.deg);
+      let x = p[0], y = p[1], anchor = "middle";
+      if (a.deg === 0) { x += 12; anchor = "start"; }
+      if (a.deg === 90) { y += 14; }
+      if (a.deg === 180) { x -= 12; anchor = "end"; }
+      if (a.deg === -90) { y -= 8; }
+      return '<text class="psn-radar-label" x="' + x + '" y="' + y +
+        '" text-anchor="' + anchor + '">' + esc(a.chart) + "</text>";
+    }).join("");
+    const dots = axes.map(function (a) {
+      const p = pt(a.v, a.deg);
+      return '<circle class="psn-radar-dot" cx="' + p[0] + '" cy="' + p[1] +
+        '" r="2.6"></circle>';
+    }).join("");
+    const legend = axes.map(function (a) {
+      return '<div class="psn-q-row"><div class="psn-q-row-hd"><b>' +
+        esc(a.title) + "</b><span>" + esc(a.level) + "</span></div>" +
+        reasons(a.q) + "</div>";
+    }).join("");
+    const judged = L.judged_at
+      ? "判定于 " + (fmtISO(L.judged_at) || "—") : "";
+    const snap = L.snapshot_at
+      ? "串并数据截至 " + (fmtISO(L.snapshot_at) || "—") : "";
+    const chain = [statusText, L.q1.level, q2[L.q2.level] || L.q2.level,
+                   q3[L.q3.level] || L.q3.level,
+                   q4[L.q4.level] || L.q4.level];
+    return '<div class="psn-verdict-chain">' + chain.map(function (x) {
+        return "<span>" + esc(x) + "</span>";
+      }).join("<i>/</i>") + "</div>" +
+      '<div class="psn-listing-meta">' + esc(judged) +
+      (judged && snap ? " · " : "") + esc(snap) + "</div>" +
+      '<div class="psn-radar-wrap">' +
+        '<svg class="psn-radar status-' + esc(statusCls) + '" viewBox="-24 -10 288 264" ' +
+          'role="img" aria-label="四问列管判定坐标系">' + grid + spokes +
+          '<polygon class="psn-radar-shape" points="' + shape + '"></polygon>' +
+          dots + labels + "</svg>" +
+        '<div class="psn-q-legend">' + legend + "</div>" +
+      "</div>";
+  }
+
+  function psnPaintDetail(data) {
+    const box = document.getElementById("psnDetail");
+    if (!box) return;
+    if (!data || !data.person) {
+      psnState.person = null;
+      box.innerHTML = '<div class="empty">选择左侧人员查看档案</div>';
+      return;
+    }
+    const p = data.person;
+    psnState.person = p;
+    const listingStatus = psnListingStatus(p);
+    const roles = (p.role_flags || []).map(psnRoleText).join(" · ");
+    const kv = [
+      ["性别", p.gender === 1 ? "男" : p.gender === 2 ? "女" : "—"],
+      ["出生", p.birth || "—"],
+      ["籍贯", p.native_place || "—"],
+      ["当前地址", p.current_address || "—"],
+      ["职业", p.occupation || "—"],
+      ["行业", p.industry || "—"],
+      ["工作状态", p.work_status || "—"],
+      ["家庭状态", p.family_status || "—"],
+      ["前科", p.prior_record === 1 ? "有" : p.prior_record === 0 ? "无" : "未知"],
+      ["涉案起数", Number(p.case_count || 0) + " 起"],
+      ["最近涉案", fmtISO(p.last_case_time) || "—"],
+    ];
+    const cases = (data.cases || []).map(function (c) {
+      const cluBtn = c.case_id
+        ? '<button type="button" class="btn sm" data-psn-case-open="' +
+          esc(c.case_id) + '">串并</button>' : "";
+      return '<div class="psn-case"><span class="psn-case-time">' +
+        (fmtISO(c.case_time) || "—") + "</span>" +
+        '<span class="psn-case-name">' + esc(c.case_name || c.case_id) + "</span>" +
+        '<span class="psn-case-meta">' + esc(psnRoleText(c.role)) + " · " +
+        esc(c.case_type || "类型未知") + " · " + esc(c.district || "辖区未知") +
+        " · " + esc(psnMoney(c.amount)) + "</span>" + cluBtn +
+        "</div>";
+    }).join("") || '<div class="empty">没有关联案件</div>';
+    const kindLabel = { id_card: "身份证", phone: "手机号", account: "账户",
+                        card: "银行卡", device: "设备" };
+    const identGroups = { id_card: [], phone: [], account: [], device: [],
+                          card: [] };
+    (data.identifiers || []).forEach(function (i) {
+      const group = identGroups[i.kind];
+      if (group) group.push(String(i.mask || "—"));
+    });
+    const maskId = p.id_card_mask || identGroups.id_card[0] || "—";
+    const maskPhones = identGroups.phone.join("、") || "—";
+    const maskOthers = ["account", "device", "card"].map(function (k) {
+      return identGroups[k].length
+        ? kindLabel[k] + " " + identGroups[k].join("、") : "";
+    }).filter(Boolean).join(" · ") || "—";
+    const relations = (data.relations || []).map(function (r) {
+      return '<div class="psn-rel"><b>' + esc(r.name || "未具名") + "</b>" +
+        '<span>' + esc(r.relation_type || "关系") + " · 置信 " +
+        Math.round(Number(r.confidence || 0) * 100) + "%</span></div>";
+    }).join("") || '<div class="empty">没有已解析的关系</div>';
+    const signals = (p.risk_signals || []).map(function (s) {
+      return '<div class="psn-signal ' + esc(s.severity || "info") + '">' +
+        '<b>' + esc(s.label || s.key || "信号") + "</b>" +
+        '<span>' + esc(s.reason || "规则命中") + "</span></div>";
+    }).join("") || '<div class="empty">没有自动风险信号</div>';
+    const hitRows = (data.control_hits || []).map(function (h) {
+      const at = fmtISO(h.last_seen_at || h.created_at) || "—";
+      const owner = h.handled_by
+        ? " · 处置人 " + h.handled_by
+        : (h.assigned_to ? " · 指派 " + h.assigned_to : "");
+      return '<div class="psn-hit-row"><div class="psn-hit-main"><b>' +
+        esc(h.rule_name || "布控规则") + "</b><span>命中 " +
+        Number(h.hit_count || 0) + " 次 · " + esc(at) + esc(owner) +
+        (h.note ? " · " + esc(h.note) : "") + "</span></div>" +
+        psnBadge(psnHitStatusText(h.status), "hit-" + esc(h.status || "new")) +
+        "</div>";
+    }).join("") || '<div class="empty">暂无布控命中；命中数据接入后在此显示。</div>';
+    // 关注态变更属于操作日志，已经合进「人员动态」时间线；⛔ 不再塞进布控记录。
+    const watch = p.watch_status || "none";
+    const banIcon = '<svg viewBox="0 0 12 12" width="13" height="13" ' +
+      'aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">' +
+      '<circle cx="6" cy="6" r="4.6"></circle>' +
+      '<line x1="2.8" y1="2.8" x2="9.2" y2="9.2"></line></svg>';
+    const act = function (status, cls, label) {
+      return '<button type="button" class="btn sm psn-act ' + cls +
+        '" data-psn-watch="' + status + '">' +
+        (cls === "psn-act-danger" ? banIcon : "") + label + "</button>";
+    };
+    const suspendBtn = watch === "suspended" ? "" :
+      act("suspended", "psn-act-suspend", "挂起观察");
+    const watchActions =
+      (watch === "confirmed" && p.watch_expired
+        ? act("confirmed", "psn-act-primary", "续控") +
+          act("clear", "psn-act-clear", "撤控")
+        : watch === "confirmed"
+          ? act("clear", "psn-act-clear", "取消列管") + suspendBtn
+          : watch === "excluded" || watch === "suspended"
+            ? act("confirmed", "psn-act-primary", "确认列管") +
+              act("clear", "psn-act-clear", "恢复四问判定")
+            : act("confirmed", "psn-act-primary", "确认列管") + suspendBtn +
+              act("excluded", "psn-act-danger", "排除"));
+    const graphBtn = '<button type="button" class="btn sm psn-act psn-act-graph" ' +
+      'data-psn-graph="1">带入研判图谱</button>';
+    const termSelect = '<label class="psn-watch-term">期限 ' +
+      '<select id="psnWatchTerm">' + [30, 90, 180, 365].map(function (d) {
+        return '<option value="' + d + '"' +
+          (d === 90 ? " selected" : "") + ">" + d + " 天</option>";
+      }).join("") + "</select></label>";
+    const listing0 = p.listing || {};
+    const actionNote = watch === "confirmed"
+      ? (p.watch_expired
+        ? "列管已到期 · 请续控或撤控"
+        : "列管中 · 处置记录已留痕")
+      : watch === "suspended" ? "已挂起 · 待数据补全重判"
+      : watch === "excluded" ? "已排除 · 可在已排除筛选恢复"
+      : listing0.status === "listed" ? "建议确认列管"
+      : listing0.status === "conditional" ? "值得关注 · 暂不具备身份锚点"
+      : "四问未通过 · 暂不列管";
+    const initial = String(p.name || "?").trim().slice(0, 1) || "?";
+
+    box.innerHTML =
+      '<div class="psn-person-card">' +
+      '<div class="psn-profile-hd"><div class="psn-profile-id">' +
+      '<span class="psn-avatar">' + esc(initial) + "</span>" +
+      '<div class="psn-profile-main">' +
+      '<div class="psn-name-line"><b>' + esc(p.name || "未具名") + "</b>" +
+      '<span class="psn-name-role">' + esc(roles || "角色未知") +
+      "</span></div>" +
+      '<span class="psn-sub">涉案 ' + Number(p.case_count || 0) +
+      " 起 · 风险信号 <span class=\"psn-risk-count\">" +
+      (p.risk_signals || []).length + "</span> 项 · 最近涉案 " +
+      (fmtISO(p.last_case_time) || "—") + "</span>" +
+      '<div class="psn-person-tags">' +
+      psnBadge(psnWatchText(watch), "watch-" + esc(watch)) +
+      (p.watch_expired ? psnBadge("列管到期", "watch-expired") : "") +
+      psnBadge(psnRiskText(p.risk_level), "risk-" + esc(p.risk_level || "none")) +
+      psnTags(p.risk_tags) + "</div></div></div>" +
+      (watch === "confirmed"
+        ? '<span class="psn-seal listed">已列管<span>ENLISTED</span></span>'
+        : watch === "suspended"
+          ? '<span class="psn-seal suspended">已挂起<span>SUSPENDED</span></span>'
+          : watch === "excluded"
+            ? '<span class="psn-seal excluded">已排除<span>EXCLUDED</span></span>'
+            : p.identity_status === "resolved"
+              ? '<span class="psn-seal">已解析<span>PARSED</span></span>'
+              : "") +
+      "</div>" +
+      '<div class="psn-watch-acts">' + watchActions + termSelect + graphBtn +
+      '<span class="psn-actions-note">' + esc(actionNote) + "</span>" +
+      (p.watch_valid_until
+        ? '<span class="psn-watch-valid">期限至 ' +
+          esc(fmtISO(p.watch_valid_until)) + "</span>" : "") +
+      (p.watch_note ? '<span class="psn-watch-note">' + esc(p.watch_note) +
+        "</span>" : "") + "</div>" +
+      '<div class="psn-kv">' + (function () {
+        const cells = kv.map(function (pair) {
+          return '<span><em>' + esc(pair[0]) + "</em>" + esc(pair[1]) + "</span>";
+        });
+        cells.push(
+          '<span><em>身份证</em><b id="psnPlainIdCard">' + esc(maskId) + "</b></span>",
+          '<span class="psn-kv-span2"><em>手机号</em><b id="psnPlainPhones">' +
+          esc(maskPhones) + "</b></span>",
+          '<span class="psn-kv-span2 psn-kv-others"><em>其他标识</em>' +
+          '<b id="psnPlainOthers">' + esc(maskOthers) + "</b></span>");
+        const rows = [];
+        for (let i = 0; i < cells.length; i += 4) {
+          rows.push('<div class="psn-kv-row">' +
+            cells.slice(i, i + 4).join("") + "</div>");
+        }
+        return rows.join("");
+      })() + "</div></div>" +
+      '<div class="psn-sec psn-sec-key"><h4>列管判定（四问）' +
+      (listingStatus.text
+        ? '<span class="psn-listing-chip ' + esc(listingStatus.cls) + '">' +
+          esc(listingStatus.text) + "</span>" : "") +
+      '<button type="button" class="btn sm psn-h4-act" ' +
+      'data-psn-rejudge="1">重新判定</button>' +
+      "</h4>" + psnListingBlock(p) + "</div>" +
+      ((p.role_flags || []).indexOf("victim") >= 0
+        ? '<div class="psn-sec"><h4>受害人保护</h4>' +
+          psnVictimBlock(p, data.victim_watch_history) + "</div>" : "") +
+      '<div class="psn-detail-duo">' +
+      '<div class="psn-sec"><h4>风险信号（规则可解释）</h4>' + signals + "</div>" +
+      '<div class="psn-sec"><h4>人员动态</h4>' + psnTimeline(data) + "</div>" +
+      "</div>" +
+      '<div class="psn-sec"><h4>布控命中记录' +
+      '<button type="button" class="btn sm psn-h4-act" ' +
+      'data-psn-control="1">布控规则</button></h4>' +
+      '<div class="psn-sec-paper">' + hitRows + "</div></div>" +
+      '<div class="psn-sec"><h4>涉案历史</h4>' + cases +
+      '<div class="psn-note" id="psnCaseHint"></div></div>' +
+      '<div class="psn-sec"><h4>关系</h4>' + relations + "</div>";
+    // 内网研判客户要直接看明文：详情打开即现取，不再有「标识」折叠模块。
+    loadPlainIdentifiers(p.id);
+  }
+
+  async function loadPersonDetail(pid) {
+    const ds = psnState.dsId;
+    if (!ds || !pid) return;
+    psnState.selected = pid;
+    psnState.plain = {};
+    psnPaintList();
+    const r = await fetchSafe("/api/v1/investigation/personnel/" +
+      encodeURIComponent(pid) + "?datasource_id=" + encodeURIComponent(ds));
+    if (!r.ok) {
+      const box = document.getElementById("psnDetail");
+      if (box) box.innerHTML = '<div class="empty">读取人员档案失败：' +
+        esc(r.error || "未知错误") + "</div>";
+      return;
+    }
+    psnPaintDetail(r.data);
+  }
+
+  async function loadPlainIdentifiers(pid) {
+    const ds = psnState.dsId;
+    if (!ds || !pid) return;
+    const roles = (psnState.person && psnState.person.role_flags) || [];
+    // 纯受害人：空间关掉受害人明文时不再请求 reveal；双角色按嫌疑人放行。
+    if (FW.personnelVictimRawDefault === false
+        && roles.indexOf("victim") >= 0
+        && roles.indexOf("suspect") < 0) return;
+    const r = await fetchSafe("/api/v1/investigation/personnel/" +
+      encodeURIComponent(pid) + "/identifiers/reveal?datasource_id=" +
+      encodeURIComponent(ds));
+    if (!r.ok || psnState.selected !== pid) return;
+    const items = (r.data || {}).items || [];
+    const groups = { id_card: [], phone: [], account: [], device: [], card: [] };
+    items.forEach(function (x) {
+      if (groups[x.kind]) groups[x.kind].push(String(x.value || ""));
+    });
+    psnState.plain = groups;
+    const put = function (id, text) {
+      const el = document.getElementById(id);
+      if (el && text) el.textContent = text;
+    };
+    put("psnPlainIdCard", groups.id_card.join("、"));
+    put("psnPlainPhones", groups.phone.join("、"));
+    put("psnPlainOthers", [
+      groups.account.length ? "账户 " + groups.account.join("、") : "",
+      groups.device.length ? "设备 " + groups.device.join("、") : "",
+      groups.card.length ? "银行卡 " + groups.card.join("、") : "",
+    ].filter(Boolean).join(" · "));
+  }
+
+  async function setVictimWatch(pid, status) {
+    const ds = psnState.dsId;
+    if (!ds || !pid || !status) return;
+    const r = await putSafe("/api/v1/investigation/personnel/" +
+      encodeURIComponent(pid) + "/victim-watch", {
+      datasource_id: ds, status: status,
+    });
+    if (!r.ok) {
+      psnMsg("更新受害人保护态失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    await loadPersonList();
+    await loadPersonDetail(pid);
+  }
+
+  async function setPersonWatch(pid, status) {
+    const ds = psnState.dsId;
+    if (!ds || !pid || !status) return;
+    const termEl = document.getElementById("psnWatchTerm");
+    const days = termEl ? Number(termEl.value || 90) : 90;
+    const r = await putSafe("/api/v1/investigation/personnel/" +
+      encodeURIComponent(pid) + "/watch", {
+      datasource_id: ds, status: status, days: days,
+    });
+    if (!r.ok) {
+      psnMsg("更新重点人员状态失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    psnMsg("已更新为「" + psnWatchText(r.data && r.data.watch_status) + "」。", false);
+    await loadPersonList();
+    await loadPersonDetail(pid);
+  }
+
+  async function rejudgePerson(pid) {
+    const ds = psnState.dsId;
+    if (!ds || !pid) return;
+    psnMsg("正在重新判定…");
+    const r = await postSafe("/api/v1/investigation/personnel/" +
+      encodeURIComponent(pid) + "/rejudge", {datasource_id: ds});
+    if (!r.ok) {
+      psnMsg("重新判定失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    psnMsg("已重新判定：四问结果与保护建议已刷新。", false);
+    await loadPersonList();
+    await loadPersonDetail(pid);
+  }
+
+  async function rejudgeBatch() {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    psnMsg("正在重判挂起名单…");
+    const r = await postSafe(
+      "/api/v1/investigation/personnel/rejudge-batch", {datasource_id: ds});
+    if (!r.ok) {
+      psnMsg("批量重判失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    const d = r.data || {};
+    psnMsg("已重判 " + Number(d.rejudged || 0) + " 人：" +
+      Number(d.listed || 0) + " 人转列管，仍暂不具备 " +
+      Number(d.conditional || 0) + " 人。", false);
+    await loadPersonList();
+    if (psnState.selected) await loadPersonDetail(psnState.selected);
+  }
+
+  async function snapshotCenters() {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    psnMsg("正在回填串并快照簇心…");
+    const r = await postSafe(
+      "/api/v1/investigation/personnel/snapshot-centers", {datasource_id: ds});
+    if (!r.ok) {
+      psnMsg("回填快照簇心失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    const d = r.data || {};
+    psnMsg("已回填 " + Number(d.clusters || 0) + " 个簇心；重判 " +
+      Number((d.rejudge || {}).rejudged || 0) + " 人。", false);
+    await loadPersonList();
+    if (psnState.selected) await loadPersonDetail(psnState.selected);
+  }
+
+  function personnelExport(mode) {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    window.location.href = "/api/v1/investigation/personnel/export?datasource_id=" +
+      encodeURIComponent(ds) + "&mode=" + encodeURIComponent(mode || "masked");
+  }
+
+  async function loadPersonSyncState() {
+    const ds = psnState.dsId;
+    const el = document.getElementById("psnSync");
+    if (!ds || !el) return;
+    const r = await fetchSafe("/api/v1/investigation/personnel/sync-state?datasource_id=" +
+      encodeURIComponent(ds));
+    if (!r.ok) {
+      const why = String(r.error || "未知错误");
+      // 404 = 这条新接口没注册（服务还是旧进程），⛔ 不是索引状态坏了。
+      el.textContent = /404/.test(why)
+        ? "索引状态接口未注册：请重启 :8000 加载新代码后刷新。"
+        : "索引状态读取失败：" + why;
+      el.className = "psn-note err";
+      return;
+    }
+    const d = r.data || {};
+    const checked = d.checked_at ? fmtISO(d.checked_at) : "—";
+    const rebuilt = d.rebuilt_at ? fmtISO(d.rebuilt_at) : "—";
+    el.textContent = "索引状态：上次检测 " + checked + " · 上次重建 " +
+      rebuilt + (d.error ? " · 错误：" + d.error : "");
+    el.className = "psn-note" + (d.error ? " err" : "");
+  }
+
+  function psnFilterValue(id) {
+    const box = document.getElementById(id);
+    const on = box ? box.querySelector(".psn-pill.on") : null;
+    return on ? String(on.getAttribute("data-value") || "") : "";
+  }
+
+  function psnMatchState(item, state) {
+    if (!state) return true;
+    if (state === "expired") return !!item.watch_expired;
+    if (state === "conditional") {
+      return item.watch_status === "none"
+        && item.listing_status === "conditional";
+    }
+    if (state === "none") {
+      return item.watch_status === "none"
+        && item.listing_status !== "conditional";
+    }
+    if (state === "repeat_victim") {
+      return Number(((item.victim_listing || {})
+        .victim_case_count) || 0) >= 2;
+    }
+    if (state === "v_due") return !!item.victim_follow_up_due;
+    if (state === "v_pending") {
+      return item.victim_watch_status === "pending"
+        || (!item.victim_watch_status
+            && ["urgent", "watch"].indexOf(
+              (item.victim_listing || {}).status) >= 0);
+    }
+    if (state.indexOf("v_") === 0) {
+      return item.victim_watch_status === state.slice(2);
+    }
+    return item.watch_status === state;
+  }
+
+  function psnRecentMatch(item, days) {
+    if (!days) return true;
+    const t = Date.parse(item.last_case_time || "");
+    if (!t) return false;
+    return t >= Date.now() - Number(days) * 86400000;
+  }
+
+  async function loadPersonList() {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    psnMsg("正在读取人员索引…");
+    const searchEl = document.getElementById("psnSearch");
+    const params = new URLSearchParams({
+      datasource_id: ds,
+      query: String(searchEl && searchEl.value || "").trim(),
+      role: psnFilterValue("psnRole"),
+      state: psnFilterValue("psnState"),
+      risk: psnFilterValue("psnRisk"),
+      q1: psnFilterValue("psnQ1"),
+      q2: psnFilterValue("psnQ2"),
+      recent_days: psnFilterValue("psnRecent") || "0",
+      hit: psnFilterValue("psnHit"),
+      limit: "200",
+    });
+    const r = await fetchSafe("/api/v1/investigation/personnel?" + params.toString());
+    if (!r.ok) {
+      psnMsg("读取人员索引失败：" + (r.error || "未知错误"), true);
+      const list = document.getElementById("psnList");
+      if (list) list.innerHTML = '<div class="empty">读取失败，原因见上方。</div>';
+      return;
+    }
+    const d = r.data || {};
+    const stateFilter = psnFilterValue("psnState");
+    const riskFilter = psnFilterValue("psnRisk");
+    const q1Filter = psnFilterValue("psnQ1");
+    const q2Filter = psnFilterValue("psnQ2");
+    const recentFilter = Number(psnFilterValue("psnRecent") || 0);
+    const hitFilter = psnFilterValue("psnHit");
+    // 前端再兜一次：服务端若还是旧进程，会忽略新增的 state/risk/q1/recent/hit
+    // 参数，但只要列表拿到了全量 200 条，这里仍能让筛选立刻生效。
+    psnState.items = (Array.isArray(d.items) ? d.items : [])
+      .filter(function (x) { return psnMatchState(x, stateFilter); })
+      .filter(function (x) { return !riskFilter || x.risk_level === riskFilter; })
+      .filter(function (x) {
+        return !q1Filter
+          || (((x.listing || {}).q1 || {}).level === q1Filter);
+      })
+      .filter(function (x) {
+        return !q2Filter
+          || (((x.listing || {}).q2 || {}).level === q2Filter);
+      })
+      .filter(function (x) { return psnRecentMatch(x, recentFilter); })
+      .filter(function (x) {
+        if (!hitFilter) return true;
+        if (hitFilter === "any") return Number(x.hit_count || 0) > 0;
+        if (hitFilter === "open") return Number(x.hit_open_count || 0) > 0;
+        return (x.hit_statuses || []).indexOf(hitFilter) >= 0;
+      });
+    const s = d.summary || {};
+    const meta = document.getElementById("psnMeta");
+    if (meta) {
+      meta.textContent = "共 " + Number(s.total || 0) + " 人（已解析 " +
+        Number(s.resolved || 0) + " / 待核 " + Number(s.candidate || 0) +
+        "）· 待确认 " + Number(s.watch_candidate || 0) + " · 已列管 " +
+        Number(s.watch_confirmed || 0) + " · 挂起 " +
+        Number(s.held || 0) + " · 到期 " + Number(s.watch_expired || 0) +
+        " · 命中待处置 " + Number(s.hit_open_people || 0) +
+        " · 已排除 " + Number(s.watch_excluded || 0) + " · 暂缓 " +
+        Number(s.deferred || 0) + "。点选人员查看右侧一人一档。";
+    }
+    const count = document.getElementById("psnCount");
+    if (count) count.textContent = "显示 " + psnState.items.length + " 人";
+    const rowsMeta = document.getElementById("psnRowsMeta");
+    if (rowsMeta) {
+      rowsMeta.innerHTML = "按最近涉案时间排序 · 已解析 <b>" +
+        Number(s.resolved || 0) + "</b> / 待核 " +
+        Number(s.candidate || 0);
+    }
+    const kpiTotal = document.getElementById("psnKpiTotal");
+    const kpiWatch = document.getElementById("psnKpiWatch");
+    const kpiCand = document.getElementById("psnKpiCand");
+    const kpiCond = document.getElementById("psnKpiCond");
+    if (kpiTotal) kpiTotal.textContent = String(Number(s.total || 0));
+    if (kpiCand) kpiCand.textContent = String(Number(s.watch_candidate || 0));
+    if (kpiWatch) kpiWatch.textContent = String(Number(s.watch_confirmed || 0));
+    if (kpiCond) kpiCond.textContent = String(Number(s.held || 0));
+    psnMsg(psnState.items.length
+      ? "已默认打开第一人；点左侧切换人员，证件/手机号默认脱敏。"
+      : "还没有人员索引，点「更多 → 全量重建」。",
+      false);
+    psnPaintList();
+    // 分析页下钻：目标人可能不在当前筛选/前 200 条里，仍直接开档；
+    // ⛔ 不要在这里回落到第一人，否则点谁都是别人。
+    const pendingPerson = psnState.pendingPerson || "";
+    psnState.pendingPerson = "";
+    if (pendingPerson) {
+      psnState.selected = pendingPerson;
+      psnPaintList();
+      await loadPersonDetail(pendingPerson);
+      return;
+    }
+    if (psnState.selected && !psnState.items.some(function (x) {
+      return x.id === psnState.selected;
+    })) {
+      psnState.selected = "";
+      psnPaintDetail(null);
+    }
+    // 默认直接打开第一个人，右上不空着；筛选后原选中不在结果里也回落到第一个。
+    if (!psnState.selected && psnState.items.length) {
+      await loadPersonDetail(psnState.items[0].id);
+    }
+  }
+
+  function psnPaintProfile(d) {
+    const box = document.getElementById("psnProfileBox");
+    if (!box) return;
+    const tables = Array.isArray(d && d.tables) ? d.tables : [];
+    const interesting = ["id_card", "phone", "birth", "gender",
+                         "prior_record", "occupation", "address",
+                         "current_address", "account_no", "imei", "card_no"];
+    const rows = tables.map(function (t) {
+      if (!t.available) {
+        return '<div class="psn-prof-row off"><b>' + esc(t.table) +
+          '</b><span>表不存在/不可见</span></div>';
+      }
+      const fields = t.fields || {};
+      const bits = interesting.filter(function (k) {
+        return fields[k];
+      }).slice(0, 6).map(function (k) {
+        return k + " " + Math.round(Number(fields[k].rate || 0) * 100) + "%";
+      });
+      return '<div class="psn-prof-row"><b>' + esc(t.table) + "</b>" +
+        "<span>" + Number(t.rows || 0) + " 行</span>" +
+        "<span>" + esc(bits.join(" · ") || "没有关键列") + "</span>" +
+        (t.missing && t.missing.length
+          ? '<span class="psn-prof-missing">缺 ' + esc(t.missing.slice(0, 5).join("、")) +
+            (t.missing.length > 5 ? "…" : "") + "</span>" : "") + "</div>";
+    }).join("");
+    const cross = d && d.cross_case_id_cards || {};
+    box.innerHTML = '<div class="psn-profile"><div class="psn-prof-data-hd">' +
+      "<b>数据体检（只读）</b>" +
+      '<div class="psn-prof-hd-right"><span>跨案身份证：嫌疑人 ' +
+      Number(cross.case_suspect || 0) + " · 受害人 " +
+      Number(cross.case_victim || 0) + "</span>" +
+      '<button type="button" class="psn-prof-close" data-psn-profile-close="1" ' +
+      'aria-label="关闭数据体检" title="关闭">×</button></div></div>' + rows +
+      ((d && d.warnings && d.warnings.length)
+        ? '<div class="psn-prof-warn">' + d.warnings.map(function (w) {
+            return "<div>" + esc(w) + "</div>";
+          }).join("") + "</div>" : "") + "</div>";
+  }
+
+  async function loadPersonProfile() {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    psnMsg("正在做只读数据体检…");
+    const r = await fetchSafe("/api/v1/investigation/personnel/data-profile?datasource_id=" +
+      encodeURIComponent(ds));
+    if (!r.ok) {
+      psnMsg("数据体检失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    psnPaintProfile(r.data);
+    psnMsg("数据体检完成；只读，不写客户库。", false);
+  }
+
+  async function refreshPersonIndex() {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    psnMsg("正在检测客户库是否有新案/改动…");
+    const r = await postSafe("/api/v1/investigation/personnel/refresh",
+                             { datasource_id: ds });
+    if (!r.ok) {
+      psnMsg("检测刷新失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    const d = r.data || {};
+    if (!d.changed) {
+      psnMsg("客户库没有新变化，已跳过重建。", false);
+      return;
+    }
+    const c = d.control || {};
+    psnMsg("检测到变化，人员索引已重建；布控新命中 " +
+      Number(c.new || 0) + " 条" +
+      (d.control_error ? "；布控评估失败：" + d.control_error : "") + "。",
+      !!d.control_error);
+    await loadPersonList();
+    await loadPersonSyncState();
+    await loadHitKpi();
+  }
+
+  async function rebuildPersonIndex() {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    if (!window.confirm("将从客户库重建本数据源的人员主索引（派生表，不会修改客户库）。继续？")) {
+      return;
+    }
+    psnMsg("正在重建人员索引（读案件/嫌疑人/受害人并归并，可能需要一会儿）…");
+    const r = await postSafe("/api/v1/investigation/personnel/rebuild",
+                             { datasource_id: ds });
+    if (!r.ok) {
+      psnMsg("重建失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    const d = r.data || {};
+    const c = d.control || {};
+    psnMsg("重建完成：人员 " + Number(d.persons || 0) + " 个 · 关联 " +
+      Number(d.links || 0) + " 条 · 标识 " + Number(d.identifiers || 0) +
+      " 个 · 关系 " + Number(d.relations || 0) + " 条；布控新命中 " +
+      Number(c.new || 0) + " 条" +
+      (d.control_error ? "；布控评估失败：" + d.control_error : "") + "。",
+      !!d.control_error);
+    await loadPersonList();
+    await loadPersonSyncState();
+    await loadHitKpi();
+  }
+
+  function psnSetTab(name, focus) {
+    const valid = ["people", "merge", "rules", "hits"].indexOf(name) >= 0
+      ? name : "people";
+    document.querySelectorAll("[data-psn-tab]").forEach(function (btn) {
+      const on = btn.getAttribute("data-psn-tab") === valid;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-selected", String(on));
+      if (on && focus) btn.focus();
+    });
+    document.querySelectorAll("[data-psn-pane]").forEach(function (pane) {
+      pane.hidden = pane.getAttribute("data-psn-pane") !== valid;
+    });
+    if (valid === "merge") loadPersonCandidates();
+    if (valid === "rules") loadControlRules();
+    if (valid === "hits") loadControlHits();
+  }
+
+  function psnCandMsg(text, err) {
+    const el = document.getElementById("psnCandMsg");
+    if (!el) return;
+    el.textContent = text || "";
+    el.className = "psn-note" + (err ? " err" : "");
+  }
+
+  function psnOverrideMsg(text, err) {
+    const el = document.getElementById("psnOverrideMsg");
+    if (!el) return;
+    el.textContent = text || "";
+    el.className = "psn-note" + (err ? " err" : "");
+  }
+
+  function psnPaintOverrides(d) {
+    const list = document.getElementById("psnOverrideList");
+    if (!list) return;
+    const items = Array.isArray(d.items) ? d.items : [];
+    if (!items.length) {
+      list.innerHTML = "";
+      psnOverrideMsg("", false);
+      return;
+    }
+    psnOverrideMsg("已有人工合并/拆分；误操作可在这里撤销。", false);
+    list.innerHTML = '<div class="psn-sec"><h4>人工覆盖</h4>' +
+      items.map(function (o) {
+        const what = o.kind === "merge"
+          ? "合并：" + (o.source_name || o.source_person_id) + " → " +
+            (o.target_name || o.target_person_id)
+          : "拆分：" + (o.source_table || "") + ":" + (o.source_id || "") +
+            " → " + (o.target_name || o.target_person_id);
+        return '<div class="psn-override"><span>' + esc(what) + "</span>" +
+          '<button type="button" class="btn sm" data-psn-override-del="' +
+          esc(o.id) + '">撤销</button></div>';
+      }).join("") + "</div>";
+  }
+
+  async function deletePersonOverride(overrideId) {
+    const ds = psnState.dsId;
+    if (!ds || !overrideId) return;
+    if (!window.confirm("撤销这条人工合并/拆分并重建人员索引？")) return;
+    const r = await delSafe("/api/v1/investigation/personnel/overrides/" +
+      encodeURIComponent(overrideId) + "?datasource_id=" +
+      encodeURIComponent(ds));
+    if (!r.ok) {
+      psnOverrideMsg("撤销失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    psnOverrideMsg("已撤销并重建人员索引。", false);
+    await loadPersonCandidates();
+    await loadPersonList();
+  }
+
+  function psnPaintCandidates(d) {
+    const list = document.getElementById("psnCandList");
+    if (!list) return;
+    const items = Array.isArray(d.items) ? d.items : [];
+    if (!items.length) {
+      list.innerHTML = '<div class="empty">没有身份待核人员。</div>';
+      return;
+    }
+    list.innerHTML = items.map(function (item) {
+      const p = item.person || {};
+      const suggestions = (item.suggestions || []).map(function (s) {
+        const reasons = (s.reasons || []).map(function (r) {
+          return psnTag(({ phone: "同手机号", account: "同账户",
+                           device: "同设备", card: "同卡号",
+                           nbg: "同姓名+出生+性别" })[r.kind] || r.kind);
+        }).join("");
+        return '<div class="psn-suggest"><div><b>' + esc(s.name || "未具名") +
+          "</b> <span>" + esc(s.id_card_mask || "证件未登记") + " · " +
+          Number(s.case_count || 0) + " 起</span>" +
+          '<div class="psn-hit-signals">' + reasons + "</div></div>" +
+          '<div class="psn-suggest-acts">' +
+          '<button type="button" class="btn sm" data-psn-merge-source="' +
+          esc(p.id) + '" data-psn-merge-target="' + esc(s.person_id) +
+          '">合并到该人</button>' +
+          '<button type="button" class="btn sm" data-psn-dismiss-source="' +
+          esc(p.id) + '" data-psn-dismiss-target="' + esc(s.person_id) +
+          '">不是同一人</button></div></div>';
+      }).join("") || '<div class="empty">暂无自动建议；可在详情里拆分来源行。</div>';
+      return '<div class="psn-cand"><div class="psn-cand-hd"><b>' +
+        esc(p.name || "未具名") + "</b><span>" +
+        esc(p.id_card_mask || "证件未登记") + " · " +
+        Number(p.case_count || 0) + " 起 · " +
+        esc(psnStatusText(p.identity_status)) + "</span></div>" +
+        suggestions + "</div>";
+    }).join("");
+  }
+
+  async function loadPersonCandidates() {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    psnCandMsg("正在读取身份待核人员…");
+    const r = await fetchSafe("/api/v1/investigation/personnel/candidates?datasource_id=" +
+      encodeURIComponent(ds));
+    if (!r.ok) {
+      psnCandMsg("读取待核人员失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    psnCandMsg("合并会移动来源行并重建索引；建议只作为人工判断依据。", false);
+    psnPaintCandidates(r.data || {});
+    const or = await fetchSafe("/api/v1/investigation/personnel/overrides?datasource_id=" +
+      encodeURIComponent(ds));
+    if (or.ok) psnPaintOverrides(or.data || {});
+    else psnOverrideMsg("读取人工覆盖失败：" + (or.error || "未知错误"), true);
+  }
+
+  async function dismissCandidate(sourceId, targetId) {
+    const ds = psnState.dsId;
+    if (!ds || !sourceId || !targetId) return;
+    const r = await postSafe(
+      "/api/v1/investigation/personnel/candidates/dismiss", {
+        datasource_id: ds, person_id: sourceId,
+        candidate_person_id: targetId,
+      });
+    if (!r.ok) {
+      psnCandMsg("标记失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    psnCandMsg("已标记不是同一人；这对组合不再推荐。", false);
+    await loadPersonCandidates();
+  }
+
+  async function mergeCandidate(sourceId, targetId) {
+    const ds = psnState.dsId;
+    if (!ds || !sourceId || !targetId) return;
+    if (!window.confirm("把「" + sourceId + "」合并到「" + targetId +
+                        "」？合并后来源人员会消失。")) return;
+    const r = await postSafe("/api/v1/investigation/personnel/" +
+      encodeURIComponent(sourceId) + "/merge", {
+      datasource_id: ds, target_person_id: targetId,
+    });
+    if (!r.ok) {
+      psnCandMsg("合并失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    psnCandMsg("合并完成，人员索引已重建。", false);
+    await loadPersonCandidates();
+    await loadPersonList();
+  }
+
+  async function splitPersonRow(personId, sourceTable, sourceId) {
+    const ds = psnState.dsId;
+    if (!ds || !personId || !sourceTable || !sourceId) return;
+    if (!window.confirm("把这条来源行从当前人员拆成新人员？")) return;
+    const r = await postSafe("/api/v1/investigation/personnel/" +
+      encodeURIComponent(personId) + "/split", {
+      datasource_id: ds, source_table: sourceTable, source_id: sourceId,
+    });
+    if (!r.ok) {
+      psnMsg("拆分失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    psnMsg("已拆分为新人员：" + String((r.data || {}).new_person_id || ""), false);
+    await loadPersonList();
+    await loadPersonDetail(personId);
+  }
+
+  let psnRuleState = { templates: [], items: [], signalOptions: [] };
+
+  function psnIsAdmin() {
+    return ["admin", "super_admin"].indexOf(String(FW.currentRole || "")) >= 0;
+  }
+
+  function psnApplyRole() {
+    if (!FW.currentRole) return;   // 身份未读到：先保持可用，服务端仍会 403
+    const admin = psnIsAdmin();
+    const create = document.getElementById("psnRuleCreate");
+    if (create) create.disabled = !admin;
+    const rawExport = document.getElementById("psnExportRaw");
+    if (rawExport) rawExport.disabled = !admin;
+    document.querySelectorAll(
+      "#psnRuleList [data-psn-rule-save], #psnRuleList [data-psn-rule-del], " +
+      "#psnRuleList [data-psn-rule-toggle], " +
+      "#psnRuleList [data-psn-rule-rollback]"
+    ).forEach(function (el) { el.disabled = !admin; });
+    if (!admin && document.getElementById("psnRuleMsg")) {
+      psnRuleMsg("规则配置需管理员；当前为只读。", false);
+    }
+  }
+  FW.applyPersonnelRole = psnApplyRole;
+
+  function psnRuleMsg(text, err) {
+    const el = document.getElementById("psnRuleMsg");
+    if (!el) return;
+    el.textContent = text || "";
+    el.className = "psn-note" + (err ? " err" : "");
+  }
+
+  function psnHitMsg(text, err) {
+    const el = document.getElementById("psnHitMsg");
+    if (!el) return;
+    el.textContent = text || "";
+    el.className = "psn-note" + (err ? " err" : "");
+  }
+
+  function psnHitStatusText(status) {
+    return ({ new: "新命中", acknowledged: "已签收",
+              handled: "已处理", dismissed: "已排除" })[status] || status || "";
+  }
+
+  function psnPaintRules() {
+    const list = document.getElementById("psnRuleList");
+    if (!list) return;
+    const items = psnRuleState.items || [];
+    if (!items.length) {
+      list.innerHTML = '<div class="empty">还没有布控规则；选一个模板后点「新建规则」。</div>';
+      return;
+    }
+    list.innerHTML = items.map(function (r) {
+      const cfg = r.config || {};
+      const bits = [];
+      if (cfg.signals) bits.push("信号：" + cfg.signals.join("、"));
+      if (cfg.risk_levels) bits.push("风险：" + cfg.risk_levels.join("、"));
+      if (cfg.min_case_count) bits.push("至少 " + cfg.min_case_count + " 起");
+      if (cfg.watch_statuses) bits.push("关注态：" + cfg.watch_statuses.join("、"));
+      const currentSignals = new Set(cfg.signals || []);
+      const currentRisks = new Set(cfg.risk_levels || []);
+      const signalChecks = (psnRuleState.signalOptions || []).map(function (s) {
+        return '<label class="psn-check"><input type="checkbox" ' +
+          'data-psn-rule-signal="' + esc(s.key) + '"' +
+          (currentSignals.has(s.key) ? " checked" : "") + "> " +
+          esc(s.label || s.key) + "</label>";
+      }).join("");
+      const riskChecks = ["high", "medium", "low"].map(function (level) {
+        return '<label class="psn-check"><input type="checkbox" ' +
+          'data-psn-rule-risk="' + level + '"' +
+          (currentRisks.has(level) ? " checked" : "") + "> " +
+          esc(psnRiskText(level)) + "</label>";
+      }).join("");
+      return '<div class="psn-rule-row' + (r.enabled ? "" : " off") +
+        '" data-rule="' + esc(r.id) + '">' +
+        '<div class="psn-rule-main"><b>' + esc(r.name) + "</b>" +
+        '<span>' + esc(r.note || bits.join(" · ") || "规则条件") + "</span>" +
+        '<span class="psn-rule-meta">冷却 ' + Number(r.cooldown_hours || 0) +
+        " 小时 · 优先级 " + Number(r.priority || 0) +
+        (cfg.exclusive ? " · 互斥" : "") + " · 累计命中 " +
+        Number(r.hit_count || 0) + " 人 · 新 " +
+        Number((r.hit_status_counts || {}).new || 0) + " / 处理 " +
+        Number((r.hit_status_counts || {}).handled || 0) + " / 排除 " +
+        Number((r.hit_status_counts || {}).dismissed || 0) + " · " +
+        esc(bits.join(" · ") || "无额外条件") + "</span></div>" +
+        '<div class="psn-rule-acts"><label class="psn-inline">' +
+        '<input type="checkbox" data-psn-rule-toggle="1"' +
+        (r.enabled ? " checked" : "") + "> 启用</label>" +
+        '<button type="button" class="btn sm" data-psn-rule-del="1">删除</button>' +
+        "</div>" +
+        '<details class="psn-rule-edit"><summary>编辑条件</summary>' +
+        '<div class="psn-rule-checks">' + signalChecks + "</div>" +
+        '<div class="psn-rule-checks">' + riskChecks +
+        '<label class="psn-inline">至少案件数 ' +
+        '<input class="plan-input" type="number" min="0" max="9999" ' +
+        'data-psn-rule-min value="' + Number(cfg.min_case_count || 0) +
+        '"></label><label class="psn-inline">冷却小时 ' +
+        '<input class="plan-input" type="number" min="0" max="720" ' +
+        'data-psn-rule-cd value="' + Number(r.cooldown_hours || 0) +
+        '"></label><label class="psn-inline">优先级 ' +
+        '<input class="plan-input" type="number" min="0" max="9999" ' +
+        'data-psn-rule-priority value="' + Number(r.priority || 0) +
+        '"></label><label class="psn-check"><input type="checkbox" ' +
+        'data-psn-rule-exclusive="1"' + (cfg.exclusive ? " checked" : "") +
+        "> 互斥（只保留最高优先级的互斥命中）</label></div>" +
+        '<div class="psn-rule-edit-acts">' +
+        '<button type="button" class="btn sm" data-psn-rule-preview="1">' +
+        "试跑</button>" +
+        '<button type="button" class="btn sm" data-psn-rule-save="1">' +
+        "保存条件</button></div></details>" +
+        '<details class="psn-rule-history" data-rule-history="' + esc(r.id) +
+        '"><summary>变更历史</summary><div class="psn-rule-history-body"></div>' +
+        "</details></div>";
+    }).join("");
+  }
+
+  async function loadControlRules() {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    psnRuleMsg("正在读取布控规则…");
+    const r = await fetchSafe("/api/v1/investigation/control/rules?datasource_id=" +
+      encodeURIComponent(ds));
+    if (!r.ok) {
+      psnRuleMsg("读取布控规则失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    const d = r.data || {};
+    psnRuleState.items = Array.isArray(d.items) ? d.items : [];
+    psnRuleState.templates = Array.isArray(d.templates) ? d.templates : [];
+    psnRuleState.signalOptions = Array.isArray(d.signal_options)
+      ? d.signal_options : [];
+    const sel = document.getElementById("psnRuleTemplate");
+    if (sel) {
+      const old = String(sel.value || "");
+      sel.innerHTML = psnRuleState.templates.map(function (t) {
+        return '<option value="' + esc(t.key) + '">' + esc(t.name) + "</option>";
+      }).join("");
+      if (Array.prototype.some.call(sel.options, function (o) {
+        return o.value === old;
+      })) sel.value = old;
+    }
+    psnRuleMsg(psnRuleState.items.length
+      ? "规则只生成本页命中；⛔ 不会下发警综/卡口。"
+      : "还没有规则；选模板后新建。", false);
+    psnPaintRules();
+    psnApplyRole();
+  }
+
+  async function createControlRule() {
+    const ds = psnState.dsId;
+    const tplEl = document.getElementById("psnRuleTemplate");
+    const nameEl = document.getElementById("psnRuleName");
+    const cdEl = document.getElementById("psnRuleCooldown");
+    const prEl = document.getElementById("psnRulePriority");
+    if (!ds || !tplEl || !tplEl.value) return;
+    psnRuleMsg("正在新建规则…");
+    const r = await postSafe("/api/v1/investigation/control/rules", {
+      datasource_id: ds,
+      template: String(tplEl.value || ""),
+      name: String(nameEl && nameEl.value || "").trim(),
+      cooldown_hours: Number(cdEl && cdEl.value || 24),
+      priority: Number(prEl && prEl.value || 0),
+    });
+    if (!r.ok) {
+      psnRuleMsg("新建规则失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    if (nameEl) nameEl.value = "";
+    psnRuleMsg("规则已创建；点「运行布控评估」生成命中。", false);
+    await loadControlRules();
+  }
+
+  async function toggleControlRule(ruleId, enabled) {
+    const ds = psnState.dsId;
+    if (!ds || !ruleId) return;
+    const r = await putSafe("/api/v1/investigation/control/rules/" +
+      encodeURIComponent(ruleId), {
+      datasource_id: ds, enabled: !!enabled,
+    });
+    if (!r.ok) {
+      psnRuleMsg("更新规则失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    await loadControlRules();
+  }
+
+  function psnRuleFormValues(row) {
+    const values = function (attr) {
+      return Array.prototype.map.call(
+        row.querySelectorAll("[" + attr + "]:checked"),
+        function (x) { return x.getAttribute(attr); });
+    };
+    const minEl = row.querySelector("[data-psn-rule-min]");
+    const cdEl = row.querySelector("[data-psn-rule-cd]");
+    const prEl = row.querySelector("[data-psn-rule-priority]");
+    const exEl = row.querySelector("[data-psn-rule-exclusive]");
+    return {
+      signals: values("data-psn-rule-signal"),
+      risk_levels: values("data-psn-rule-risk"),
+      min_case_count: Number(minEl && minEl.value || 0),
+      cooldown_hours: Number(cdEl && cdEl.value || 0),
+      priority: Number(prEl && prEl.value || 0),
+      exclusive: !!(exEl && exEl.checked),
+    };
+  }
+
+  async function loadControlRuleHistory(details) {
+    const ruleId = details ? details.getAttribute("data-rule-history") : "";
+    const box = details ? details.querySelector(".psn-rule-history-body") : null;
+    const ds = psnState.dsId;
+    if (!ruleId || !box || !ds || details.dataset.loaded === "1") return;
+    details.dataset.loaded = "1";
+    box.innerHTML = '<div class="empty">正在读取变更历史…</div>';
+    const r = await fetchSafe("/api/v1/investigation/control/rules/" +
+      encodeURIComponent(ruleId) + "/history?datasource_id=" +
+      encodeURIComponent(ds));
+    if (!r.ok) {
+      box.innerHTML = '<div class="empty">读取失败：' +
+        esc(r.error || "未知错误") + "</div>";
+      details.dataset.loaded = "";
+      return;
+    }
+    const items = (r.data || {}).items || [];
+    box.innerHTML = items.length ? items.map(function (x) {
+      const label = ({ create: "创建", update: "修改", delete: "删除",
+        rollback: "回滚" })[x.action] || x.action;
+      return '<div class="psn-history-row"><b>' + esc(label) + "</b>" +
+        '<span>' + fmtISO(x.created_at) + " · " +
+        esc(x.changed_by || "") + "</span>" +
+        '<button type="button" class="btn sm" data-psn-rule-rollback="' +
+        esc(ruleId) + '" data-psn-rule-revision="' + esc(x.id) +
+        '">回滚到此版本</button></div>';
+    }).join("") : '<div class="empty">没有变更记录</div>';
+    psnApplyRole();
+  }
+
+  async function rollbackControlRule(ruleId, revisionId) {
+    const ds = psnState.dsId;
+    if (!ds || !ruleId || !revisionId) return;
+    if (!window.confirm("把规则回滚到这条历史版本？会新增一条回滚记录。")) return;
+    const r = await postSafe("/api/v1/investigation/control/rules/" +
+      encodeURIComponent(ruleId) + "/rollback", {
+      datasource_id: ds, revision_id: revisionId,
+    });
+    if (!r.ok) {
+      psnRuleMsg("回滚失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    await loadControlRules();
+    psnRuleMsg("规则已回滚；需要重新运行评估才会更新命中。", false);
+  }
+
+  async function previewControlRule(ruleId) {
+    const ds = psnState.dsId;
+    const row = document.querySelector('[data-rule="' + ruleId + '"]');
+    if (!ds || !row) return;
+    const form = psnRuleFormValues(row);
+    psnRuleMsg("正在只读试跑…");
+    const r = await postSafe("/api/v1/investigation/control/preview", {
+      datasource_id: ds, signals: form.signals,
+      risk_levels: form.risk_levels, min_case_count: form.min_case_count,
+    });
+    if (!r.ok) {
+      psnRuleMsg("试跑失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    const d = r.data || {};
+    const names = (d.sample || []).map(function (x) {
+      return x.name || x.id;
+    }).slice(0, 5).join("、");
+    psnRuleMsg("预计命中 " + Number(d.matched || 0) + " / " +
+      Number(d.total || 0) + " 人" +
+      (names ? "；样例：" + names : "") + "。", false);
+  }
+
+  async function saveControlRuleConditions(ruleId) {
+    const ds = psnState.dsId;
+    const row = document.querySelector('[data-rule="' + ruleId + '"]');
+    if (!ds || !row) return;
+    const values = function (attr) {
+      return Array.prototype.map.call(
+        row.querySelectorAll("[" + attr + "]:checked"),
+        function (x) { return x.getAttribute(attr); });
+    };
+    const minEl = row.querySelector("[data-psn-rule-min]");
+    const cdEl = row.querySelector("[data-psn-rule-cd]");
+    const prEl = row.querySelector("[data-psn-rule-priority]");
+    const r = await putSafe("/api/v1/investigation/control/rules/" +
+      encodeURIComponent(ruleId), {
+      datasource_id: ds,
+      signals: values("data-psn-rule-signal"),
+      risk_levels: values("data-psn-rule-risk"),
+      min_case_count: Number(minEl && minEl.value || 0),
+      cooldown_hours: Number(cdEl && cdEl.value || 0),
+      priority: Number(prEl && prEl.value || 0),
+      exclusive: !!row.querySelector("[data-psn-rule-exclusive]:checked"),
+    });
+    if (!r.ok) {
+      psnRuleMsg("保存规则条件失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    psnRuleMsg("规则条件已保存；重新运行评估后生效。", false);
+    await loadControlRules();
+  }
+
+  async function deleteControlRule(ruleId) {
+    const ds = psnState.dsId;
+    if (!ds || !ruleId) return;
+    if (!window.confirm("删除这条布控规则？已产生的命中会保留为历史。")) return;
+    const r = await delSafe("/api/v1/investigation/control/rules/" +
+      encodeURIComponent(ruleId) + "?datasource_id=" + encodeURIComponent(ds));
+    if (!r.ok) {
+      psnRuleMsg("删除规则失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    psnRuleMsg("规则已删除。", false);
+    await loadControlRules();
+  }
+
+  async function evaluateControlRules() {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    psnRuleMsg("正在按当前人员索引运行布控评估…");
+    const r = await postSafe("/api/v1/investigation/control/evaluate",
+                             { datasource_id: ds });
+    if (!r.ok) {
+      psnRuleMsg("布控评估失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    const d = r.data || {};
+    psnRuleMsg("评估完成：人员 " + Number(d.evaluated || 0) +
+      " · 新命中 " + Number(d.new || 0) + " · 更新 " +
+      Number(d.updated || 0) + " · 冷却跳过 " + Number(d.skipped || 0) + "。",
+      false);
+    await loadControlHits();
+  }
+
+  function psnPaintHits(d) {
+    const list = document.getElementById("psnHitList");
+    const meta = document.getElementById("psnHitMeta");
+    if (!list) return;
+    const items = Array.isArray(d.items) ? d.items : [];
+    const s = d.summary || {};
+    const ruleSel = document.getElementById("psnHitRule");
+    if (ruleSel) {
+      const old = String(ruleSel.value || "");
+      const options = Array.isArray(d.rules) ? d.rules : [];
+      ruleSel.innerHTML = '<option value="">全部规则</option>' +
+        options.map(function (x) {
+          return '<option value="' + esc(x.id) + '">' +
+            esc(x.name || x.id) + "</option>";
+        }).join("");
+      ruleSel.value = options.some(function (x) {
+        return String(x.id) === old;
+      }) ? old : "";
+    }
+    const kpiHit = document.getElementById("psnKpiHit");
+    if (kpiHit) {
+      kpiHit.textContent = String(Number(s.new || 0) +
+        Number(s.acknowledged || 0));
+    }
+    if (meta) {
+      meta.textContent = "新 " + Number(s.new || 0) + " · 签收 " +
+        Number(s.acknowledged || 0) + " · 已处理 " +
+        Number(s.handled || 0) + " · 已排除 " + Number(s.dismissed || 0);
+    }
+    if (!items.length) {
+      list.innerHTML = '<div class="empty">暂无布控命中；命中由列管人员规则评估生成。</div>';
+      return;
+    }
+    list.innerHTML = items.map(function (h) {
+      const signals = ((h.evidence || {}).signals || []).map(function (x) {
+        return psnTag(x.label || x.key || "信号");
+      }).join("");
+      const cases = (h.cases || []).slice(0, 3).map(function (c) {
+        return '<button type="button" class="psn-hit-case" ' +
+          'data-psn-case-open="' + esc(c.case_id) + '">' +
+          esc(c.case_name || c.case_id) + " · " +
+          esc(c.case_type || "类型未知") + " · " +
+          esc(c.district || "辖区未知") + "</button>";
+      }).join("");
+      return '<div class="psn-hit-row hit-' + esc(h.status || "new") +
+        '" data-hit="' + esc(h.id) + '">' +
+        '<label class="psn-hit-check"><input type="checkbox" ' +
+        'data-psn-hit-select="1" value="' + esc(h.id) + '"></label>' +
+        '<div class="psn-hit-main"><b>' + esc(h.person_name || "未具名") + "</b>" +
+        '<span>' + esc(h.id_card_mask || "证件未登记") + " · " +
+        esc(h.rule_name || h.rule_id) + "</span>" +
+        '<span class="psn-rule-meta">' + esc(psnHitStatusText(h.status)) +
+        " · " + esc(psnRiskText(h.risk_level)) +
+        " · 命中 " + Number(h.hit_count || 0) + " 次</span>" +
+        (cases ? '<span class="psn-hit-cases">' + cases + "</span>" : "") +
+        "</div>" +
+        '<div class="psn-hit-signals">' + signals + "</div>" +
+        '<div class="psn-rule-acts">' +
+        '<input class="plan-input psn-hit-note" data-psn-hit-assignee ' +
+        'maxlength="64" placeholder="指派处理人（可选）" value="' +
+        esc(h.assigned_to || "") + '">' +
+        '<input class="plan-input psn-hit-note" data-psn-hit-note ' +
+        'maxlength="255" placeholder="处理备注（可选）">' +
+        '<button type="button" class="btn sm" data-psn-hit-person="' +
+        esc(h.person_id) + '">查看人员</button>' +
+        '<button type="button" class="btn sm" data-psn-hit-graph="1" ' +
+        'data-psn-pid="' + esc(h.person_id || "") + '" ' +
+        'data-psn-pname="' + esc(h.person_name || "") + '" ' +
+        'data-psn-pmask="' + esc(h.id_card_mask || "") + '">研判</button>' +
+        '<button type="button" class="btn sm" data-psn-hit-act="acknowledged">签收</button>' +
+        '<button type="button" class="btn sm" data-psn-hit-act="handled">已处理</button>' +
+        '<button type="button" class="btn sm" data-psn-hit-act="dismissed">排除</button>' +
+        "</div></div>";
+    }).join("");
+  }
+
+  async function bulkUpdateControlHits(status) {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    const ids = Array.prototype.map.call(
+      document.querySelectorAll("#psnHitList [data-psn-hit-select]:checked"),
+      function (x) { return x.value; });
+    if (!ids.length) {
+      psnHitMsg("先勾选要批量处置的命中。", true);
+      return;
+    }
+    const r = await putSafe("/api/v1/investigation/control/hits/bulk", {
+      datasource_id: ds, ids: ids, status: status,
+    });
+    if (!r.ok) {
+      psnHitMsg("批量处置失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    psnHitMsg("已批量更新 " + Number((r.data || {}).updated || 0) +
+      " 条命中。", false);
+    await loadControlHits();
+  }
+
+  async function loadHitKpi() {
+    const ds = psnState.dsId;
+    const kpi = document.getElementById("psnKpiHit");
+    if (!ds || !kpi) return;
+    const r = await fetchSafe("/api/v1/investigation/control/hits?datasource_id=" +
+      encodeURIComponent(ds) + "&limit=1");
+    if (!r.ok) return;
+    const s = (r.data || {}).summary || {};
+    kpi.textContent = String(Number(s.new || 0) + Number(s.acknowledged || 0));
+  }
+
+  function controlHitFilters() {
+    const val = function (id) {
+      const el = document.getElementById(id);
+      return String(el && el.value || "").trim();
+    };
+    return {
+      status: val("psnHitStatus"),
+      rule_id: val("psnHitRule"),
+      query: val("psnHitQuery"),
+    };
+  }
+
+  function paintControlStats(d) {
+    const box = document.getElementById("psnHitStats");
+    if (!box) return;
+    const s = d.summary || {};
+    const trend = Array.isArray(d.trend) ? d.trend : [];
+    const open = Number(s.new || 0) + Number(s.acknowledged || 0);
+    const recent = trend.reduce(function (n, x) {
+      return n + Number(x.count || 0);
+    }, 0);
+    const max = Math.max(1, trend.reduce(function (n, x) {
+      return Math.max(n, Number(x.count || 0));
+    }, 0));
+    const oldest = open ? Number(d.pending_oldest_hours || 0) : 0;
+    const oldestText = open ? oldest + " 小时" : "—";
+    const bars = trend.map(function (x) {
+      const n = Number(x.count || 0);
+      const label = String(x.date || "").slice(5);
+      return '<div class="psn-trend-bar" title="' + esc(x.date || "") +
+        " · " + n + ' 条"><i style="height:' +
+        Math.max(2, Math.round(n / max * 100)) + '%"></i><span>' +
+        esc(label) + "</span></div>";
+    }).join("");
+    const rules = (d.rules || []).slice(0, 5).map(function (r) {
+      return '<div class="psn-rank-row"><b>' + esc(r.name || r.id) + "</b>" +
+        '<span>命中 ' + Number(r.hit_count || 0) + " · 待处置 " +
+        Number(r.open_count || 0) + "</span></div>";
+    }).join("") || '<div class="empty">还没有布控规则</div>';
+    box.innerHTML =
+      '<div class="psn-stat-tiles">' +
+        '<div class="psn-stat-tile"><span>待处置</span><b>' + open + "</b></div>" +
+        '<div class="psn-stat-tile"><span>近 ' + Number(d.window_days || 14) +
+          ' 天新增</span><b>' + recent + "</b></div>" +
+        '<div class="psn-stat-tile"><span>已处理</span><b>' +
+          Number(s.handled || 0) + "</b></div>" +
+        '<div class="psn-stat-tile' + (oldest >= 24 ? " warn" : "") +
+          '"><span>最久待处置</span><b>' + esc(oldestText) + "</b></div>" +
+      "</div>" +
+      '<div class="psn-stat-grid">' +
+        '<div class="psn-trend"><div class="psn-stat-hd">命中趋势</div>' +
+          '<div class="psn-trend-bars">' +
+          (bars || '<div class="empty">还没有命中</div>') +
+          "</div></div>" +
+        '<div class="psn-rank"><div class="psn-stat-hd">规则命中排行</div>' +
+          rules + "</div>" +
+      "</div>";
+  }
+
+  async function loadControlStats() {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    const r = await fetchSafe("/api/v1/investigation/control/stats?datasource_id=" +
+      encodeURIComponent(ds) + "&days=14");
+    if (!r.ok) {
+      const box = document.getElementById("psnHitStats");
+      if (box) {
+        box.innerHTML = '<div class="empty">概览读取失败：' +
+          esc(r.error || "未知错误") + "</div>";
+      }
+      return;
+    }
+    paintControlStats(r.data || {});
+  }
+
+  async function loadControlHits() {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    const f = controlHitFilters();
+    loadControlStats();
+    psnHitMsg("正在读取命中…");
+    const qs = "?datasource_id=" + encodeURIComponent(ds) +
+      "&status=" + encodeURIComponent(f.status) +
+      "&rule_id=" + encodeURIComponent(f.rule_id) +
+      "&query=" + encodeURIComponent(f.query) +
+      "&limit=200";
+    const r = await fetchSafe("/api/v1/investigation/control/hits" + qs);
+    if (!r.ok) {
+      psnHitMsg("读取命中失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    const d = r.data || {};
+    psnPaintHits(d);
+    const filtered = f.status || f.rule_id || f.query;
+    psnHitMsg("命中只是站内提醒；签收/处理/排除都会留痕。" +
+      (filtered ? " 当前筛选 " + Number(d.total || 0) + " 条。" : ""),
+      false);
+  }
+
+  function controlHitsExport() {
+    const ds = psnState.dsId;
+    if (!ds) return;
+    const f = controlHitFilters();
+    const qs = "?datasource_id=" + encodeURIComponent(ds) +
+      "&status=" + encodeURIComponent(f.status) +
+      "&rule_id=" + encodeURIComponent(f.rule_id) +
+      "&query=" + encodeURIComponent(f.query);
+    const a = document.createElement("a");
+    a.href = "/api/v1/investigation/control/hits/export" + qs;
+    a.download = "control-hits.csv";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  async function updateControlHit(hitId, status) {
+    const ds = psnState.dsId;
+    if (!ds || !hitId) return;
+    const row = document.querySelector('[data-hit="' + hitId + '"]');
+    const noteEl = row ? row.querySelector("[data-psn-hit-note]") : null;
+    const assignEl = row ? row.querySelector("[data-psn-hit-assignee]") : null;
+    const note = String(noteEl && noteEl.value || "").trim();
+    const assignedTo = String(assignEl && assignEl.value || "").trim();
+    const r = await putSafe("/api/v1/investigation/control/hits/" +
+      encodeURIComponent(hitId), {
+      datasource_id: ds, status: status, note: note,
+      assigned_to: assignedTo,
+    });
+    if (!r.ok) {
+      psnHitMsg("处置命中失败：" + (r.error || "未知错误"), true);
+      return;
+    }
+    await loadControlHits();
+  }
+
+  async function loadPersons(container) {
+    const root = container.querySelector(".psn-page");
+    if (!root) return;
+    const pendingMode = psnState.pendingMode || "";
+    const pendingPerson = psnOpenPerson;
+    psnOpenPerson = "";
+    // 分析页偏好不随人员页重置丢掉（否则每次切回都回到第一个数据源/90 天）。
+    const vaDs = psnState.vaDs || "";
+    const vaDays = psnState.vaDays || 90;
+    const vaScope = psnState.vaScope || "all";
+    psnState = { dsId: "", selected: "", items: [], person: null,
+                 pendingMode: pendingMode, pendingPerson: pendingPerson,
+                 vaDs: vaDs, vaDays: vaDays, vaScope: vaScope,
+                 plain: {} };
+    const dr = await fetchSafe("/api/v1/investigation/datasources");
+    if (!dr.ok) {
+      psnMsg("读取数据源失败：" + (dr.error || "未知错误") +
+        "；这不等于「没有人员」。", true);
+      return;
+    }
+    const items = (dr.data && Array.isArray(dr.data.items))
+      ? dr.data.items.filter(function (x) { return x && x.id; }) : [];
+    if (!items.length) {
+      psnMsg("本空间没有可用数据源；这不等于「没有人员」。", true);
+      return;
+    }
+    // 数据源不在人员屏选择：取本空间默认的第一个数据源，避免把「选库」
+    // 变成每次看人都要做的动作；多库细分后续放设置-全库挖掘。
+    psnState.dsId = String(items[0].id);
+
+    const bind = function (id, ev, fn) {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener(ev, fn);
+    };
+    bind("psnProfile", "click", function () { loadPersonProfile(); });
+    bind("psnRefreshIndex", "click", function () { refreshPersonIndex(); });
+    bind("psnRejudgeBatch", "click", function () { rejudgeBatch(); });
+    bind("psnSnapshotCenters", "click", function () { snapshotCenters(); });
+    bind("psnRebuild", "click", function () { rebuildPersonIndex(); });
+    bind("psnExportMasked", "click", function () { personnelExport("masked"); });
+    bind("psnExportRaw", "click", function () { personnelExport("raw"); });
+    bind("psnDossierPrint", "click", function () {
+      if (window.print) window.print();
+    });
+    ["psnRole", "psnState", "psnRisk", "psnRecent", "psnQ1", "psnQ2",
+     "psnHit"].forEach(function (id) {
+      const box = document.getElementById(id);
+      if (!box) return;
+      box.addEventListener("click", function (e) {
+        const btn = e.target.closest("[data-value]");
+        if (!btn) return;
+        box.querySelectorAll("[data-value]").forEach(function (x) {
+          x.classList.toggle("on", x === btn);
+        });
+        loadPersonList();
+      });
+    });
+    const moreRisk = document.getElementById("psnMoreRisk");
+    const moreBoxes = ["psnRisk", "psnRecent", "psnQ1", "psnQ2", "psnHit"]
+      .map(function (id) {
+      return document.getElementById(id);
+    }).filter(Boolean);
+    if (moreRisk && moreBoxes.length) {
+      moreRisk.addEventListener("click", function () {
+        const show = moreBoxes[0].hidden;
+        moreBoxes.forEach(function (box) { box.hidden = !show; });
+        moreRisk.setAttribute("aria-expanded", String(show));
+        moreRisk.textContent = show ? "收起" : "更多";
+      });
+    }
+    const searchInput = document.getElementById("psnSearch");
+    if (searchInput) {
+      let timer = null;
+      searchInput.addEventListener("input", function () {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(function () { loadPersonList(); }, 260);
+      });
+    }
+    document.querySelectorAll("[data-psn-back]").forEach(function (btn) {
+      btn.addEventListener("click", function () { psnSetTab("people"); });
+    });
+    // 「更多」是原生 details：点页面其它地方 / 点菜单项 / Esc 都要收起。
+    if (!document.body.dataset.psnMaintBound) {
+      document.body.dataset.psnMaintBound = "1";
+      document.addEventListener("click", function (e) {
+        document.querySelectorAll("details.psn-maint[open]").forEach(function (d) {
+          const inMenu = d.contains(e.target);
+          const onItem = e.target.closest
+            && e.target.closest(".psn-maint-body .btn");
+          if (!inMenu || onItem) d.removeAttribute("open");
+        });
+      });
+      document.addEventListener("keydown", function (e) {
+        if (e.key !== "Escape") return;
+        document.querySelectorAll("details.psn-maint[open]").forEach(function (d) {
+          d.removeAttribute("open");
+        });
+      });
+    }
+    bind("psnRuleCreate", "click", function () { createControlRule(); });
+    bind("psnEvaluate", "click", function () { evaluateControlRules(); });
+    bind("psnHitRefresh", "click", function () { loadControlHits(); });
+    bind("psnHitStatus", "change", function () { loadControlHits(); });
+    bind("psnHitRule", "change", function () { loadControlHits(); });
+    bind("psnHitQuery", "keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); loadControlHits(); }
+    });
+    bind("psnHitExport", "click", function () { controlHitsExport(); });
+    const bulkHits = document.querySelectorAll("[data-psn-hit-bulk]");
+    Array.prototype.forEach.call(bulkHits, function (btn) {
+      btn.addEventListener("click", function () {
+        bulkUpdateControlHits(btn.getAttribute("data-psn-hit-bulk"));
+      });
+    });
+    const ruleList = document.getElementById("psnRuleList");
+    if (ruleList) {
+      ruleList.addEventListener("change", function (e) {
+        const chk = e.target.closest("[data-psn-rule-toggle]");
+        if (!chk) return;
+        const row = chk.closest("[data-rule]");
+        if (row) toggleControlRule(row.getAttribute("data-rule"), chk.checked);
+      });
+      ruleList.addEventListener("click", function (e) {
+        const rollback = e.target.closest("[data-psn-rule-rollback]");
+        if (rollback) {
+          rollbackControlRule(
+            rollback.getAttribute("data-psn-rule-rollback"),
+            rollback.getAttribute("data-psn-rule-revision"));
+          return;
+        }
+        const history = e.target.closest("[data-rule-history]");
+        if (history && e.target.tagName === "SUMMARY") {
+          loadControlRuleHistory(history);
+          return;
+        }
+        const previewBtn = e.target.closest("[data-psn-rule-preview]");
+        const row = e.target.closest("[data-rule]");
+        if (previewBtn && row) {
+          previewControlRule(row.getAttribute("data-rule"));
+          return;
+        }
+        const saveBtn = e.target.closest("[data-psn-rule-save]");
+        if (saveBtn && row) {
+          saveControlRuleConditions(row.getAttribute("data-rule"));
+          return;
+        }
+        if (!e.target.closest("[data-psn-rule-del]")) return;
+        if (row) deleteControlRule(row.getAttribute("data-rule"));
+      });
+    }
+    const candList = document.getElementById("psnCandList");
+    if (candList) {
+      candList.addEventListener("click", function (e) {
+        const dismiss = e.target.closest("[data-psn-dismiss-source]");
+        if (dismiss) {
+          dismissCandidate(dismiss.getAttribute("data-psn-dismiss-source"),
+                           dismiss.getAttribute("data-psn-dismiss-target"));
+          return;
+        }
+        const btn = e.target.closest("[data-psn-merge-source]");
+        if (!btn) return;
+        mergeCandidate(btn.getAttribute("data-psn-merge-source"),
+                       btn.getAttribute("data-psn-merge-target"));
+      });
+    }
+    const overrideList = document.getElementById("psnOverrideList");
+    if (overrideList) {
+      overrideList.addEventListener("click", function (e) {
+        const btn = e.target.closest("[data-psn-override-del]");
+        if (btn) deletePersonOverride(btn.getAttribute("data-psn-override-del"));
+      });
+    }
+    const hitList = document.getElementById("psnHitList");
+    if (hitList) {
+      hitList.addEventListener("click", function (e) {
+        const caseBtn = e.target.closest("[data-psn-case-open]");
+        if (caseBtn) {
+          openClusterForCase(caseBtn.getAttribute("data-psn-case-open"), null);
+          return;
+        }
+        const graphBtn = e.target.closest("[data-psn-hit-graph]");
+        if (graphBtn) {
+          openGraphForPerson({
+            person_id: graphBtn.getAttribute("data-psn-pid"),
+            person_name: graphBtn.getAttribute("data-psn-pname"),
+            id_card_mask: graphBtn.getAttribute("data-psn-pmask"),
+          });
+          return;
+        }
+        const personBtn = e.target.closest("[data-psn-hit-person]");
+        if (personBtn) {
+          const pid = personBtn.getAttribute("data-psn-hit-person");
+          psnSetTab("people");
+          if (pid) loadPersonDetail(pid);
+          return;
+        }
+        const btn = e.target.closest("[data-psn-hit-act]");
+        if (!btn) return;
+        const row = btn.closest("[data-hit]");
+        if (row) updateControlHit(row.getAttribute("data-hit"),
+                                  btn.getAttribute("data-psn-hit-act"));
+      });
+    }
+    const detail = document.getElementById("psnDetail");
+    if (detail) {
+      detail.addEventListener("click", function (e) {
+        const clu = e.target.closest("[data-psn-case-open]");
+        if (clu) {
+          openClusterForCase(clu.getAttribute("data-psn-case-open"),
+                             document.getElementById("psnCaseHint"));
+          return;
+        }
+        const split = e.target.closest("[data-psn-split-person]");
+        if (split) {
+          splitPersonRow(split.getAttribute("data-psn-split-person"),
+                         split.getAttribute("data-psn-split-table"),
+                         split.getAttribute("data-psn-split-source"));
+          return;
+        }
+        const graph = e.target.closest("[data-psn-graph]");
+        if (graph && psnState.person) {
+          openGraphForPerson(psnState.person);
+          return;
+        }
+        const control = e.target.closest("[data-psn-control]");
+        if (control) {
+          if (FW.openPersonnelMode) FW.openPersonnelMode("rules");
+          return;
+        }
+        const vbtn = e.target.closest("[data-psn-victim]");
+        if (vbtn && psnState.selected) {
+          setVictimWatch(psnState.selected,
+                         vbtn.getAttribute("data-psn-victim"));
+          return;
+        }
+        const rejudge = e.target.closest("[data-psn-rejudge]");
+        if (rejudge && psnState.selected) {
+          rejudgePerson(psnState.selected);
+          return;
+        }
+        const btn = e.target.closest("[data-psn-watch]");
+        if (btn && psnState.selected) {
+          setPersonWatch(psnState.selected, btn.getAttribute("data-psn-watch"));
+        }
+      });
+    }
+    const list = document.getElementById("psnList");
+    if (list) {
+      list.addEventListener("click", function (e) {
+        const row = e.target.closest("[data-pid]");
+        if (row) loadPersonDetail(row.getAttribute("data-pid"));
+      });
+    }
+    const profileBox = document.getElementById("psnProfileBox");
+    if (profileBox) {
+      profileBox.addEventListener("click", function (e) {
+        const close = e.target.closest("[data-psn-profile-close]");
+        if (close) profileBox.innerHTML = "";
+      });
+    }
+    await loadPersonList();
+    await loadPersonSyncState();
+    await loadHitKpi();
+    // 从设置「人员布控」进来：人员页先建好数据源与列表，再切到目标子视图。
+    if (psnState.pendingMode) {
+      const mode = psnState.pendingMode;
+      psnState.pendingMode = "";
+      psnSetTab(mode);
+    }
+  }
+
+  /** 设置窗「人员布控」入口：先回人员页，再由 loadPersons 切到目标子视图。 */
+  FW.openPersonnelMode = function (mode) {
+    const valid = ["people", "merge", "rules", "hits"].indexOf(mode) >= 0
+      ? mode : "people";
+    psnState.pendingMode = valid;
+    FW.switch("persons");
+  };
+
+  function vaBarRow(label, value, max, extra) {
+    const pct = max > 0 ? Math.max(2, Math.round(Number(value) / max * 100)) : 0;
+    return '<div class="va-bar-row"><span class="va-bar-lab">' +
+      esc(label) + '</span><span class="va-bar"><i style="width:' +
+      pct + '%"></i></span><span class="va-bar-val">' +
+      Number(value || 0) + (extra ? " · " + esc(extra) : "") + "</span></div>";
+  }
+
+  function vaBars(rows, valueKey, extraKey) {
+    const list = Array.isArray(rows) ? rows : [];
+    const max = list.reduce(function (n, x) {
+      return Math.max(n, Number(x[valueKey] || 0));
+    }, 0);
+    return list.map(function (x) {
+      return vaBarRow(x.label || "未登记", x[valueKey],
+                      max, extraKey ? x[extraKey] : "");
+    }).join("") || '<div class="empty">暂无数据</div>';
+  }
+
+  let vaToken = 0;
+  let vaCharts = [];
+
+  function vaDisposeCharts() {
+    vaCharts.forEach(function (c) {
+      try { c.dispose(); } catch (e) { /* 画布已随 DOM 销毁 */ }
+    });
+    vaCharts = [];
+  }
+
+  function vaCss(name) {
+    return getComputedStyle(document.documentElement)
+      .getPropertyValue(name).trim();
+  }
+
+  function vaChart(id, option) {
+    const el = document.getElementById(id);
+    if (!el || !window.echarts) return null;
+    const chart = window.echarts.init(el, null, {renderer: "canvas"});
+    chart.setOption(option, true);
+    vaCharts.push(chart);
+    return chart;
+  }
+
+  function vaRenderCharts(d) {
+    if (!window.echarts) {
+      // 画布库没加载：退回原柱状条，⛔ 别让整页变成空白格。
+      const put = function (id, html) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.style.height = "auto";
+        el.innerHTML = html;
+      };
+      put("vaMethodChart", vaBars(
+        (d.methods || []).map(function (x) {
+          return {label: x.label, count: x.cases,
+                  extra: x.victims + " 人 · " + psnMoney(x.amount)};
+        }), "count", "extra"));
+      put("vaAgeChart", vaBars(d.bands || [], "count"));
+      put("vaDistrictChart", vaBars(d.districts || [], "count"));
+      put("vaOccChart", vaBars(d.occupations || [], "count"));
+      const detail = document.querySelector(".va-table-detail");
+      if (detail) detail.open = true;
+      return;
+    }
+    const accent = vaCss("--accent") || "#b3541e";
+    const blue = vaCss("--blue") || "#1f6f86";
+    const green = vaCss("--green") || "#2f7d4f";
+    const amber = vaCss("--amber") || "#a9771f";
+    const red = vaCss("--red") || "#b23b32";
+    const ink = vaCss("--ink") || "#2b2620";
+    const ink3 = vaCss("--ink-3") || "#7d7569";
+    const line = vaCss("--line") || "#e5ddd0";
+    const surface = vaCss("--surface-2") || "#fff";
+    const colors = [accent, blue, green, amber, red, ink3];
+    const textStyle = {color: ink3, fontFamily: "Noto Sans SC, sans-serif",
+                       fontSize: 11};
+    const tooltip = {
+      backgroundColor: surface, borderColor: line,
+      textStyle: {color: ink, fontSize: 11},
+    };
+
+    const methods = (d.methods || []).slice(0, 8);
+    if (methods.length) {
+      const total = methods.reduce(function (n, x) {
+        return n + Number(x.cases || 0);
+      }, 0);
+      vaChart("vaMethodChart", {
+        color: colors, tooltip: Object.assign({trigger: "item"}, tooltip),
+        graphic: [
+          {type: "text", left: "center", top: "41%",
+           style: {text: String(total), fill: ink, fontSize: 23,
+                   fontWeight: 700, textAlign: "center"}},
+          {type: "text", left: "center", top: "53%",
+           style: {text: "受害案件", fill: ink3, fontSize: 10,
+                   textAlign: "center"}},
+        ],
+        series: [{
+          type: "pie", radius: ["48%", "72%"], center: ["50%", "50%"],
+          label: {show: false}, labelLine: {show: false},
+          itemStyle: {borderColor: surface, borderWidth: 2},
+          data: methods.map(function (x) {
+            return {name: x.label, value: Number(x.cases || 0)};
+          }),
+        }],
+      });
+      const legend = document.getElementById("vaMethodLegend");
+      if (legend) {
+        legend.innerHTML = methods.slice(0, 6).map(function (x, i) {
+          return '<div class="va-legend-row"><i style="background:' +
+            colors[i % colors.length] + '"></i><span>' +
+            esc(x.label) + "</span><b>" + Number(x.cases || 0) +
+            " 起</b><em>" + Number(x.victims || 0) + " 人 · " +
+            esc(psnMoney(x.amount)) + "</em></div>";
+        }).join("");
+      }
+    }
+
+    // ⛔ 不按 count>0 过滤：六个年龄段必须都出现在轴上，0 也要画出来，
+    // 否则「只看到一个年龄段」会被误读成数据源只有这一段。
+    const ages = d.bands || [];
+    if (ages.length) {
+      // 年龄必须按段看：用离散柱，不用玫瑰图（玫瑰图读不出分段边界）。
+      vaChart("vaAgeChart", {
+        tooltip: Object.assign({trigger: "axis",
+          axisPointer: {type: "shadow"},
+          formatter: function (ps) {
+            return ps[0].name + " 岁<br/>" + ps[0].value + " 人";
+          }}, tooltip),
+        grid: {left: 34, right: 16, top: 24, bottom: 28},
+        xAxis: {type: "category", data: ages.map(function (x) {
+          return x.label;
+        }), axisLabel: textStyle, axisLine: {lineStyle: {color: line}},
+          axisTick: {show: false}},
+        yAxis: {type: "value", minInterval: 1, axisLabel: textStyle,
+          splitLine: {lineStyle: {color: line}}},
+        series: [{
+          type: "bar", barWidth: "42%",
+          itemStyle: {borderRadius: [6, 6, 0, 0],
+            color: {
+              type: "linear", x: 0, y: 0, x2: 0, y2: 1,
+              colorStops: [
+                {offset: 0, color: accent},
+                {offset: 1, color: blue},
+              ],
+            }},
+          label: {show: true, position: "top", color: ink, fontSize: 10,
+                  formatter: function (p) {
+                    return Number(p.value) > 0 ? p.value : "";
+                  }},
+          data: ages.map(function (x) { return Number(x.count || 0); }),
+        }],
+      });
+    }
+
+    const matrix = d.matrix || [];
+    const bands = ["<18", "18-30", "31-45", "46-60", "60+", "未知"];
+    if (matrix.length) {
+      const el = document.getElementById("vaMatrixChart");
+      if (el) el.style.height = Math.max(230, matrix.length * 34 + 70) + "px";
+      let max = 1;
+      const data = [];
+      matrix.forEach(function (m, yi) {
+        bands.forEach(function (b, xi) {
+          const raw = (m.bands || {})[b];
+          if (raw === null || raw === undefined) return;
+          const v = Number(raw || 0);
+          max = Math.max(max, v);
+          data.push([xi, yi, v]);
+        });
+      });
+      vaChart("vaMatrixChart", {
+        tooltip: Object.assign({
+          position: "top",
+          formatter: function (p) {
+            return esc(matrix[p.value[1]].label) + "<br/>" +
+              bands[p.value[0]] + "：" + p.value[2] + " 起";
+          },
+        }, tooltip),
+        grid: {left: 92, right: 16, top: 10, bottom: 54},
+        xAxis: {type: "category", data: bands, splitArea: {show: true},
+                axisLabel: textStyle, axisLine: {lineStyle: {color: line}},
+                axisTick: {show: false}},
+        yAxis: {type: "category", data: matrix.map(function (m) {
+          return m.label;
+        }), splitArea: {show: true}, axisLabel: textStyle,
+          axisLine: {lineStyle: {color: line}}, axisTick: {show: false}},
+        visualMap: {min: 0, max: max, calculable: false, orient: "horizontal",
+          left: "center", bottom: 0, itemWidth: 10, itemHeight: 70,
+          textStyle: textStyle,
+          inRange: {color: [vaCss("--surface-3") || "#f3ede3", accent]}},
+        series: [{type: "heatmap", data: data,
+          label: {show: true, color: ink, fontSize: 10},
+          emphasis: {itemStyle: {shadowBlur: 6, shadowColor: "rgba(0,0,0,.18)"}}}],
+      });
+    }
+
+    const districts = d.districts || [];
+    if (districts.length) {
+      vaChart("vaDistrictChart", {
+        color: colors,
+        tooltip: Object.assign({trigger: "item",
+          formatter: "{b}<br/>{c} 条受害记录"}, tooltip),
+        series: [{
+          type: "treemap", roam: false, nodeClick: false, breadcrumb: {show: false},
+          left: 0, right: 0, top: 0, bottom: 0,
+          label: {show: true, color: "#fff", fontSize: 11,
+                  formatter: "{b}\n{c}"},
+          itemStyle: {borderColor: surface, borderWidth: 2, gapWidth: 2},
+          data: districts.map(function (x) {
+            return {name: x.label, value: Number(x.count || 0)};
+          }),
+        }],
+      });
+    }
+
+    const occs = (d.occupations || []).slice(0, 10);
+    if (occs.length) {
+      const rev = occs.slice().reverse();
+      vaChart("vaOccChart", {
+        tooltip: Object.assign({trigger: "axis",
+          axisPointer: {type: "shadow"},
+          formatter: function (ps) {
+            return ps[0].name + "<br/>" + ps[0].value + " 条受害记录";
+          }}, tooltip),
+        grid: {left: 88, right: 24, top: 8, bottom: 8},
+        xAxis: {type: "value", axisLabel: textStyle,
+                splitLine: {lineStyle: {color: line}}},
+        yAxis: {type: "category", data: rev.map(function (x) {
+          return x.label;
+        }), axisLabel: textStyle, axisLine: {lineStyle: {color: line}},
+          axisTick: {show: false}},
+        series: [{
+          type: "bar", barWidth: 12,
+          itemStyle: {borderRadius: [0, 6, 6, 0], color: accent},
+          label: {show: true, position: "right", color: ink3, fontSize: 10},
+          data: rev.map(function (x) { return Number(x.count || 0); }),
+        }],
+      });
+    }
+
+    const trend = d.trend || [];
+    if (trend.length) {
+      vaChart("vaTrendChart", {
+        tooltip: Object.assign({trigger: "axis",
+          formatter: function (ps) {
+            return ps[0].axisValue + "<br/>" + ps[0].value + " 起受害案件";
+          }}, tooltip),
+        grid: {left: 34, right: 18, top: 16, bottom: 28},
+        xAxis: {type: "category", boundaryGap: false,
+          data: trend.map(function (x) {
+            return String(x.date || "").slice(5);
+          }), axisLabel: textStyle, axisLine: {lineStyle: {color: line}},
+          axisTick: {show: false}},
+        yAxis: {type: "value", minInterval: 1, axisLabel: textStyle,
+          splitLine: {lineStyle: {color: line}}},
+        series: [{
+          type: "line", smooth: true, symbol: "circle", symbolSize: 5,
+          lineStyle: {color: accent, width: 2},
+          itemStyle: {color: accent},
+          areaStyle: {color: accent, opacity: 0.13},
+          data: trend.map(function (x) { return Number(x.count || 0); }),
+        }],
+      });
+    }
+    if (!window.__vaChartResize) {
+      window.__vaChartResize = true;
+      window.addEventListener("resize", function () {
+        vaCharts.forEach(function (c) {
+          try { c.resize(); } catch (e) { /* 已销毁 */ }
+        });
+      });
+    }
+  }
+
+  async function loadVictimAnalysis(container) {
+    const root = container.querySelector(".va-page");
+    if (!root) return;
+    vaDisposeCharts();
+    const token = ++vaToken;
+    root.innerHTML = '<div class="empty">正在读取受害人群分析…</div>';
+    const dr = await fetchSafe("/api/v1/investigation/datasources");
+    if (token !== vaToken) return;
+    const dsList = dr.ok && dr.data && Array.isArray(dr.data.items)
+      ? dr.data.items.filter(function (x) { return x && x.id; }) : [];
+    if (!dsList.length) {
+      root.innerHTML = '<div class="empty">本空间没有可用数据源。</div>';
+      return;
+    }
+    const savedDs = String(psnState.vaDs || "");
+    const picked = dsList.filter(function (x) {
+      return String(x.id) === savedDs;
+    })[0] || dsList[0];
+    const ds = String(picked.id);
+    psnState.vaDs = ds;
+    const days = Math.max(7, Math.min(365, Number(psnState.vaDays || 90)));
+    const scope = ["all", "repeat", "pending", "due"].indexOf(
+      psnState.vaScope) >= 0 ? psnState.vaScope : "all";
+    const vaHead = function (data) {
+      const win = Number((data && data.window_days) || days);
+      const anchor = data && data.anchor
+        ? "数据截至 " + esc(fmtISO(data.anchor))
+        : "按最近受害案件日期取窗口";
+      return '<div class="va-head"><div class="va-title">' +
+        '<span class="va-eyebrow">重点关注 · 受害人群</span>' +
+        '<h2>受害人群分析</h2>' +
+        '<p>诈骗手法、受害人群、辖区与重复受害；窗口 ' + win +
+        " 天，" + anchor + "。</p></div>" +
+        '<div class="va-controls">' +
+          '<div class="va-window va-scope" role="group" aria-label="分析范围">' +
+            [["all", "全部"], ["repeat", "重复受害"],
+             ["pending", "待保护"], ["due", "回访超期"]].map(function (x) {
+              return '<button type="button" class="va-win' +
+                (x[0] === scope ? " on" : "") + '" data-va-scope="' +
+                x[0] + '">' + x[1] + "</button>";
+            }).join("") + "</div>" +
+          '<div class="va-window" role="group" aria-label="分析窗口">' +
+            [30, 90, 180].map(function (d) {
+              return '<button type="button" class="va-win' +
+                (d === days ? " on" : "") + '" data-va-days="' + d +
+                '">' + d + " 天</button>";
+            }).join("") + "</div>" +
+          '<label class="va-ds-pick">数据源 ' +
+          '<select id="vaDs">' + dsList.map(function (x) {
+            return '<option value="' + esc(String(x.id)) + '"' +
+              (String(x.id) === ds ? " selected" : "") + ">" +
+              esc(x.name || x.id) + "</option>";
+          }).join("") + "</select></label>" +
+          '<button type="button" class="btn sm va-export" id="vaExport">' +
+          "导出 CSV</button>" +
+        "</div></div>";
+    };
+    const bindDs = function () {
+      const sel = root.querySelector("#vaDs");
+      if (sel) {
+        sel.addEventListener("change", function () {
+          psnState.vaDs = sel.value;
+          loadVictimAnalysis(container);
+        });
+      }
+      root.querySelectorAll("[data-va-days]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          psnState.vaDays = Number(btn.getAttribute("data-va-days") || 90);
+          loadVictimAnalysis(container);
+        });
+      });
+      root.querySelectorAll("[data-va-scope]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          psnState.vaScope = btn.getAttribute("data-va-scope") || "all";
+          loadVictimAnalysis(container);
+        });
+      });
+      const exp = root.querySelector("#vaExport");
+      if (exp) {
+        exp.addEventListener("click", function () {
+          window.location.href =
+            "/api/v1/investigation/personnel/victim-analysis/export" +
+            "?datasource_id=" + encodeURIComponent(ds) +
+            "&days=" + days + "&scope=" + encodeURIComponent(scope);
+        });
+      }
+      root.querySelectorAll("[data-va-person]").forEach(function (row) {
+        const go = function () {
+          const pid = row.getAttribute("data-va-person");
+          if (!pid) return;
+          psnOpenPerson = pid;
+          FW.switch("persons");
+        };
+        row.addEventListener("click", go);
+        row.addEventListener("keydown", function (e) {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            go();
+          }
+        });
+      });
+    };
+    const r = await fetchSafe("/api/v1/investigation/personnel/victim-analysis?datasource_id=" +
+      encodeURIComponent(ds) + "&days=" + days +
+      "&scope=" + encodeURIComponent(scope));
+    if (token !== vaToken) return;
+    if (!r.ok) {
+      root.innerHTML = vaHead(null) + '<div class="empty">读取失败：' +
+        esc(r.error || "未知错误") + "</div>";
+      bindDs();
+      return;
+    }
+    const d = r.data || {};
+    if (!Number(d.victims || 0)) {
+      const scopeText = {all: "", repeat: "重复受害",
+                         pending: "待保护", due: "回访超期"}[scope] || "";
+      root.innerHTML = vaHead(d) +
+        '<div class="empty">' + (scopeText
+          ? "当前范围（" + scopeText + "）没有匹配的受害人；可切回「全部」。"
+          : "该数据源还没有受害人派生记录；先在「重点人员与布控」里重建人员索引。") +
+        "</div>";
+      bindDs();
+      return;
+    }
+    const bands = ["<18", "18-30", "31-45", "46-60", "60+", "未知"];
+    const matrix = (d.matrix || []).map(function (m) {
+      return '<tr><td>' + esc(m.label) + "</td><td>" +
+        Number(m.total || 0) + "</td>" + bands.map(function (b) {
+          const raw = (m.bands || {})[b];
+          const cell = (raw === null || raw === undefined)
+            ? '<span class="va-cell-suppressed" title="小于 5 人，已抑制">—</span>'
+            : Number(raw);
+          return "<td>" + cell + "</td>";
+        }).join("") + "</tr>";
+    }).join("");
+    const trendMax = (d.trend || []).reduce(function (n, x) {
+      return Math.max(n, Number(x.count || 0));
+    }, 0);
+    const trend = (d.trend || []).map(function (x) {
+      const pct = trendMax > 0 ? Math.max(2,
+        Math.round(Number(x.count || 0) / trendMax * 100)) : 0;
+      return '<div class="va-trend-bar" title="' + esc(x.date) + " · " +
+        Number(x.count || 0) + ' 起"><i style="height:' + pct +
+        '%"></i><span>' + esc(String(x.date || "").slice(5)) + "</span></div>";
+    }).join("");
+    const canDetail = d.can_detail !== false;
+    const repeat = (d.repeat_list || []).map(function (x, i) {
+      return '<div class="va-repeat-row' +
+        (canDetail ? "" : " va-repeat-readonly") + '"' +
+        (canDetail
+          ? ' role="button" tabindex="0" data-va-person="' +
+            esc(x.person_id || "") + '" title="打开一人一档"'
+          : "") + ">" +
+        '<span class="va-repeat-rank">' + (i + 1) + "</span>" +
+        '<div class="va-repeat-main"><b>' + esc(x.name || "未具名") +
+        "</b><em>" + esc(x.id_card_mask || "证件未登记") + "</em></div>" +
+        '<span class="va-repeat-count">' + Number(x.case_count || 0) +
+        " 起</span>" +
+        '<span class="va-repeat-amt">' + esc(psnMoney(x.amount)) + "</span>" +
+        '<span class="va-repeat-time">' +
+        (x.last ? "最近 " + esc(fmtISO(x.last)) : "—") + "</span></div>";
+    }).join("") || '<div class="empty">没有重复受害人</div>';
+    const methods = d.methods || [];
+    const bandsSorted = (d.bands || []).slice().sort(function (a, b) {
+      return Number(b.count || 0) - Number(a.count || 0);
+    });
+    const topMethod = methods[0] || null;
+    const topBand = bandsSorted[0] || null;
+    const topDistrict = (d.districts || [])[0] || null;
+    const avgCases = Number(d.victims || 0)
+      ? (Number(d.cases || 0) / Number(d.victims)).toFixed(1) : "—";
+    const avgAmount = Number(d.victims || 0)
+      ? psnMoney(Number(d.amount || 0) / Number(d.victims)) : "—";
+    const repeatShare = Number(d.victims || 0)
+      ? Math.round(Number(d.repeat_victims || 0) / Number(d.victims) * 100)
+      : 0;
+    const briefParts = [];
+    if (topMethod) {
+      briefParts.push("「" + topMethod.label + "」最多，共 " +
+        Number(topMethod.cases || 0) + " 起");
+    }
+    if (topBand) {
+      briefParts.push("受害人以 " + topBand.label + " 岁段为主");
+    }
+    if (topDistrict) {
+      briefParts.push(topDistrict.label + " 片区最集中");
+    }
+    briefParts.push(d.repeat_victims
+      ? "重复受害人 " + Number(d.repeat_victims) + " 人，建议优先回访"
+      : "暂未发现重复受害人");
+    const profilesHtml = (d.method_profiles || []).slice(0, 4)
+      .map(function (x) {
+        return '<div class="va-profile"><div class="va-profile-hd"><b>' +
+          esc(x.label) + "</b><span>" + Number(x.cases || 0) + " 起 · " +
+          Number(x.victims || 0) + " 人 · 人均 " +
+          esc(psnMoney(x.avg_amount)) + "</span></div>" +
+          '<div class="va-profile-tags">' +
+            '<span>年龄 ' + esc(x.top_age || "—") + "</span>" +
+            '<span>职业 ' + esc(x.top_occupation || "—") + "</span>" +
+            '<span>辖区 ' + esc(x.top_district || "—") + "</span>" +
+            (Number(x.repeat_victims || 0)
+              ? '<span class="warn">重复 ' + Number(x.repeat_victims) +
+                " 人 / " + Number(x.repeat_share || 0) + "%</span>" : "") +
+          "</div><p>" + esc(x.profile || "") + "</p></div>";
+      }).join("");
+    root.innerHTML = vaHead(d) +
+      '<div class="va-kpis">' +
+        '<div class="va-kpi accent"><span>受害人</span><b>' +
+          Number(d.victims || 0) + '</b><em class="va-kpi-sub">覆盖 ' +
+          methods.length + " 类手法</em></div>" +
+        '<div class="va-kpi"><span>受害案件</span><b>' +
+          Number(d.cases || 0) + '</b><em class="va-kpi-sub">人均 ' +
+          avgCases + " 起</em></div>" +
+        '<div class="va-kpi warn"><span>重复受害人</span><b>' +
+          Number(d.repeat_victims || 0) + '</b><em class="va-kpi-sub">占比 ' +
+          repeatShare + "%</em></div>" +
+        '<div class="va-kpi"><span>涉案金额</span><b>' +
+          esc(psnMoney(d.amount)) + '</b><em class="va-kpi-sub">人均 ' +
+          esc(avgAmount) + "</em></div>" +
+      "</div>" +
+      '<div class="va-brief"><div class="va-brief-main">' +
+        '<span class="va-eyebrow">研判摘要</span><p>' +
+        esc(briefParts.join("；")) + "。</p></div>" +
+        '<div class="va-brief-facts">' +
+          '<div><em>手法数</em><b>' + methods.length + "</b></div>" +
+          '<div><em>重复占比</em><b>' + repeatShare + "%</b></div>" +
+          '<div><em>人均损失</em><b>' + esc(avgAmount) + "</b></div>" +
+        "</div></div>" +
+      (profilesHtml
+        ? '<section class="card va-profiles"><div class="card-hd">' +
+          '<h3>手法 × 人群画像</h3><span class="more">按案件量 · 画像取最高频</span>' +
+          '</div><div class="card-bd va-profile-list">' + profilesHtml +
+          "</div></section>"
+        : "") +
+      '<div class="va-grid">' +
+        '<section class="card"><div class="card-hd"><h3>高频手法</h3>' +
+          '<span class="more">案件占比</span></div>' +
+          '<div class="card-bd"><div class="va-chart" id="vaMethodChart"></div>' +
+          '<div class="va-legend" id="vaMethodLegend"></div></div></section>' +
+        '<section class="card"><div class="card-hd"><h3>受害人群年龄</h3>' +
+          '<span class="more">人数' +
+          (Number(d.age_missing || 0)
+            ? " · 出生缺失 " + Number(d.age_missing) + " 人归入未知" : "") +
+          '</span></div><div class="card-bd">' +
+          '<div class="va-chart va-age-chart" id="vaAgeChart"></div>' +
+          "</div></section>" +
+        '<section class="card va-wide"><div class="card-hd"><h3>手法 × 年龄段</h3>' +
+          '<span class="more">案件数' +
+          (d.suppression && d.suppression.applied
+            ? " · 小于 " + Number(d.suppression.threshold || 5) + " 人已抑制"
+            : "") +
+          '</span></div><div class="card-bd">' +
+          '<div class="va-chart va-heat" id="vaMatrixChart"></div>' +
+          '<details class="va-table-detail"><summary>查看明细表</summary>' +
+          '<div class="va-matrix-wrap"><table class="va-matrix"><thead><tr>' +
+          "<th>手法</th><th>合计</th>" + bands.map(function (b) {
+            return "<th>" + esc(b) + "</th>";
+          }).join("") + "</tr></thead><tbody>" +
+          (matrix || '<tr><td colspan="8" class="empty">暂无数据</td></tr>') +
+          "</tbody></table></div></details></div></section>" +
+        '<section class="card"><div class="card-hd"><h3>辖区分布</h3>' +
+          '<span class="more">受害记录' +
+          (d.suppression && d.suppression.applied
+            ? " · 小于 5 人合并" : "") + "</span></div>" +
+          '<div class="card-bd">' +
+          '<div class="va-chart va-chart-treemap" id="vaDistrictChart"></div>' +
+          "</div></section>" +
+        '<section class="card"><div class="card-hd"><h3>职业分布</h3>' +
+          '<span class="more">受害记录' +
+          (d.suppression && d.suppression.applied
+            ? " · 小于 5 人合并" : "") + "</span></div>" +
+          '<div class="card-bd">' +
+          '<div class="va-chart" id="vaOccChart"></div></div></section>' +
+        '<section class="card va-wide"><div class="card-hd"><h3>近 12 周趋势</h3>' +
+          '<span class="more">受害案件数</span></div><div class="card-bd">' +
+          '<div class="va-chart va-trend-chart" id="vaTrendChart"></div>' +
+          "</div></section>" +
+        '<section class="card va-wide"><div class="card-hd"><h3>重复受害人</h3>' +
+          '<span class="more">Top 20' +
+          (d.can_detail === false ? " · 只读角色仅聚合" : "") +
+          '</span></div><div class="card-bd">' +
+          repeat + "</div></section>" +
+      "</div>";
+    bindDs();
+    vaRenderCharts(d);
+  }
+
   // ── 页切换：只接管已接真数据的页，其余页完全不动 ──────────────────
   const LOADERS = {
     overview: loadOverview,
@@ -5944,12 +8756,15 @@
     clusters: loadClusters,
     graph: loadGraphPage,
     plans: loadPlans,
+    persons: loadPersons,
+    victim_analysis: loadVictimAnalysis,
   };
   const originalSwitch = FW.switch.bind(FW);
   FW.switch = function (name) {
     // 换页 = 整个 `#pageContainer` 被重写 ⇒ 旧画布必须销毁，否则 ECharts 抱着
     // 一棵已经脱离文档的 DOM 继续画。（2026-11-29 工作台并入图谱页后只剩这一个画布）
     disposeGp();   // 图谱页的画布与在途请求也是「这次页面」的
+    vaDisposeCharts();   // 分析页的 ECharts 实例不能跨页残留
     clearTopLayoutBtn();   // 顶栏「布局」只属于总览页，换页必须摘
     originalSwitch(name);
     if (LOADERS[name] && FW.container) {
@@ -5972,6 +8787,8 @@
     afterInitDone = true;
     // 数据源心跳与页无关：开屏一次填侧栏；总览卡片复用同一个 Promise。
     loadSourceHealth();
+    // 串并待处置角标与页无关：开屏一次，进串并屏/处置后再由 loadClusters 刷新。
+    refreshClusterPendingBadge();
     // 领域包核对与页无关：开屏一次（⛔ 别放进 LOADERS，那是按页重跑的）。
     loadPackIdentity();
     // 侧栏账号：真实登录名，⛔ 不写死身份。

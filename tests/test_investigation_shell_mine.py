@@ -318,8 +318,8 @@ def test_right_column_is_summary_actions_and_cluster_cases():
         "历史处置行没有校验数 ⇒ 置信/内聚是未知，⛔ 画成 0%")
     assert ('if (c) {\n      const conf = Number(c.confidence || 0);'
             in summary), "历史处置行也画强度（未知置信被画成 0%）"
-    assert 'title="报告出件走「报告」屏' in summary, (
-        "「生成串并报告」没有说明未接出件端点 —— 点了没反应就是假按钮")
+    assert 'data-clu-act="report"' in summary, (
+        "「生成串并报告」还是没有接报告生成端点")
     # 处置按钮要比全局 `.btn.sm` 大一号（用户：「里面的几个按钮弄大点吧」）
     assert ".clu-acts .btn{font-size:13.5px" in live, (
         "处置按钮又缩回 `.btn.sm` 尺寸")

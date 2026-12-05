@@ -398,7 +398,10 @@ def test_a_failed_poll_never_toasts():
     assert "toast" not in body, f"轮询路径里出现了提示：{body!r}"
     # 反过来：用户主动的那两条**必须**有失败提示，否则这条用例会退化成
     # 「只要不弹就算对」—— 那会鼓励把失败提示一并删掉。
-    assert "toast" in _method_body("openNotify"), "点行失败时没有提示"
+    open_body = _method_body("openNotify")
+    assert "toast" in open_body, "点行失败时没有提示"
+    assert "control_hit" in open_body and "/investigation#persons" in open_body, (
+        "布控命中通知没有深链到研判壳的人员屏")
     assert "toast" in _method_body("markAllRead"), "全部已读失败时没有提示"
 
 

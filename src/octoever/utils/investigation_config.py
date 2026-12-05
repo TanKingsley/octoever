@@ -32,6 +32,11 @@ from .tenant_config_store import TenantConfigStoreMixin, _config_locked
 
 _BLOCK = "investigation"
 PALETTE_SUBKEY = "palette"
+PERSONNEL_RAW_SUBKEY = "personnel_identifiers_default_raw"
+DEFAULT_PERSONNEL_RAW = True
+#: 受害人明文独立开关；缺键 = True（与全局开关同口径，保证存量行为不变）。
+PERSONNEL_VICTIM_RAW_SUBKEY = "personnel_victim_identifiers_default_raw"
+DEFAULT_PERSONNEL_VICTIM_RAW = True
 
 #: 白名单 = 壳里真正有 CSS 的那几套（`framework.css` 的 `[data-palette=…]`）。
 #: 🔴 四处必须逐字一致：这里 / `FW.palettes` / `index.html` 引导脚本的 `P` / CSS 块。
@@ -57,10 +62,91 @@ def palette_of_cfg(cfg: dict) -> tuple[str, str]:
     return DEFAULT_PALETTE, "invalid"
 
 
+def personnel_raw_of_cfg(cfg: dict) -> bool:
+    """重点人员标识默认是否明文；缺键/畸形 ⇒ **True**（用户 2026-12-05 拍板）。"""
+    block = cfg.get(_BLOCK) if isinstance(cfg, dict) else None
+    if not isinstance(block, dict):
+        return DEFAULT_PERSONNEL_RAW
+    raw = block.get(PERSONNEL_RAW_SUBKEY)
+    return DEFAULT_PERSONNEL_RAW if not isinstance(raw, bool) else raw
+
+
+def personnel_victim_raw_of_cfg(cfg: dict) -> bool:
+    """受害人明文独立开关；缺键/畸形 ⇒ True（存量行为不变）。"""
+    block = cfg.get(_BLOCK) if isinstance(cfg, dict) else None
+    if not isinstance(block, dict):
+        return DEFAULT_PERSONNEL_VICTIM_RAW
+    raw = block.get(PERSONNEL_VICTIM_RAW_SUBKEY)
+    return (DEFAULT_PERSONNEL_VICTIM_RAW
+            if not isinstance(raw, bool) else raw)
+
+
 class InvestigationConfigStore(TenantConfigStoreMixin):
     """按空间读写 `Tenant.config["investigation"]`。"""
 
     _config_key = _BLOCK
+
+    def personnel_default_raw(self, tenant_id: str) -> bool:
+        session = get_meta_session()
+        try:
+            cfg = self._read_config(session, tenant_id)
+        finally:
+            session.close()
+        return personnel_raw_of_cfg(cfg)
+
+    @_config_locked
+    def set_personnel_default_raw(self, tenant_id: str, value: bool) -> bool | None:
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            block = cfg.get(_BLOCK)
+            if not isinstance(block, dict):
+                block = {}
+            cfg[_BLOCK] = {**block, PERSONNEL_RAW_SUBKEY: bool(value)}
+            self._save_config(session, row, cfg)
+            return bool(value)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def personnel_victim_raw(self, tenant_id: str) -> bool:
+        session = get_meta_session()
+        try:
+            cfg = self._read_config(session, tenant_id)
+        finally:
+            session.close()
+        return personnel_victim_raw_of_cfg(cfg)
+
+    @_config_locked
+    def set_personnel_victim_raw(self, tenant_id: str,
+                                 value: bool) -> bool | None:
+        session = get_meta_session()
+        try:
+            row = session.query(TenantModel).filter(
+                TenantModel.tenant_id == tenant_id,
+            ).first()
+            if row is None:
+                return None
+            cfg = self._get_config(session, tenant_id)
+            block = cfg.get(_BLOCK)
+            if not isinstance(block, dict):
+                block = {}
+            cfg[_BLOCK] = {**block,
+                           PERSONNEL_VICTIM_RAW_SUBKEY: bool(value)}
+            self._save_config(session, row, cfg)
+            return bool(value)
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
 
     def palette(self, tenant_id: str) -> tuple[str, str]:
         """纯读（⛔ 不加行锁，见 `TenantConfigStoreMixin._read_config` 的抬头）。"""

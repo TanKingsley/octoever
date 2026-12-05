@@ -1132,6 +1132,9 @@ class Settings(BaseSettings):
     # 同时在途的动作抽取调用数（夹在 1~20；默认 **5**，2026-11-30 用户拍板）。
     # 全库 558 起约 7~8 分钟；20 是压测上限，会直接并发打模型，注意供应商限流。
     entity_graph_similarity_action_concurrency: int = 5
+    # 🆕 重点人员布控定时评估（批 3）：0=关闭；默认 3600 秒（每小时一次）。
+    # 只读人员索引 + 写命中；不会拉取/改写客户业务库，也不下发外部系统。
+    investigation_control_evaluate_interval_seconds: int = 3600
     # 🆕 S8a 案例知识 RAG（确认并案 → 草稿 → 人审入库）：平台总开关，默认**关**。
     # 租户可在 `Tenant.config["entity_graph"]["case_knowledge"]` 覆盖（布尔）。
     # 🔴 缺键 = **关**：关闭态**零写入**（连草稿行都不建）、检索端点 404。

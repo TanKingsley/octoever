@@ -30,7 +30,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-__all__ = ["latest_any", "latest_with_payload", "save"]
+__all__ = ["latest_any", "latest_with_payload", "save", "update_payload"]
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +151,50 @@ def save(tenant_id: str, *, evaluated: bool, payload: dict | None,
     finally:
         session.close()
     _prune(tenant_id)
+    # 🆕 新快照 = 串并价值可能变化：只重判「暂不具备条件」名单。best-effort，
+    # 失败只记日志，⛔ 不能让挖掘结果因为重判失败而丢掉。
+    if (evaluated and isinstance(payload, dict)
+            and payload.get("clusters")):
+        try:
+            from .personnel_store import (
+                AUTO_REJUDGE_MAX_CONDITIONAL, rejudge_all_conditional,
+            )
+
+            rejudge_all_conditional(
+                tenant_id, username=run_by or "snapshot",
+                max_conditional=AUTO_REJUDGE_MAX_CONDITIONAL)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("快照更新后自动重判失败（tenant=%s）：%s",
+                           tenant_id, e)
     return True
+
+
+def update_payload(snapshot_id: str, payload: dict) -> bool:
+    """原地回填某份快照的候选簇 JSON（补 `center` 等）。失败返回 False。"""
+    from ..models.base import get_meta_session
+    from ..models.utilities import EntityGraphSimilaritySnapshot
+
+    try:
+        body = json.dumps(payload if isinstance(payload, dict) else {},
+                          ensure_ascii=False)
+    except (TypeError, ValueError):
+        return False
+    session = get_meta_session()
+    try:
+        row = (session.query(EntityGraphSimilaritySnapshot)
+               .filter(EntityGraphSimilaritySnapshot.id == snapshot_id)
+               .first())
+        if row is None:
+            return False
+        row.payload = body
+        session.commit()
+        return True
+    except Exception as e:  # noqa: BLE001
+        session.rollback()
+        logger.warning("串并快照回填失败（id=%s）：%s", snapshot_id, e)
+        return False
+    finally:
+        session.close()
 
 
 def _prune(tenant_id: str) -> None:

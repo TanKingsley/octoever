@@ -466,6 +466,34 @@ class ClusterDecisionRequest(BaseModel):
     members: list[str | int] | None = None
 
 
+class ClusterReportRequest(BaseModel):
+    cluster_id: str = Field(..., max_length=32)
+
+
+@router.post("/clusters/report", dependencies=_GATE)
+def generate_cluster_report(request: Request, req: ClusterReportRequest):
+    """把一只候选簇生成正式串并研判报告，落研判报告库。"""
+    from .routes_extraction_utils import _require_role
+    from ..utils.audit_log import audit
+    from ..utils.cluster_report import build_cluster_report
+
+    _require_role(request, "analyst")
+    tenant_id = get_tenant(request)
+    username = str(request.scope.get("username") or "")
+    try:
+        out = build_cluster_report(tenant_id, req.cluster_id,
+                                   username=username)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502,
+                            detail=f"生成串并报告失败：{str(e)[:200]}") from e
+    audit(username, "生成串并研判报告",
+          f"空间={tenant_id} 簇={req.cluster_id} 报告={out.get('run_id')}",
+          request.client.host if request.client else "")
+    return {"ok": True, **out}
+
+
 @router.post("/clusters/decision", dependencies=_GATE)
 def save_cluster_decision(request: Request, req: ClusterDecisionRequest):
     """确认并案 / 排除。同簇覆盖；转待核走 `DELETE`。"""
@@ -492,6 +520,27 @@ def save_cluster_decision(request: Request, req: ClusterDecisionRequest):
     except Exception as e:  # noqa: BLE001
         logger.warning("案例知识：处置后同步条目失败（处置已生效）：%s", e)
     return {"ok": True, "item": row}
+
+
+@router.get("/clusters/pending", dependencies=_GATE)
+def list_pending_clusters(request: Request):
+    """侧栏「重复警情与串并」的待处置角标：当前候选簇里还没确认/排除的数量。"""
+    from ..utils.entity_graph_cluster_store import for_clusters
+    from ..utils.entity_graph_run_store import latest_similarity
+
+    tenant_id = get_tenant(request)
+    latest = latest_similarity(tenant_id)
+    payload = latest.get("payload") if latest.get("evaluated") is True else None
+    ids: list[str] = []
+    for c in (payload or {}).get("clusters") or []:
+        cid = str((c or {}).get("id") or "")
+        if cid and cid not in ids:
+            ids.append(cid)
+    decided = {str(x.get("cluster_id") or "")
+               for x in for_clusters(tenant_id, ids)}
+    pending = [cid for cid in ids if cid not in decided]
+    return {"ok": True, "pending": len(pending), "total": len(ids),
+            "evaluated": latest.get("evaluated")}
 
 
 @router.get("/clusters/decisions", dependencies=_GATE)
@@ -809,11 +858,16 @@ def investigation_ui(request: Request):
     from ..utils.investigation_config import PALETTES, get_investigation_config_store
 
     tenant_id = get_tenant(request)
-    palette, source = get_investigation_config_store().palette(tenant_id)
+    store = get_investigation_config_store()
+    palette, source = store.palette(tenant_id)
     return {
         "palette": palette,
         "source": source,
         "palettes": list(PALETTES),
+        # 缺键/畸形 = True（用户 2026-12-05 拍板）；前端据此决定详情是否默认明文。
+        "personnel_identifiers_default_raw": store.personnel_default_raw(tenant_id),
+        "personnel_victim_identifiers_default_raw":
+            store.personnel_victim_raw(tenant_id),
         "can_set": request.scope.get("role", "") in ("admin", "super_admin"),
     }
 

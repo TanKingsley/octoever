@@ -197,6 +197,32 @@ def init_meta_db() -> None:
     except Exception as e:
         logger.warning(
             f"⚠️ case_type_governance 建表/补列失败（B0 类型治理不可用）: {e}")
+    # 🆕 批 1：重点人员主索引（派生表）。
+    # 🔴 缺表时人员页 500；启动兜底与迁移同构。
+    try:
+        from .personnel import (
+            ensure_personnel_override_columns, ensure_personnel_tables,
+            ensure_personnel_victim_age_column,
+            ensure_personnel_watch_columns,
+        )
+
+        ensure_personnel_tables(engine)
+        ensure_personnel_override_columns(engine)
+        ensure_personnel_watch_columns(engine)
+        ensure_personnel_victim_age_column(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ person_master / person_case_links / person_identifiers / "
+            f"person_relations 建表失败（重点人员页不可用）: {e}")
+    # 🆕 批 3：布控规则/命中（派生表）。
+    try:
+        from .control import ensure_control_hit_columns, ensure_control_tables
+
+        ensure_control_tables(engine)
+        ensure_control_hit_columns(engine)
+    except Exception as e:
+        logger.warning(
+            f"⚠️ control_rules / control_hits 建表失败（布控页不可用）: {e}")
     # 🆕 S8a 案例知识条目 `entity_graph_case_knowledge`。
     # 🔴 缺表时确认并案照常成功（草稿是旁路 fail-soft）⇒ 只有日志里的 1146，
     #    表征是「案例知识」永远空，没有任何用户可见报错。

@@ -49,3 +49,8 @@ from . import report_plan  # noqa: F401
 # `Base.metadata` 里 ⇒ 服务器上永远没有这张表，而启动兜底也读的是同一份 metadata
 # ⇒ 两条腿一起断，只有"另存"这一个动作坏。
 from . import report_template  # noqa: F401
+# 🆕 重点人员主索引（批 1）。漏这一行 ⇒ `create_all` 不建人员表，而页面只在
+# 第一次打开时 500；测试清库也会因为懒 import 的时机漂到别人的用例上。
+from . import personnel  # noqa: F401
+# 🆕 布控规则/命中（批 3）。漏这一行 ⇒ create_all 不建表，页面只在运行时 500。
+from . import control  # noqa: F401

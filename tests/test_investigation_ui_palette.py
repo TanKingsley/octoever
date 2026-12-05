@@ -88,6 +88,26 @@ def test_missing_key_means_archive():
     assert body["palettes"] == ["archive", "command", "gov", "plain"]
 
 
+def test_personnel_raw_defaults_true_and_space_can_turn_off():
+    """重点人员标识默认明文：缺键=True；空间关掉后读回 False，且不抹掉别的键。"""
+    from octoever.utils.investigation_config import get_investigation_config_store
+
+    body = _client().get(URL).json()
+    assert body["personnel_identifiers_default_raw"] is True
+    assert body["personnel_victim_identifiers_default_raw"] is True
+    store = get_investigation_config_store()
+    store.set_palette(TENANT, "command")
+    store.set_personnel_default_raw(TENANT, False)
+    store.set_personnel_victim_raw(TENANT, False)
+    body = _client().get(URL).json()
+    assert body["personnel_identifiers_default_raw"] is False
+    assert body["personnel_victim_identifiers_default_raw"] is False
+    assert body["palette"] == "command", "写明文开关把 palette 抹掉了"
+    raw = _raw_config().get("investigation") or {}
+    assert raw.get("personnel_identifiers_default_raw") is False
+    assert raw.get("personnel_victim_identifiers_default_raw") is False
+
+
 def test_space_value_reads_back():
     r = _client("admin").put(URL, json={"palette": "command"})
     assert r.status_code == 200, r.text

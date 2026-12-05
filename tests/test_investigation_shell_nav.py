@@ -12,10 +12,13 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 FW = Path("src/octoever/static/investigation-dist/framework/framework.js")
 CSS = Path("src/octoever/static/investigation-dist/framework/framework.css")
+MANIFEST = Path("src/octoever/static/investigation-dist/packs/police/manifest.js")
+LIVE = Path("src/octoever/static/investigation-dist/packs/police/live.js")
 
 
 def _fw() -> str:
@@ -64,6 +67,63 @@ def test_nav_label_has_a_class_and_a_tooltip():
     label = css.split(".nav-item .nav-label{", 1)[1].split("}", 1)[0]
     assert "height:24px" in label and "line-height:24px" in label, (
         "标题行盒与图标不一致 ⇒ 视觉上不垂直居中")
+
+
+def test_sidebar_has_group_headings_and_they_are_contiguous():
+    """侧栏分组标题：页面 id 仍是扁平 nav，组名只由 `group` 驱动。
+
+    🔴 分组必须连续：同一组被别的组隔开 ⇒ 侧栏出现两个同名标题，
+    用户会以为导航重复了。⛔ 不要把 nav 改成嵌套数组 —— 现有测试按
+    扁平 `id/label` 扫描，嵌套会让 `graph` 等页静默扫不到。
+    """
+    src = MANIFEST.read_text(encoding="utf-8")
+    block = src.split("nav: [", 1)[1].split("]", 1)[0]
+    pairs = re.findall(r'id:\s*"([a-z_]+)".*?group:\s*"([^"]+)"', block)
+    groups = dict(pairs)
+    assert groups == {
+        "overview": "警情态势",
+        "cockpit": "研判作业", "graph": "研判作业",
+        "clusters": "研判作业", "plans": "研判作业",
+        "persons": "重点关注",
+        "victim_analysis": "重点关注",
+        "reports": "研判产出",
+    }
+    seq = list(groups.values())
+    assert [g for i, g in enumerate(seq) if i == 0 or seq[i - 1] != g] == \
+        list(dict.fromkeys(seq)), "同一分组被别的组隔开了"
+
+    fw = _fw()
+    assert 'class="nav-group"' in fw, "导航渲染没有插入分组标题"
+    assert "prev.group !== n.group" in fw, "分组标题没有按相邻项变化插入"
+    css = _css()
+    assert ".nav-group{" in css and "pointer-events:none" in css, (
+        "分组标题不是不可点击的展示层")
+    assert ".sidebar.collapsed .nav-group" in css, "收起侧栏没有处理分组标题"
+
+
+def test_cluster_nav_badge_shows_pending_count():
+    """「重复警情与串并」标题后的角标：只数当前候选里还没处置的簇。
+
+    🔴 角标不能靠「最近 50 条处置」倒推总数；开屏走
+    `/clusters/pending`，进屏后与 `loadClusters` 的 items 同源刷新。
+    """
+    fw = _fw()
+    assert 'data-nav-badge="${n.id}"' in fw, "导航项没有角标挂点"
+    assert "setNavBadge(id, count)" in fw
+    assert '[data-nav-badge="' in fw
+    css = _css()
+    assert ".nav-item .nav-badge{" in css
+    badge = css.split(".nav-item .nav-badge{", 1)[1].split("}", 1)[0]
+    assert "background:color-mix(in srgb,var(--side-nav)" in badge, (
+        "角标不是米黄系底色（浅米黄 + 白字会看不清，必须压深一档）")
+    assert "color:var(--side-nav-ink)" in badge, "角标不是白字"
+    assert ".nav-item .nav-badge:empty{display:none;}" in css
+    assert ".sidebar.collapsed .nav-badge{display:none;}" in css
+
+    live = LIVE.read_text(encoding="utf-8")
+    assert '"/api/v1/investigation/clusters/pending"' in live
+    assert 'FW.setNavBadge("clusters"' in live
+    assert "refreshClusterPendingBadge();" in live, "开屏没有拉待处置角标"
 
 
 def test_sidebar_can_collapse_and_remembers_it():

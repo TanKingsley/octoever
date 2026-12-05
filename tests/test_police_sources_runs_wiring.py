@@ -191,6 +191,11 @@ def test_source_health_is_fetched_once_and_aggregated_once():
     hook = src[src.index("window.__INV_AFTER_INIT__ = function"):]
     assert "loadSourceHealth();" in hook, "开屏没有预热数据源心跳"
     assert "if (!srcHealthPromise) {" in src, "心跳没有缓存 Promise（开屏会被拉两次）"
+    assert "srcHealthPromise = null;" in src, (
+        "失败结果被永久缓存：服务重启期间打开页面，侧栏会一直显示读取失败")
+    assert "setTimeout(function () { loadSourceHealth(); }, 5000)" in src
+    assert "数据源读取失败（" in src and "esc(why)" in src, (
+        "读取失败没有带 HTTP/错误原因，用户无法区分 401/403/500")
     assert src.count("function srcSummary(") == 1, "聚合口径被抄成了第二份"
     assert src.count("srcSummary(") == 3, (
         "聚合的消费者数变了：定义 + 页脚 + 总览卡应恰好三处；"

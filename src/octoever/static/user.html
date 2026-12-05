@@ -2066,6 +2066,7 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
               <th style="width:96px">代码执行</th>
               <th style="width:110px">并行子智能体</th>
               <th style="width:104px">默认配色</th>
+              <th style="width:104px">受害人明文</th>
               <th style="width:130px">创建时间</th>
               <th style="width:150px">操作</th>
             </tr></thead>
@@ -2226,6 +2227,20 @@ html,body { height:100vh;overflow:visible; } body {  font-family: -apple-system,
                     <span class="badge" :style="(t.investigation && t.investigation.source === 'invalid')
                       ? {background:'var(--bg-soft,#f8fafc)',border:'1px solid var(--danger,#dc2626)',color:'var(--danger,#dc2626)'}
                       : {background:'var(--bg-soft,#f8fafc)',border:'1px solid var(--border)',color:'var(--text-dim)'}">{{ spPaletteLabel(t) }}</span>
+                  </template>
+                </td>
+                <td style="text-align:center">
+                  <template v-if="spEditingId === t.id">
+                    <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer">
+                      <input type="checkbox"
+                        v-model="spEditForm.investigation.personnel_victim_identifiers_default_raw">
+                      明文
+                    </label>
+                  </template>
+                  <template v-else>
+                    <span class="badge" :style="(t.investigation && t.investigation.personnel_victim_identifiers_default_raw === false)
+                      ? {background:'var(--bg-soft,#f8fafc)',border:'1px solid var(--border)',color:'var(--text-dim)'}
+                      : {background:'var(--primary-light)',color:'var(--primary)'}">{{ (t.investigation && t.investigation.personnel_victim_identifiers_default_raw === false) ? '脱敏' : '明文' }}</span>
                   </template>
                 </td>
                 <td style="font-size:10px;color:var(--text-dim)">{{ fmtTime(t.created_at) || '—' }}</td>
@@ -4969,7 +4984,12 @@ const app = Vue.createApp({
         subagents_parallel_on: !!t.subagents_parallel_on,
         // 🆕 空间默认配色：从服务端下发的 `investigation.palette` 取（已归一，缺键=archive）。
         // ⛔ 别写 undefined：PUT 的载荷是整个 form，缺键 = "这一次不动它" ⇒ 用户改了也不生效。
-        investigation: { palette: (t.investigation && t.investigation.palette) || 'archive' },
+        investigation: {
+          palette: (t.investigation && t.investigation.palette) || 'archive',
+          // 缺键/畸形 = true（后端同口径）；门户编辑草稿必须与服务端一致。
+          personnel_identifiers_default_raw: !(t.investigation && t.investigation.personnel_identifiers_default_raw === false),
+          personnel_victim_identifiers_default_raw: !(t.investigation && t.investigation.personnel_victim_identifiers_default_raw === false),
+        },
         // 🆕 研判行业：取**显式值**（`industry.pack`），⛔ 不是生效值 ——
         // 生效值永远有值（平台默认公安），拿它回填会让"没选过"显示成"已选公安"。
         industry: (t.industry && t.industry.pack) || '' }
@@ -4986,7 +5006,9 @@ const app = Vue.createApp({
       this.spEditingId = null
       this.spEditForm = { name:'', description:'', features:{}, mcp_ext:{ enabled:false, disabled_skills:[], disabled_tools:[] },
                           run_python_on:false, subagents_parallel_on:false,
-                          investigation:{ palette:'archive' }, industry:'' }
+                          investigation:{ palette:'archive',
+                            personnel_identifiers_default_raw:true,
+                            personnel_victim_identifiers_default_raw:true }, industry:'' }
     },
     // 能力开关的可读文案：`!== false` 与后端 features_of() 的「缺键=开」同一条不变式
     //（列刚加、老行 features 为空时，界面不能把三个模块都画成关闭）。

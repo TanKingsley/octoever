@@ -141,8 +141,15 @@ def _investigation_out(tenant_id: str) -> dict:
     ⛔ 只回一个生效值 —— 库里的 `neon` 与"没配过"在界面上长得一模一样。"""
     from ..utils.investigation_config import get_investigation_config_store
 
-    palette, source = get_investigation_config_store().palette(tenant_id)
-    return {"palette": palette, "source": source}
+    store = get_investigation_config_store()
+    palette, source = store.palette(tenant_id)
+    return {
+        "palette": palette,
+        "source": source,
+        "personnel_identifiers_default_raw": store.personnel_default_raw(tenant_id),
+        "personnel_victim_identifiers_default_raw":
+            store.personnel_victim_raw(tenant_id),
+    }
 
 
 def _parse_industry(raw: str | None) -> str | None:
@@ -349,14 +356,20 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
     # 静默收下一个拼错的值 ⇒ 管理员以为配上了、壳那边回落 archive，**两处都不报错**。
     # ⚠️ 缺键（`investigation` 整个不传） = **这一次不动它**，⛔ 不是恢复档案台。
     investigation = None
+    personnel_raw = None
+    victim_raw = None
     if req.investigation is not None:
         from ..utils.investigation_config import PALETTES
 
-        unknown = sorted(set(req.investigation) - {"palette"})
+        unknown = sorted(set(req.investigation) - {
+            "palette", "personnel_identifiers_default_raw",
+            "personnel_victim_identifiers_default_raw"})
         if unknown:
             raise HTTPException(
                 status_code=400,
-                detail=f"未知的配色配置键: {', '.join(unknown)}（可用: palette）")
+                detail=f"未知的研判配置键: {', '.join(unknown)}"
+                       "（可用: palette, personnel_identifiers_default_raw, "
+                       "personnel_victim_identifiers_default_raw）")
         if "palette" in req.investigation:
             value = req.investigation["palette"]
             if value not in PALETTES:
@@ -364,6 +377,22 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
                     status_code=400,
                     detail=f"未知的运行配色: {value}（可用: {'/'.join(PALETTES)}）")
             investigation = value
+        if "personnel_identifiers_default_raw" in req.investigation:
+            value = req.investigation["personnel_identifiers_default_raw"]
+            if not isinstance(value, bool):
+                raise HTTPException(
+                    status_code=400,
+                    detail="personnel_identifiers_default_raw 必须是布尔值")
+            personnel_raw = value
+        if "personnel_victim_identifiers_default_raw" in req.investigation:
+            value = req.investigation[
+                "personnel_victim_identifiers_default_raw"]
+            if not isinstance(value, bool):
+                raise HTTPException(
+                    status_code=400,
+                    detail=("personnel_victim_identifiers_default_raw "
+                            "必须是布尔值"))
+            victim_raw = value
 
     # ── 角色显示名：只认固定权限码；未知码 400（⛔ 静默收下会让界面多一个假角色）──
     role_labels = None
@@ -484,6 +513,29 @@ async def update_tenant(tenant_id: str, req: TenantUpdateRequest, request: Reque
         get_investigation_config_store().set_palette(tenant_id, investigation)
         audit(username, "修改空间默认配色",
               f"空间={tenant_id} 浏览配色默认={investigation}（只影响没自己选过的用户）",
+              request.client.host if request.client else "")
+
+    if personnel_raw is not None:
+        from ..utils.audit_log import audit
+        from ..utils.investigation_config import get_investigation_config_store
+
+        get_investigation_config_store().set_personnel_default_raw(
+            tenant_id, personnel_raw)
+        audit(username, "修改重点人员标识默认明文",
+              f"空间={tenant_id} 默认明文={'开' if personnel_raw else '关'}"
+              f"（详情按此默认展示，查看仍记审计）",
+              request.client.host if request.client else "")
+
+    if victim_raw is not None:
+        from ..utils.audit_log import audit
+        from ..utils.investigation_config import get_investigation_config_store
+
+        get_investigation_config_store().set_personnel_victim_raw(
+            tenant_id, victim_raw)
+        audit(username, "修改受害人标识默认明文",
+              f"空间={tenant_id} 受害人默认明文="
+              f"{'开' if victim_raw else '关'}"
+              f"（纯受害人的详情/导出明文按此开关）",
               request.client.host if request.client else "")
 
     if industry is not None:

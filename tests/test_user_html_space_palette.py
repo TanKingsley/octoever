@@ -41,8 +41,12 @@ def test_select_is_bound_to_the_form_and_sent():
     src = _src()
     assert 'v-model="spEditForm.investigation.palette"' in src, (
         "下拉没绑在 `spEditForm.investigation.palette` 上 —— 改了也发不出去")
-    assert "investigation: { palette: (t.investigation && t.investigation.palette) || 'archive' }" in src, (
+    assert "palette: (t.investigation && t.investigation.palette) || 'archive'" in src, (
         "编辑草稿没有从服务端下发的 `investigation.palette` 初始化")
+    assert 'v-model="spEditForm.investigation.personnel_identifiers_default_raw"' not in src, (
+        "人员详情已固定明文，空间不应再有脱敏开关")
+    assert 'v-model="spEditForm.investigation.personnel_victim_identifiers_default_raw"' in src, (
+        "受害人明文独立开关没有绑到空间编辑草稿")
     assert "investigation=_investigation_out" in Path(
         "src/octoever/admin/tenant_routes.py").read_text(encoding="utf-8"), (
         "服务端不再下发 investigation ⇒ 门户草稿永远从 archive 开始")

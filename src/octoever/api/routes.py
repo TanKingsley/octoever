@@ -34,6 +34,8 @@ from .routes_schedule import router as schedule_router
 from .routes_agent import router as agent_router
 from .routes_entity_graph import router as entity_graph_router
 from .routes_investigation import router as investigation_router
+from .routes_personnel import router as personnel_router
+from .routes_control import router as control_router
 # 报告定义（B1d）：模板 / 运行记录 / 即时生成 / 定期计划。
 # 🔴 独立前缀 `/api/v1/reports` 但挂在 **agent** 模块闸门下 —— 报告的家是智能调度，
 #    端点面之所以不复用 `/agent/*`：门户 B1e 的结果卡也要打同一套接口。
@@ -76,6 +78,8 @@ router.include_router(crawl_data_source_router)
 router.include_router(agent_router)
 router.include_router(entity_graph_router)
 router.include_router(investigation_router)
+router.include_router(personnel_router)
+router.include_router(control_router)
 router.include_router(reports_router)
 router.include_router(maps_router)
 router.include_router(asr_router)

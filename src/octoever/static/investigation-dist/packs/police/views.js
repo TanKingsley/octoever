@@ -83,52 +83,236 @@ window.PACK.pages = {
     </div>`;
   },
 
-  /* ---------- 重点人员与布控 ---------- */
-  /* 🔴 整页空态（2026-11-28）。这里原来是一屏假人口：王某 · 风险分 87 · 车牌浙A·8K22 ·
-     卡口 K2 命中 …… 全部是编的。仓里**没有人员对象库**、没有布控措施表、没有卡口/基站事件表，
-     也没有 `/persons` 这类读端点（见 `docs/police-wiring-map.md` §1.11：这是**产品缺口**，
-     不是接口欠账）。人员数据是"一按就露馅"的类型 —— 名字/车牌都像真的，用户会当成真的。
-     ⇒ 宁可整页说清楚缺什么，⛔ 不要把假数据换一版更好看的。
-     ⚠️ `data.js` 的 `persons` / `controlMeasures` 两键已随之删除：留着就是下一次"顺手接回来"的入口。 */
+  /* ---------- 重点人员与布控（批 1：人员主索引） ----------
+     🔴 真实现全在 `live.js::loadPersons`。这一页只放**骨架**，⛔ 写演示人员/
+        风险分/车牌 —— 人员数据“一按就露馅”，会被当成真实身份。
+        数据来源 = 客户库 case_suspect / case_victim 的派生索引；
+        布控规则/命中在后续批次，未落地前不在这页画“已布控”。 */
   persons() {
-    const gap = (title, more, why) => `
-      <div class="card">
-        <div class="card-hd"><h3>${title}</h3><span class="more">${more}</span></div>
-        <div class="card-bd"><div class="empty">${why}</div></div>
-      </div>`;
-
     return `
-    <div class="card" style="margin-bottom:16px">
-      <div class="card-hd"><h3>重点人员与布控</h3><span class="more">本空间未接入对象库</span></div>
-      <div class="card-bd">
-        <div class="empty" style="padding:28px 20px">
-          这一页<b>没有数据来源</b>，所以整页是空的。<br>
-          本产品目前没有「重点人员库」这类对象表，也没有布控措施与触网（卡口/基站）事件表 ——
-          这不是取数失败，换个账号、刷新、重启都不会有。<br>
-          <span class="muted">原型里的「王某 风险分 87 · 车牌浙A·8K22 · 卡口 K2 命中」都是编的示例，已撤下。</span>
-        </div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;padding:0 20px 24px">
-          <a class="btn" href="#graph" style="text-decoration:none">先跑一次研判 →</a>
-          <a class="btn" href="#clusters" style="text-decoration:none">看待处置的串并簇 →</a>
+    <div class="psn-page">
+      <div class="psn-pane" data-psn-pane="people">
+        <div class="card psn-left-card">
+          <div class="card-hd"><h3>人员清单</h3>
+            <span class="more" id="psnCount">正在读取…</span></div>
+          <div class="card-bd">
+            <div class="psn-left-fixed">
+              <label class="psn-search">
+                <input id="psnSearch" type="search"
+                  placeholder="按姓名或证件号检索" aria-label="检索人员">
+              </label>
+              <div class="psn-kpis psn-kpis-left">
+                <div class="psn-kpi accent"><span>人员总数</span><b id="psnKpiTotal">—</b></div>
+                <div class="psn-kpi"><span>待确认</span><b id="psnKpiCand">—</b></div>
+                <div class="psn-kpi ok"><span>已列管</span><b id="psnKpiWatch">—</b></div>
+                <div class="psn-kpi amber"><span>挂起</span><b id="psnKpiCond">—</b></div>
+              </div>
+              <div class="psn-list-note" id="psnMeta">正在读取人员索引…</div>
+              <div class="psn-list-filters">
+                <div class="psn-filter-rows">
+                  <div class="psn-pills" id="psnRole" role="group" aria-label="角色筛选">
+                    <span class="psn-pill-label">角色</span>
+                    <button type="button" class="psn-pill on" data-value="">全部</button>
+                    <button type="button" class="psn-pill" data-value="suspect">嫌疑人</button>
+                    <button type="button" class="psn-pill" data-value="victim">受害人</button>
+                    <button type="button" class="psn-pill psn-more" id="psnMoreRisk"
+                      aria-expanded="false">更多</button>
+                  </div>
+                  <div class="psn-pills" id="psnRisk" role="group" aria-label="风险筛选" hidden>
+                    <span class="psn-pill-label">风险</span>
+                    <button type="button" class="psn-pill on" data-value="">全部</button>
+                    <button type="button" class="psn-pill" data-value="high">高风险</button>
+                    <button type="button" class="psn-pill" data-value="medium">中风险</button>
+                    <button type="button" class="psn-pill" data-value="low">低风险</button>
+                  </div>
+                  <div class="psn-pills" id="psnRecent" role="group"
+                    aria-label="最近涉案时间筛选" hidden>
+                    <span class="psn-pill-label">时间</span>
+                    <button type="button" class="psn-pill on" data-value="">全部</button>
+                    <button type="button" class="psn-pill" data-value="7">近 7 天</button>
+                    <button type="button" class="psn-pill" data-value="30">近 30 天</button>
+                    <button type="button" class="psn-pill" data-value="90">近 90 天</button>
+                  </div>
+                  <div class="psn-pills" id="psnQ1" role="group"
+                    aria-label="串并价值筛选" hidden>
+                    <span class="psn-pill-label">串并</span>
+                    <button type="button" class="psn-pill on" data-value="">全部</button>
+                    <button type="button" class="psn-pill" data-value="A">Q1 高价值</button>
+                    <button type="button" class="psn-pill" data-value="B">Q1 一般</button>
+                  </div>
+                  <div class="psn-pills" id="psnQ2" role="group"
+                    aria-label="Q2 危害性筛选" hidden>
+                    <span class="psn-pill-label">危害性</span>
+                    <button type="button" class="psn-pill on" data-value="">全部</button>
+                    <button type="button" class="psn-pill" data-value="high">高</button>
+                    <button type="button" class="psn-pill" data-value="medium">中</button>
+                    <button type="button" class="psn-pill" data-value="low">低</button>
+                    <button type="button" class="psn-pill" data-value="none">无</button>
+                  </div>
+                  <div class="psn-pills" id="psnHit" role="group"
+                    aria-label="布控命中筛选" hidden>
+                    <span class="psn-pill-label">命中</span>
+                    <button type="button" class="psn-pill on" data-value="">全部</button>
+                    <button type="button" class="psn-pill" data-value="any">有命中</button>
+                    <button type="button" class="psn-pill" data-value="open">待处置</button>
+                    <button type="button" class="psn-pill" data-value="new">新命中</button>
+                    <button type="button" class="psn-pill" data-value="acknowledged">已签收</button>
+                    <button type="button" class="psn-pill" data-value="handled">已处置</button>
+                  </div>
+                  <div class="psn-pills" id="psnState" role="group"
+                    aria-label="人员状态筛选"
+                    title="状态：已列管 / 待确认 / 人工挂起 / 暂不具备条件 / 已排除 / 普通">
+                    <span class="psn-pill-label">状态</span>
+                    <button type="button" class="psn-pill on" data-value="">全部</button>
+                    <button type="button" class="psn-pill" data-value="confirmed">已列管</button>
+                    <button type="button" class="psn-pill" data-value="expired">列管到期</button>
+                    <button type="button" class="psn-pill" data-value="candidate">待确认</button>
+                    <button type="button" class="psn-pill" data-value="suspended">挂起</button>
+                    <button type="button" class="psn-pill" data-value="conditional">暂不具备</button>
+                    <button type="button" class="psn-pill" data-value="excluded">已排除</button>
+                    <button type="button" class="psn-pill" data-value="none">普通</button>
+                    <button type="button" class="psn-pill" data-value="repeat_victim">重复受害</button>
+                    <button type="button" class="psn-pill" data-value="v_pending">待保护</button>
+                    <button type="button" class="psn-pill" data-value="v_due">回访超期</button>
+                    <button type="button" class="psn-pill" data-value="v_contacted">已回访</button>
+                    <button type="button" class="psn-pill" data-value="v_educated">已宣防</button>
+                    <button type="button" class="psn-pill" data-value="v_excluded">保护排除</button>
+                  </div>
+                </div>
+                <details class="psn-maint">
+                  <summary aria-haspopup="menu">维护 ▾</summary>
+                  <div class="psn-maint-body">
+                    <button type="button" class="btn sm" id="psnRefreshIndex">
+                      检测新案</button>
+                    <button type="button" class="btn sm" id="psnRejudgeBatch">
+                      重判挂起名单</button>
+                    <button type="button" class="btn sm" id="psnSnapshotCenters">
+                      回填快照簇心</button>
+                    <button type="button" class="btn sm" id="psnExportMasked">
+                      导出脱敏 CSV</button>
+                    <button type="button" class="btn sm" id="psnExportRaw">
+                      导出明文 CSV（管理员）</button>
+                    <button type="button" class="btn sm" id="psnProfile">
+                      数据体检</button>
+                    <button type="button" class="btn sm" id="psnRebuild">
+                      全量重建</button>
+                  </div>
+                </details>
+              </div>
+              <div class="psn-rows-meta" id="psnRowsMeta"></div>
+              <div id="psnProfileBox"></div>
+              <div class="psn-note" id="psnMsg"></div>
+            </div>
+            <div class="psn-left-scroll" id="psnList">
+              <div class="empty">正在读取…</div>
+            </div>
+          </div>
         </div>
       </div>
-    </div>
-    <div class="grid" style="grid-template-columns:1fr 1fr 1fr">
-      ${gap("人员画像", "无对象库",
-        "没有重点人员表 ⇒ 风险分、前科、最近触网次数都没有可算的列。")}
-      ${gap("布控措施", "无措施表",
-        "没有「谁在什么时候对谁下了哪种措施」的表，也没有下发/撤销端点。")}
-      ${gap("触网事件流", "无事件表",
-        "卡口过车、基站定位这类事件不在本库里；要接得先有采集侧写入。")}
-    </div>
-    <div style="margin-top:16px;padding:12px 14px;border-left:3px solid var(--accent);
-                background:var(--accent-soft);border-radius:8px;font-size:12.5px;line-height:1.75;
-                color:var(--ink-2)">
-      补这一页要动的是<b>数据模型</b>（人员对象表 + 措施表 + 事件表）与采集侧写入，
-      不是前端接一个接口的事。在那之前，这一页保持空态 ——
-      研判本身仍可用：<a href="#graph">研判图谱</a>能按案件真跑一次图谱，
-      <a href="#clusters">串并</a>能看到已处置的簇。
+
+      <div class="psn-pane" data-psn-pane="merge" hidden>
+        <div class="psn-pane-hd">
+          <div><h3>待核归并</h3>
+            <p>系统只给候选；人工确认后再合并，防止把不同的人并成一个。</p></div>
+          <button type="button" class="btn sm" data-psn-back="1">返回人员列表</button>
+        </div>
+        <div class="psn-split-grid">
+          <div class="card">
+            <div class="card-hd"><h3>身份待核</h3><span class="more">candidate / unresolved</span></div>
+            <div class="card-bd">
+              <div class="psn-note" id="psnCandMsg">正在读取待核人员…</div>
+              <div id="psnCandList"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-hd"><h3>人工覆盖</h3><span class="more">可撤销</span></div>
+            <div class="card-bd">
+              <div class="psn-note" id="psnOverrideMsg"></div>
+              <div id="psnOverrideList"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="psn-pane" data-psn-pane="rules" hidden>
+        <div class="psn-pane-hd">
+          <div><h3>布控规则</h3>
+            <p>站内研判提醒，不下发警综/卡口；规则命中后进入「命中预警」。</p></div>
+          <button type="button" class="btn sm" data-psn-back="1">返回人员列表</button>
+        </div>
+        <div class="card psn-rule-create-card">
+          <div class="card-hd"><h3>新建规则</h3><span class="more">模板 + 条件编辑 + 试跑</span></div>
+          <div class="card-bd">
+            <div class="psn-toolbar">
+              <input class="plan-input" id="psnRuleName" maxlength="128"
+                placeholder="规则名称（留空用模板名）">
+              <select class="plan-input" id="psnRuleTemplate" aria-label="布控模板"></select>
+              <label class="psn-inline">冷却小时
+                <input class="plan-input" id="psnRuleCooldown" type="number"
+                  min="0" max="720" step="1" value="24"></label>
+              <label class="psn-inline">优先级
+                <input class="plan-input" id="psnRulePriority" type="number"
+                  min="0" max="9999" step="1" value="0"></label>
+              <button type="button" class="btn sm primary" id="psnRuleCreate">新建规则</button>
+              <button type="button" class="btn sm" id="psnEvaluate">运行评估</button>
+            </div>
+            <div class="psn-note" id="psnRuleMsg">正在读取规则…</div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-hd"><h3>现有规则</h3><span class="more">条件、互斥、命中统计</span></div>
+          <div class="card-bd"><div id="psnRuleList"></div></div>
+        </div>
+      </div>
+
+      <div class="psn-pane" data-psn-pane="hits" hidden>
+        <div class="psn-pane-hd">
+          <div><h3>命中预警</h3>
+            <p>只展示规则命中的站内待办；签收、处理、排除都会留痕。</p></div>
+          <span class="psn-filter-meta" id="psnHitMeta"></span>
+          <button type="button" class="btn sm" data-psn-back="1">返回人员列表</button>
+        </div>
+        <div class="psn-hit-stats" id="psnHitStats"></div>
+        <div class="psn-filterbar">
+          <select class="plan-input" id="psnHitStatus" aria-label="命中状态">
+            <option value="">全部状态</option>
+            <option value="new">新命中</option>
+            <option value="acknowledged">已签收</option>
+            <option value="handled">已处理</option>
+            <option value="dismissed">已排除</option>
+          </select>
+          <select class="plan-input" id="psnHitRule" aria-label="布控规则">
+            <option value="">全部规则</option>
+          </select>
+          <input class="plan-input" id="psnHitQuery" maxlength="64"
+            placeholder="人员 / 备注关键词" aria-label="人员或备注关键词">
+          <button type="button" class="btn sm" id="psnHitRefresh">刷新</button>
+          <button type="button" class="btn sm" id="psnHitExport">导出台账</button>
+          <span class="psn-filter-sep"></span>
+          <button type="button" class="btn sm" data-psn-hit-bulk="acknowledged">批量签收</button>
+          <button type="button" class="btn sm" data-psn-hit-bulk="handled">批量处理</button>
+          <button type="button" class="btn sm" data-psn-hit-bulk="dismissed">批量排除</button>
+        </div>
+        <div class="psn-note" id="psnHitMsg">正在读取命中…</div>
+        <div id="psnHitList"></div>
+      </div>
+
+      <div class="psn-right">
+        <div class="card">
+          <div class="card-hd"><h3>一人一档</h3>
+            <div class="psn-dossier-acts">
+              <button type="button" class="btn sm" id="psnDossierPrint">打印</button>
+            </div></div>
+          <div class="card-bd" id="psnDetail"><div class="empty">选择左侧人员查看档案</div></div>
+        </div>
+      </div>
     </div>`;
+  },
+
+  /* ---------- 受害人群分析 ----------
+     骨架：真实现 `live.js::loadVictimAnalysis`；⛔ 不写演示数据。 */
+  victim_analysis() {
+    return '<div class="va-page"><div class="empty">受害人群分析：正在载入…</div></div>';
   },
 
   /* ---------- 研判报告库 ---------- */

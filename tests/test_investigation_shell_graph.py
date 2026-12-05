@@ -695,8 +695,8 @@ MUTATIONS = [
 
     ("M1 工作台又回到导航（重复入口）",
      "src/octoever/static/investigation-dist/packs/police/manifest.js",
-     '    { id: "graph", icon: "◈", label: "研判图谱" },\n',
-     '    { id: "graph", icon: "◈", label: "研判图谱" },\n'
+     '    { id: "graph", icon: "◈", label: "研判图谱", group: "研判作业" },\n',
+     '    { id: "graph", icon: "◈", label: "研判图谱", group: "研判作业" },\n'
      '    { id: "workbench", icon: "◈", label: "研判工作台" },\n',
      "tests/test_investigation_shell_graph.py::"
      "test_workbench_is_merged_into_graph_not_a_second_entry"),

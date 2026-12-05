@@ -234,6 +234,9 @@ def trim_similarity_payload(sim: dict) -> dict:
             "review_required": bool(c.get("review_required", False)),
             "longest_chain": int(_num(c.get("longest_chain"))),
             "members": members,
+            # 🆕 簇心案件 id（列管判定「是否簇心」用）；旧快照没有 ⇒ 前端/人员引擎
+            # 回退到成员最高 edge_to_cluster，⛔ 不把缺失当“不是簇心”。
+            "center": str(c.get("center") or ""),
             # 卡片标题/概况：原文短语标题、共同手法词、涉及辖区、时间跨度
             # （均由挖掘时算好；`title` 缺 ⇒ 前端回落共同手法词）
             "title": str(c.get("title") or "")[:40],
@@ -567,6 +570,80 @@ def latest_similarity(tenant_id: str) -> dict[str, Any]:
                 "payload": None, "degraded": ""}
     finally:
         session.close()
+
+
+def _fill_cluster_centers(payload: dict) -> tuple[int, set[str]]:
+    """给缺 `center` 的簇补最高分成员；返回 (补了几个簇, 涉及案件 id)。"""
+    filled = 0
+    cases: set[str] = set()
+    for cluster in (payload or {}).get("clusters") or []:
+        if not isinstance(cluster, dict) or str(cluster.get("center") or ""):
+            continue
+        scored = [m for m in (cluster.get("member_briefs") or [])
+                  if isinstance(m, dict) and m.get("case_id") is not None]
+        if not scored:
+            continue
+        center = str(max(
+            scored, key=lambda m: float(m.get("score") or 0)
+        ).get("case_id") or "")
+        if not center:
+            continue
+        cluster["center"] = center
+        filled += 1
+        for member in cluster.get("members") or []:
+            if str(member or ""):
+                cases.add(str(member))
+    return filled, cases
+
+
+def backfill_similarity_centers(tenant_id: str) -> dict[str, Any]:
+    """把老快照的 `center` 回填到库里（快照表 + 运行台账各取最近一份）。
+
+    🔴 只补缺的，不覆盖已有 center；无法从 `member_briefs` 判定的簇保持原样。
+    回填后返回涉及案件 id，调用方可只重判这些案件上的人。
+    """
+    from ..models.utilities import EntityGraphRun
+
+    from . import similarity_snapshot_store
+
+    tenant_id = _tenant_of(tenant_id)
+    out = {"snapshots": 0, "runs": 0, "clusters": 0, "cases": set()}
+    if not tenant_id:
+        return {"snapshots": 0, "runs": 0, "clusters": 0, "cases": []}
+    snap = similarity_snapshot_store.latest_with_payload(tenant_id)
+    if snap is not None and isinstance(snap.get("payload"), dict):
+        filled, cases = _fill_cluster_centers(snap["payload"])
+        if filled and similarity_snapshot_store.update_payload(
+                snap["id"], snap["payload"]):
+            out["snapshots"] = 1
+            out["clusters"] += filled
+            out["cases"].update(cases)
+    session = _session()
+    try:
+        row = (session.query(EntityGraphRun)
+               .filter(EntityGraphRun.tenant_id == tenant_id,
+                       EntityGraphRun.similarity_payload.isnot(None),
+                       EntityGraphRun.similarity_payload != "")
+               .order_by(EntityGraphRun.created_at.desc()).first())
+        if row is not None:
+            payload = _load_payload(row.similarity_payload)
+            if isinstance(payload, dict):
+                filled, cases = _fill_cluster_centers(payload)
+                if filled:
+                    row.similarity_payload = json.dumps(
+                        payload, ensure_ascii=False)
+                    session.commit()
+                    out["runs"] = 1
+                    out["clusters"] += filled
+                    out["cases"].update(cases)
+    except Exception as e:  # noqa: BLE001 —— 回填是维护动作，失败别 500
+        session.rollback()
+        logger.warning("串并快照 center 回填失败（tenant=%s）：%s",
+                       tenant_id, e)
+    finally:
+        session.close()
+    return {"snapshots": out["snapshots"], "runs": out["runs"],
+            "clusters": out["clusters"], "cases": sorted(out["cases"])}
 
 
 def recent(tenant_id: str, *, limit: int = 50,

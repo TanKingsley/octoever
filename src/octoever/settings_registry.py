@@ -172,6 +172,7 @@ _HOT = {
     "entity_graph_similarity_feature_cache_ttl",
     "entity_graph_similarity_action", "entity_graph_similarity_action_max_cases",
     "entity_graph_similarity_action_concurrency",
+    "investigation_control_evaluate_interval_seconds",
     "entity_graph_case_knowledge",
     "entity_graph_default_depth", "entity_graph_max_depth",
     "entity_graph_default_steps", "entity_graph_max_steps",
@@ -318,6 +319,7 @@ _WRITABLE = {
     "entity_graph_similarity_feature_cache_ttl",
     "entity_graph_similarity_action", "entity_graph_similarity_action_max_cases",
     "entity_graph_similarity_action_concurrency",
+    "investigation_control_evaluate_interval_seconds",
     "entity_graph_case_knowledge",
     "entity_graph_default_depth", "entity_graph_max_depth",
     "entity_graph_default_steps", "entity_graph_max_steps",
@@ -605,6 +607,7 @@ _DESC: dict[str, str] = {
     "entity_graph_similarity_action": "全库串并挖掘：动作指纹抽取开关（用模型抽「交解冻费→交保证金」这类有序动作，作为独立 action 维；默认开；空间可在租户配置里覆盖）",
     "entity_graph_similarity_action_max_cases": "全库串并挖掘：动作指纹单次最多抽多少起案件（案件数超出=本次不抽、0 次调用；0=不限；默认 2000；全量调用耗时/成本较高）",
     "entity_graph_similarity_action_concurrency": "全库串并挖掘：动作指纹同时在途的模型调用数（1~20；默认 5；20 是压测上限，会直接并发打模型，注意供应商限流）",
+    "investigation_control_evaluate_interval_seconds": "重点人员布控定时评估间隔（秒；0=关闭；默认 3600。只读人员索引并写命中，不下发外部系统）",
     "entity_graph_case_knowledge": "研判图谱：案例知识开关（确认并案后生成待审草稿，人工审核入库后可被检索；默认关；关闭态⛔ 不建草稿、检索端点 404；空间可在租户配置里覆盖）",
     # ── 查询与执行 › 研判图谱 › 运行台账（E8）──
     # 读点：`utils/entity_graph_run_store`（每次写入现读）⇒ 热生效。

@@ -127,6 +127,9 @@ const FW = {
   paletteOrigin: "",
   /** 空间默认（`GET /api/v1/investigation/ui`）：`{id, source, canSet} | null`。 */
   spacePalette: null,
+  // 重点人员标识默认是否明文（空间开关，缺键=true；用户 2026-12-05 拍板）。
+  personnelRawDefault: true,
+  personnelVictimRawDefault: true,
 
   _bootOrigin() {
     let q = null, s = null;
@@ -148,6 +151,10 @@ const FW = {
     }).then(r => (r.ok ? r.json() : null)).then(d => {
       if (!d || !FW.palettes.some(p => p.id === d.palette)) return;
       FW.spacePalette = { id: d.palette, source: d.source || "default", canSet: !!d.can_set };
+      // 缺键/旧后端 = true（与后端 `personnel_raw_of_cfg` 同口径）。
+      FW.personnelRawDefault = d.personnel_identifiers_default_raw !== false;
+      FW.personnelVictimRawDefault =
+        d.personnel_victim_identifiers_default_raw !== false;
       if (!FW.paletteOrigin && d.source !== "invalid") {
         if (FW.palette() !== d.palette) {
           // ⚠️ ⛔ 不落 localStorage：空间默认不是"我的选择"，否则换空间/改默认都不跟了
@@ -261,6 +268,8 @@ const FW = {
           'data-settab="plans" aria-controls="setPanePlans" aria-selected="false">研判计划</button>' +
         '<button type="button" class="set-tab" role="tab" id="setTabMine" ' +
           'data-settab="mine" aria-controls="setPaneMine" aria-selected="false">全库挖掘</button>' +
+        '<button type="button" class="set-tab" role="tab" id="setTabPersonnel" ' +
+          'data-settab="personnel" aria-controls="setPanePersonnel" aria-selected="false">人员布控</button>' +
         '<button type="button" class="set-tab" role="tab" id="setTabAppearance" ' +
           'data-settab="appearance" aria-controls="setPaneAppearance" aria-selected="false">外观</button>' +
       "</div>" +
@@ -336,6 +345,20 @@ const FW = {
             "</div>" +
           "</div>" +
         "</div>" +
+      "</div>" +
+      "</section>" +
+      '<section class="set-pane" id="setPanePersonnel" data-setpane="personnel" ' +
+        'role="tabpanel" aria-labelledby="setTabPersonnel" hidden>' +
+      '<div class="palette-sec-hd">人员与布控</div>' +
+      '<div class="palette-note">人员列表与一人一档在「重点人员与布控」页；' +
+        "身份归并、布控规则和命中处置收在这里。</div>" +
+      '<div class="palette-acts">' +
+        '<button type="button" class="plan-act" data-personnel-mode="merge">' +
+          "待核归并与人工覆盖</button>" +
+        '<button type="button" class="plan-act" data-personnel-mode="rules">' +
+          "布控规则</button>" +
+        '<button type="button" class="plan-act" data-personnel-mode="hits">' +
+          "命中预警</button>" +
       "</div>" +
       "</section>" +
       '<section class="set-pane" id="setPaneType" data-setpane="type" ' +
@@ -570,6 +593,12 @@ const FW = {
       const pAct = e.target.closest("[data-pact]");
       if (pAct) {
         FW._planAction(pAct.dataset.pact, pAct, close);
+        return;
+      }
+      const pMode = e.target.closest("[data-personnel-mode]");
+      if (pMode) {
+        close();
+        if (FW.openPersonnelMode) FW.openPersonnelMode(pMode.dataset.personnelMode);
         return;
       }
       const mAct = e.target.closest("[data-mact]");
@@ -2837,10 +2866,18 @@ const FW = {
     FW.mountSidebarToggle();
     // 导航
     const nav = document.getElementById("nav");
-    nav.innerHTML = PACK.nav.map(n =>
-      `<a href="#" class="nav-item" data-page="${n.id}" title="${escHtml(n.label)}">` +
-      `<span class="nav-ico">${n.icon}</span><span class="nav-label">${n.label}</span></a>`
-    ).join("");
+    // 侧栏分组：`group` 是**展示层**元数据，页面 id / 路由仍按扁平 nav 走。
+    // 分组标题只在该组第一项前插一次；收起的侧栏把它压成一条细分割线。
+    nav.innerHTML = PACK.nav.map((n, i) => {
+      const prev = PACK.nav[i - 1];
+      const head = n.group && (!prev || prev.group !== n.group)
+        ? `<div class="nav-group" role="presentation">${escHtml(n.group)}</div>`
+        : "";
+      return head +
+        `<a href="#" class="nav-item" data-page="${n.id}" title="${escHtml(n.label)}">` +
+        `<span class="nav-ico">${n.icon}</span><span class="nav-label">${n.label}</span>` +
+        `<span class="nav-badge" data-nav-badge="${n.id}"></span></a>`;
+    }).join("");
     nav.querySelectorAll(".nav-item").forEach(el => {
       el.addEventListener("click", e => {
         e.preventDefault();
@@ -2861,6 +2898,15 @@ const FW = {
     // 首屏
     const hash = location.hash.replace("#", "");
     FW.switch(hash && PACK.pages[hash] ? hash : PACK.home);
+  },
+
+  /** 侧栏角标：0/空 ⇒ 隐藏；只做展示，不参与路由。 */
+  setNavBadge(id, count) {
+    const el = document.querySelector('[data-nav-badge="' + id + '"]');
+    if (!el) return;
+    const n = Math.max(0, Number(count || 0));
+    el.textContent = n > 99 ? "99+" : (n > 0 ? String(n) : "");
+    el.title = n > 0 ? n + " 个待处置" : "";
   },
 
   switch(name) {

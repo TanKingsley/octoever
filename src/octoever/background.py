@@ -1085,3 +1085,65 @@ async def run_datasource_heartbeat(stop: asyncio.Event) -> None:
             chunk = min(5, interval - elapsed)
             await asyncio.sleep(chunk)
             elapsed += chunk
+
+
+async def run_control_evaluate(stop: asyncio.Event) -> None:
+    """重点人员布控定时评估（批 3）。
+
+    `investigation_control_evaluate_interval_seconds`：0=关闭，默认 3600。
+    只读派生人员索引并写 `control_hits`；⛔ 不改客户业务库、⛔ 下发外部系统。
+    """
+    interval = int(settings.investigation_control_evaluate_interval_seconds or 0)
+    if interval <= 0:
+        logger.info("🎯 布控定时评估未启用（interval=0）")
+        return
+    from octoever.crawl.locks import distributed_lock
+    from octoever.utils.control_store import evaluate_rules
+    from octoever.utils.datasource_store import get_datasource_store
+    from octoever.utils.generated_data import GENERATED_SENTINEL
+    from octoever.utils.personnel_store import refresh_person_index
+    from octoever.utils.tenant_features import is_enabled
+    from octoever.utils.tenant_store import get_tenant_store
+
+    await asyncio.sleep(180)
+    logger.info("🎯 布控定时评估已启动（每 %ss）", interval)
+    while not stop.is_set():
+        try:
+            async with distributed_lock("investigation:control:evaluate",
+                                        timeout=0) as acquired:
+                if not acquired:
+                    pass  # 另一实例在跑，本轮跳过
+                else:
+                    tenant_ids = await asyncio.to_thread(
+                        lambda: [str(getattr(t, "tenant_id", "") or "")
+                                 for t in get_tenant_store().list_all()])
+                    for tid in tenant_ids:
+                        if not tid or not is_enabled(tid, "investigation"):
+                            continue
+                        for item in get_datasource_store().list(tid):
+                            ds_id = str(item.get("id") or "")
+                            if not ds_id or ds_id == GENERATED_SENTINEL:
+                                continue
+                            try:
+                                # 先检测客户库签名：有新案才重建人员索引，
+                                # ⛔ 每小时无脑全量重建。
+                                await asyncio.to_thread(
+                                    refresh_person_index, tid, ds_id,
+                                    username="scheduler")
+                                out = await asyncio.to_thread(
+                                    evaluate_rules, tid, ds_id,
+                                    username="scheduler")
+                                if out.get("new") or out.get("updated"):
+                                    logger.info(
+                                        "🎯 布控评估 %s/%s：新 %s 更新 %s",
+                                        tid, ds_id, out.get("new"),
+                                        out.get("updated"))
+                            except Exception as e:  # noqa: BLE001
+                                logger.warning(
+                                    "布控评估失败 %s/%s：%s", tid, ds_id, e)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("布控定时评估循环失败：%s", e)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+        except asyncio.TimeoutError:
+            pass

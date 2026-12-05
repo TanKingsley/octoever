@@ -78,8 +78,8 @@ document.documentElement.setAttribute('data-palette',pick)})()</script>
 <script src="/static/investigation-dist/boot.js"></script>
 <!-- 数据口径说明（顶栏 ⓘ 按钮 + 浮层；入口页模式自己跳过）。
      属性留着是给 pytest 抠文案用的，别删 data-live-pages / data-live-text。 -->
-<script src="/static/investigation-dist/framework/demo-banner.js" data-live-pages="overview,cockpit,graph,reports,clusters,workbench,plans"
+<script src="/static/investigation-dist/framework/demo-banner.js" data-live-pages="overview,cockpit,graph,reports,clusters,persons,workbench,plans"
         data-flag="静态壳"
-        data-live-text="本界面是无构建的静态壳（与门户里的 Vue 模块不是同一份代码）。已接本空间真实接口：研判总览（一屏 —— 近 14 天警情趋势折线、警情类型构成、辖区警情分布、公安数据源接入、实时预警流（研判命中标签/串案后落库，30s 轮询；未判定标签时如实显示「未知」，⛔ 不画成平安），另加四个 KPI；警情类数字走语义层指标「案件数量 / 破案数」，窗口锚在业务库最后一天并写明截止日；运行台账降级为预警卡底部一行）；研判工作台（真跑一次研判）；研判驾驶舱（窗口内趋势/失败归因/耗时分位/领域包，只读运行台账）；研判图谱（起始实体/跳数步数、逐帧步骤、图内查找、路径、时间窗、实体归一、历史运行）；自动研判计划（建/改/停用/试跑/删除，执行身份是计划创建者）；研判报告库；「重复警情与串并」的处置台账；侧栏页脚的数据源心跳（每台库 SELECT 1，回答「连接」而非「数据新不新」）。没有数据来源的一律空态并写明原因：重复警情（口径未定）、线索入池（线索不落库）、重点人员与布控（无对象库）。壳内已无演示数字。"></script>
+        data-live-text="本界面是无构建的静态壳（与门户里的 Vue 模块不是同一份代码）。已接本空间真实接口：研判总览（一屏 —— 近 14 天警情趋势折线、警情类型构成、辖区警情分布、公安数据源接入、实时预警流（研判命中标签/串案后落库，30s 轮询；未判定标签时如实显示「未知」，⛔ 不画成平安），另加四个 KPI；警情类数字走语义层指标「案件数量 / 破案数」，窗口锚在业务库最后一天并写明截止日；运行台账降级为预警卡底部一行）；研判工作台（真跑一次研判）；研判驾驶舱（窗口内趋势/失败归因/耗时分位/领域包，只读运行台账）；研判图谱（起始实体/跳数步数、逐帧步骤、图内查找、路径、时间窗、实体归一、历史运行）；自动研判计划（建/改/停用/试跑/删除，执行身份是计划创建者）；研判报告库；「重复警情与串并」的处置台账；「重点人员与布控」的人员主索引与一人一档（客户库 case_suspect / case_victim 归并；布控规则后续批次）；侧栏页脚的数据源心跳（每台库 SELECT 1，回答「连接」而非「数据新不新」）。没有数据来源的一律空态并写明原因：重复警情（口径未定）、线索入池（线索不落库）。壳内已无演示数字。"></script>
 </body>
 </html>
