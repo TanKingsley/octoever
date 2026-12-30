@@ -131,7 +131,7 @@ _RESTART = {
 _REBUILD = {
     "llm_provider",
     "openai_base_url", "ollama_base_url", "llm_models",
-    "embedding_provider", "embedding_model",
+    "embedding_provider", "embedding_model", "embedding_service_url",
     "chroma_persist_dir", "chroma_server_host", "chroma_server_port",
     "reranker_service_url", "reranker_model_name",
     "reranker_local_dir", "asr_model_kind",
@@ -529,8 +529,9 @@ _DESC: dict[str, str] = {
     "mcp_loopback_base_url": "MCP 工具回环调用的基址；空 = http://127.0.0.1:{api_port}",
     "api_key_idle_days": "API Key 多久未使用算空置（天，供空置巡检）",
     # ── 检索与向量 › 向量与模型 ──
-    "embedding_provider": "Embedding 提供方：local / openai",
+    "embedding_provider": "Embedding 提供方：local / openai / http",
     "embedding_model": "Embedding 模型名（中文检索推荐 bge-small-zh）",
+    "embedding_service_url": "HTTP Embedding 侧车服务地址（provider=http 时使用）",
     "chroma_persist_dir": "本地 ChromaDB 持久化目录（未配 server host 时使用）",
     "chroma_server_host": "独立 ChromaDB 服务地址；空 = 用本地持久化客户端",
     "chroma_server_port": "独立 ChromaDB 服务端口",
@@ -868,6 +869,7 @@ _EXPLICIT_GROUP = {
     "max_concurrent_tasks": "agent",
     "max_concurrent_tasks_per_user": "agent",
     "cost_flush_interval_seconds": "patrol",
+    "investigation_control_evaluate_interval_seconds": "patrol",
 }
 
 

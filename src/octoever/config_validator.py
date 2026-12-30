@@ -74,6 +74,10 @@ def validate_config() -> ValidationResult:
                 "Embedding provider=local 需要 sentence-transformers 包，"
                 "请 pip install sentence-transformers 或改用 embedding_provider=openai"
             )
+    elif settings.embedding_provider == "http":
+        if not str(getattr(settings, "embedding_service_url", "") or "").strip():
+            result.errors.append(
+                "Embedding provider=http 但 EMBEDDING_SERVICE_URL 未设置")
 
     # ---- 4. ChromaDB ----
     chroma_dir = Path(settings.chroma_persist_dir)

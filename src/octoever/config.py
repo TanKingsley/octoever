@@ -53,8 +53,11 @@ class Settings(BaseSettings):
     meta_database_url: str = ""
 
     # ---- Embedding ----
-    embedding_provider: Literal["local", "openai"] = "local"
+    #: local=进程内 SentenceTransformer；openai=OpenAI 兼容 API；
+    #: http=独立 embedding 侧车（src/octoever/embedding_service.py）。
+    embedding_provider: Literal["local", "openai", "http"] = "local"
     embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    embedding_service_url: str = "http://localhost:8004"
 
     # ---- 向量库 ----
     chroma_persist_dir: str = "./data/chroma"

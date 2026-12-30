@@ -56,6 +56,12 @@ class TestEmbeddingValidation:
         result = validate_config()
         assert any("OPENAI_API_KEY" in e for e in result.errors)
 
+    def test_http_embedding_requires_url(self, mock_settings, monkeypatch):
+        monkeypatch.setattr(mock_settings, "embedding_provider", "http")
+        monkeypatch.setattr(mock_settings, "embedding_service_url", "")
+        result = validate_config()
+        assert any("EMBEDDING_SERVICE_URL" in e for e in result.errors)
+
 
 class TestSecurityValidation:
     def test_sql_timeout_too_small(self, mock_settings, monkeypatch):

@@ -4590,6 +4590,21 @@ escape: { enabled: true,
   重复受害人；只带脱敏证件）。
 - [ ] **仍待**：按空间角色（admin/analyst/只读）切换分析范围与可见字段。
 
+## 3.23 2026-12-30 Embedding 独立侧车 —— **代码已落，待真跑**
+
+- [x] 新增 `embedding_service.py`（:8004）：`/health`、`/models`、`/embed`，
+  独立加载 SentenceTransformer，支持按 model 参数加载额外模型。
+- [x] 新增 `HTTPEmbeddingProvider`（`embedding_provider=http`）：
+  批量调用侧车、覆盖 `/health` 维度、失败抛错不静默；配置项
+  `embedding_service_url`（默认 `http://localhost:8004`）。
+- [x] docker-compose 新增 `embedding` 服务；`octoever` 在 compose 中强制
+  `EMBEDDING_PROVIDER=http`，主容器预加载逻辑在 http 模式跳过 torch；
+  embedding / reranker 均独立容器，可供其他项目按 HTTP 复用。
+- [x] 未改向量库：Chroma / pgvector 各自独立；共享的只是 embedding / rerank
+  推理服务。模型切换仍需各项目自己重建向量索引。
+- [ ] **仍待**：浏览器/真实 compose 启动验证；跨 compose 项目（grainever）
+  共享网络与鉴权/限流策略。
+
 ## 4. 明确不做（防止被误领）
 
 | 事项 | 理由 |

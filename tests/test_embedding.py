@@ -38,6 +38,71 @@ class TestSentenceTransformerProvider:
         assert embeddings == []
 
 
+class TestHTTPEmbeddingProvider:
+    """HTTP 侧车 provider：embed 走 /embed，返回维度以服务为准。"""
+
+    @pytest.mark.asyncio
+    async def test_embed_calls_remote_service(self, monkeypatch):
+        import json
+
+        import httpx
+
+        from octoever.embedding.http import HTTPEmbeddingProvider
+
+        monkeypatch.setattr(
+            httpx, "get",
+            lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no health")),
+        )
+
+        def handler(request):
+            body = json.loads(request.content.decode("utf-8"))
+            n = len(body["texts"])
+            return httpx.Response(200, json={
+                "vectors": [[0.1, 0.2]] * n,
+                "model": body.get("model") or "",
+                "dimension": 2,
+            })
+
+        provider = HTTPEmbeddingProvider(
+            base_url="http://embedding.test",
+            model="BAAI/bge-small-zh-v1.5",
+        )
+        provider._client = httpx.AsyncClient(
+            transport=httpx.MockTransport(handler))
+        out = await provider.embed(["a", "b"])
+        assert out == [[0.1, 0.2], [0.1, 0.2]]
+        assert provider.dimension == 2
+
+
+class TestEmbeddingService:
+    @pytest.mark.asyncio
+    async def test_embed_endpoint_returns_vectors(self, monkeypatch):
+        import httpx
+
+        import octoever.embedding_service as svc
+
+        class FakeModel:
+            def encode(self, texts, **kwargs):
+                class Arr:
+                    def tolist(self):
+                        return [[0.5, 0.5] for _ in texts]
+                return Arr()
+
+            def get_sentence_embedding_dimension(self):
+                return 2
+
+        monkeypatch.setattr(svc, "_resolve_model", lambda model: FakeModel())
+        transport = httpx.ASGITransport(app=svc.app)
+        async with httpx.AsyncClient(transport=transport,
+                                     base_url="http://test") as c:
+            r = await c.post("/embed",
+                             json={"texts": ["a", "b"], "model": "m"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["vectors"] == [[0.5, 0.5], [0.5, 0.5]]
+        assert body["dimension"] == 2
+
+
 class TestMockEmbeddingProvider:
     """测试 Mock embedding 提供者（用于其他测试的 mock）。"""
 

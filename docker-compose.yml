@@ -43,6 +43,9 @@ services:
       #    钉镜像源或持久 HOME，唯一通道是 `.env` 的 `MCP_EXT_STDIO_ENV`（出厂值见 .env.example）。
       #    也因此**别把镜像源写成 Dockerfile 的 ENV** —— 同样到不了子进程。
       - RERANKER_SERVICE_URL=http://reranker:8002
+      # 🆕 Embedding 独立侧车（:8004）；本地开发/非 compose 默认仍为 local。
+      - EMBEDDING_PROVIDER=http
+      - EMBEDDING_SERVICE_URL=http://embedding:8004
       - ASR_SERVICE_URL=http://asr:8003
       # Redis 仅容器内部访问（compose 内置 redis 服务）；本地非 Docker 跑留 .env 默认 127.0.0.1 地址
       - REDIS_URL=redis://redis:6379/0
@@ -59,6 +62,8 @@ services:
       - ./backup:/app/backup
       # 源码挂载：改代码只需 git pull + docker compose restart，无需重建镜像
       - ./src:/app/src:ro
+      # 迁移脚本也挂进容器：否则老镜像里没有新迁移，alembic upgrade head 会漏表/漏列
+      - ./alembic:/app/alembic:ro
       # 代码沙箱的 unix socket（与 `sandbox` 服务共享同一个命名卷；⚠️ 路径必须与
       #   `agent_sandbox_socket` 一致，默认 /run/sandbox/sandbox.sock）
       - sandbox_run:/run/sandbox
@@ -69,6 +74,8 @@ services:
       chromadb:
         condition: service_healthy
       reranker:
+        condition: service_healthy
+      embedding:
         condition: service_healthy
       mysql:
         condition: service_healthy
@@ -83,15 +90,17 @@ services:
     command: |
       sh -c "python - <<'PY'
       import os
-      from sentence_transformers import SentenceTransformer
-      # 预下载失败不阻塞启动（内网/离线场景直接跳过；应用运行时按 HF_HUB_OFFLINE=1 只读缓存，
-      # 模型缺失时返回明确错误而非让容器崩溃重启）。
-      m = os.environ.get('EMBEDDING_MODEL', 'BAAI/bge-small-zh-v1.5')   # 兜底与 config.py 默认对齐
-      for name in {m, 'all-MiniLM-L6-v2'}:   # all-MiniLM 仅保留用于旧知识库（embed_model 显式选择）兼容
-          try:
-              SentenceTransformer(name)
-          except Exception as e:
-              print(f'[preload-skip] {name}: {e}')
+      # provider=http 时模型由 embedding 侧车常驻，主容器不再预下载/加载 torch。
+      if os.environ.get('EMBEDDING_PROVIDER', 'local') == 'local':
+          from sentence_transformers import SentenceTransformer
+          # 预下载失败不阻塞启动（内网/离线场景直接跳过；应用运行时按 HF_HUB_OFFLINE=1 只读缓存，
+          # 模型缺失时返回明确错误而非让容器崩溃重启）。
+          m = os.environ.get('EMBEDDING_MODEL', 'BAAI/bge-small-zh-v1.5')
+          for name in {m, 'all-MiniLM-L6-v2'}:
+              try:
+                  SentenceTransformer(name)
+              except Exception as e:
+                  print(f'[preload-skip] {name}: {e}')
       PY
       exec python -m octoever.main"
     deploy:
@@ -148,6 +157,49 @@ services:
           cpus: "2"
         reservations:
           memory: 1G
+          cpus: "1"
+
+  # Embedding Server —— 独立文本向量服务（:8004），进程隔离。
+  # 主应用 provider=http 调这里；本地/非 compose 仍可 provider=local。
+  # ⚠️ 与 reranker 一样没有鉴权：只应暴露给内网/共享 network，⛔ 不要直接公开公网。
+  embedding:
+    build:
+      context: .
+      args:
+        # 与 octoever/reranker/asr 同镜像名，必须同值（理由见文件头）。
+        ENABLE_PLAYWRIGHT: ${ENABLE_PLAYWRIGHT:-0}
+        NODE_IMAGE: ${NODE_IMAGE:-node:20-bookworm-slim}
+        BUN_IMAGE: ${BUN_IMAGE:-oven/bun:1-debian}
+    image: octoever:latest
+    container_name: octoever-embedding
+    ports:
+      - "8004:8004"
+    environment:
+      - PYTHONPATH=/app/src
+      - HF_ENDPOINT=https://hf-mirror.com
+      - HF_HOME=/app/data/huggingface
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+    volumes:
+      - ./data:/app/data
+      - ./src:/app/src:ro
+      - /etc/localtime:/etc/localtime:ro
+    restart: unless-stopped
+    logging: *default-logging
+    command: python -m uvicorn octoever.embedding_service:app --host 0.0.0.0 --port 8004
+    healthcheck:
+      # 首次启动可能要下载模型；留足 300s，避免误判 unhealthy 阻塞主应用。
+      test: ["CMD", "curl", "-sf", "--max-time", "5", "http://localhost:8004/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      start_period: 300s
+    deploy:
+      resources:
+        limits:
+          memory: 1.5G
+          cpus: "2"
+        reservations:
+          memory: 512M
           cpus: "1"
 
   # ASR Server —— 语音输入转写（sherpa-onnx，**不依赖 torch**），进程隔离
