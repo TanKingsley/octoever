@@ -179,6 +179,9 @@ services:
       - HF_ENDPOINT=https://hf-mirror.com
       - HF_HOME=/app/data/huggingface
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+      # 串行 encode + 限制 torch 线程：批量重处理多文档时避免内存/线程冲高断连。
+      - EMBEDDING_MAX_CONCURRENCY=${EMBEDDING_MAX_CONCURRENCY:-1}
+      - EMBEDDING_TORCH_THREADS=${EMBEDDING_TORCH_THREADS:-2}
     volumes:
       - ./data:/app/data
       - ./src:/app/src:ro

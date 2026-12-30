@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -31,6 +32,7 @@ logger = logging.getLogger("octoever.embedding")
 _model: SentenceTransformer | None = None
 _extra_models: dict[str, SentenceTransformer] = {}
 _model_lock = threading.Lock()
+_encode_sem: asyncio.Semaphore | None = None
 
 
 def _resolve_model_path(model: str) -> str:
@@ -75,6 +77,17 @@ def _resolve_model(model: str | None) -> SentenceTransformer:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global _encode_sem
+    # 默认串行 encode：并发文档重处理时 torch 内存/线程会一起冲高，容易 OOM 断连。
+    _encode_sem = asyncio.Semaphore(
+        max(1, int(os.getenv("EMBEDDING_MAX_CONCURRENCY", "1") or 1)))
+    try:
+        import torch
+
+        torch.set_num_threads(
+            max(1, int(os.getenv("EMBEDDING_TORCH_THREADS", "2") or 2)))
+    except Exception:
+        pass
     # 启动时把默认模型载入；/health 的 model_loaded 才有真值。
     try:
         await asyncio.to_thread(load_model)
@@ -129,10 +142,12 @@ async def embed(req: EmbedRequest):
                              dimension=0)
     try:
         m = _resolve_model(req.model)
-        vectors = await asyncio.to_thread(
-            lambda: m.encode(
-                texts, normalize_embeddings=True, show_progress_bar=False,
-            ).tolist())
+        sem = _encode_sem or asyncio.Semaphore(1)
+        async with sem:
+            vectors = await asyncio.to_thread(
+                lambda: m.encode(
+                    texts, normalize_embeddings=True, show_progress_bar=False,
+                ).tolist())
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500,
                             detail=f"Embedding 失败：{str(e)[:200]}") from e

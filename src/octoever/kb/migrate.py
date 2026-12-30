@@ -295,6 +295,17 @@ def _migrate_embedding_model(tenant_id: str) -> int:
             return 0
         if old == current:
             return 0  # 模型未变，无需迁移
+        if not old:
+            # 🔴 老 collection 没有 embed_model 标记 ≠ 模型变了。⛔ 不许删库：
+            # 旧版本建的集合可能本来就用当前模型，只是没写标记。只补标记。
+            try:
+                col.modify(metadata={**(col.metadata or {}),
+                                     "embed_model": current})
+            except Exception as e:
+                logger.warning(
+                    f"给存量 collection 补 embed_model 标记失败"
+                    f"（tenant={tenant_id}）: {e}")
+            return 0
         # 删除旧 collection（旧模型向量与新模型维度/空间不一致，无法复用）
         try:
             client.delete_collection(name)

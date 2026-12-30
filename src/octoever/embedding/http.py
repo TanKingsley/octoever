@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import httpx
@@ -36,12 +37,12 @@ class HTTPEmbeddingProvider(EmbeddingProvider):
         base_url: str | None = None,
         model: str | None = None,
         *,
-        batch_size: int = 64,
+        batch_size: int = 32,
         timeout: float = 60.0,
     ):
         self._base_url = (base_url or settings.embedding_service_url).rstrip("/")
         self._model_name = model or settings.embedding_model
-        self._batch_size = max(1, int(batch_size or 64))
+        self._batch_size = max(1, int(batch_size or 32))
         self._timeout = float(timeout or 60.0)
         self._dimension = int(_KNOWN_DIMS.get(self._model_name, 512))
         self._client: httpx.AsyncClient | None = None
@@ -50,7 +51,9 @@ class HTTPEmbeddingProvider(EmbeddingProvider):
     def _probe(self) -> None:
         """启动时探一次 /health 拿真实维度；失败不阻止构造（首次 embed 会报清）。"""
         try:
-            r = httpx.get(f"{self._base_url}/health", timeout=3.0)
+            # 🔴 侧车在同 compose 内网：⛔ 不要被 HTTP_PROXY 劫持到外网代理。
+            r = httpx.get(f"{self._base_url}/health", timeout=3.0,
+                          trust_env=False)
             if r.status_code == 200:
                 data = r.json() or {}
                 dim = int(data.get("dimension") or 0)
@@ -66,7 +69,8 @@ class HTTPEmbeddingProvider(EmbeddingProvider):
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=httpx.Timeout(self._timeout))
+            self._client = httpx.AsyncClient(
+                timeout=httpx.Timeout(self._timeout), trust_env=False)
         return self._client
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
@@ -76,13 +80,30 @@ class HTTPEmbeddingProvider(EmbeddingProvider):
         out: list[list[float]] = []
         for i in range(0, len(texts), self._batch_size):
             batch = texts[i:i + self._batch_size]
-            r = await client.post(
-                f"{self._base_url}/embed",
-                json={"texts": batch, "model": self._model_name},
-            )
-            if r.status_code != 200:
+            last = None
+            r = None
+            for attempt in range(3):
+                try:
+                    r = await client.post(
+                        f"{self._base_url}/embed",
+                        json={"texts": batch, "model": self._model_name},
+                    )
+                    if r.status_code == 200:
+                        break
+                    if r.status_code >= 500 and attempt < 2:
+                        last = RuntimeError(
+                            f"HTTP {r.status_code}: {r.text[:120]}")
+                    else:
+                        raise RuntimeError(
+                            f"Embedding 服务返回 {r.status_code}: "
+                            f"{r.text[:200]}")
+                except (httpx.TransportError, RuntimeError) as e:
+                    last = e
+                if attempt < 2:
+                    await asyncio.sleep(2 * (attempt + 1))
+            if r is None or r.status_code != 200:
                 raise RuntimeError(
-                    f"Embedding 服务返回 {r.status_code}: {r.text[:200]}")
+                    f"Embedding 服务调用失败（已重试）：{last}")
             data = r.json() or {}
             vectors = data.get("vectors")
             if not isinstance(vectors, list) or len(vectors) != len(batch):
